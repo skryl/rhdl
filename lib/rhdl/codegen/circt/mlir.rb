@@ -46,6 +46,12 @@ module RHDL
             @literal_values = {}
             @instance_output_tokens = build_instance_output_tokens
             @clock_values = {}
+            @presets = mod.regs.each_with_object({}) do |reg, values|
+              next if reg.initial_value.nil?
+
+              bits = reg.initial_value & ((1 << reg.width) - 1)
+              values[reg.name.to_s] = " preset 0x#{bits.to_s(16)}"
+            end
             @assigns_by_target = Hash.new { |h, k| h[k] = [] }
             @internal_assign_targets = Set.new
             @llhd_signal_tokens = {}
@@ -462,16 +468,17 @@ module RHDL
               input_raw_width = expr.respond_to?(:width) ? expr.width : find_value_width(input_raw)
               input_value = resize_value(input_raw, input_raw_width, width)
               reg = reg_tokens[target] || fresh(width)
+              preset = @presets[target.to_s]
 
               if reset_signal && reset_values&.key?(target)
                 reset_val = reset_values[target].to_i
                 reset_const = emit_const(reset_val, width)
-                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} reset async #{reset_signal}, #{reset_const} : #{iwidth(width)}"
+                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} reset async #{reset_signal}, #{reset_const}#{preset} : #{iwidth(width)}"
               else
                 # Use seq.firreg (not seq.compreg) to preserve register semantics.
                 # seq.compreg with clock-as-data mux patterns gets aggressively
                 # constant-folded by arcilator, breaking async reset behavior.
-                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} : #{iwidth(width)}"
+                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value}#{preset} : #{iwidth(width)}"
               end
               @values[target.to_s] = reg
             end

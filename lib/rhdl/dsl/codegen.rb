@@ -239,6 +239,7 @@ module RHDL
           seq_state = circt_sequential_state(resolved_params)
           processes = seq_state[:processes]
           reset_vals = seq_state[:reset_values]
+          presets = respond_to?(:_initial_values) ? _initial_values : {}
 
           instance_port_info = build_instance_port_info(children)
 
@@ -294,16 +295,18 @@ module RHDL
               instance_nets << RHDL::Codegen::CIRCT::IR::Net.new(name: signal.name, width: signal.width)
             else
               reset_value = reset_vals[signal.name]
-              regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: signal.name, width: signal.width, reset_value: reset_value)
+              regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: signal.name, width: signal.width,
+                                                       reset_value: reset_value, initial_value: presets[signal.name])
             end
           end
 
-          reset_vals.each do |reg_name, reset_value|
+          (reset_vals.keys | presets.keys).each do |reg_name|
             next if signal_names.include?(reg_name)
 
             port = ports.find { |p| p.name == reg_name }
             width = port ? port.width : 8
-            regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: reg_name, width: width, reset_value: reset_value)
+            regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: reg_name, width: width,
+                                                     reset_value: reset_vals[reg_name], initial_value: presets[reg_name])
           end
 
           wires = behavior_result[:wires]

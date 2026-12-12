@@ -138,7 +138,7 @@ pub struct CoreSimulator {
     /// Output names
     pub output_names: Vec<String>,
     /// Reset values for registers (signal index -> reset value)
-    pub reset_values: Vec<(usize, SignalValue)>,
+    pub reset_values: Vec<(usize, RuntimeValue)>,
     /// Topologically sorted combinational assignments for full runtime fallback
     pub comb_assigns: Vec<(usize, usize)>,
     /// Topologically sorted combinational assignments that still require
@@ -316,11 +316,11 @@ impl CoreSimulator {
         let mut reset_values = Vec::new();
         for reg in &ir.regs {
             let idx = signals.len();
-            let reset_val = reg.reset_value.unwrap_or(0);
-            signals.push(reset_val);
+            let reset_val = reg.startup_value();
+            signals.push(reset_val.low_u128());
             widths.push(reg.width);
             name_to_idx.insert(reg.name.clone(), idx);
-            if reset_val != 0 {
+            if !reset_val.is_zero() {
                 reset_values.push((idx, reset_val));
             }
         }
@@ -413,17 +413,14 @@ impl CoreSimulator {
         let expr_ref_use_counts = ir.expr_ref_use_counts();
         let expr_ref_complexities = Self::compute_expr_ref_complexities(&ir);
 
-        let wide_signal_words: Vec<Vec<u64>> = widths
-            .iter()
-            .enumerate()
-            .map(|(idx, &width)| {
-                if width > 128 {
-                    RuntimeValue::from_u128(signals[idx], width).high_words(width)
-                } else {
-                    Vec::new()
-                }
-            })
+        let mut wide_signal_words: Vec<Vec<u64>> = widths.iter()
+            .map(|&width| vec![0; width.div_ceil(64).saturating_sub(2)])
             .collect();
+        for (idx, value) in &reset_values {
+            if widths[*idx] > 128 {
+                wide_signal_words[*idx] = value.high_words(widths[*idx]);
+            }
+        }
         let compiled_wide_signal_words = widths
             .iter()
             .enumerate()
@@ -1106,8 +1103,6 @@ impl CoreSimulator {
 
         self.clock_domain_assigns.clear();
         self.clock_domain_assigns.shrink_to_fit();
-        self.reset_values.clear();
-        self.reset_values.shrink_to_fit();
         self.next_regs.clear();
         self.next_regs.shrink_to_fit();
         self.seq_exprs.clear();
@@ -1407,10 +1402,11 @@ impl CoreSimulator {
         for words in self.wide_signal_words.iter_mut() {
             words.fill(0);
         }
+        self.compiled_wide_signal_words.fill([0; COMPILED_WIDE_SIGNAL_WORDS]);
         for reset_idx in 0..self.reset_values.len() {
-            let (idx, reset_val) = self.reset_values[reset_idx];
+            let (idx, reset_val) = self.reset_values[reset_idx].clone();
             let width = self.widths.get(idx).copied().unwrap_or(0);
-            self.store_signal_runtime_value(idx, width, RuntimeValue::from_u128(reset_val, width));
+            self.store_signal_runtime_value(idx, width, reset_val);
         }
         for val in self.next_regs.iter_mut() {
             *val = 0;

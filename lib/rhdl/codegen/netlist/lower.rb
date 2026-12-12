@@ -154,7 +154,8 @@ module RHDL
 
             connect(targets, expression(assign.expr, outputs: targets))
           end
-          mod.processes.each { |process| lower_process(process) }
+          presets = mod.regs.to_h { |reg| [reg.name.to_s, reg.initial_value] }
+          mod.processes.each { |process| lower_process(process, presets) }
           lower_memory_ports(mod)
         end
 
@@ -190,7 +191,7 @@ module RHDL
           true
         end
 
-        def lower_process(process)
+        def lower_process(process, presets)
           state = next_state(process.statements)
           unless process.clocked
             state.each { |name, bits| connect(signal(name), bits) }
@@ -200,10 +201,11 @@ module RHDL
           reset = signal(process.reset).first if process.reset
           reset = gate(:not, reset) if reset && process.reset_active_low
           state.each do |name, bits|
-            initial = process.reset_values[name.to_sym] || process.reset_values[name]
+            reset_value = process.reset_values[name.to_sym] || process.reset_values[name]
+            preset = presets[name.to_s]
             signal(name).each_with_index do |out, i|
-              @ir.add_dff(d: bits[i], q: out, rst: initial.nil? ? nil : reset,
-                          reset_value: initial.to_i[i])
+              @ir.add_dff(d: bits[i], q: out, rst: reset_value.nil? ? nil : reset,
+                          reset_value: reset_value.to_i[i], initial_value: preset&.[](i))
             end
           end
         end

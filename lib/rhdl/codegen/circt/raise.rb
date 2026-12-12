@@ -963,6 +963,7 @@ module RHDL
         end
 
         def emit_sequential(lines, mod, diagnostics, strict: false)
+          registers = Array(mod.regs).to_h { |reg| [sanitize_name(reg.name), reg] }
           mod.processes.each_with_index do |process, process_idx|
             next unless process.clocked
 
@@ -979,8 +980,8 @@ module RHDL
             )
             next if target_order.empty?
 
-            reset_values = process_reset_values_for(process, mod, target_order)
-            lines << sequential_header_for_process(process, mod, target_order, reset_values: reset_values)
+            reset_values = process_reset_values_for(process, registers, target_order)
+            lines << sequential_header_for_process(process, registers, target_order, reset_values: reset_values)
 
             seq_assignments = target_order.filter_map do |target|
               expr = seq_state[target.to_s]
@@ -1014,28 +1015,37 @@ module RHDL
           end
         end
 
-        def sequential_header_for_process(process, _mod, target_order, reset_values:)
-          clock = sanitize_name(process.clock || :clk)
-          return "  sequential clock: :#{clock} do" unless process.reset
-
-          values = reset_values
-          values = default_reset_values_for_targets(target_order) if values.empty?
-          formatted = values.sort.map { |name, value| "#{sanitize_name(name)}: #{value.inspect}" }.join(', ')
-          "  sequential clock: :#{clock}, reset: :#{sanitize_name(process.reset)}, reset_values: { #{formatted} } do"
+        def sequential_header_for_process(process, registers, target_order, reset_values:)
+          header = "  sequential clock: :#{sanitize_name(process.clock || :clk)}"
+          if process.reset
+            values = reset_values.empty? ? default_reset_values_for_targets(target_order) : reset_values
+            header << ", reset: :#{sanitize_name(process.reset)}, reset_values: #{format_register_values(values)}"
+          end
+          presets = target_order.each_with_object({}) do |target, values|
+            key = sanitize_name(target)
+            value = registers[key]&.initial_value
+            values[key] = value unless value.nil?
+          end
+          header << ", initial_values: #{format_register_values(presets)}" unless presets.empty?
+          "#{header} do"
         end
 
-        def process_reset_values_for(process, mod, target_order)
+        def format_register_values(values)
+          formatted = values.sort.map { |name, value| "#{sanitize_name(name)}: #{value.inspect}" }.join(', ')
+          "{ #{formatted} }"
+        end
+
+        def process_reset_values_for(process, registers, target_order)
           values = {}
           Array(process.reset_values).each do |name, value|
             values[sanitize_name(name)] = value
           end
 
-          reg_by_name = Array(mod.regs).each_with_object({}) { |reg, acc| acc[sanitize_name(reg.name)] = reg }
           Array(target_order).each do |target|
             key = sanitize_name(target)
             next if values.key?(key)
 
-            reg = reg_by_name[key]
+            reg = registers[key]
             values[key] = reg.reset_value unless reg.nil? || reg.reset_value.nil?
           end
 

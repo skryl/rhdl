@@ -817,7 +817,11 @@ fn parse_seq_firreg(
     let (before_type, type_text) = split_once_required(rest, ':', "seq.firreg")?;
     reject_aggregate_type(type_text.trim(), "seq.firreg")?;
     let width = parse_scalar_width(type_text.trim())?;
-    let (input_text, after_clock) = before_type
+    let (operands, preset) = match before_type.split_once(" preset ") {
+        Some((args, value)) => (args, Some(literal_value_only(value.trim()))),
+        None => (before_type, None),
+    };
+    let (input_text, after_clock) = operands
         .split_once(" clock ")
         .ok_or_else(|| format!("Invalid seq.firreg syntax: {}", rhs))?;
     let (clock_text, reset_signal, reset_expr, reset_value) = if let Some((clock_part, reset_part)) = after_clock.split_once(" reset async ") {
@@ -834,7 +838,9 @@ fn parse_seq_firreg(
     };
 
     widths.insert(lhs.to_string(), width);
-    append_reg(&mut module.regs, lhs, width, reset_value.clone());
+    // The reset mux below controls hardware reset. A preset applies only
+    // on construction and on full simulator resets.
+    append_reg(&mut module.regs, lhs, width, preset.or(reset_value));
     let input_expr = operand_expr(input_text, widths, Some(width), clock_aliases)?;
     let seq_expr = if let (Some(reset_signal), Some(reset_expr)) = (reset_signal.as_ref(), reset_expr) {
         mux_expr(

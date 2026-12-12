@@ -101,6 +101,14 @@ impl RuntimeValue {
 
     pub fn from_signed_text(text: &str, width: usize) -> Self {
         let trimmed = text.trim();
+        if let Some(hex) = trimmed.strip_prefix("0x") {
+            // CIRCT presets are bit patterns, with the least significant
+            // word on the right. Integer deserialization validates the digits.
+            let words = hex.as_bytes().rchunks(16).take(limb_count(width))
+                .map(|word| u64::from_str_radix(std::str::from_utf8(word).unwrap(), 16).unwrap())
+                .collect();
+            return Self::from_limbs(words, width);
+        }
         if let Ok(value) = trimmed.parse::<SignedSignalValue>() {
             return Self::from_signed_i128(value, width);
         }

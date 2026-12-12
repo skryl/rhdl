@@ -4606,11 +4606,16 @@ module RHDL
           return false unless width
 
           initial_data = []
-          if array_type && (preset = args.match(/\s+preset\s+(0x[0-9a-fA-F]+|-?\d+)\z/))
+          initial_value = nil
+          if (preset = args.match(/\s+preset\s+(0x[0-9a-fA-F]+|-?\d+)\z/))
             packed = Integer(preset[1])
-            bits = array_type.fetch(:element_width)
-            mask = (1 << bits) - 1
-            initial_data = Array.new(array_type.fetch(:len)) { |i| (packed >> (i * bits)) & mask }
+            if array_type
+              bits = array_type.fetch(:element_width)
+              mask = (1 << bits) - 1
+              initial_data = Array.new(array_type.fetch(:len)) { |i| (packed >> (i * bits)) & mask }
+            else
+              initial_value = packed & ((1 << width) - 1)
+            end
             args = preset.pre_match
           end
 
@@ -4678,7 +4683,7 @@ module RHDL
                       when IR::Literal then reset_expr.value
                       else nil
                       end
-          regs << IR::Reg.new(name: reg_name, width: width, reset_value: reg_reset)
+          regs << IR::Reg.new(name: reg_name, width: width, reset_value: reg_reset, initial_value: initial_value)
 
           clock_name = clock_name_for_token(value_map, parsed[:clock])
           seq_expr = if parsed[:reset]

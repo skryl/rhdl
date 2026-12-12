@@ -36,6 +36,7 @@ struct Dff {
     en: Option<usize>,
     #[serde(default)]
     reset_value: i64,
+    initial_value: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +190,7 @@ impl Simulator {
         self.nets.fill(0);
         let width = self.masks.len();
         for dff in &self.dffs {
-            if dff.reset_value != 0 {
+            if dff.initial_value.unwrap_or(dff.reset_value) != 0 {
                 let base = dff.q * width;
                 self.nets[base..base + width].copy_from_slice(&self.masks);
             }

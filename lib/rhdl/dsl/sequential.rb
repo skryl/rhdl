@@ -260,6 +260,7 @@ module RHDL
         # @param clock [Symbol] The clock signal name
         # @param reset [Symbol, nil] Optional async reset signal
         # @param reset_values [Hash] Values to set on reset
+        # @param initial_values [Hash] Explicit power-on values, independent of the reset input
         #
         # @example Simple register
         #   sequential clock: :clk do
@@ -271,7 +272,7 @@ module RHDL
         #     q <= d
         #   end
         #
-        def sequential(clock:, reset: nil, reset_values: {}, &block)
+        def sequential(clock:, reset: nil, reset_values: {}, initial_values: {}, &block)
           @_sequential_blocks ||= []
           @_sequential_blocks << SequentialBlock.new(
             clock: clock,
@@ -285,16 +286,15 @@ module RHDL
             reset_values.each_with_object({}) { |(name, value), acc| acc[name.to_sym] = value }
           )
 
+          @_initial_values = _initial_values.merge(initial_values.transform_keys(&:to_sym))
+
           # Define state initialization method
           define_method(:_init_seq_state) do
             return if @_seq_state
             @_derived_controls = self.class._sequential_blocks.any? do |seq_block|
               !@inputs.key?(seq_block.clock) || (seq_block.reset && !@inputs.key?(seq_block.reset))
             end
-            @_seq_state = {}
-            self.class._reset_values.each do |name, value|
-              @_seq_state[name] = value
-            end
+            @_seq_state = self.class._reset_values.merge(self.class._initial_values)
           end
 
           # Two-phase non-blocking assignment semantics (Verilog-style):
@@ -461,6 +461,10 @@ module RHDL
             @_seq_state[name] = value
             out_set(name, value)
           end
+        end
+
+        def _initial_values
+          @_initial_values || {}
         end
 
         def _reset_values

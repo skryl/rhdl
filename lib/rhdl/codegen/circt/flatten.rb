@@ -169,7 +169,8 @@ module RHDL
         def prefix_reg(reg, prefix)
           return reg if prefix.empty?
 
-          IR::Reg.new(name: :"#{prefix}__#{reg.name}", width: reg.width, reset_value: reg.reset_value)
+          IR::Reg.new(name: :"#{prefix}__#{reg.name}", width: reg.width,
+                      reset_value: reg.reset_value, initial_value: reg.initial_value)
         end
 
         def prefix_assign(assign, prefix, expr_cache:)

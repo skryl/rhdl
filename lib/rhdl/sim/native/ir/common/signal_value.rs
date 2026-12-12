@@ -40,19 +40,6 @@ pub fn compute_mask(width: usize) -> SignalValue {
     }
 }
 
-pub fn deserialize_optional_signal_value<'de, D>(
-    deserializer: D,
-) -> Result<Option<SignalValue>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<Value>::deserialize(deserializer)?;
-    match value {
-        Some(v) => parse_signal_value(&v).map(Some).map_err(D::Error::custom),
-        None => Ok(None),
-    }
-}
-
 pub fn deserialize_signal_values<'de, D>(deserializer: D) -> Result<Vec<SignalValue>, D::Error>
 where
     D: Deserializer<'de>,
@@ -70,6 +57,12 @@ where
 {
     let value = Value::deserialize(deserializer)?;
     let text = integer_text(&value).map_err(D::Error::custom)?;
+    if let Some(hex) = text.strip_prefix("0x") {
+        if hex.is_empty() || !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return Err(D::Error::custom(format!("Invalid hex literal {text:?}")));
+        }
+        return Ok(text);
+    }
     let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
     if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
         return Err(D::Error::custom(format!("Invalid integer literal {text:?}")));

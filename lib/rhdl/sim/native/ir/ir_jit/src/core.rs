@@ -128,12 +128,12 @@ impl CoreSimulator {
         let mut reset_values: Vec<(usize, RuntimeValue)> = Vec::new();
         for reg in &ir.regs {
             let idx = signals.len();
-            let reset_val = reg.reset_value.unwrap_or(0) as SimValue;
-            signals.push(reset_val as u64);
+            let reset_val = reg.startup_value();
+            signals.push(reset_val.low_u128() as u64);
             widths.push(reg.width);
             name_to_idx.insert(reg.name.clone(), idx);
-            if reset_val != 0 {
-                reset_values.push((idx, RuntimeValue::from_u128(reset_val, reg.width)));
+            if !reset_val.is_zero() {
+                reset_values.push((idx, reset_val));
             }
         }
 
@@ -201,9 +201,12 @@ impl CoreSimulator {
             mem_widths.push(mem.width);
         }
 
-        let wide_signals: Vec<RuntimeValue> = signals.iter().enumerate()
+        let mut wide_signals: Vec<RuntimeValue> = signals.iter().enumerate()
             .map(|(idx, &value)| RuntimeValue::from_u128(value as SimValue, widths.get(idx).copied().unwrap_or(0)))
             .collect();
+        for (idx, value) in &reset_values {
+            wide_signals[*idx] = value.clone();
+        }
         let memory_reset_arrays = memory_arrays.clone();
         let mut compiler = JitCompiler::new(&ir.exprs)?;
         compiler.set_mappings(name_to_idx.clone(), widths.clone(), mem_name_to_idx.clone(), mem_depths.clone());

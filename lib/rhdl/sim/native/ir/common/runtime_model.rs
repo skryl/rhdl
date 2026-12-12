@@ -2,7 +2,7 @@
 //! Operands retain expression sharing and arbitrary-width literal text.
 use crate::runtime_value::RuntimeValue;
 use crate::signal_value::{
-    deserialize_integer_text, deserialize_optional_signal_value, deserialize_signal_values,
+    deserialize_integer_text, deserialize_signal_values,
     SignalValue,
 };
 use serde::Deserialize;
@@ -32,9 +32,14 @@ pub struct NetDef {
 pub struct RegDef {
     pub name: String,
     pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_optional_signal_value")]
-    pub reset_value: Option<SignalValue>,
+    #[serde(default, deserialize_with = "deserialize_integer_text")]
+    pub reset_value: String,
+}
+
+impl RegDef {
+    pub fn startup_value(&self) -> RuntimeValue {
+        RuntimeValue::from_signed_text(&self.reset_value, self.width)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

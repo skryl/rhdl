@@ -468,8 +468,8 @@ module RHDL
         def reset
           @nets.fill(0)
           @dffs.each do |dff|
-            reset_val = dff[:reset_value] || 0
-            @nets[dff[:q]] = reset_val.zero? ? 0 : @lane_mask
+            initial = dff[:initial_value] || dff[:reset_value] || 0
+            @nets[dff[:q]] = initial.zero? ? 0 : @lane_mask
           end
           @sr_latches.each { |latch| @nets[latch[:qn]] = @lane_mask }
         end

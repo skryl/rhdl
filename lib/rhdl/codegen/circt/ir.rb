@@ -65,12 +65,19 @@ module RHDL
         end
 
         class Reg
-          attr_reader :name, :width, :reset_value
+          attr_reader :name, :width, :reset_value, :initial_value
 
-          def initialize(name:, width:, reset_value: nil)
+          def initialize(name:, width:, reset_value: nil, initial_value: nil)
             @name = name
             @width = width
             @reset_value = reset_value
+            @initial_value = initial_value
+          end
+
+          # Runtime JSON's reset_value initializes storage on creation and
+          # simulator reset. A hardware reset is part of the process itself.
+          def startup_value
+            initial_value || reset_value
           end
         end
 

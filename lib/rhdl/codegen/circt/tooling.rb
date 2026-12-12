@@ -3,7 +3,9 @@
 require 'open3'
 require 'shellwords'
 require 'fileutils'
+require 'tmpdir'
 require_relative 'import_cleanup'
+require_relative 'verilog_initializers'
 require_relative 'verifier'
 
 module RHDL
@@ -86,10 +88,45 @@ module RHDL
           )
           return failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: preflight_error) if preflight_error
 
-          result = run_external_command(tool: tool, cmd: cmd, out_path: out_path)
+          result = import_verilog_with_initializers(tool: tool, cmd: cmd, out_path: out_path)
           if result[:success]
             FileUtils.mkdir_p(File.dirname(out_path.to_s))
             File.write(out_path, result.fetch(:stdout))
+          end
+          result
+        end
+
+        def import_verilog_with_initializers(tool:, cmd:, out_path:)
+          path = cmd.last
+          run = ->(args) { run_external_command(tool: tool, cmd: args, out_path: out_path) }
+          return run.call(cmd) unless VerilogInitializers.candidate?(path)
+
+          # Use CIRCT's preprocessor for macros, comments and nested includes.
+          preprocessed = run.call(cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '-E' : arg })
+          return preprocessed unless preprocessed[:success]
+
+          initializers = VerilogInitializers.new(preprocessed.fetch(:stdout))
+          result = if initializers.changed?
+                     Dir.mktmpdir('rhdl_import_initializers') do |dir|
+                       input = File.join(dir, File.basename(path))
+                       File.write(input, initializers.source)
+                       transformed = run.call(cmd[0...-1] + [input])
+                       transformed[:command] = shell_join(cmd)
+                       transformed[:stderr] = transformed[:stderr].gsub(input, path)
+                       transformed
+                     end
+                   else
+                     run.call(cmd)
+                   end
+
+          if result[:success]
+            result[:stdout] = initializers.restore(result[:stdout])
+          elsif initializers.changed?
+            # Preprocessing flattens include locations. Recover the original
+            # diagnostics for callers that use them to identify failing units.
+            # Never use the uncorrected circuit as a successful fallback.
+            original = run.call(cmd)
+            result[:stderr] = original[:stderr] unless original[:success]
           end
           result
         end

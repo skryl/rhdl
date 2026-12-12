@@ -177,7 +177,7 @@ pub struct CoreSimulator {
     /// Pre-grouped clock domain assignments
     pub clock_domain_assigns: Vec<Vec<(usize, usize)>>,
     /// Reset values for registers
-    pub reset_values: Vec<(usize, SignalValue)>,
+    pub reset_values: Vec<(usize, RuntimeValue)>,
     /// High words for signal values wider than 128 bits
     wide_signal_words: Vec<Vec<u64>>,
     /// Memory arrays
@@ -229,14 +229,14 @@ impl CoreSimulator {
 
         // Registers
         let reg_count = ir.regs.len();
-        let mut reset_values: Vec<(usize, SignalValue)> = Vec::new();
+        let mut reset_values: Vec<(usize, RuntimeValue)> = Vec::new();
         for reg in &ir.regs {
             let idx = signals.len();
-            let reset_val = reg.reset_value.unwrap_or(0);
-            signals.push(reset_val);
+            let reset_val = reg.startup_value();
+            signals.push(reset_val.low_u128());
             widths.push(reg.width);
             name_to_idx.insert(reg.name.clone(), idx);
-            if reset_val != 0 {
+            if !reset_val.is_zero() {
                 reset_values.push((idx, reset_val));
             }
         }
@@ -346,16 +346,14 @@ impl CoreSimulator {
                 }
             })
             .collect();
-        let wide_signal_words = widths
-            .iter()
-            .map(|&width| {
-                if width > 128 {
-                    vec![0u64; width.div_ceil(64).saturating_sub(2)]
-                } else {
-                    Vec::new()
-                }
-            })
+        let mut wide_signal_words: Vec<Vec<u64>> = widths.iter()
+            .map(|&width| vec![0; width.div_ceil(64).saturating_sub(2)])
             .collect();
+        for (idx, value) in &reset_values {
+            if widths[*idx] > 128 {
+                wide_signal_words[*idx] = value.high_words(widths[*idx]);
+            }
+        }
         let mut wide_memory_words = Vec::new();
         for mem in &ir.memories {
             let mut high_arr = Vec::new();
@@ -1312,9 +1310,9 @@ impl CoreSimulator {
             *val = 0;
         }
         for idx in 0..self.reset_values.len() {
-            let (signal_idx, reset_val) = self.reset_values[idx];
+            let (signal_idx, reset_val) = self.reset_values[idx].clone();
             let width = self.widths.get(signal_idx).copied().unwrap_or(0);
-            self.store_signal_runtime_value(signal_idx, width, RuntimeValue::from_u128(reset_val, width));
+            self.store_signal_runtime_value(signal_idx, width, reset_val);
         }
     }
 

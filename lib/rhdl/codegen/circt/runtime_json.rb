@@ -2921,7 +2921,7 @@ module RHDL
               {
                 name: r.name.to_s,
                 width: r.width.to_i,
-                reset_value: serialize_runtime_integer(r.reset_value)
+                reset_value: serialize_runtime_integer(r.startup_value)
               }
             end,
             assigns: mod.assigns.map do |a|
@@ -3387,7 +3387,7 @@ module RHDL
                 {
                   name: reg.name.to_s,
                   width: reg.width.to_i,
-                  reset_value: serialize_runtime_integer(reg.reset_value)
+                  reset_value: serialize_runtime_integer(reg.startup_value)
                 },
                 io,
                 false
