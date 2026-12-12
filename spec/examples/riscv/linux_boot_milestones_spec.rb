@@ -28,7 +28,8 @@ LINUX_LIVE_UART = ENV.fetch('RHDL_LINUX_LIVE_UART', '1') != '0'
 LINUX_FAIL_FAST_MARKERS = begin
   raw = ENV.fetch(
     'RHDL_LINUX_FAIL_FAST_MARKERS',
-    'Kernel panic - not syncing:,VFS: Unable to mount root fs,Unable to mount root fs,No working init found'
+    'Kernel panic - not syncing:,VFS: Unable to mount root fs,Unable to mount root fs,No working init found,' \
+    'BUG: scheduling while atomic'
   )
   raw.split(',').map(&:strip).reject(&:empty?)
 end.freeze
