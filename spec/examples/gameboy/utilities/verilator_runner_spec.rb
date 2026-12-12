@@ -1039,7 +1039,7 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       expect(lines).to include('strcmp(name, "cpu_rd_n_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_rd_n;')
       expect(lines).to include('strcmp(name, "cpu_wr_n_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_wr_n;')
       expect(lines).to include('strcmp(name, "cpu_m1_n_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_m1_n;')
-      expect(lines).to include('strcmp(name, "boot_rom_enabled_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__rt_tmp_1_1;')
+      expect(lines).to include('strcmp(name, "boot_rom_enabled_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__boot_rom_enabled_q;')
       expect(lines).to include('strcmp(name, "sel_ff50_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus == 0xFF50u ? 1u : 0u;')
       expect(lines).to include('strcmp(name, "video_lcd_on_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__lcd_on;')
       expect(lines).to include('strcmp(name, "video_lcd_clkena_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__lcd_clkena;')
