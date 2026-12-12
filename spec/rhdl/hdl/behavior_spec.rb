@@ -588,6 +588,27 @@ RSpec.describe 'Behavior DSL' do
       expect(top.get_output(:producer_q)).to eq(0)
     end
 
+    it 'reuses static expressions per instance without freezing wire or register values' do
+      cached = BehaviorHierarchySiblingTop.new('cached').cache_combinational_behavior!(static_expressions: true)
+      other = BehaviorHierarchySiblingTop.new('other').cache_combinational_behavior!(static_expressions: true)
+      reference = BehaviorHierarchySiblingTop.new('reference')
+      allow(RHDL::DSL::Sequential::SequentialContext).to receive(:new).and_call_original
+
+      [1, 0, 0, 1, 1, 0].each do |bit|
+        [reference, cached, other].each do |top|
+          top.set_input(:src, top.equal?(other) ? 0 : bit)
+          tick_behavior_component(top)
+        end
+        %i[producer_q consumer_q].each do |signal|
+          expect(cached.get_output(signal)).to eq(reference.get_output(signal))
+          expect(other.get_output(signal)).to eq(0)
+        end
+      end
+      # Two sequential blocks per hierarchy, built once in each cached
+      # component and on each of the six rising edges in the reference.
+      expect(RHDL::DSL::Sequential::SequentialContext).to have_received(:new).exactly(16).times
+    end
+
     it 'reuses settled wire-only behavior while still sampling all clock edges' do
       top = BehaviorHierarchySiblingTop.new('cached_top')
       top.cache_combinational_behavior!

@@ -5,7 +5,7 @@ require 'rhdl'
 require_relative '../../../../examples/apple2/hdl/apple2'
 
 RSpec.describe RHDL::Examples::Apple2::Apple2 do
-  let(:apple2) { described_class.new('apple2').cache_combinational_behavior! }
+  let(:apple2) { described_class.new('apple2').cache_combinational_behavior!(static_expressions: true) }
   let(:ram) { Array.new(48 * 1024, 0) }  # 48KB RAM
 
   before do
@@ -532,7 +532,7 @@ RSpec.describe 'Apple II ROM Integration' do
   # Integration test using only the Apple2 HDL component
   # Verifies ROM loading and memory map access via cpu_din
 
-  let(:apple2) { RHDL::Examples::Apple2::Apple2.new('apple2').cache_combinational_behavior! }
+  let(:apple2) { RHDL::Examples::Apple2::Apple2.new('apple2').cache_combinational_behavior!(static_expressions: true) }
   let(:ram) { Array.new(48 * 1024, 0) }
 
   ROM_PATH = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)

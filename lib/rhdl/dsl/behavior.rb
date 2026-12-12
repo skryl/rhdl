@@ -799,6 +799,7 @@ module RHDL
         end
 
         def simulation_mode!
+          @prepared_block = nil
           @mode = SIM_MODE
           @assignments.clear
           @locals.clear
@@ -847,16 +848,19 @@ module RHDL
           @proxies
         end
 
-        # Evaluate for simulation - returns hash of output values
-        def evaluate_for_simulation(input_values, &block)
-          simulation_mode!
+        def prepare_simulation(input_values, evaluator, &block)
           @input_values = input_values.transform_keys(&:to_sym)
           @output_values = {}
+          return if simulation? && @prepared_block.equal?(block)
 
-          proxies = create_proxies
+          simulation_mode!
+          evaluator.new(self, create_proxies).evaluate(&block)
+          @prepared_block = block if @component&.instance_variable_defined?(:@simulation_contexts)
+        end
 
-          # Execute the block
-          BehaviorEvaluator.new(self, proxies).evaluate(&block)
+        # Evaluate for simulation - returns hash of output values
+        def evaluate_for_simulation(input_values, &block)
+          prepare_simulation(input_values, BehaviorEvaluator, &block)
 
           # Process assignments and compute output values
           @assignments.each do |assignment|
@@ -1255,7 +1259,7 @@ module RHDL
           end
 
           # Create context and evaluate
-          context = BehaviorContext.new(self)
+          context = component.simulation_context_for(@_behavior_block) { BehaviorContext.new(self) }
           context.component = component  # Pass component for memory access
           outputs = context.evaluate_for_simulation(input_values, &@_behavior_block.block)
 

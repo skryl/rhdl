@@ -46,7 +46,7 @@ module RHDL
       ].freeze
 
       def initialize
-        @apple2 = Apple2.new('apple2').cache_combinational_behavior!
+        @apple2 = Apple2.new('apple2').cache_combinational_behavior!(static_expressions: true)
         @ram = Array.new(48 * 1024, 0)  # 48KB RAM
         @rom = Array.new(12 * 1024, 0)  # 12KB ROM ($D000-$FFFF)
         @cycles = 0

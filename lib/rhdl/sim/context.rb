@@ -41,6 +41,7 @@ module RHDL
       end
 
       def evaluate(&block)
+        @proxy_pool = ProxyPoolAccessor.pool
         @assignments.clear
         @locals.clear
         instance_eval(&block)
@@ -177,8 +178,9 @@ module RHDL
         local_var = LocalProxy.new(name, masked_value, w, self)
         @locals[name] = local_var
 
-        # Define accessor method for this local
-        define_singleton_method(name) { @locals[name] }
+        # Reused contexts bind the name once and read its current value.
+        @local_accessors ||= {}
+        @local_accessors[name] ||= define_singleton_method(name) { @locals[name] }
 
         local_var
       end

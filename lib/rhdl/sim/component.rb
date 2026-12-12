@@ -224,9 +224,23 @@ module RHDL
       # Opt in for hierarchies whose combinational blocks depend only on
       # wires. Custom behavior can read external state, so leave it off by
       # default. Clock sampling and register updates always run separately.
-      def cache_combinational_behavior!
+      # A fixed DSL hierarchy can also reuse its expression trees. The
+      # sampled input, register and memory values are always read anew.
+      def cache_combinational_behavior!(static_expressions: false)
         @behavior_snapshots = {}.compare_by_identity
+        if static_expressions
+          @simulation_contexts = {}.compare_by_identity
+          @subcomponents.each_value do |child|
+            child.cache_combinational_behavior!(static_expressions: true)
+          end
+        end
         self
+      end
+
+      def simulation_context_for(definition)
+        return yield unless @simulation_contexts
+
+        @simulation_contexts[definition] ||= yield
       end
 
       def behavior_changed?(component)
@@ -296,7 +310,7 @@ module RHDL
         return unless self.class._behavior_block
 
         block = self.class._behavior_block
-        ctx = BehaviorContext.new(self)
+        ctx = simulation_context_for(BehaviorContext) { BehaviorContext.new(self) }
         ctx.evaluate(&block.block)
       end
 

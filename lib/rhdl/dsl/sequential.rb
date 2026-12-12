@@ -164,14 +164,7 @@ module RHDL
         # IMPORTANT: Uses non-blocking assignment semantics where all RHS values
         # are computed using OLD state values before any updates occur.
         def evaluate_for_simulation(input_values, &block)
-          simulation_mode!
-          @input_values = input_values.transform_keys(&:to_sym)
-          @output_values = {}
-
-          proxies = create_proxies
-
-          # Use SequentialEvaluator which has local() and case_of support
-          SequentialEvaluator.new(self, proxies).evaluate(&block)
+          prepare_simulation(input_values, SequentialEvaluator, &block)
 
           # Non-blocking assignment semantics: compute ALL values first using
           # only input_values (old state), then store all results at once.
@@ -543,12 +536,14 @@ module RHDL
             eval_inputs[name.to_sym] = value
           end
 
-          context = SequentialContext.new(
-            self,
-            clock: sequential_block.clock,
-            reset: sequential_block.reset,
-            reset_values: sequential_block.reset_values
-          )
+          context = component.simulation_context_for(sequential_block) do
+            SequentialContext.new(
+              self,
+              clock: sequential_block.clock,
+              reset: sequential_block.reset,
+              reset_values: sequential_block.reset_values
+            )
+          end
           # Set component reference for memory access in mem_read_expr
           context.component = component
           context.evaluate_for_simulation(eval_inputs, &sequential_block.block)
