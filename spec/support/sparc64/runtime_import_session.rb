@@ -45,11 +45,14 @@ module Sparc64UnitSupport
 
     attr_reader :temp_root, :output_dir, :workspace_dir, :import_result, :inventory_records,
                 :inventory_by_module_name, :inventory_by_source_relative_path, :import_run_count,
-                :emitted_ruby_records
+                :emitted_ruby_records, :component_namespace
 
     def initialize(importer_class: RHDL::Examples::SPARC64::Import::SystemImporter,
                    temp_root: nil,
                    progress: nil)
+      # Two imports may coexist (e.g. the shared inventory and a temporary
+      # workspace). Loading either tree must never reopen the other's classes.
+      @component_namespace = Module.new
       @importer_class = importer_class
       @temp_root = File.expand_path(temp_root || Dir.mktmpdir('rhdl_sparc64_unit_suite'))
       @output_dir = File.join(@temp_root, 'output')
@@ -299,8 +302,6 @@ module Sparc64UnitSupport
       files = Dir.glob(File.join(output_dir, '**', '*.rb')).sort
       raise ArgumentError, "No generated Ruby HDL files found in #{output_dir}" if files.empty?
 
-      clear_existing_generated_component_classes!(files)
-
       class_names_by_path = files.each_with_object({}) do |path, acc|
         acc[path] = generated_class_name_for_path(path)
       end
@@ -313,7 +314,7 @@ module Sparc64UnitSupport
 
         pending.each do |path|
           begin
-            require path
+            component_namespace.module_eval(File.read(path), path, 1)
             progressed = true
           rescue NameError => e
             remove_component_constant(class_names_by_path[path]) if class_names_by_path[path]
@@ -338,25 +339,15 @@ module Sparc64UnitSupport
       File.read(path)[/^\s*class\s+([A-Za-z_][A-Za-z0-9_:]*)\s*</, 1]
     end
 
-    def clear_existing_generated_component_classes!(files)
-      files.each do |path|
-        source = File.read(path)
-        class_name = source[/^\s*class\s+([A-Za-z_][A-Za-z0-9_:]*)\s*</, 1]
-        next unless class_name
-
-        remove_component_constant(class_name)
-      end
-    end
-
     def remove_component_constant(constant_path)
       names = constant_path.to_s.split('::')
       return if names.empty?
 
-      scope = Object
+      scope = component_namespace
       *parents, leaf = names
 
       parents.each do |name|
-        break unless scope.const_defined?(name, false)
+        return unless scope.const_defined?(name, false)
         value = scope.const_get(name, false)
         return unless value.is_a?(Module)
         scope = value
@@ -389,7 +380,7 @@ module Sparc64UnitSupport
     end
 
     def constantize(class_name)
-      class_name.to_s.split('::').inject(Object) do |scope, name|
+      class_name.to_s.split('::').inject(component_namespace) do |scope, name|
         scope.const_get(name, false)
       end
     end

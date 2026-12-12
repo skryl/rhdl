@@ -6,6 +6,27 @@ require 'tmpdir'
 RSpec.describe Sparc64UnitSupport::RuntimeImportSession do
   include Sparc64UnitSupport::RuntimeImportRequirements
 
+  it 'isolates the generated classes of simultaneous imports' do
+    Dir.mktmpdir do |root|
+      first, second = %w[first second].map do |name|
+        session = described_class.new(temp_root: File.join(root, name))
+        FileUtils.mkdir_p(session.output_dir)
+        File.write(File.join(session.output_dir, 'probe.rb'), <<~RUBY)
+          class SessionProbe < RHDL::Sim::Component
+            input :#{name}
+          end
+        RUBY
+        session.send(:load_generated_tree!)
+        session.component_namespace::SessionProbe
+      end
+
+      expect(first).not_to be(second)
+      expect(first.new('one').inputs.keys).to eq([:first])
+      expect(second.new('two').inputs.keys).to eq([:second])
+      expect(Object.const_defined?(:SessionProbe, false)).to be(false)
+    end
+  end
+
   describe '.current' do
     it 'imports W1 once per process and reuses the prepared session', timeout: 480 do
       require_reference_tree!
