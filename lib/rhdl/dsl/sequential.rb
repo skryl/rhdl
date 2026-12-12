@@ -62,7 +62,7 @@ module RHDL
       class << self
         def active_low_reset_name?(name)
           reset_name = name.to_s
-          reset_name.end_with?('_n', '_l')
+          reset_name.end_with?('_n', '_l') || reset_name.match?(/(?:\A|_)(?:rstn|resetn)\z/)
         end
       end
 

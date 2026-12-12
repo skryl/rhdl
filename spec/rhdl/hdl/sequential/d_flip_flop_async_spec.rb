@@ -8,16 +8,16 @@ RSpec.describe RHDL::HDL::DFlipFlopAsync do
     component.propagate
   end
 
-  let(:active_low_reset_fixture) do
+  def active_low_reset_fixture(reset_name)
     stub_const('ActiveLowResetFixture', Class.new(RHDL::Sim::SequentialComponent) do
       include RHDL::DSL::Sequential
 
       input :d
       input :clk
-      input :rst_l
+      input reset_name
       output :q
 
-      sequential clock: :clk, reset: :rst_l, reset_values: { q: 0 } do
+      sequential clock: :clk, reset: reset_name, reset_values: { q: 0 } do
         q <= d
       end
     end)
@@ -95,24 +95,28 @@ RSpec.describe RHDL::HDL::DFlipFlopAsync do
       expect(mlir).to include('q:')
     end
 
-    it 'treats reset names ending in _l as active-low in simulation and CIRCT lowering' do
-      component = active_low_reset_fixture.new
-      component.set_input(:rst_l, 1)
-      component.set_input(:d, 1)
-      clock_cycle(component)
-      expect(component.get_output(:q)).to eq(1)
+    %i[rst_l rstn resetn bus_rstn].each do |reset_name|
+      it "treats #{reset_name} as active-low in simulation and CIRCT lowering" do
+        fixture = active_low_reset_fixture(reset_name)
+        component = fixture.new
+        component.set_input(reset_name, 1)
+        component.set_input(:d, 1)
+        clock_cycle(component)
+        expect(component.get_output(:q)).to eq(1)
 
-      component.set_input(:rst_l, 0)
-      component.propagate
-      expect(component.get_output(:q)).to eq(0)
+        component.set_input(reset_name, 0)
+        component.propagate
+        expect(component.get_output(:q)).to eq(0)
 
-      ir = active_low_reset_fixture.to_flat_circt_nodes
-      process_if = ir.processes.first.statements.first
-      expect(process_if).to be_a(RHDL::Codegen::CIRCT::IR::If)
-      expect(process_if.condition).to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-      expect(process_if.condition.name.to_s).to eq('rst_l')
-      expect(process_if.then_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
-      expect(process_if.else_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
+        process = fixture.to_flat_circt_nodes.processes.first
+        expect(process.reset_active_low).to be(true)
+        process_if = process.statements.first
+        expect(process_if).to be_a(RHDL::Codegen::CIRCT::IR::If)
+        expect(process_if.condition).to be_a(RHDL::Codegen::CIRCT::IR::Signal)
+        expect(process_if.condition.name.to_s).to eq(reset_name.to_s)
+        expect(process_if.then_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
+        expect(process_if.else_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
+      end
     end
 
     context 'CIRCT firtool validation', if: HdlToolchain.firtool_available? do
