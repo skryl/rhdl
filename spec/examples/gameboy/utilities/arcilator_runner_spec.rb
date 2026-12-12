@@ -24,6 +24,17 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
     end
   end
 
+  it 'reads actual available CPU and LCD signals through the compiled simulator ABI' do
+    runner = described_class.allocate
+    sim = double('compiled simulator')
+    allow(sim).to receive(:peek).with('gb_core_cpu_pc').and_return(0xFF80)
+    allow(sim).to receive(:peek).with('lcd_on').and_return(1)
+    runner.instance_variable_set(:@sim, sim)
+    runner.instance_variable_set(:@abi_signal_widths_by_name, { 'gb_core_cpu_pc' => 16, 'lcd_on' => 1 })
+    expect(runner.debug_state).to include(gb_core_cpu_pc: 0xFF80, lcd_on: 1)
+    expect(runner.debug_state).not_to have_key(:gb_core_cpu_ir)
+  end
+
   describe '#parse_state_file!' do
     it 'extracts the required imported core port signals from arcilator state JSON' do
       Dir.mktmpdir('rhdl_gameboy_arc_state') do |dir|
@@ -77,6 +88,9 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           }
         end
 
+        states << { 'name' => 'gb_core/cpu/u0/n1787_q', 'type' => 'register', 'offset' => 256, 'numBits' => 16 }
+        states << { 'name' => 'gb_core/video/scy', 'type' => 'register', 'offset' => 258, 'numBits' => 8 }
+
         File.write(
           state_path,
           JSON.pretty_generate(
@@ -100,6 +114,9 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         info = runner.send(:parse_state_file!, state_path)
         expect(info.fetch(:module_name)).to eq('gameboy')
         expect(info.fetch(:signals)).to include(:boot_rom_do, :boot_rom_addr, :lcd_data_gb)
+        expect(info.dig(:signals, :gb_core_cpu_pc, :offset)).to eq(256)
+        expect(info.dig(:signals, :video_scy, :offset)).to eq(258)
+        expect(runner.send(:observe_flags)).to include('--observe-registers')
       end
     end
 

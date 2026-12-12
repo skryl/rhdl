@@ -1102,6 +1102,67 @@ module RHDL
             import_wrapper_source_without_speedcontrol(core_class_name: core_class_name)
           end
 
+          # Keep boot options and external input levels identical whether
+          # clock enables come from a speed controller or the host runner.
+          def import_wrapper_core_ports
+            <<~RUBY.chomp.gsub(/^port /, '  port ')
+                port :core_reset => [:gb_core, :reset]
+                port :clk_sys => [:gb_core, :clk_sys]
+                port :ce => [:gb_core, :ce]
+                port :ce_n => [:gb_core, :ce_n]
+                port :ce_2x => [:gb_core, :ce_2x]
+                port :joystick => [:gb_core, :joystick]
+                port :is_gbc => [:gb_core, :isGBC]
+                port :is_sgb => [:gb_core, :isSGB]
+                port :const_zero => [:gb_core, :real_cgb_boot]
+                port :const_zero => [:gb_core, :extra_spr_en]
+                port :cart_do => [:gb_core, :cart_do]
+                port :const_one => [:gb_core, :cart_oe]
+                port :const_zero => [:gb_core, :cgb_boot_download]
+                port :core_dmg_boot_download => [:gb_core, :dmg_boot_download]
+                port :const_zero => [:gb_core, :sgb_boot_download]
+                port :core_ioctl_wr => [:gb_core, :ioctl_wr]
+                port :core_ioctl_addr => [:gb_core, :ioctl_addr]
+                port :core_ioctl_dout => [:gb_core, :ioctl_dout]
+                port :const_zero => [:gb_core, :boot_gba_en]
+                port :const_zero => [:gb_core, :fast_boot_en]
+                port :const_zero => [:gb_core, :audio_no_pops]
+                port :const_zero => [:gb_core, :megaduck]
+                port :joy_din_computed => [:gb_core, :joy_din]
+                port [:gb_core, :joy_p54] => :joy_p54
+                port :const_zero => [:gb_core, :gg_reset]
+                port :const_zero => [:gb_core, :gg_en]
+                port :const_zero_129 => [:gb_core, :gg_code]
+                port :const_zero => [:gb_core, :serial_clk_in]
+                port :const_one => [:gb_core, :serial_data_in]
+                port :const_zero => [:gb_core, :increaseSSHeaderCount]
+                port :const_zero_8 => [:gb_core, :cart_ram_size]
+                port :const_zero => [:gb_core, :save_state]
+                port :const_zero => [:gb_core, :load_state]
+                port :const_zero_2 => [:gb_core, :savestate_number]
+                port :const_zero_64 => [:gb_core, :SaveStateExt_Dout]
+                port :const_zero_8 => [:gb_core, :Savestate_CRAMReadData]
+                port :const_zero_64 => [:gb_core, :SAVE_out_Dout]
+                port :const_one => [:gb_core, :SAVE_out_done]
+                port :const_zero => [:gb_core, :rewind_on]
+                port :const_zero => [:gb_core, :rewind_active]
+
+                port [:gb_core, :ext_bus_addr] => :ext_bus_addr
+                port [:gb_core, :ext_bus_a15] => :ext_bus_a15
+                port [:gb_core, :cart_rd] => :cart_rd
+                port [:gb_core, :cart_wr] => :cart_wr
+                port [:gb_core, :cart_di] => :cart_di
+                port [:gb_core, :audio_l] => :audio_l
+                port [:gb_core, :audio_r] => :audio_r
+                port [:gb_core, :lcd_clkena] => :lcd_clkena
+                port [:gb_core, :lcd_data] => :lcd_data
+                port [:gb_core, :lcd_data_gb] => :lcd_data_gb
+                port [:gb_core, :lcd_mode] => :lcd_mode
+                port [:gb_core, :lcd_on] => :lcd_on
+                port [:gb_core, :lcd_vsync] => :lcd_vsync
+            RUBY
+          end
+
           def import_wrapper_source_without_speedcontrol(core_class_name:)
             <<~RUBY
               # frozen_string_literal: true
@@ -1168,60 +1229,7 @@ module RHDL
 
                 instance :gb_core, #{core_class_name}
 
-                port :core_reset => [:gb_core, :reset]
-                port :clk_sys => [:gb_core, :clk_sys]
-                port :ce => [:gb_core, :ce]
-                port :ce_n => [:gb_core, :ce_n]
-                port :ce_2x => [:gb_core, :ce_2x]
-                port :joystick => [:gb_core, :joystick]
-                port :is_gbc => [:gb_core, :isGBC]
-                port :is_sgb => [:gb_core, :isSGB]
-                port :const_zero => [:gb_core, :real_cgb_boot]
-                port :const_zero => [:gb_core, :extra_spr_en]
-                port :cart_do => [:gb_core, :cart_do]
-                port :const_one => [:gb_core, :cart_oe]
-                port :const_zero => [:gb_core, :cgb_boot_download]
-                port :core_dmg_boot_download => [:gb_core, :dmg_boot_download]
-                port :const_zero => [:gb_core, :sgb_boot_download]
-                port :core_ioctl_wr => [:gb_core, :ioctl_wr]
-                port :core_ioctl_addr => [:gb_core, :ioctl_addr]
-                port :core_ioctl_dout => [:gb_core, :ioctl_dout]
-                port :const_zero => [:gb_core, :boot_gba_en]
-                port :const_one => [:gb_core, :fast_boot_en]
-                port :const_zero => [:gb_core, :audio_no_pops]
-                port :const_zero => [:gb_core, :megaduck]
-                port :joy_din_computed => [:gb_core, :joy_din]
-                port [:gb_core, :joy_p54] => :joy_p54
-                port :reset => [:gb_core, :gg_reset]
-                port :const_zero => [:gb_core, :gg_en]
-                port :const_zero_129 => [:gb_core, :gg_code]
-                port :const_zero => [:gb_core, :serial_clk_in]
-                port :const_zero => [:gb_core, :serial_data_in]
-                port :const_one => [:gb_core, :increaseSSHeaderCount]
-                port :const_zero_8 => [:gb_core, :cart_ram_size]
-                port :const_zero => [:gb_core, :save_state]
-                port :const_zero => [:gb_core, :load_state]
-                port :const_zero_2 => [:gb_core, :savestate_number]
-                port :const_zero_64 => [:gb_core, :SaveStateExt_Dout]
-                port :const_zero_8 => [:gb_core, :Savestate_CRAMReadData]
-                port :const_zero_64 => [:gb_core, :SAVE_out_Dout]
-                port :const_one => [:gb_core, :SAVE_out_done]
-                port :const_zero => [:gb_core, :rewind_on]
-                port :const_zero => [:gb_core, :rewind_active]
-
-                port [:gb_core, :ext_bus_addr] => :ext_bus_addr
-                port [:gb_core, :ext_bus_a15] => :ext_bus_a15
-                port [:gb_core, :cart_rd] => :cart_rd
-                port [:gb_core, :cart_wr] => :cart_wr
-                port [:gb_core, :cart_di] => :cart_di
-                port [:gb_core, :audio_l] => :audio_l
-                port [:gb_core, :audio_r] => :audio_r
-                port [:gb_core, :lcd_clkena] => :lcd_clkena
-                port [:gb_core, :lcd_data] => :lcd_data
-                port [:gb_core, :lcd_data_gb] => :lcd_data_gb
-                port [:gb_core, :lcd_mode] => :lcd_mode
-                port [:gb_core, :lcd_on] => :lcd_on
-                port [:gb_core, :lcd_vsync] => :lcd_vsync
+              #{import_wrapper_core_ports}
 
                 behavior do
                   const_zero <= lit(0, width: 1)
@@ -1365,60 +1373,7 @@ module RHDL
                 port [:speed_ctrl, :ce_n] => :ce_n
                 port [:speed_ctrl, :ce_2x] => :ce_2x
 
-                port :core_reset => [:gb_core, :reset]
-                port :clk_sys => [:gb_core, :clk_sys]
-                port :ce => [:gb_core, :ce]
-                port :ce_n => [:gb_core, :ce_n]
-                port :ce_2x => [:gb_core, :ce_2x]
-                port :joystick => [:gb_core, :joystick]
-                port :is_gbc => [:gb_core, :isGBC]
-                port :is_sgb => [:gb_core, :isSGB]
-                port :const_zero => [:gb_core, :real_cgb_boot]
-                port :const_zero => [:gb_core, :extra_spr_en]
-                port :cart_do => [:gb_core, :cart_do]
-                port :const_one => [:gb_core, :cart_oe]
-                port :const_zero => [:gb_core, :cgb_boot_download]
-                port :core_dmg_boot_download => [:gb_core, :dmg_boot_download]
-                port :const_zero => [:gb_core, :sgb_boot_download]
-                port :core_ioctl_wr => [:gb_core, :ioctl_wr]
-                port :core_ioctl_addr => [:gb_core, :ioctl_addr]
-                port :core_ioctl_dout => [:gb_core, :ioctl_dout]
-                port :const_zero => [:gb_core, :boot_gba_en]
-                port :const_zero => [:gb_core, :fast_boot_en]
-                port :const_zero => [:gb_core, :audio_no_pops]
-                port :const_zero => [:gb_core, :megaduck]
-                port :joy_din_computed => [:gb_core, :joy_din]
-                port [:gb_core, :joy_p54] => :joy_p54
-                port :const_zero => [:gb_core, :gg_reset]
-                port :const_zero => [:gb_core, :gg_en]
-                port :const_zero_129 => [:gb_core, :gg_code]
-                port :const_zero => [:gb_core, :serial_clk_in]
-                port :const_one => [:gb_core, :serial_data_in]
-                port :const_zero => [:gb_core, :increaseSSHeaderCount]
-                port :const_zero_8 => [:gb_core, :cart_ram_size]
-                port :const_zero => [:gb_core, :save_state]
-                port :const_zero => [:gb_core, :load_state]
-                port :const_zero_2 => [:gb_core, :savestate_number]
-                port :const_zero_64 => [:gb_core, :SaveStateExt_Dout]
-                port :const_zero_8 => [:gb_core, :Savestate_CRAMReadData]
-                port :const_zero_64 => [:gb_core, :SAVE_out_Dout]
-                port :const_one => [:gb_core, :SAVE_out_done]
-                port :const_zero => [:gb_core, :rewind_on]
-                port :const_zero => [:gb_core, :rewind_active]
-
-                port [:gb_core, :ext_bus_addr] => :ext_bus_addr
-                port [:gb_core, :ext_bus_a15] => :ext_bus_a15
-                port [:gb_core, :cart_rd] => :cart_rd
-                port [:gb_core, :cart_wr] => :cart_wr
-                port [:gb_core, :cart_di] => :cart_di
-                port [:gb_core, :audio_l] => :audio_l
-                port [:gb_core, :audio_r] => :audio_r
-                port [:gb_core, :lcd_clkena] => :lcd_clkena
-                port [:gb_core, :lcd_data] => :lcd_data
-                port [:gb_core, :lcd_data_gb] => :lcd_data_gb
-                port [:gb_core, :lcd_mode] => :lcd_mode
-                port [:gb_core, :lcd_on] => :lcd_on
-                port [:gb_core, :lcd_vsync] => :lcd_vsync
+              #{import_wrapper_core_ports}
                 port [:gb_core, :DMA_on] => :dma_on
                 port [:gb_core, :sleep_savestate] => :sleep_savestate
 

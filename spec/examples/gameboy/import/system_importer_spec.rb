@@ -28,6 +28,17 @@ RSpec.describe RHDL::Examples::GameBoy::Import::SystemImporter do
     )
   end
 
+  it 'uses the same boot mode and idle inputs without an imported speed controller' do
+    importer = new_importer(output_dir: Dir.tmpdir)
+    wrapper = importer.send(:import_wrapper_source_without_speedcontrol, core_class_name: 'Gb')
+    expect(wrapper).to include(
+      'port :const_zero => [:gb_core, :fast_boot_en]',
+      'port :const_zero => [:gb_core, :gg_reset]',
+      'port :const_one => [:gb_core, :serial_data_in]',
+      'port :const_zero => [:gb_core, :increaseSSHeaderCount]'
+    )
+  end
+
   describe '#resolve_sources' do
     it 'resolves files.qip recursively with deterministic mixed source set' do
       require_reference_tree!
