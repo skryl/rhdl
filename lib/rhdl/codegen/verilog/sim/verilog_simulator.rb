@@ -35,7 +35,7 @@ module RHDL
           top_module: nil,
           verilator_prefix: nil,
           cxx: 'clang++',
-          cflags: '-fPIC -O3 -march=native',
+          cflags: '-fPIC -march=native',
           x_assign: '0',
           x_initial: 'unique',
           extra_verilator_flags: [],
@@ -191,7 +191,11 @@ module RHDL
             end
 
             Dir.chdir(obj_dir) do
-              result = system({ 'MAKEFLAGS' => '-j1' }, 'make', '-j1', '-f', makefile_name, "CXX=#{cxx}", out: log, err: log)
+              # Optimize evaluation and runtime code. Verilator puts symbol
+              # tables and one-time initialization in its separate slow group.
+              optimizations = cflags.match?(/(?:^|\s)-O/) ? [] : %w[OPT_FAST=-O3 OPT_GLOBAL=-O3 OPT_SLOW=-O0]
+              result = system({ 'MAKEFLAGS' => '-j1' }, 'make', '-j1', '-f', makefile_name,
+                              "CXX=#{cxx}", *optimizations, out: log, err: log)
               raise "Verilator make failed. See #{log_file} for details." unless result
             end
           end

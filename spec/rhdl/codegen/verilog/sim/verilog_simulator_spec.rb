@@ -84,7 +84,9 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
         File.write(source_file, 'module gameboy; endmodule')
 
         captured_verilate = nil
+        make_cmd = nil
         allow(simulator).to receive(:system) do |*args, **kwargs|
+          make_cmd = args if args.include?('make')
           if args.first == 'verilator'
             captured_verilate = args
             true
@@ -104,6 +106,10 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
         cflags_index = captured_verilate.index('-CFLAGS')
         expect(cflags_index).not_to be_nil
         expect(captured_verilate[cflags_index + 1]).to include("-I#{wrapper_dir}")
+        # Global optimization of Verilator's large __Syms.cpp can take
+        # longer than compiling the entire model. Keep it on the hot code.
+        expect(captured_verilate[cflags_index + 1]).not_to include('-O3')
+        expect(make_cmd).to include('OPT_FAST=-O3', 'OPT_SLOW=-O0')
       end
     end
 
