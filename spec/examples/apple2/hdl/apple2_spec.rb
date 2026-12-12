@@ -5,7 +5,7 @@ require 'rhdl'
 require_relative '../../../../examples/apple2/hdl/apple2'
 
 RSpec.describe RHDL::Examples::Apple2::Apple2 do
-  let(:apple2) { described_class.new('apple2') }
+  let(:apple2) { described_class.new('apple2').cache_combinational_behavior! }
   let(:ram) { Array.new(48 * 1024, 0) }  # 48KB RAM
 
   before do
@@ -532,7 +532,7 @@ RSpec.describe 'Apple II ROM Integration' do
   # Integration test using only the Apple2 HDL component
   # Verifies ROM loading and memory map access via cpu_din
 
-  let(:apple2) { RHDL::Examples::Apple2::Apple2.new('apple2') }
+  let(:apple2) { RHDL::Examples::Apple2::Apple2.new('apple2').cache_combinational_behavior! }
   let(:ram) { Array.new(48 * 1024, 0) }
 
   ROM_PATH = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
@@ -603,23 +603,24 @@ RSpec.describe 'Apple II ROM Integration' do
       reset_system
     end
 
-    it 'jumps to reset vector on boot' do
-      # Run enough cycles to complete reset sequence (reset takes ~7 cycles)
-      200.times { clock_cycle }
+    let(:reset_vector) { @rom_data[-4] | (@rom_data[-3] << 8) }
+    let(:boot_trace) do
+      Array.new(12) do
+        clock_cycle
+        %i[pc_debug opcode_debug p_debug].map { |port| apple2.get_output(port) }
+      end
+    end
 
-      pc = apple2.get_output(:pc_debug)
-      # Reset vector in AppleIIgo ROM should point to ROM code
-      # PC should be somewhere in memory (allow some leeway for different ROMs)
-      expect(pc).to be_between(0, 0xFFFF)
+    it 'jumps to reset vector on boot' do
+      expect(reset_vector).to be_between(0xD000, 0xFFFF)
+      expect(boot_trace.map(&:first)).to include(reset_vector)
     end
 
     it 'executes first instruction (CLD)' do
-      # Run cycles to execute first instruction
-      100.times { clock_cycle }
-
-      # If CLD executed, A register should be valid
-      a = apple2.get_output(:a_debug)
-      expect(a).to be_between(0, 255)
+      expect(@rom_data[reset_vector - 0xD000]).to eq(0xD8)
+      after_cld = boot_trace.find { |pc, opcode, _| pc == reset_vector + 1 && opcode == 0xD8 }
+      expect(after_cld).not_to be_nil
+      expect(after_cld.last & 0x08).to eq(0) # Decimal mode is clear.
     end
   end
 

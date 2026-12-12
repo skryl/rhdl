@@ -46,7 +46,7 @@ module RHDL
       ].freeze
 
       def initialize
-        @apple2 = Apple2.new('apple2')
+        @apple2 = Apple2.new('apple2').cache_combinational_behavior!
         @ram = Array.new(48 * 1024, 0)  # 48KB RAM
         @rom = Array.new(12 * 1024, 0)  # 12KB ROM ($D000-$FFFF)
         @cycles = 0
@@ -185,16 +185,19 @@ module RHDL
 
         # Provide RAM/ROM data based on address
         ram_addr = @apple2.get_output(:ram_addr)
-        if ram_addr >= 0xD000 && ram_addr <= 0xFFFF
-          # ROM range ($D000-$FFFF)
-          rom_offset = ram_addr - 0xD000
-          @apple2.set_input(:ram_do, @rom[rom_offset] || 0)
-        elsif ram_addr < @ram.size
-          @apple2.set_input(:ram_do, @ram[ram_addr] || 0)
-        else
-          @apple2.set_input(:ram_do, 0)
+        data = if ram_addr >= 0xD000
+                 @rom[ram_addr - 0xD000] || 0
+               elsif ram_addr < @ram.size
+                 @ram[ram_addr] || 0
+               else
+                 0
+               end
+        # The falling edge already settled the hierarchy. Only a changed
+        # external data bus needs another settle before the rising edge.
+        if @apple2.inputs[:ram_do].get != data
+          @apple2.set_input(:ram_do, data)
+          @apple2.propagate
         end
-        @apple2.propagate
 
         # Rising edge
         @apple2.set_input(:clk_14m, 1)

@@ -154,7 +154,7 @@ RSpec.describe 'MOS6502 Verilog Program Execution', :slow, if: HdlToolchain.iver
         reg rdy;
         reg irq;
         reg nmi;
-        reg [7:0] data_in;
+        wire [7:0] data_in;
         wire [7:0] data_out;
         wire [15:0] addr;
         wire rw;
@@ -216,16 +216,8 @@ RSpec.describe 'MOS6502 Verilog Program Execution', :slow, if: HdlToolchain.iver
         initial clk = 0;
         always #5 clk = ~clk;
 
-        // Memory read/write
-        always @(*) begin
-          if (addr[15] == 1'b1) begin
-            // ROM read (0x8000-0xFFFF)
-            data_in = rom[addr[14:0]];
-          end else begin
-            // RAM read (0x0000-0x7FFF)
-            data_in = ram[addr[14:0]];
-          end
-        end
+        // Asynchronous read, without an event dependency on all 64 KiB.
+        assign data_in = addr[15] ? rom[addr[14:0]] : ram[addr[14:0]];
 
         // RAM write on clock edge
         always @(posedge clk) begin
