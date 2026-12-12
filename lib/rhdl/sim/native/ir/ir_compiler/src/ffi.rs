@@ -10,6 +10,9 @@ use std::os::raw::{c_char, c_int, c_uint, c_ulong};
 use std::ptr;
 use std::slice;
 
+#[path = "../../common/mos6502_trace.rs"]
+mod mos6502_trace;
+
 use crate::core::CoreSimulator;
 use crate::extensions::{
     Ao486Extension, Apple2Extension, Cpu8BitExtension, GameBoyExtension, Mos6502Extension,
@@ -2336,6 +2339,7 @@ pub const SIM_BLOB_TRACE_TAKE_LIVE_VCD: c_uint = 3;
 pub const SIM_BLOB_GENERATED_CODE: c_uint = 4;
 pub const SIM_BLOB_SPARC64_WISHBONE_TRACE: c_uint = 5;
 pub const SIM_BLOB_SPARC64_UNMAPPED_ACCESSES: c_uint = 6;
+pub const SIM_BLOB_MOS6502_RUN_INSTRUCTIONS: c_uint = 7;
 
 #[inline]
 unsafe fn write_out_ulong(out: *mut c_ulong, value: c_ulong) {
@@ -2691,6 +2695,14 @@ pub unsafe extern "C" fn sim_blob(
 ) -> usize {
     if ctx.is_null() {
         return 0;
+    }
+
+    if op == SIM_BLOB_MOS6502_RUN_INSTRUCTIONS && !out_ptr.is_null() {
+        let ctx = &mut *ctx;
+        if let Some(cpu) = &mut ctx.mos6502 {
+            let out = slice::from_raw_parts_mut(out_ptr, out_len);
+            return mos6502_trace::run(&mut ctx.core, cpu, out);
+        }
     }
 
     let text = match op {

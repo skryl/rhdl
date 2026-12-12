@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'rhdl/codegen'
 
 # Load the runner utilities
 require_relative '../../../../examples/mos6502/utilities/apple2/bus'
 require_relative '../../../../examples/mos6502/utilities/simulators/isa_simulator'
 require_relative '../../../../examples/mos6502/utilities/runners/isa_runner'
+require_relative '../../../../examples/mos6502/utilities/runners/ir_runner'
 require_relative '../../../../examples/mos6502/utilities/renderers/color_renderer'
 
 RSpec.describe 'MOS6502 Karateka Mode' do
@@ -115,27 +117,15 @@ RSpec.describe 'MOS6502 Karateka Mode' do
     end
   end
 
-  describe 'HDL mode with karateka', :slow do
-    # Note: HDL mode tests are marked slow and may be skipped in normal runs
-    # They require the IR simulator which may not have native extensions built
-
-    # Helper to create and run an IR simulator with the given backend
+  describe 'HDL mode with karateka', :slow, timeout: 300 do
     def run_hdl_test(sim_type, rom_bytes, mem_bytes)
-      begin
-        require_relative '../../../examples/mos6502/utilities/runners/ir_runner'
-      rescue LoadError => e
-        skip "IR simulator runner not available: #{e.message}"
-      end
+      simulator = RHDL::Sim::Native::IR::Simulator
+      config = simulator::BACKEND_CONFIGS.fetch(simulator.normalize_backend_name(sim_type))
+      skip "IR #{sim_type} backend not available" unless config[:available]
 
-      begin
-        runner = IrRunner.new(sim_type)
-        runner.load_rom(rom_bytes, base_addr: 0xD000)
-        runner.load_ram(mem_bytes, base_addr: 0x0000)
-      rescue RuntimeError => e
-        skip "IR #{sim_type} backend not available: #{e.message}"
-      rescue JSON::NestingError => e
-        skip "MOS6502 CPU IR is too deeply nested for JSON conversion: #{e.message}"
-      end
+      runner = RHDL::Examples::MOS6502::IrRunner.new(sim_type)
+      runner.load_rom(rom_bytes, base_addr: 0xD000)
+      runner.load_ram(mem_bytes, base_addr: 0x0000)
 
       # Set up reset vector (bypass ROM protection - uses runner method for Rust+Ruby sync)
       runner.set_reset_vector(0xB82A)
@@ -143,7 +133,7 @@ RSpec.describe 'MOS6502 Karateka Mode' do
       runner.reset
 
       state = runner.cpu_state
-      expect(state[:pc]).to be_a(Integer)
+      expect(state[:pc]).to eq(0xB82A)
 
       # Run 100k cycles to verify sustained execution
       runner.run_steps(100_000)

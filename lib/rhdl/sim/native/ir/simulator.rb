@@ -201,6 +201,7 @@ module RHDL
         SIM_BLOB_GENERATED_CODE = 4
         SIM_BLOB_SPARC64_WISHBONE_TRACE = 5
         SIM_BLOB_SPARC64_UNMAPPED_ACCESSES = 6
+        SIM_BLOB_MOS6502_RUN_INSTRUCTIONS = 7
 
         BACKEND_CONFIGS = {
           interpreter: {
@@ -698,6 +699,20 @@ module RHDL
         def runner_speaker_toggles
           return runner_probe(RUNNER_PROBE_SPEAKER_TOGGLES) if runner_kind == :mos6502
           @sim_runner_speaker_toggles || 0
+        end
+
+        # Advance the MOS6502 to each instruction's DECODE state. The trace
+        # records the opcode address, opcode byte and pre-execution stack pointer.
+        def runner_run_instructions_with_opcodes(count)
+          count = Integer(count)
+          return [] if count <= 0 || runner_kind != :mos6502
+
+          size = count * 4
+          buffer = Fiddle::Pointer.malloc(size, Fiddle::RUBY_FREE)
+          written = @fn_sim_blob.call(@ctx, SIM_BLOB_MOS6502_RUN_INSTRUCTIONS, buffer, size)
+          buffer[0, written].unpack('C*').each_slice(4).map do |lo, hi, opcode, sp|
+            [lo | (hi << 8), opcode, sp]
+          end
         end
 
         def runner_sparc64_wishbone_trace
