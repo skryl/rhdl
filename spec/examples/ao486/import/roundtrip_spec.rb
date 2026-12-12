@@ -146,11 +146,20 @@ RSpec.describe 'AO486 import AST roundtrip (full tree baseline)', slow: true do
   end
 
   def semantic_signature_for_module(mod)
+    @expression_ids = {}.compare_by_identity
+    # An SSA register named like its output drives the port directly.
+    # A fresh DSL build gives it a distinct SSA name and an explicit wire.
+    outputs = mod.ports.select { |port| port.direction == :out }.map { |port| port.name.to_s }
+    direct = mod.regs.select { |reg| outputs.include?(reg.name.to_s) }
+    assigns = mod.assigns.map { |assign| expr_signature(assign.expr) }
+    direct.each do |reg|
+      assigns << expr_signature(RHDL::Codegen::CIRCT::IR::Signal.new(name: reg.name, width: reg.width))
+    end
     {
       parameters: stable_sort((mod.parameters || {}).map { |k, v| [k.to_s, v] }),
       ports: stable_sort(mod.ports.map { |port| [port.direction.to_s, port.width.to_i] }),
-      regs: stable_sort(mod.regs.map { |reg| [reg.width.to_i, reg.reset_value] }),
-      assigns: stable_sort(mod.assigns.map { |assign| expr_signature(assign.expr) }),
+      regs: stable_sort(mod.regs.map { |reg| [reg.width.to_i, reg.reset_value, reg.initial_value] }),
+      assigns: stable_sort(assigns),
       processes: stable_sort(mod.processes.map { |process| process_signature(process) }),
       instances: stable_sort(mod.instances.map { |inst| instance_signature(inst) }),
       memories: stable_sort(mod.memories.map { |mem| memory_signature(mem) }),
@@ -221,12 +230,22 @@ RSpec.describe 'AO486 import AST roundtrip (full tree baseline)', slow: true do
     }
   end
 
+  # Intern every structural node once for the pair of designs. There are
+  # exponentially many paths through shared expressions such as execute_shift.
   def expr_signature(expr)
+    @shapes ||= {}
+    @expression_ids[expr] ||= begin
+      shape = expression_shape(expr)
+      @shapes[shape] ||= @shapes.length
+    end
+  end
+
+  def expression_shape(expr)
     case expr
     when RHDL::Codegen::CIRCT::IR::Signal
       [:signal, expr.width.to_i]
     when RHDL::Codegen::CIRCT::IR::Literal
-      [:literal, expr.width.to_i, expr.value]
+      [:literal, expr.width.to_i, expr.value & ((1 << expr.width.to_i) - 1)]
     when RHDL::Codegen::CIRCT::IR::UnaryOp
       [:unary, expr.op.to_s, expr.width.to_i, expr_signature(expr.operand)]
     when RHDL::Codegen::CIRCT::IR::BinaryOp
@@ -304,16 +323,16 @@ RSpec.describe 'AO486 import AST roundtrip (full tree baseline)', slow: true do
         expect(import_result.strategy_used).to eq(:tree)
 
         source_mlir = File.read(import_result.normalized_core_mlir_path)
+        expect(source_mlir).not_to include('llhd.')
         source_import = RHDL::Codegen.import_circt_mlir(source_mlir)
         expect(source_import.success?).to be(true), diagnostic_summary(source_import)
 
-        raised = RHDL::Codegen.raise_circt_components(source_mlir, namespace: Module.new, top: 'system')
+        raised = RHDL::Codegen.raise_circt_components(source_import.modules, namespace: Module.new, top: 'system')
         expect(raised.success?).to be(true), diagnostic_summary(raised)
 
-        roundtrip_mlir = raised.components.keys.sort.map do |module_name|
-          raised.components.fetch(module_name).to_ir(top_name: module_name)
-        end.join("\n\n")
-
+        # Compile every reachable definition once, without borrowing any
+        # imported operations. Missing and extra modules remain failures.
+        roundtrip_mlir = raised.components.fetch('system').to_mlir_hierarchy(top_name: 'system', fresh: true)
         roundtrip_import = RHDL::Codegen.import_circt_mlir(roundtrip_mlir)
         expect(roundtrip_import.success?).to be(true), diagnostic_summary(roundtrip_import)
 

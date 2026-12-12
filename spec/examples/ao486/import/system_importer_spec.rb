@@ -210,6 +210,8 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
 
         normalized = File.read(result.normalized_core_mlir_path)
         expect(normalized).to include('hw.module @system')
+        expect(File.read(result.normalized_verilog_path)).to include('module system(')
+        expect(result.command_log).to include(a_string_including('firtool', result.normalized_core_mlir_path, result.normalized_verilog_path))
         expect(normalized).not_to include('hw.module private @')
 
         expect(result.command_log.any? do |cmd|

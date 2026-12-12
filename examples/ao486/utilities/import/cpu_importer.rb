@@ -187,26 +187,6 @@ module RHDL
 
             File.write(path, "`timescale 1ns/1ps\n#{text}")
           end
-
-          def normalize_core_mlir_text(text, diagnostics:)
-            normalized = super
-            cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
-              normalized,
-              strict: strict,
-              top: top
-            )
-            Array(cleanup.import_result&.diagnostics).each do |diag|
-              line = if diag.respond_to?(:severity) && diag.respond_to?(:message)
-                       "[#{diag.severity}]#{diag.respond_to?(:op) && diag.op ? " #{diag.op}:" : ''} #{diag.message}"
-                     else
-                       diag.to_s
-                     end
-              diagnostics << line
-            end
-            raise "AO486 CIRCT core cleanup failed.\n#{diagnostics.last(10).join("\n")}" unless cleanup.success?
-
-            cleanup.cleaned_text
-          end
         end
       end
     end

@@ -38,6 +38,7 @@ module RHDL
             :workspace,
             :core_mlir_path,
             :normalized_core_mlir_path,
+            :normalized_verilog_path,
             :command_log,
             :diagnostics,
             :raise_diagnostics,
@@ -196,6 +197,14 @@ module RHDL
             RHDL::Codegen::CIRCT::Verifier.verify!(normalized_core_mlir)
             File.write(prepared[:normalized_core_mlir_path], normalized_core_mlir)
             emit_artifact_size_progress('normalized core MLIR', prepared[:normalized_core_mlir_path])
+            normalized_verilog_path = File.join(workspace, "#{top}.normalized.sv")
+            verilog = RHDL::Codegen::CIRCT::Tooling.circt_mlir_to_verilog(
+              mlir_path: prepared[:normalized_core_mlir_path], out_path: normalized_verilog_path
+            )
+            command_log << verilog[:command]
+            raise "AO486 Verilog export failed: #{verilog[:stderr]}" unless verilog[:success]
+
+            emit_artifact_size_progress('normalized Verilog', normalized_verilog_path)
 
             FileUtils.mkdir_p(output_dir)
             emit_progress("clean output directory: #{output_dir}") if clean_output
@@ -236,6 +245,7 @@ module RHDL
               files_written: files_written,
               workspace: workspace,
               core_mlir_path: prepared[:core_mlir_path],
+              normalized_verilog_path: normalized_verilog_path,
               normalized_core_mlir_path: prepared[:normalized_core_mlir_path],
               command_log: command_log,
               diagnostics: diagnostics,
@@ -861,7 +871,9 @@ module RHDL
             return if lines.empty?
 
             if max_lines && lines.length > max_lines
-              diagnostics.concat(lines.first(max_lines))
+              # Retain errors even in large trees with hundreds of port warnings.
+              errors, context = lines.partition { |line| line.include?('error:') }
+              diagnostics.concat((errors + context).first(max_lines))
               diagnostics << "... #{lines.length - max_lines} additional diagnostic lines omitted ..."
             else
               diagnostics.concat(lines)
@@ -869,7 +881,23 @@ module RHDL
           end
 
           def normalize_core_mlir_text(text, diagnostics:)
-            normalize_core_mlir(text)
+            normalized = normalize_core_mlir(text)
+            cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
+              normalized,
+              strict: strict,
+              top: top
+            )
+            Array(cleanup.import_result&.diagnostics).each do |diag|
+              line = if diag.respond_to?(:severity) && diag.respond_to?(:message)
+                       "[#{diag.severity}]#{diag.respond_to?(:op) && diag.op ? " #{diag.op}:" : ''} #{diag.message}"
+                     else
+                       diag.to_s
+                     end
+              diagnostics << line
+            end
+            raise "AO486 CIRCT core cleanup failed.\n#{diagnostics.last(10).join("\n")}" unless cleanup.success?
+
+            cleanup.cleaned_text
           end
 
           def normalize_core_mlir(text)

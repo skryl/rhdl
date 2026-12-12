@@ -166,6 +166,8 @@ RSpec.describe RHDL::Examples::AO486::Import::CpuImporter do
         expect(File.basename(result.normalized_core_mlir_path)).to eq('ao486.tree.normalized.core.mlir')
         normalized = File.read(result.normalized_core_mlir_path)
         expect(normalized).to include('hw.module @ao486')
+        expect(File.read(result.normalized_verilog_path)).to include('module ao486(')
+        expect(result.command_log).to include(a_string_including('firtool', result.normalized_core_mlir_path, result.normalized_verilog_path))
         expect(normalized).not_to include('llhd.')
         expect(normalized).to include('hw.array_get')
         expect(File.read(File.join(workspace, 'ao486.v'))).to include('`timescale 1ns/1ps')
