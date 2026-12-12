@@ -164,7 +164,7 @@ module RHDL
 
       # Poke an input signal (handles port naming convention)
       def poke_input(name, value)
-        @sim.poke("apple2.#{name}", value)
+        @sim.poke("apple2.#{name}", [value])
       end
 
       # Peek an output signal (handles port naming convention)

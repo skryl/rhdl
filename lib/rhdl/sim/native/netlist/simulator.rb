@@ -105,17 +105,16 @@ module RHDL
 
           error_ptr = alloc_error_ptr
           @ctx = @fn_create.call(json.to_s, config&.to_s, error_ptr)
-          if @ctx.to_i.zero?
-            raise LoadError, error_from_ptr(error_ptr)
-          end
+          raise LoadError, error_from_ptr(error_ptr) if @ctx.to_i.zero?
+
+          @ctx.free = @lib['sim_destroy']
+          @words_per_bit = (lanes + 63) / 64
         end
 
         def close
           return if @ctx.nil? || @ctx.to_i.zero?
 
-          @fn_destroy.call(@ctx)
-          @ctx = 0
-        rescue StandardError
+          @ctx.call_free
           @ctx = 0
         end
 
@@ -237,11 +236,6 @@ module RHDL
             [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP],
             Fiddle::TYPE_VOIDP
           )
-          @fn_destroy = Fiddle::Function.new(
-            @lib['sim_destroy'],
-            [Fiddle::TYPE_VOIDP],
-            Fiddle::TYPE_VOID
-          )
           @fn_free_error = Fiddle::Function.new(
             @lib['sim_free_error'],
             [Fiddle::TYPE_VOIDP],
@@ -280,7 +274,7 @@ module RHDL
         end
 
         def peek_bus(name)
-          out_len_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+          out_len_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
           out_len_ptr[0, Fiddle::SIZEOF_VOIDP] = [0].pack(SIZE_T_PACK)
 
           exec_with_error do |error_ptr|
@@ -290,21 +284,26 @@ module RHDL
           len = out_len_ptr[0, Fiddle::SIZEOF_VOIDP].unpack1(SIZE_T_PACK)
           return [] if len.zero?
 
-          out_buf = Fiddle::Pointer.malloc(len * 8)
+          out_buf = Fiddle::Pointer.malloc(len * 8, Fiddle::RUBY_FREE)
           out_len_ptr[0, Fiddle::SIZEOF_VOIDP] = [0].pack(SIZE_T_PACK)
 
           exec_with_error do |error_ptr|
             @fn_peek_bus.call(@ctx, name.to_s, out_buf, len, out_len_ptr, error_ptr)
           end
 
-          out_buf[0, len * 8].unpack("#{U64_PACK}*")
+          values = out_buf[0, len * 8].unpack("#{U64_PACK}*")
+          return values if @words_per_bit == 1
+
+          values.each_slice(@words_per_bit).map do |words|
+            words.each_with_index.sum { |word, i| word << (i * 64) }
+          end
         end
 
         def blob(op)
           size = @fn_blob.call(@ctx, op, 0, 0).to_i
           return '' if size <= 0
 
-          buf = Fiddle::Pointer.malloc(size)
+          buf = Fiddle::Pointer.malloc(size, Fiddle::RUBY_FREE)
           written = @fn_blob.call(@ctx, op, buf, size).to_i
           return '' if written <= 0
 
@@ -320,7 +319,7 @@ module RHDL
         end
 
         def alloc_error_ptr
-          ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+          ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
           ptr[0, Fiddle::SIZEOF_VOIDP] = [0].pack(SIZE_T_PACK)
           ptr
         end
@@ -350,12 +349,9 @@ module RHDL
       end
 
       class Compiler < NativeBackend
-        def initialize(json, simd_mode = 'auto')
-          super(COMPILER_LIB_PATH, json, simd_mode)
-        end
-
-        def compile
-          super
+        def initialize(json, simd_mode = 'auto', lanes: nil)
+          mode = lanes && lanes <= 64 && simd_mode.to_s == 'auto' ? 'scalar' : simd_mode
+          super(COMPILER_LIB_PATH, json, lanes ? "#{mode}:#{lanes}" : mode)
         end
 
         def simd_mode
@@ -382,6 +378,7 @@ module RHDL
           @lane_mask = (1 << lanes) - 1
           @nets = Array.new(ir_get(:net_count), 0)
           parse_ir
+          reset
         end
 
         def parse_ir
@@ -409,13 +406,13 @@ module RHDL
           nets = @inputs[name.to_s] || @inputs[name.to_sym]
           raise "Unknown input: #{name}" unless nets
 
-          val = value.is_a?(Array) ? value.first : value
-          val = val.to_i & @lane_mask
-
-          if nets.length == 1
-            @nets[nets.first] = val
+          if value.is_a?(Array)
+            lanes = value.first(@lanes)
+            nets.each_with_index do |net, bit|
+              @nets[net] = lanes.each_with_index.sum { |v, lane| ((v.to_i >> bit) & 1) << lane }
+            end
           else
-            nets.each_with_index { |net, i| @nets[net] = ((val >> i) & 1) == 1 ? @lane_mask : 0 }
+            nets.each { |net| @nets[net] = value.to_i & @lane_mask }
           end
         end
 
@@ -427,13 +424,9 @@ module RHDL
         end
 
         def evaluate
-          @schedule.each do |gate_idx|
-            gate = @gates[gate_idx]
-            eval_gate(gate)
-          end
-
-          # Iterate latches to a fixed point.
-          10.times do
+          # A changed latch must propagate through its combinational fan-out.
+          (@sr_latches.length + 1).times do
+            @schedule.each { |gate_idx| eval_gate(@gates[gate_idx]) }
             changed = false
             @sr_latches.each do |latch|
               s = @nets[latch[:s]]
@@ -478,6 +471,7 @@ module RHDL
             reset_val = dff[:reset_value] || 0
             @nets[dff[:q]] = reset_val.zero? ? 0 : @lane_mask
           end
+          @sr_latches.each { |latch| @nets[latch[:qn]] = @lane_mask }
         end
 
         def run_ticks(n)
@@ -591,6 +585,10 @@ module RHDL
           return if native_loaded
 
           raise LoadError, unavailable_backend_error_message(@requested_backend)
+        end
+
+        def close
+          @sim.close
         end
 
         def simulator_type
@@ -722,7 +720,7 @@ module RHDL
 
           @sim = case backend
                  when :compiler
-                   compiler = klass.new(json, @simd.to_s)
+                   compiler = klass.new(json, @simd.to_s, lanes: @lanes)
                    compiler.compile if compiler.respond_to?(:compile)
                    compiler
                  else
