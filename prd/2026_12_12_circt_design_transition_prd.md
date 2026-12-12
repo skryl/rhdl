@@ -18,7 +18,7 @@ unrelated pending hardware features, publishing a release or merging the PR.
 
 ## Phased plan and exit criteria
 
-- [ ] **Correctness.** Reproduce signedness loss, two-state predicate parsing,
+- [x] **Correctness.** Reproduce signedness loss, two-state predicate parsing,
   omitted defaults, conflicting specializations, port collisions, wide I/O
   truncation and zero-file CLI success. Compare independent expected vectors,
   native execution and generated Verilog. All focused checks must pass.
@@ -46,3 +46,17 @@ diagnostics and that verified compiled payloads remain runnable without CIRCT.
 Large designs risk excessive serialization and memory use. Retain sharing,
 streaming serialization and bounded immutable caches. Web artifacts risk
 drifting from their inputs. Check content hashes as well as actual simulation.
+
+## Verification notes
+
+- **Correctness** — The initial focused run reproduced 17 failures. After
+  the fixes, 324 CIRCT, simulator input, netlist and CLI checks passed.
+  The 30 CLI generation and export tests also passed, including a full
+  library and example export. Standalone export wrote 66 Verilog files.
+- **Consumers** — All 33 native Rust unit tests passed. Disk boot reached
+  the reference Karateka bytes and a running CPU in RAM through the real
+  Apple II controller. The reference snapshot took 170.6 million cycles,
+  so the stress test now allows 30 minutes on shared runners.
+- **Canonical compilation** — The 288 gate-level checks passed with
+  generic typed lowering. A separate sibling-port regression reproduced
+  the missing 8-bit CPU stack flags and now passes in all three paths.

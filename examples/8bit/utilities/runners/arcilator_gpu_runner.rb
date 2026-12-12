@@ -237,7 +237,7 @@ module RHDL
         end
 
         def export_firrtl(path)
-          ir = RHDL::HDL::CPU::CPU.to_flat_ir(top_name: 'cpu8bit')
+          ir = RHDL::HDL::CPU::CPU.to_flat_circt_nodes(top_name: 'cpu8bit')
           firrtl = RHDL::Codegen::CIRCT::FIRRTL.generate(ir)
           File.write(path, firrtl)
         end

@@ -4,6 +4,18 @@ require 'spec_helper'
 require_relative '../../../../../examples/8bit/utilities/runners/arcilator_gpu_runner'
 
 RSpec.describe RHDL::Examples::CPU8Bit::ArcilatorGpuRunner do
+  it 'exports a complete flat CPU circuit before requesting GPU compilation' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'cpu.fir')
+      described_class.allocate.send(:export_firrtl, path)
+      firrtl = File.read(path)
+      expect(firrtl).to include('circuit cpu8bit:', 'module cpu8bit')
+      expect(firrtl).not_to match(/^\s+inst /)
+      _, error, status = Open3.capture3('firtool', path, '--ir-hw', '-o', File::NULL)
+      expect(status.success?).to be(true), error
+    end
+  end
+
   describe '.detect_gpu_option_tokens' do
     around do |example|
       original = ENV['RHDL_ARCILATOR_GPU_OPTION']

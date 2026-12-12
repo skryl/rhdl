@@ -77,6 +77,8 @@ module RHDL
         }.freeze
 
         LEGACY_NAMESPACE_PATTERNS = {
+          'removed IR export methods' => /\b(?:to_flat_ir|to_legacy_ir)\b/,
+          'removed codegen IR paths' => %r{\brequire(?:_relative)?\s+['"][^'"]*codegen/ir(?:/|['"])},
           'RHDL::Export' => /\bRHDL::Export\b/,
           'Codegen::Structure' => /\b(?:RHDL::)?Codegen::Structure\b/,
           'RHDL::Codegen::IR' => /\bRHDL::Codegen::IR\b/,
@@ -91,6 +93,9 @@ module RHDL
           Rakefile
           exe/rhdl
           lib/**/*.rb
+          examples/*/utilities/**/*.rb
+          examples/*/hdl/**/*.rb
+          examples/*/bin/*
           docs/**/*.md
         ].freeze
 

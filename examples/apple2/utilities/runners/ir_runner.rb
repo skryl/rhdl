@@ -210,12 +210,12 @@ module RHDL
           rom_data[1] = 0x60
         end
 
-        load_memory_by_name('disk__rom__rom', rom_data, max_len: 256)
+        @sim.write_memory('disk__rom__rom', rom_data.first(256))
       end
 
       def load_disk_tracks_to_controller(tracks)
         tracks.each_with_index do |track_data, track_num|
-          load_memory_by_name('disk__track_memory', track_data, offset: track_num * TRACK_BYTES, max_len: TRACK_BYTES)
+          @sim.write_memory('disk__track_memory', track_data.first(TRACK_BYTES), offset: track_num * TRACK_BYTES)
         end
       end
 
@@ -630,22 +630,6 @@ module RHDL
           program_area: (0...256).map { |i| read(0x0800 + i) },
           reset_vector: [read(0xFFFC), read(0xFFFD)]
         }
-      end
-
-      # Load bytes into a flattened IR memory by name.
-      # Requires native IR backend support (see Ir*Wrapper#mem_write_bytes).
-      def load_memory_by_name(memory_name, bytes, offset: 0, max_len: nil)
-        bytes = bytes.bytes if bytes.is_a?(String)
-        bytes = bytes.first(max_len) if max_len
-
-        unless @sim.respond_to?(:get_memory_idx) && @sim.respond_to?(:mem_write_bytes)
-          raise "IR backend missing memory load APIs; rebuild native extensions (rake native:build)"
-        end
-
-        mem_idx = @sim.get_memory_idx(memory_name)
-        raise "Memory not found in IR: #{memory_name}" if mem_idx.nil?
-
-        @sim.mem_write_bytes(mem_idx, offset, bytes)
       end
 
       # Encode a .dsk image to nibblized format for each track
