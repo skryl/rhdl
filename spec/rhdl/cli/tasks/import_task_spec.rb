@@ -155,7 +155,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
 
     allow(RHDL::Codegen::CIRCT::Tooling).to receive(:verilog_to_circt_mlir) do |**args|
       File.write(args.fetch(:out_path), <<~MLIR)
-        hw.module @simple(%a: i1) -> (y: i1) {
+        hw.module @simple(in %a: i1, out y: i1) {
           hw.output %a : i1
         }
       MLIR
@@ -197,7 +197,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'raises CIRCT MLIR into DSL files in circt mode' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -216,7 +216,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'prints import progress steps during circt raise flow' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -238,7 +238,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'skips formatted raised output during import raise flow by default' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -265,7 +265,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'formats raised output when format_output is true' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -286,7 +286,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'skips raise flow in circt mode when raise_to_dsl is false' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -306,7 +306,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     report_file = File.join(tmp_dir, 'report.json')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -334,7 +334,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   it 'fails when top is missing but still writes partial output files' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     File.write(mlir_file, <<~MLIR)
-      hw.module @simple(%a: i1) -> (y: i1) {
+      hw.module @simple(in %a: i1, out y: i1) {
         hw.output %a : i1
       }
     MLIR
@@ -355,7 +355,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     failing_report = File.join(tmp_dir, 'closure_failing_report.json')
     passing_report = File.join(tmp_dir, 'closure_passing_report.json')
     File.write(mlir_file, <<~MLIR)
-      hw.module @top(%a: i1) -> (y: i1) {
+      hw.module @top(in %a: i1, out y: i1) {
         %child_y = hw.instance "u_child" @child(a: %a: i1) -> (y: i1)
         hw.output %child_y : i1
       }
@@ -632,122 +632,96 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     task.run
   end
 
-  it 'overlays generated memory-backed VHDL modules onto canonical normalized Verilog and keeps raw firtool output' do
-    normalized_path = File.join(tmp_dir, 'design.normalized.v')
-    pure_root = File.join(tmp_dir, 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    firtool_path = File.join(tmp_dir, 'design.firtool.v')
-    FileUtils.mkdir_p(generated_dir)
-
-    File.write(
-      File.join(generated_dir, 'dpram__vhdl_deadbeef.v'),
-      <<~VERILOG
-        module altsyncram_deadbeef(
-          input clock0,
-          input [14:0] address_a,
-          output [7:0] q_a
-        );
-          reg [7:0] q_a_reg;
-          reg [7:0] mem[32767:0] ; // memory
-          assign q_a = q_a_reg;
-          always @(posedge clock0)
-            q_a_reg <= mem[address_a];
-        endmodule
-
-        module dpram__vhdl_deadbeef(
-          input clock0,
-          input [14:0] address_a,
-          output [7:0] q_a
-        );
-          altsyncram_deadbeef altsyncram_component (
-            .clock0(clock0),
-            .address_a(address_a),
-            .q_a(q_a)
-          );
+  %w[speedcontrol gb_savestates dpram_dif dpram].each do |entity|
+    it "preserves the synthesized logic of a VHDL module named #{entity} through import and export", timeout: 60 do
+      skip 'GHDL is unavailable' unless HdlToolchain.which('ghdl')
+      rtl_dir = File.join(tmp_dir, 'rtl')
+      FileUtils.mkdir_p(rtl_dir)
+      top_path = File.join(rtl_dir, 'mixed_top.sv')
+      File.write(top_path, <<~VERILOG)
+        module mixed_top(input logic a, output logic y);
+          #{entity} leaf(.din(a), .dout(y));
         endmodule
       VERILOG
-    )
+      File.write(File.join(rtl_dir, "#{entity}.vhd"), <<~VHDL)
+        library ieee;
+        use ieee.std_logic_1164.all;
+        entity #{entity} is
+          port (din: in std_logic; dout: out std_logic);
+        end entity;
+        architecture rtl of #{entity} is
+        begin
+          dout <= not din;
+        end architecture;
+      VHDL
 
-    File.write(
-      firtool_path,
-      <<~VERILOG
-        module altsyncram_deadbeef(
-          input clock0,
-          input [14:0] address_a,
-          output [7:0] q_a
-        );
-          reg [262143:0] v3_262144;
-          assign q_a = v3_262144[7:0];
-        endmodule
-
-        module dpram__vhdl_deadbeef(
-          input clock0,
-          input [14:0] address_a,
-          output [7:0] q_a
-        );
-          altsyncram_deadbeef altsyncram_component (
-            .clock0(clock0),
-            .address_a(address_a),
-            .q_a(q_a)
-          );
-        endmodule
-      VERILOG
-    )
-    FileUtils.cp(firtool_path, normalized_path)
-
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    replaced = task.send(
-      :overlay_generated_memory_modules!,
-      normalized_verilog_path: normalized_path,
-      pure_verilog_root: pure_root
-    )
-
-    expect(replaced).to contain_exactly('altsyncram_deadbeef', 'dpram__vhdl_deadbeef')
-    expect(File.read(firtool_path)).to include('reg [262143:0] v3_262144;')
-    expect(File.read(normalized_path)).to include('reg [7:0] mem[32767:0] ; // memory')
-    expect(File.read(normalized_path)).not_to include('reg [262143:0] v3_262144;')
+      described_class.new(mode: :mixed, input: top_path, out: tmp_dir, top: 'mixed_top', strict: true).run
+      report = JSON.parse(File.read(File.join(tmp_dir, 'import_report.json')))
+      paths = report.fetch('artifacts')
+      raw = File.binread(paths.fetch('firtool_verilog_path'))
+      expect(File.binread(paths.fetch('normalized_verilog_path'))).to eq(raw)
+      expect(raw).to include("module #{entity}")
+      expect(raw).not_to include('byte_mem', 'savestate_busy')
+      mlir = File.read(paths.fetch('core_mlir_path'))
+      expect(mlir).not_to include('llhd.', 'moore.')
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir, top: 'mixed_top')
+      payload = File.read(paths.fetch('runtime_json_path'))
+      expect(payload).to eq(design.runtime_json(compact_exprs: true))
+      expect(design.top.name).to eq('mixed_top')
+      expect(design.source_map).to include('mixed_top' => :source, entity => :source)
+      expect(design.mlir).to eq(mlir)
+      sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
+      [0, 1].each do |a|
+        sim.poke('a', a)
+        sim.evaluate
+        expect(sim.peek('y')).to eq(a ^ 1)
+      end
+    ensure
+      sim&.close
+    end
   end
 
-  it 'also overlays non-memory generated VHDL modules into canonical normalized Verilog' do
-    normalized_path = File.join(tmp_dir, 'design.normalized.v')
-    pure_root = File.join(tmp_dir, 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
+  it 'chooses the hierarchy root and leaves directly supplied MLIR intact' do
+    path = File.join(tmp_dir, 'original.mlir')
+    source = <<~MLIR
+      hw.module @leaf(in %a : i1, out y : i1) {
+        %s = llhd.sig %a : i1
+        %v = llhd.prb %s : i1
+        hw.output %v : i1
+      }
+      hw.module @root(in %din : i1, out dout : i1) {
+        %y = hw.instance "u_child" @leaf(a: %din : i1) -> (y: i1)
+        hw.output %y : i1
+      }
+    MLIR
+    File.write(path, source)
+    described_class.new(mode: :circt, input: path, out: tmp_dir).run
+    expect(File.read(path)).to eq(source)
+    report = JSON.parse(File.read(File.join(tmp_dir, 'import_report.json')))
+    paths = report.fetch('artifacts')
+    expect(paths.fetch('core_mlir_path')).not_to eq(path)
+    expect(File.read(paths.fetch('core_mlir_path'))).not_to include('llhd.')
+    payload = File.read(paths.fetch('runtime_json_path'))
+    expect(JSON.parse(payload).fetch('modules').first.fetch('name')).to eq('root')
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
+    sim.poke('din', 1)
+    sim.evaluate
+    expect(sim.peek('dout')).to eq(1)
+  ensure
+    sim&.close
+  end
 
-    File.write(
-      File.join(generated_dir, 'eReg_SavestateV__vhdl_deadbeef.v'),
-      <<~VERILOG
-        module eReg_SavestateV__vhdl_deadbeef(
-          input clk,
-          output [7:0] Dout
-        );
-          assign Dout = 8'hAA;
-        endmodule
-      VERILOG
-    )
-
-    File.write(
-      normalized_path,
-      <<~VERILOG
-        module eReg_SavestateV__vhdl_deadbeef(
-          input clk,
-          output [7:0] Dout
-        );
-          assign Dout = 8'h55;
-        endmodule
-      VERILOG
-    )
-
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    replaced = task.send(
-      :overlay_generated_memory_modules!,
-      normalized_verilog_path: normalized_path,
-      pure_verilog_root: pure_root
-    )
-
-    expect(replaced).to include('eReg_SavestateV__vhdl_deadbeef')
-    expect(File.read(normalized_path)).to include("assign Dout = 8'hAA;")
-    expect(File.read(normalized_path)).not_to include("assign Dout = 8'h55;")
+  it 'rejects an invalid CIRCT module before writing a runtime artifact' do
+    path = File.join(tmp_dir, 'bad.mlir')
+    File.write(path, <<~MLIR)
+      hw.module @bad(in %a : i1, out y : i2) {
+        hw.output %a : i1
+      }
+    MLIR
+    expect {
+      described_class.new(mode: :circt, input: path, out: tmp_dir).run
+    }.to raise_error(ArgumentError, /CIRCT verification failed/)
+    expect(File.exist?(File.join(tmp_dir, 'bad.runtime.json'))).to be(false)
   end
 
   it 'materializes VHDL defaulted memory control ports in staged Verilog instances' do
@@ -781,248 +755,6 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect(rewritten).to include(".cs_a(1'b1)")
     expect(rewritten).to include(".enable_b(1'b1)")
     expect(rewritten).to include(".cs_b(1'b1)")
-  end
-
-  it 'builds a primitive-backed runtime overlay for generated dpram_dif modules' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    rewritten = task.send(:runtime_dpram_dif_module_block, 'dpram_dif__vhdl_test')
-
-    expect(rewritten).to include('module dpram_dif__vhdl_test__byte_mem')
-    expect(rewritten).to include('module dpram_dif__vhdl_test')
-    expect(rewritten).to include('wire enable_a_active = (enable_a !== 1\'b0);')
-    expect(rewritten).to include('wire cs_b_active = (cs_b !== 1\'b0);')
-    expect(rewritten).to include('wire wren_b_active = (wren_b === 1\'b1);')
-    expect(rewritten).to include('reg [7:0] mem[2047:0];')
-    expect(rewritten).to include('wire [10:0] word_addr_a = address_a[11:1];')
-    expect(rewritten).to include('wire        write_port_b_active = enable_b_active & cs_b_active & wren_b_active;')
-    expect(rewritten).to include('assign q_a = mem[address_a];')
-    expect(rewritten).to include('wire [7:0]  read_byte_a_passthrough =')
-    expect(rewritten).to include('wire [15:0] read_word_b_passthrough = write_port_b_active ? data_b : read_word_b;')
-    expect(rewritten).to include('dpram_dif__vhdl_test__byte_mem mem_lo')
-    expect(rewritten).to include('dpram_dif__vhdl_test__byte_mem mem_hi')
-  end
-
-  it 'builds a clocked runtime overlay for generated dpram modules' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    source = <<~VERILOG
-      module dpram__vhdl_test(
-        input clock_a,
-        input clken_a,
-        input [12:0] address_a,
-        input [7:0] data_a,
-        input wren_a,
-        input clock_b,
-        input clken_b,
-        input [12:0] address_b,
-        input [7:0] data_b,
-        input wren_b,
-        output [7:0] q_a,
-        output [7:0] q_b
-      );
-        assign q_a = 8'h00;
-        assign q_b = 8'h00;
-      endmodule
-    VERILOG
-
-    rewritten = task.send(:runtime_dpram_module_block, 'dpram__vhdl_test', source_text: source)
-
-    expect(rewritten).to include('module dpram__vhdl_test')
-    expect(rewritten).to include("reg [7:0] mem[8191:0];")
-    expect(rewritten).to include("reg [7:0] q_a_reg;")
-    expect(rewritten).to include("reg [7:0] q_b_reg;")
-    expect(rewritten).to include("wire clken_a_active = (clken_a !== 1'b0);")
-    expect(rewritten).to include("wire wren_b_active = (wren_b === 1'b1);")
-    expect(rewritten).to include('assign q_a = q_a_reg;')
-    expect(rewritten).to include('assign q_b = q_b_reg;')
-    expect(rewritten).to include("q_a_reg = 8'd0;")
-    expect(rewritten).to include("q_b_reg = 8'd0;")
-    expect(rewritten).to include('always @(posedge clock_a) begin')
-    expect(rewritten).to include('q_a_reg <= wren_a_active ? data_a : mem[address_a];')
-    expect(rewritten).to include('if (wren_a_active)')
-    expect(rewritten).to include('mem[address_a] <= data_a;')
-    expect(rewritten).to include('always @(posedge clock_b) begin')
-    expect(rewritten).to include('q_b_reg <= wren_b_active ? data_b : mem[address_b];')
-    expect(rewritten).to include('if (wren_b_active)')
-    expect(rewritten).to include('mem[address_b] <= data_b;')
-  end
-
-  it 'leaves generated dpram modules untouched through the staged overlay path' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    pure_root = File.join(tmp_dir, '.mixed_import', 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
-    out_path = File.join(generated_dir, 'dpram__vhdl_deadbeef.v')
-    File.write(out_path, <<~VERILOG)
-      module dpram__vhdl_deadbeef(
-        input clock_a,
-        input clken_a,
-        input [14:0] address_a,
-        input [7:0] data_a,
-        input wren_a,
-        input clock_b,
-        input clken_b,
-        input [14:0] address_b,
-        input [7:0] data_b,
-        input wren_b,
-        output [7:0] q_a,
-        output [7:0] q_b
-      );
-        assign q_a = 8'hAA;
-        assign q_b = 8'h55;
-      endmodule
-    VERILOG
-
-    replaced = task.send(:overlay_runtime_generated_vhdl_modules!, pure_verilog_root: pure_root)
-    text = File.read(out_path)
-
-    expect(replaced).not_to include('dpram__vhdl_deadbeef')
-    expect(text).to include("assign q_a = 8'hAA;")
-    expect(text).to include("assign q_b = 8'h55;")
-  end
-
-  it 'does not treat dpram_dif helper modules as runtime overlay roots' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-
-    expect(
-      task.send(
-        :runtime_generated_vhdl_module_block,
-        entity_name: 'dpram_dif__vhdl_test__byte_mem',
-        module_name: 'dpram_dif__vhdl_test__byte_mem'
-      )
-    ).to be_nil
-  end
-
-  it 'builds a behavioral runtime overlay for generated speedcontrol modules' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    rewritten = task.send(:runtime_speedcontrol_module_block, 'speedcontrol')
-
-    expect(rewritten).to include('module speedcontrol')
-    expect(rewritten).to include('output reg ce')
-    expect(rewritten).to include('localparam FASTFORWARD = 3\'d3;')
-    expect(rewritten).to include('always @(negedge clk_sys)')
-    expect(rewritten).to include('ce_2x <= 1\'b1;')
-    expect(rewritten).to include('state <= RAMACCESS;')
-  end
-
-  it 'builds a minimal runtime stub for generated gb_savestates modules' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    rewritten = task.send(:runtime_gb_savestates_module_block, 'gb_savestates')
-
-    expect(rewritten).to include('module gb_savestates')
-    expect(rewritten).to include('assign reset_out = reset_in;')
-    expect(rewritten).to include('assign BUS_rst = reset_in;')
-    expect(rewritten).to include('assign savestate_busy = 1\'b0;')
-    expect(rewritten).to include('assign Save_RAMWrEn = 5\'d0;')
-    expect(rewritten).to include('assign bus_out_be = 8\'d0;')
-  end
-
-  it 'overlays staged generated dpram_dif modules with the primitive-backed runtime model after import' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    pure_root = File.join(tmp_dir, '.mixed_import', 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
-    out_path = File.join(generated_dir, 'dpram_dif__vhdl_deadbeef.v')
-    File.write(out_path, <<~VERILOG)
-      module altsyncram_hash(input clk);
-      endmodule
-
-      module dpram_dif__vhdl_deadbeef(
-        input clock,
-        input [11:0] address_a,
-        output [7:0] q_a
-      );
-        altsyncram_hash ram(.clk(clock));
-      endmodule
-    VERILOG
-
-    replaced = task.send(:overlay_runtime_generated_vhdl_modules!, pure_verilog_root: pure_root)
-    text = File.read(out_path)
-
-    expect(replaced).to eq(['dpram_dif__vhdl_deadbeef'])
-    expect(text).to include('module dpram_dif__vhdl_deadbeef__byte_mem')
-    expect(text).to include('module dpram_dif__vhdl_deadbeef')
-    expect(text).to include('wire enable_b_active = (enable_b !== 1\'b0);')
-    expect(text).to include('reg [7:0] mem[2047:0];')
-    expect(text).to include('wire [10:0] word_addr_a = address_a[11:1];')
-    expect(text).to include('wire [15:0] read_word_b_passthrough = write_port_b_active ? data_b : read_word_b;')
-    expect(text).to include('dpram_dif__vhdl_deadbeef__byte_mem mem_hi')
-    expect(text).not_to include('altsyncram_hash')
-  end
-
-  it 'does not duplicate dpram_dif helper modules when patching normalized Verilog' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    pure_root = File.join(tmp_dir, '.mixed_import', 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
-
-    generated_text = task.send(:runtime_dpram_dif_module_block, 'dpram_dif__vhdl_deadbeef')
-    File.write(File.join(generated_dir, 'dpram_dif__vhdl_deadbeef.v'), generated_text)
-
-    normalized_path = File.join(tmp_dir, '.mixed_import', 'gb.normalized.v')
-    FileUtils.mkdir_p(File.dirname(normalized_path))
-    File.write(normalized_path, <<~VERILOG)
-      #{generated_text}
-
-      module unrelated(input wire a, output wire y);
-        assign y = a;
-      endmodule
-    VERILOG
-
-    replaced = task.send(
-      :overlay_generated_memory_modules!,
-      normalized_verilog_path: normalized_path,
-      pure_verilog_root: pure_root
-    )
-    text = File.read(normalized_path)
-
-    expect(replaced).to include('dpram_dif__vhdl_deadbeef__byte_mem', 'dpram_dif__vhdl_deadbeef')
-    expect(text.scan(/module dpram_dif__vhdl_deadbeef__byte_mem\b/).size).to eq(1)
-    expect(text.scan(/module dpram_dif__vhdl_deadbeef\b/).size).to eq(1)
-  end
-
-  it 'overlays staged generated speedcontrol with the behavioral runtime model before circt-verilog import' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    pure_root = File.join(tmp_dir, '.mixed_import', 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
-    out_path = File.join(generated_dir, 'speedcontrol.v')
-    File.write(out_path, <<~VERILOG)
-      module speedcontrol(input clk_sys, output ce);
-        assign ce = 1'b0;
-      endmodule
-    VERILOG
-
-    replaced = task.send(:overlay_runtime_generated_vhdl_modules!, pure_verilog_root: pure_root)
-    text = File.read(out_path)
-
-    expect(replaced).to eq(['speedcontrol'])
-    expect(text).to include('module speedcontrol')
-    expect(text).to include('output reg ce')
-    expect(text).to include('always @(negedge clk_sys)')
-    expect(text).not_to include('assign ce = 1\'b0;')
-  end
-
-  it 'overlays staged generated gb_savestates with the minimal runtime stub before circt-verilog import' do
-    task = described_class.new(mode: :mixed, out: tmp_dir)
-    pure_root = File.join(tmp_dir, '.mixed_import', 'pure_verilog')
-    generated_dir = File.join(pure_root, 'generated_vhdl')
-    FileUtils.mkdir_p(generated_dir)
-    out_path = File.join(generated_dir, 'gb_savestates.v')
-    File.write(out_path, <<~VERILOG)
-      module gb_savestates(input clk, output reset_out);
-        assign reset_out = 1'b0;
-      endmodule
-    VERILOG
-
-    replaced = task.send(:overlay_runtime_generated_vhdl_modules!, pure_verilog_root: pure_root)
-    text = File.read(out_path)
-
-    expect(replaced).to eq(%w[gb_savestates])
-    expect(text).to include('module gb_savestates')
-    expect(text).to include('assign reset_out = reset_in;')
-    expect(text).to include('assign BUS_rst = reset_in;')
-    expect(text).to include('assign savestate_busy = 1\'b0;')
-    expect(text).not_to include('assign reset_out = 1\'b0;')
   end
 
   describe 'mixed mode' do
@@ -1203,7 +935,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
         File.write(
           args.fetch(:out_path),
           <<~MLIR
-            hw.module @mixed_top(%a: i1) -> (y: i1) {
+            hw.module @mixed_top(in %a: i1, out y: i1) {
               hw.output %a : i1
             }
           MLIR
@@ -1320,7 +1052,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
               hw.output
             }
 
-            hw.module @mixed_top(%a: i1) -> (y: i1) {
+            hw.module @mixed_top(in %a: i1, out y: i1) {
               hw.output %a : i1
             }
           MLIR
@@ -1439,7 +1171,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
         File.write(
           args.fetch(:out_path),
           <<~MLIR
-            hw.module @mixed_top(%a: i1) -> (y: i1) {
+            hw.module @mixed_top(in %a: i1, out y: i1) {
               hw.output %a : i1
             }
           MLIR

@@ -295,7 +295,7 @@ module RHDL
 
           mod.ports.each do |port|
             width_arg = port.width.to_i == 1 ? '' : ", width: #{port.width.to_i}"
-            default_arg = known_imported_port_default_source(mod.name, port)
+            default_arg = port.direction == :in && !port.default.nil? ? ", default: #{port.default.to_i}" : ''
             lines << "  #{port.direction == :out ? 'output' : 'input'} :#{sanitize_name(port.name)}#{width_arg}#{default_arg}"
           end
           lines << ''
@@ -324,28 +324,6 @@ module RHDL
           lines << 'end'
           lines << ''
           lines.join("\n")
-        end
-
-        def known_imported_port_default_source(module_name, port)
-          return '' unless port.direction == :in
-
-          default =
-            case imported_primitive_family(module_name)
-            when :altdpram
-              case sanitize_name(port.name)
-              when 'aclr', 'rdaddressstall', 'sclr', 'wraddressstall' then '0'
-              when 'inclocken', 'outclocken', 'rden' then '1'
-              when 'byteena' then '->(width) { (1 << width) - 1 }'
-              end
-            when :altsyncram
-              case sanitize_name(port.name)
-              when 'aclr0', 'aclr1', 'addressstall_a', 'addressstall_b' then '0'
-              when 'clocken0', 'clocken1', 'clocken2', 'clocken3', 'rden_a', 'rden_b' then '1'
-              when 'byteena_a', 'byteena_b' then '->(width) { (1 << width) - 1 }'
-              end
-            end
-
-          default ? ", default: #{default}" : ''
         end
 
         def dsl_features_for_module(mod, structure_plan: nil)
@@ -413,18 +391,9 @@ module RHDL
 
         def memory_feature_for_module?(mod)
           return true if Array(mod.memories).any? || Array(mod.write_ports).any? || Array(mod.sync_read_ports).any?
-          return true if memory_like_module_name?(mod.name)
-          return true if Array(mod.instances).any? { |inst| memory_like_module_name?(inst.module_name) }
-
           seen_exprs = Set.new
           Array(mod.assigns).any? { |assign| expr_contains_memory_feature?(assign.expr, seen_exprs: seen_exprs) } ||
             Array(mod.processes).any? { |process| statements_contain_memory_feature?(process.statements, seen_exprs: seen_exprs) }
-        end
-
-        def memory_like_module_name?(name)
-          value = name.to_s
-          value == 'spram' ||
-            value.start_with?('altsyncram_', 'dpram__vhdl_', 'dpram_dif__vhdl_')
         end
 
         def statements_contain_memory_feature?(statements, seen_exprs: Set.new)
@@ -907,12 +876,7 @@ module RHDL
             inst_name = sanitize_name(inst.name)
             Array(inst.connections).each do |conn|
               port_name = sanitize_name(conn.port_name)
-              signal = normalize_known_imported_instance_input(
-                module_name: inst.module_name,
-                port_name: conn.port_name,
-                signal: conn.signal,
-                width: conn.width
-              )
+              signal = conn.signal
               case conn.direction.to_s
               when 'out'
                 dest = connection_ref(signal)
@@ -962,33 +926,6 @@ module RHDL
             bridge_wires: bridge_wires,
             structural_output_targets: structural_output_targets.to_a
           }
-        end
-
-        def normalize_known_imported_instance_input(module_name:, port_name:, signal:, width:)
-          case imported_primitive_family(module_name)
-          when :altdpram
-            normalize_known_imported_mask_input(signal, port_name: port_name, accepted_ports: %w[byteena], width: width)
-          when :altsyncram
-            normalize_known_imported_mask_input(signal, port_name: port_name, accepted_ports: %w[byteena_a byteena_b], width: width)
-          else
-            signal
-          end
-        end
-
-        def imported_primitive_family(module_name)
-          case module_name.to_s
-          when /\Aaltdpram(?:_\d+)?\z/ then :altdpram
-          when /\Aaltsyncram(?:_\d+)?\z/ then :altsyncram
-          end
-        end
-
-        def normalize_known_imported_mask_input(signal, port_name:, accepted_ports:, width:)
-          return signal unless accepted_ports.include?(port_name.to_s)
-          return signal unless signal.is_a?(IR::Literal)
-          return signal unless signal.value.to_i.zero?
-
-          mask_width = [width.to_i, 1].max
-          IR::Literal.new(value: (1 << mask_width) - 1, width: mask_width)
         end
 
         def format_instance_params(parameters)

@@ -317,6 +317,17 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
     end
   end
 
+  it 'detects an installed but incompatible CIRCT release before attempting compilation' do
+    task = described_class.new
+    allow(task).to receive(:command_available?).with('circt-opt').and_return(true)
+    status = double(success?: true)
+    allow(task).to receive(:run_command_with_timeout).with('circt-opt --version').and_return(
+      ['CIRCT firtool-1.62.0', status], ["CIRCT #{described_class::CIRCT_RELEASE}-30-gb8898a3b4", status]
+    )
+    expect(task.send(:command_healthy?, 'circt-opt', 'circt-opt --version')).to be(false)
+    expect(task.send(:command_healthy?, 'circt-opt', 'circt-opt --version')).to be(true)
+  end
+
   describe 'private methods' do
     let(:task) { described_class.new }
 

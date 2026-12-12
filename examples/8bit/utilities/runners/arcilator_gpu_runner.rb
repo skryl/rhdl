@@ -248,7 +248,7 @@ module RHDL
 
           run_or_raise(%W[firtool #{fir_file} --ir-hw -o #{mlir_file}], 'firtool HW lowering', log_file)
 
-          arcilator_cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          arcilator_cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: mlir_file,
             state_file: state_file,
             out_path: ll_file,

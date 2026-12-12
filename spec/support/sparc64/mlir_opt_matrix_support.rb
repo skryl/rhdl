@@ -672,7 +672,7 @@ module Sparc64MlirOptMatrixSupport
     final_arc_mlir_path = RHDL::Codegen::CIRCT::Tooling.finalize_arc_mlir_for_arcilator!(
       arc_mlir_path: prepared.fetch(:arc_mlir_path),
       check_paths: [
-        prepared[:normalized_llhd_mlir_path],
+        prepared[:normalized_core_mlir_path],
         prepared[:hwseq_mlir_path],
         prepared[:flattened_hwseq_mlir_path],
         prepared[:flattened_cleaned_hwseq_mlir_path],
@@ -682,7 +682,7 @@ module Sparc64MlirOptMatrixSupport
 
     ll_path = File.join(backend_dir, format('%02d.%s.post_export.arc.ll', index, variant_id))
     state_file = File.join(backend_dir, format('%02d.%s.post_export.state.json', index, variant_id))
-    cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+    cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
       mlir_path: final_arc_mlir_path,
       state_file: state_file,
       out_path: ll_path,

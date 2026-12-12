@@ -60,7 +60,6 @@ module RHDL
             staged_source_path = File.join(workspace, File.basename(current_source_path))
             stub_path = File.join(workspace, "stubs.#{strategy}.v")
             wrapper_path = File.join(workspace, "import_all.#{strategy}.sv")
-            moore_mlir_path = File.join(workspace, "#{top}.#{strategy}.moore.mlir")
             core_mlir_path = File.join(workspace, "#{top}.#{strategy}.core.mlir")
             normalized_core_mlir_path = File.join(workspace, "#{top}.#{strategy}.normalized.core.mlir")
 
@@ -110,7 +109,6 @@ module RHDL
               stub_path: stub_path,
               wrapper_path: wrapper_path,
               include_paths: include_paths.freeze,
-              moore_mlir_path: moore_mlir_path,
               core_mlir_path: core_mlir_path,
               normalized_core_mlir_path: normalized_core_mlir_path,
               stub_modules: stub_ports.keys.sort,
@@ -194,7 +192,7 @@ module RHDL
             normalized = super
             cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
               normalized,
-              strict: false,
+              strict: strict,
               top: top
             )
             Array(cleanup.import_result&.diagnostics).each do |diag|
@@ -205,7 +203,9 @@ module RHDL
                      end
               diagnostics << line
             end
-            cleanup.success? ? cleanup.cleaned_text : normalized
+            raise "AO486 CIRCT core cleanup failed.\n#{diagnostics.last(10).join("\n")}" unless cleanup.success?
+
+            cleanup.cleaned_text
           end
         end
       end

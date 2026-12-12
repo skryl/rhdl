@@ -427,7 +427,7 @@ module RHDL
           def normalize_verilog_for_import(content, source_path:)
             text = normalize_verilog_for_circt(content)
             # CIRCT import is stricter about procedural assignments to plain `output`.
-            text = text.gsub(/\boutput\b(?!\s+(?:reg|logic)\b)/, 'output logic')
+            text = text.gsub(/\boutput\b(?!\s+(?:reg|logic|wire|tri|tri0|tri1|wand|wor)\b)/, 'output logic')
 
             case File.basename(source_path).downcase
             when 'gb.v'
@@ -1813,13 +1813,9 @@ module RHDL
               remainder << line
             end
 
-            rebuilt = +"\n"
-            rebuilt << params.join
-            rebuilt << "\n" if params.any?
-            rebuilt << declarations.join
-            rebuilt << "\n" if declarations.any?
-            rebuilt << remainder.join
-            rebuilt
+            # Keep restaging idempotent, including the newline after the header.
+            rebuilt = params.join + declarations.join + remainder.join
+            rebuilt.start_with?("\n") ? rebuilt : "\n#{rebuilt}"
           end
 
           def parameter_statement?(code)

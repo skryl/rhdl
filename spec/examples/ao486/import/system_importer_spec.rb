@@ -203,7 +203,8 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
         result = run_importer(out_dir: out_dir, workspace: workspace)
         expect(result.success?).to be(true), diagnostic_summary(result)
 
-        expect(File.exist?(result.moore_mlir_path)).to be(true)
+        expect(result).not_to respond_to(:moore_mlir_path)
+        expect(Dir[File.join(workspace, '**', '*.moore.mlir')]).to be_empty
         expect(File.exist?(result.core_mlir_path)).to be(true)
         expect(File.exist?(result.normalized_core_mlir_path)).to be(true)
 
@@ -236,7 +237,7 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
 
         expect(result.success?).to be(true), diagnostic_summary(result)
         expect(progress.any? { |line| line.include?('staged pure Verilog package files=') && line.include?('size=') }).to be(true)
-        expect(progress.any? { |line| line.include?('moore MLIR') && line.include?('size=') }).to be(true)
+        expect(progress.any? { |line| line.include?('moore MLIR') && line.include?('size=') }).to be(false)
         expect(progress.any? { |line| line.include?('core MLIR') && line.include?('size=') }).to be(true)
         expect(progress.any? { |line| line.include?('normalized core MLIR') && line.include?('size=') }).to be(true)
         expect(progress.any? { |line| line.include?('raised RHDL package files=') && line.include?('size=') }).to be(true)

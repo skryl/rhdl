@@ -41,13 +41,53 @@ module RHDL
             raise ArgumentError, 'Cannot compile a failed CIRCT import'
           end
 
-          used = modules.flat_map { |mod| mod.instances.map { |inst| inst.module_name.to_s } }.to_set
-          roots = modules.reject { |mod| used.include?(mod.name.to_s) }
-          raise ArgumentError, 'Expected a single top module in CIRCT package' unless roots.size == 1
+          root = root_module(modules)
+          raise ArgumentError, 'Expected a single top module in CIRCT package' unless root
 
           Verifier.verify!(MLIR.generate(modules))
-          root = roots.first
           root.instances.empty? ? root : Flatten.to_flat_module(modules, top: root.name)
+        end
+
+        def self.root_module(modules)
+          used = modules.flat_map { |mod| mod.instances.map { |inst| inst.module_name.to_s } }.to_set
+          roots = modules.reject { |mod| used.include?(mod.name.to_s) }
+          roots.first if roots.size == 1
+        end
+        private_class_method :root_module
+
+        # Keep the importer's diagnostics available to the CLI even for a
+        # partially raised library or a design with declared black boxes.
+        # Only a complete hierarchy has an executable projection.
+        def self.import_mlir(text, top: nil, strict: true, extern_modules: [])
+          source = text.dup.freeze
+          result = Import.from_mlir(source, strict: strict, top: top, extern_modules: extern_modules)
+          return [result, nil] unless result.success?
+
+          modules = result.modules
+          names = modules.map { |mod| mod.name.to_s }.to_set
+          unresolved = modules.any? { |mod| mod.instances.any? { |inst| !names.include?(inst.module_name.to_s) } }
+          return [result, nil] if unresolved
+
+          root = top.to_s.empty? ? root_module(modules) : modules.find { |mod| mod.name.to_s == top.to_s }
+          unless root
+            Verifier.verify!(source)
+            return [result, nil]
+          end
+
+          lines = source.lines
+          entries = (modules.reject { |mod| mod.equal?(root) } + [root]).map do |mod|
+            span = result.module_spans.fetch(mod.name.to_s)
+            [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
+          end
+          [result, new(entries, assembly: source)]
+        end
+
+        def self.from_mlir(text, top: nil)
+          result, design = import_mlir(text, top: top)
+          return design if design
+
+          errors = result.diagnostics.map(&:message)
+          raise ArgumentError, errors.empty? ? 'Expected a single, fully bound top module in CIRCT package' : errors.join("\n")
         end
 
         def self.from_instance(component)
@@ -104,7 +144,7 @@ module RHDL
         end
         private_class_method :graph_key
 
-        def initialize(entries)
+        def initialize(entries, assembly: nil)
           @modules = entries.map(&:first)
           @top = @modules.last
           lookup = MLIR.build_module_lookup(@modules)
@@ -114,7 +154,7 @@ module RHDL
             text || MLIR.generate_module(mod, module_lookup: lookup)
           end
           @top_mlir = bodies.last.freeze
-          @mlir = bodies.length == 1 ? @top_mlir : bodies.join("\n\n").freeze
+          @mlir = assembly || (bodies.length == 1 ? @top_mlir : bodies.join("\n\n").freeze)
           @fingerprint = Verifier.verify!(@mlir)
           @source_map.freeze
           freeze_graph(@modules)

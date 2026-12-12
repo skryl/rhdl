@@ -395,7 +395,7 @@ module RHDL
           obj_file = File.join(BUILD_DIR, 'apple2_arc.o')
 
           # sim_reset holds reset for 14 full clock cycles.
-          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: mlir_file,
             state_file: state_file,
             out_path: ll_file,

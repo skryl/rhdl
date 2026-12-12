@@ -203,6 +203,8 @@ RSpec.describe RHDL::Examples::GameBoy::Import::SystemImporter do
       source = 'module sprites_extra(output [7:0] spr_tile0, output spr_pal); endmodule'
       normalized = importer.send(:normalize_verilog_for_import, source, source_path: 'sprites_extra.v')
       expect(normalized).to include('output wire [7:0] spr_tile0', 'output wire spr_pal')
+      restaged = importer.send(:normalize_verilog_for_import, normalized, source_path: 'sprites_extra.v')
+      expect(restaged).to eq(normalized)
     end
 
     it 'connects the VHDL save-state ports by name despite GHDL grouping inputs first' do

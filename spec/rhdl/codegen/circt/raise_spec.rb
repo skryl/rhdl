@@ -21,6 +21,29 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
     FileUtils.rm_rf(tmp_dir)
   end
 
+  it 'preserves explicit zero enables regardless of the vendor-like module name' do
+    text = <<~MLIR
+      hw.module @altsyncram(in %byteena_a: i2, out q: i2) {
+        hw.output %byteena_a : i2
+      }
+      hw.module @mask_top(out q: i2) {
+        %off = hw.constant 0 : i2
+        %q = hw.instance "u" @altsyncram(byteena_a: %off : i2) -> (q: i2)
+        hw.output %q : i2
+      }
+    MLIR
+    result = RHDL::Codegen.raise_circt_components(text, namespace: Module.new, top: 'mask_top', strict: true)
+    expect(result.success?).to be(true)
+    top = result.components.fetch('mask_top')
+    [RHDL::Codegen::CIRCT::Design.from_mlir(text), top.to_circt_design(fresh: true)].each do |design|
+      sim = RHDL::Sim::Native::IR::Simulator.new(design.runtime_json)
+      sim.evaluate
+      expect(sim.peek('q')).to eq(0)
+    ensure
+      sim&.close
+    end
+  end
+
   describe '.dsl_features_for_module' do
     it 'classifies combinational behavior modules as Behavior-only' do
       mod = ir::ModuleOp.new(

@@ -940,7 +940,7 @@ module RHDL
             arcilator_mlir_path = RHDL::Codegen::CIRCT::Tooling.finalize_arc_mlir_for_arcilator!(
               arc_mlir_path: prepared.fetch(:arc_mlir_path),
               check_paths: [
-                prepared[:normalized_llhd_mlir_path],
+                prepared[:normalized_core_mlir_path],
                 prepared[:hwseq_mlir_path],
                 prepared[:flattened_hwseq_mlir_path],
                 prepared[:flattened_cleaned_hwseq_mlir_path],
@@ -1017,7 +1017,7 @@ module RHDL
           extra_args = ['--async-resets-as-sync', *observe_flags]
           threshold = arcilator_split_funcs_threshold
           extra_args << "--split-funcs-threshold=#{threshold}" if threshold
-          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: arc_mlir_path,
             state_file: state_path,
             out_path: ll_path,

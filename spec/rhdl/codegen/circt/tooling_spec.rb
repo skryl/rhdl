@@ -47,22 +47,21 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
       )
     end
 
-    it 'preserves an explicit circt-verilog IR mode override' do
-      expect(
-        described_class.circt_verilog_import_command(
-          verilog_path: 'in.v',
-          extra_args: ['--ir-moore']
-        )
-      ).to eq(['circt-verilog', '--detect-memories', '--ir-moore', 'in.v'])
+    it 'rejects non-HW modes before invoking the frontend' do
+      %w[--ir-moore --ir-llhd --ir-ast].each do |mode|
+        expect {
+          described_class.circt_verilog_import_command(verilog_path: 'in.v', extra_args: [mode])
+        }.to raise_error(ArgumentError, /--ir-hw/)
+      end
     end
 
     it 'does not duplicate detect-memories when explicitly requested' do
       expect(
         described_class.circt_verilog_import_command(
           verilog_path: 'in.v',
-          extra_args: ['--detect-memories', '--ir-moore']
+          extra_args: ['--detect-memories', '--ir-hw']
         )
-      ).to eq(['circt-verilog', '--detect-memories', '--ir-moore', 'in.v'])
+      ).to eq(['circt-verilog', '--detect-memories', '--ir-hw', 'in.v'])
     end
   end
 
@@ -110,28 +109,39 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
       end
     end
 
-    it 'preserves an explicit circt-verilog IR mode override' do
-      Dir.mktmpdir('tooling_spec_import_override') do |dir|
+    it 'refuses an incompatible toolchain before writing an import or export' do
+      expect(Open3).not_to receive(:capture3)
+      Dir.mktmpdir('tooling_version') do |dir|
+        tools = %w[circt-verilog firtool circt-opt].map do |name|
+          path = File.join(dir, name)
+          File.write(path, "#!/bin/sh\necho CIRCT firtool-1.4.0\n")
+          File.chmod(0o755, path)
+          path
+        end
+        results = [
+          described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: 'out.mlir', tool: tools[0]),
+          described_class.circt_mlir_to_verilog(mlir_path: 'in.mlir', out_path: 'out.v', tool: tools[1]),
+          described_class.run_external_command(tool: tools[2], cmd: [tools[2], 'in.mlir'], out_path: 'out.mlir')
+        ]
+        results.each do |result|
+          expect(result[:success]).to be(false)
+          expect(result[:stderr]).to include(RHDL::Codegen::CIRCT::Verifier::RELEASE, 'firtool-1.4.0')
+        end
+      end
+    end
+
+    it 'passes an explicit top through to the shared import command' do
+      Dir.mktmpdir('tooling_spec_import_top') do |dir|
         status = instance_double(Process::Status, success?: true)
         out_path = File.join(dir, 'out.mlir')
-        expected_cmd = described_class.circt_verilog_import_command(
-          verilog_path: 'in.v',
-          extra_args: ['--ir-moore']
-        )
-        expect(Open3).to receive(:capture3).with(*expected_cmd)
+        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-hw', '--top=foo', 'in.v')
                                              .and_return(["module {\n}\n", '', status])
-
         result = described_class.verilog_to_circt_mlir(
-          verilog_path: 'in.v',
-          out_path: out_path,
-          extra_args: ['--ir-moore']
+          verilog_path: 'in.v', out_path: out_path, extra_args: ['--top=foo']
         )
         expect(result[:success]).to be(true)
         expect(result[:command]).to eq(
-          described_class.circt_verilog_import_command_string(
-            verilog_path: 'in.v',
-            extra_args: ['--ir-moore']
-          )
+          described_class.circt_verilog_import_command_string(verilog_path: 'in.v', extra_args: ['--top=foo'])
         )
       end
     end
@@ -261,6 +271,9 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         )
 
         expect(result[:success]).to be(true), result.dig(:arc, :stderr).to_s
+        expect(result).not_to have_key(:moore_mlir_path)
+        expect(result.fetch(:core_mlir_path)).to eq(result.dig(:import, :output_path))
+        expect(File.read(result.fetch(:core_mlir_path))).to eq(File.read(result.fetch(:source_mlir_path)))
         expect(result.fetch(:unsupported_modules)).to be_empty
         expect(result.fetch(:transformed_modules)).to include('dff')
         hwseq = File.read(result.fetch(:hwseq_mlir_path))
@@ -291,7 +304,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         expect(result.dig(:flatten, :success)).to be(true), result.dig(:flatten, :stderr).to_s
         expect(File.basename(result.fetch(:source_mlir_path))).to eq('01.dff.input.core.mlir')
         expect(File.basename(result.fetch(:dbg_stripped_mlir_path))).to eq('02.dff.dbg_stripped.core.mlir')
-        expect(File.basename(result.fetch(:normalized_llhd_mlir_path))).to eq('03.dff.prepared.normalized.llhd.mlir')
+        expect(File.basename(result.fetch(:normalized_core_mlir_path))).to eq('03.dff.prepared.normalized.core.mlir')
         expect(File.basename(result.fetch(:hwseq_mlir_path))).to eq('04.dff.hwseq.mlir')
         expect(File.basename(result.fetch(:flattened_hwseq_mlir_path))).to eq('05.dff.flattened.hwseq.mlir')
         expect(File.basename(result.fetch(:flattened_cleaned_hwseq_mlir_path))).to eq('06.dff.flattened.cleaned.hwseq.mlir')
@@ -512,7 +525,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         expect(result[:success]).to be(true)
         expect(result.fetch(:include_steps)).to eq([:to_arc])
         expect(result.fetch(:dbg_stripped_mlir_path)).to be_nil
-        expect(result.fetch(:normalized_llhd_mlir_path)).to be_nil
+        expect(result.fetch(:normalized_core_mlir_path)).to be_nil
         expect(result.fetch(:hwseq_mlir_path)).to be_nil
         expect(result.fetch(:flattened_hwseq_mlir_path)).to be_nil
         expect(result.fetch(:flattened_cleaned_hwseq_mlir_path)).to be_nil

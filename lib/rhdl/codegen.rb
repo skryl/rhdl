@@ -14,7 +14,6 @@ require_relative "codegen/circt/import_cleanup"
 require_relative "codegen/circt/flatten"
 require_relative "codegen/circt/raise"
 require_relative "codegen/circt/runtime_json"
-require_relative "codegen/circt/arc_prepare"
 require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
 require_relative "codegen/circt/design"
@@ -78,7 +77,6 @@ module RHDL
       # `input_format` is passed through to tool adapters that support explicit format selection.
       def verilog_from_mlir(mlir_text, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil)
         CIRCT::Verifier.verify!(mlir_text) unless input_format.to_s == 'fir'
-        CIRCT::Verifier.require_tool!(tool.to_s) if %w[firtool circt-translate].include?(File.basename(tool.to_s))
         tmpdir = Dir.mktmpdir('rhdl_circt_verilog')
         mlir_path = File.join(tmpdir, 'input.mlir')
         out_path = File.join(tmpdir, 'output.v')

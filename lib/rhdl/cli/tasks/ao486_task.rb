@@ -188,7 +188,6 @@ module RHDL
             stub_modules: result.respond_to?(:stub_modules) ? Array(result.stub_modules) : [],
             files_written: result.respond_to?(:files_written) ? Array(result.files_written) : [],
             artifact_paths: {
-              moore_mlir_path: result.respond_to?(:moore_mlir_path) ? result.moore_mlir_path : nil,
               core_mlir_path: result.respond_to?(:core_mlir_path) ? result.core_mlir_path : nil,
               normalized_core_mlir_path: result.respond_to?(:normalized_core_mlir_path) ? result.normalized_core_mlir_path : nil
             },

@@ -9,35 +9,38 @@ module RHDL
   module Examples
     module GameBoy
       module Import
-        # IR runner that can execute either:
-        # - a raised component class, or
-        # - imported CIRCT MLIR raised in-memory.
-        #
-        # This runner is intentionally minimal and geared toward deterministic
-        # import parity checks.
+        # Use the same verified compilation for classes and imported designs.
+        # Precompiled JSON goes directly to the simulator, including its ports.
         class IrRunner
           SCREEN_WIDTH = 160
           SCREEN_HEIGHT = 144
-          RuntimePort = Struct.new(:name, :direction, :width, keyword_init: true)
-          RuntimeSignal = Struct.new(:name, :width, keyword_init: true)
-          RuntimeModule = Struct.new(:ports, :nets, :regs, keyword_init: true)
-
           attr_reader :cycles, :backend, :top_name
 
           def initialize(component_class: nil, mlir: nil, runtime_json: nil, top: 'gb', backend: :compile)
             @backend = backend
             @top_name = top.to_s
-            resolved = resolve_nodes(
-              component_class: component_class,
-              mlir: mlir,
-              runtime_json: runtime_json,
-              top: @top_name
-            )
-            top_module = resolved.fetch(:top_module)
-            runtime_nodes = resolved.fetch(:runtime_nodes)
+            if [component_class, mlir, runtime_json].compact.size != 1
+              raise ArgumentError, 'Provide exactly one of component_class, mlir, or runtime_json'
+            end
 
-            @input_ports = top_module.ports.select { |port| port.direction == :in }.map { |port| port.name.to_s }
-            @output_ports = top_module.ports.select { |port| port.direction == :out }.map { |port| port.name.to_s }
+            design = if component_class
+                       component_class.to_circt_design(top_name: @top_name)
+                     elsif mlir
+                       RHDL::Codegen::CIRCT::Design.from_mlir(mlir, top: @top_name)
+                     end
+            payload = RHDL::Sim::Native::IR.sim_json(design || runtime_json, backend: backend)
+            design = nil
+            trim_ruby_heap! if mlir
+
+            @sim = RHDL::Sim::Native::IR::Simulator.new(
+              payload,
+              backend: backend,
+              retain_ir_json: false,
+              trim_batched_gameboy_state: true
+            )
+            @use_batched = @sim.native? && @sim.gameboy_mode?
+            @input_ports = @sim.input_names
+            @output_ports = @sim.output_names
             @port_lookup = (@input_ports + @output_ports).each_with_object({}) do |name, acc|
               acc[name] = name
               acc[name.downcase] ||= name
@@ -47,21 +50,6 @@ module RHDL
               acc[name.downcase] ||= name
             end
             @signal_index_cache = {}
-            sim_json = RHDL::Sim::Native::IR.sim_json(runtime_nodes, backend: backend)
-            runtime_nodes = nil
-            top_module = nil
-            resolved = nil
-            trim_ruby_heap! if mlir
-
-            @sim = RHDL::Sim::Native::IR::Simulator.new(
-              sim_json,
-              backend: backend,
-              skip_signal_widths: true,
-              retain_ir_json: false,
-              trim_batched_gameboy_state: true
-            )
-            @use_batched = @sim.native? && @sim.gameboy_mode?
-
             @cycles = 0
             @rom = []
             @clock_enable_phase = 0
@@ -202,67 +190,6 @@ module RHDL
           end
 
           private
-
-          def resolve_nodes(component_class:, mlir:, runtime_json:, top:)
-            provided = [component_class, mlir, runtime_json].compact
-            if provided.length > 1
-              raise ArgumentError, 'Provide only one of component_class, mlir, or runtime_json'
-            end
-
-            if component_class
-              flat = component_class.to_flat_circt_nodes(top_name: top)
-              return { top_module: flat, runtime_nodes: flat }
-            end
-
-            if mlir
-              imported = RHDL::Codegen.import_circt_mlir(mlir, strict: true, top: top)
-              unless imported.success?
-                message = Array(imported.diagnostics).map { |diag| diag.respond_to?(:message) ? diag.message : diag.to_s }.join("\n")
-                raise RuntimeError, "Failed to import CIRCT MLIR for runtime:\n#{message}"
-              end
-
-              flat = RHDL::Codegen::CIRCT::Flatten.to_flat_module(imported.modules, top: top)
-              return { top_module: flat, runtime_nodes: flat }
-            end
-
-            if runtime_json
-              if runtime_json.is_a?(String)
-                return {
-                  top_module: RuntimeModule.new(ports: [], nets: [], regs: []),
-                  runtime_nodes: runtime_json
-                }
-              end
-
-              payload = runtime_json
-              module_payload = Array(payload['modules']).find { |mod| mod['name'].to_s == top } || Array(payload['modules']).first
-              raise ArgumentError, "Runtime JSON missing module '#{top}'" unless module_payload
-
-              return {
-                top_module: runtime_module_from_payload(module_payload),
-                runtime_nodes: runtime_json
-              }
-            end
-
-            raise ArgumentError, 'One of component_class, mlir, or runtime_json is required'
-          end
-
-          def runtime_module_from_payload(payload)
-            RuntimeModule.new(
-              ports: Array(payload['ports']).map do |port|
-                RuntimePort.new(
-                  name: port.fetch('name'),
-                  direction: port.fetch('direction').to_sym,
-                  width: port.fetch('width').to_i
-                )
-              end,
-              nets: Array(payload['nets']).map do |net|
-                RuntimeSignal.new(name: net.fetch('name'), width: net.fetch('width').to_i)
-              end,
-              regs: Array(payload['regs']).map do |reg|
-                RuntimeSignal.new(name: reg.fetch('name'), width: reg.fetch('width').to_i)
-              end
-            )
-          end
 
           def initialize_inputs
             @input_ports.each { |name| @sim.poke(name, 0) }

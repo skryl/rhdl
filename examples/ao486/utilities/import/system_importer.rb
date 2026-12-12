@@ -36,7 +36,6 @@ module RHDL
             :output_dir,
             :files_written,
             :workspace,
-            :moore_mlir_path,
             :core_mlir_path,
             :normalized_core_mlir_path,
             :command_log,
@@ -171,7 +170,6 @@ module RHDL
                 diagnostics: diagnostics,
                 command_log: command_log,
                 workspace: workspace,
-                moore_mlir_path: prepared[:moore_mlir_path],
                 core_mlir_path: prepared[:core_mlir_path],
                 normalized_core_mlir_path: prepared[:normalized_core_mlir_path],
                 strategy_requested: import_strategy,
@@ -195,6 +193,7 @@ module RHDL
               File.read(prepared[:core_mlir_path]),
               diagnostics: diagnostics
             )
+            RHDL::Codegen::CIRCT::Verifier.verify!(normalized_core_mlir)
             File.write(prepared[:normalized_core_mlir_path], normalized_core_mlir)
             emit_artifact_size_progress('normalized core MLIR', prepared[:normalized_core_mlir_path])
 
@@ -203,16 +202,11 @@ module RHDL
             clean_output_dir! if clean_output
 
             emit_progress("raise CIRCT -> RHDL: #{output_dir}")
-            # Tree strategy imports full module trees whose behavior may not be
-            # fully recoverable.  Use non-strict mode for tree so that missing
-            # output assignments produce warnings with placeholders rather than
-            # hard errors.
-            effective_strict = strict && strategy_used != :tree
             raise_result = RHDL::Codegen.raise_circt(
               normalized_core_mlir,
               out_dir: output_dir,
               top: top,
-              strict: effective_strict,
+              strict: strict,
               format: false
             )
             format_result = if format_output
@@ -241,7 +235,6 @@ module RHDL
               output_dir: output_dir,
               files_written: files_written,
               workspace: workspace,
-              moore_mlir_path: prepared[:moore_mlir_path],
               core_mlir_path: prepared[:core_mlir_path],
               normalized_core_mlir_path: prepared[:normalized_core_mlir_path],
               command_log: command_log,
@@ -265,7 +258,7 @@ module RHDL
 
           private
 
-          def failed_result(diagnostics:, command_log:, workspace: nil, moore_mlir_path: nil, core_mlir_path: nil,
+          def failed_result(diagnostics:, command_log:, workspace: nil, core_mlir_path: nil,
                             normalized_core_mlir_path: nil, strategy_requested: import_strategy, strategy_used: nil,
                             fallback_used: false, attempted_strategies: strategy_attempts, stub_modules: [],
                             closure_modules: [], module_files_by_name: {}, staged_module_files_by_name: {},
@@ -275,7 +268,6 @@ module RHDL
               output_dir: output_dir,
               files_written: [],
               workspace: workspace,
-              moore_mlir_path: moore_mlir_path,
               core_mlir_path: core_mlir_path,
               normalized_core_mlir_path: normalized_core_mlir_path,
               command_log: command_log,
@@ -378,7 +370,6 @@ module RHDL
             staged_system_path = File.join(workspace, "#{basename}.v")
             stub_path = File.join(workspace, "stubs.#{strategy}.v")
             wrapper_path = File.join(workspace, "import_all.#{strategy}.sv")
-            moore_mlir_path = File.join(workspace, "#{basename}.#{strategy}.moore.mlir")
             core_mlir_path = File.join(workspace, "#{basename}.#{strategy}.core.mlir")
             normalized_core_mlir_path = File.join(workspace, "#{basename}.#{strategy}.normalized.core.mlir")
 
@@ -428,7 +419,6 @@ module RHDL
               stub_path: stub_path,
               wrapper_path: wrapper_path,
               include_paths: include_paths.freeze,
-              moore_mlir_path: moore_mlir_path,
               core_mlir_path: core_mlir_path,
               normalized_core_mlir_path: normalized_core_mlir_path,
               stub_modules: stub_ports.keys.sort,
@@ -488,42 +478,17 @@ module RHDL
           end
 
           def run_import_pipeline(prepared, diagnostics:, command_log:)
-            emit_progress("run #{circt_verilog_import_command_string(prepared[:wrapper_path])} -> #{File.basename(prepared[:moore_mlir_path])}")
+            emit_progress("run #{circt_verilog_import_command_string(prepared[:wrapper_path])} -> #{File.basename(prepared[:core_mlir_path])}")
             import_result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
               verilog_path: prepared[:wrapper_path],
-              out_path: prepared[:moore_mlir_path],
+              out_path: prepared[:core_mlir_path],
               tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_IMPORT_TOOL,
               extra_args: circt_verilog_import_extra_args
             )
             command_log << import_result[:command]
             append_diagnostics(diagnostics, import_result[:stderr], max_lines: 60)
             return { success: false, stage: :import, stderr: import_result[:stderr] } unless import_result[:success]
-            emit_artifact_size_progress('moore MLIR', prepared[:moore_mlir_path])
-
-            imported_text = File.read(prepared[:moore_mlir_path])
-            if imported_text.include?('moore.module')
-              lower_cmd = [
-                'circt-opt',
-                '--moore-lower-concatref',
-                '--canonicalize',
-                '--moore-lower-concatref',
-                '--convert-moore-to-core',
-                '--llhd-sig2reg',
-                '--canonicalize',
-                prepared[:moore_mlir_path],
-                '-o',
-                prepared[:core_mlir_path]
-              ]
-              emit_progress("run circt-opt -> #{File.basename(prepared[:core_mlir_path])}")
-              lower_result = run_command(lower_cmd, chdir: prepared[:command_chdir])
-              command_log << lower_result[:command]
-              append_diagnostics(diagnostics, lower_result[:stderr], max_lines: 60)
-              return { success: false, stage: :lower, stderr: lower_result[:stderr] } unless lower_result[:success]
-              emit_artifact_size_progress('core MLIR', prepared[:core_mlir_path])
-            else
-              FileUtils.cp(prepared[:moore_mlir_path], prepared[:core_mlir_path])
-              emit_artifact_size_progress('core MLIR', prepared[:core_mlir_path])
-            end
+            emit_artifact_size_progress('core MLIR', prepared[:core_mlir_path])
 
             emit_progress('import pipeline complete')
             { success: true, stage: :done }

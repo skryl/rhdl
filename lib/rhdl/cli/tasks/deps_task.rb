@@ -15,6 +15,7 @@ module RHDL
       class DepsTask < Task
         # LLHD syntax and Arcilator's runtime ABI vary across CIRCT releases.
         CIRCT_RELEASE = RHDL::Codegen::CIRCT::Verifier::RELEASE
+        CIRCT_TOOLS = %w[circt-opt circt-verilog firtool arcilator].freeze
         CIRCT_SHA256 = {
           'circt-full-shared-linux-x64.tar.gz' => '09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6',
           'circt-full-shared-macos-x64.tar.gz' => '05c035e4738f838dcc8a12b2ee0b4deba403143610590888dc04786c410e1a72'
@@ -81,38 +82,7 @@ module RHDL
             end
           end
 
-          # Check for arcilator (CIRCT tools)
-          puts
-          arcilator_health_checks = arcilator_tool_health_checks
-          missing_arcilator_tools = arcilator_health_checks.keys.reject do |tool|
-            command_healthy?(tool, arcilator_health_checks.fetch(tool))
-          end
-
-          if missing_arcilator_tools.empty?
-            version = command_output_first_line(arcilator_health_checks.fetch('firtool'))
-            puts "[OK] arcilator tools are installed (firtool: #{version})"
-          else
-            puts "[MISSING] arcilator tools not fully installed (missing or broken: #{missing_arcilator_tools.join(', ')})"
-            puts
-
-            install_arcilator(platform)
-
-            puts
-            remaining = arcilator_health_checks.keys.reject do |tool|
-              command_healthy?(tool, arcilator_health_checks.fetch(tool))
-            end
-            if remaining.empty?
-              version = command_output_first_line(arcilator_health_checks.fetch('firtool'))
-              puts "[OK] arcilator tools installed successfully (firtool: #{version})"
-            else
-              puts "[WARN] arcilator tool installation may have failed (still missing or broken: #{remaining.join(', ')})"
-              remaining.each do |tool|
-                diagnostic = command_output_first_line(arcilator_health_checks.fetch(tool))
-                puts "  #{tool}: #{diagnostic}" if diagnostic && !diagnostic.empty?
-              end
-              puts "  Install CIRCT tools (firtool, arcilator, circt-verilog, circt-opt, llc) from https://github.com/llvm/circt"
-            end
-          end
+          install_circt(platform)
 
           # Check ArcToGPU / Metal path prerequisites (optional)
           puts
@@ -210,6 +180,24 @@ module RHDL
           puts "Dependency check complete."
         end
 
+        # Install just the verified CIRCT distribution for HDL and web builds.
+        def install_circt(platform = detect_platform)
+          checks = arcilator_tool_health_checks
+          missing = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
+          if missing.empty?
+            puts "[OK] arcilator tools are installed (CIRCT #{CIRCT_RELEASE})"
+            return
+          end
+
+          puts "[MISSING] CIRCT #{CIRCT_RELEASE} tools missing or incompatible: #{missing.join(', ')}"
+          install_arcilator(platform)
+          remaining = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
+          unless remaining.empty?
+            raise "CIRCT #{CIRCT_RELEASE} installation failed for #{remaining.join(', ')}"
+          end
+          puts "[OK] arcilator tools installed successfully (CIRCT #{CIRCT_RELEASE})"
+        end
+
         # Check test dependencies status
         def check_status
           puts_header("RHDL Test Dependencies Status")
@@ -217,14 +205,14 @@ module RHDL
           deps = {
             'iverilog' => { cmd: 'iverilog -V', optional: true, desc: 'Icarus Verilog (for gate-level simulation tests)' },
             'verilator' => { cmd: 'verilator --version', optional: true, desc: 'Verilator (for high-performance Verilog simulation)' },
-            'firtool' => { cmd: 'firtool --version', optional: true, desc: 'CIRCT firtool (for Arcilator HDL simulation)' },
+            'firtool' => { cmd: 'firtool --version', optional: false, desc: 'CIRCT firtool (Verilog export)' },
             'arcilator' => { cmd: 'arcilator --version', optional: true, desc: 'CIRCT Arcilator (cycle-based HDL simulator)' },
             'circt-verilog' => { cmd: 'circt-verilog --version', optional: false, desc: 'CIRCT Verilog frontend (core-dialect import)' },
             'circt-opt' => { cmd: 'circt-opt --version', optional: false, desc: 'CIRCT verifier (required for compilation)' },
             'llc' => { cmd: 'llc --version', optional: true, desc: 'LLVM static compiler (for Arcilator HDL simulation)' },
             'mlir-opt' => { cmd: 'mlir-opt --version', optional: true, desc: 'MLIR optimizer (GPU/SPIR-V lowering passes)' },
             'spirv-cross' => { cmd: 'spirv-cross --version', optional: true, desc: 'SPIR-V to Metal shader cross-compiler' },
-            'circt-translate' => { cmd: 'circt-translate --version', optional: true, desc: 'CIRCT translate utility (MLIR export fallback / legacy translation paths)' },
+            'circt-translate' => { cmd: 'circt-translate --version', optional: true, desc: 'CIRCT translation utility' },
             'ghdl' => { cmd: 'ghdl --version', optional: true, desc: 'GHDL (VHDL synth frontend for mixed-language import)' },
             'dot' => { cmd: 'dot -V', optional: true, desc: 'Graphviz (for diagram rendering)' },
             'bun' => { cmd: 'bun --version', optional: true, desc: 'Bun (for web and desktop tooling)' },
@@ -233,12 +221,20 @@ module RHDL
           }
 
           deps.each do |name, info|
-            available = command_available?(name)
+            available = if CIRCT_TOOLS.include?(name)
+                          command_healthy?(name, info[:cmd])
+                        else
+                          command_available?(name)
+                        end
             status = available ? "[OK]" : (info[:optional] ? "[OPTIONAL]" : "[MISSING]")
-            version = available ? command_output_first_line(info[:cmd]) : "not installed"
+            version = if CIRCT_TOOLS.include?(name)
+                        "requires CIRCT #{CIRCT_RELEASE}"
+                      elsif available
+                        command_output_first_line(info[:cmd])
+                      end
 
             puts "#{status.ljust(12)} #{name.ljust(12)} - #{info[:desc]}"
-            puts "             #{version}" if available
+            puts "             #{version}" if version
           end
 
           ghdl_synth_capable, ghdl_synth_detail = ghdl_synth_probe
@@ -347,8 +343,10 @@ module RHDL
         def command_healthy?(tool, version_cmd)
           return false unless command_available?(tool)
 
-          _, status = run_command_with_timeout(version_cmd)
-          status&.success? || false
+          output, status = run_command_with_timeout(version_cmd)
+          return false unless status&.success?
+
+          !CIRCT_TOOLS.include?(tool) || RHDL::Codegen::CIRCT::Verifier.compatible_version?(output)
         end
 
         def ghdl_synth_probe

@@ -110,7 +110,7 @@ module RHDL
             raise "Arcilator input preparation failed:\n#{error}"
           end
 
-          stdout, stderr, status = Open3.capture3(*RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          stdout, stderr, status = Open3.capture3(*RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: state_path,
             out_path: ll_path,

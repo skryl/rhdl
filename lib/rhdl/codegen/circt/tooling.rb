@@ -4,6 +4,7 @@ require 'open3'
 require 'shellwords'
 require 'fileutils'
 require_relative 'import_cleanup'
+require_relative 'verifier'
 
 module RHDL
   module Codegen
@@ -19,7 +20,7 @@ module RHDL
         DEFAULT_VHDL_IMPORT_TOOL = 'ghdl'
         DEFAULT_ARC_FLATTEN_PIPELINE = 'builtin.module(hw-flatten-modules{hw-inline-public hw-inline-with-state})'
         DEFAULT_ARC_CLEANUP_PASSES = ['--canonicalize', '--cse'].freeze
-        DEFAULT_ARC_PREP_INCLUDE_STEPS = %i[strip_dbg strip_llhd flatten canonicalize to_arc].freeze
+        DEFAULT_ARC_PREP_INCLUDE_STEPS = %i[strip_dbg normalize_core flatten canonicalize to_arc].freeze
         DEFAULT_ARCILATOR_SPLIT_FUNCS_THRESHOLD = 100
         DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES = [
           '--llhd-sig2reg',
@@ -39,9 +40,11 @@ module RHDL
 
         def circt_verilog_import_args(extra_args: [])
           args = Array(extra_args).dup
-          unless args.any? { |arg| arg.to_s.start_with?('--ir-') }
-            args.unshift(DEFAULT_CIRCT_VERILOG_IMPORT_MODE)
+          modes = args.select { |arg| arg.to_s.start_with?('--ir-') }
+          unless modes.empty? || modes == [DEFAULT_CIRCT_VERILOG_IMPORT_MODE]
+            raise ArgumentError, 'Verilog import requires a single --ir-hw core IR output'
           end
+          args.unshift(DEFAULT_CIRCT_VERILOG_IMPORT_MODE) if modes.empty?
           DEFAULT_CIRCT_VERILOG_IMPORT_PASSES.reverse_each do |default_arg|
             args.unshift(default_arg) unless args.include?(default_arg)
           end
@@ -65,6 +68,11 @@ module RHDL
           ['arcilator', mlir_path.to_s] + args + ["--state-file=#{state_file}", '-o', out_path.to_s]
         end
 
+        def arcilator_command!(**args)
+          Verifier.require_tool!('arcilator')
+          arcilator_command(**args)
+        end
+
         def arcilator_command_string(mlir_path:, state_file:, out_path:, extra_args: [])
           shell_join(arcilator_command(mlir_path: mlir_path, state_file: state_file, out_path: out_path, extra_args: extra_args))
         end
@@ -78,116 +86,30 @@ module RHDL
           )
           return failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: preflight_error) if preflight_error
 
-          stdout, stderr, status = Open3.capture3(*cmd)
-          if status.success?
+          result = run_external_command(tool: tool, cmd: cmd, out_path: out_path)
+          if result[:success]
             FileUtils.mkdir_p(File.dirname(out_path.to_s))
-            File.write(out_path, stdout)
+            File.write(out_path, result.fetch(:stdout))
           end
-
-          {
-            success: status.success?,
-            command: shell_join(cmd),
-            stdout: stdout,
-            stderr: stderr,
-            output_path: out_path.to_s,
-            tool: tool
-          }
-        rescue Errno::ENOENT
-          failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: "Tool not found: #{tool}")
+          result
         end
 
         def prepare_arc_mlir_from_verilog(verilog_path:, work_dir:, tool: DEFAULT_VERILOG_IMPORT_TOOL, stub_modules: [],
                                           cleanup_mode: :semantic)
           FileUtils.mkdir_p(work_dir)
 
-          moore_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: 'import', step: 1, suffix: 'core.mlir')
-          stripped_moore_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: 'import', step: 2, suffix: 'dbg_stripped.core.mlir')
-
-          import = verilog_to_circt_mlir(
-            verilog_path: verilog_path,
-            out_path: moore_mlir_path,
-            tool: tool
-          )
+          core_path = stage_artifact_path(work_dir: work_dir, base_name: 'import', step: 1, suffix: 'core.mlir')
+          import = verilog_to_circt_mlir(verilog_path: verilog_path, out_path: core_path, tool: tool)
           return prepare_arc_failure(import: import, work_dir: work_dir) unless import[:success]
 
-          FileUtils.cp(moore_mlir_path, stripped_moore_mlir_path)
-          strip_dbg_ops!(stripped_moore_mlir_path)
-          imported_text = File.read(stripped_moore_mlir_path)
-
-          unless imported_text.include?('moore.module')
-            prepared = prepare_arc_mlir_from_circt_mlir(
-              mlir_path: stripped_moore_mlir_path,
-              work_dir: work_dir,
-              base_name: 'import',
-              stub_modules: stub_modules,
-              cleanup_mode: cleanup_mode,
-              stage_index_offset: 2
-            )
-
-            return {
-              success: prepared[:success],
-              import: import,
-              normalize: prepared[:normalize],
-              transform: prepared[:transform],
-              flatten: prepared[:flatten],
-              arc: prepared[:arc],
-              moore_mlir_path: moore_mlir_path,
-              source_mlir_path: prepared[:source_mlir_path],
-              dbg_stripped_mlir_path: prepared[:dbg_stripped_mlir_path],
-              normalized_llhd_mlir_path: prepared[:normalized_llhd_mlir_path],
-              hwseq_mlir_path: prepared[:hwseq_mlir_path],
-              flattened_hwseq_mlir_path: prepared[:flattened_hwseq_mlir_path],
-              flattened_cleaned_hwseq_mlir_path: prepared[:flattened_cleaned_hwseq_mlir_path],
-              arc_mlir_path: prepared[:arc_mlir_path],
-              transformed_modules: prepared[:transformed_modules],
-              unsupported_modules: prepared[:unsupported_modules]
-            }
-          end
-
-          normalized_llhd_mlir_path = stage_artifact_path(
-            work_dir: work_dir,
-            base_name: 'import',
-            step: 3,
-            suffix: 'normalized.llhd.mlir'
-          )
-
-          normalize_cmd = [
-            'circt-opt',
-            '--moore-lower-concatref',
-            '--canonicalize',
-            '--moore-lower-concatref',
-            '--convert-moore-to-core',
-            '--llhd-sig2reg',
-            '--canonicalize',
-            '--llhd-lower-processes',
-            '--llhd-wrap-procedural-ops',
-            '--llhd-inline-calls',
-            '--llhd-hoist-signals',
-            '--llhd-remove-control-flow',
-            '--llhd-mem2reg',
-            '--llhd-deseq',
-            '--llhd-sig2reg',
-            '--canonicalize',
-            stripped_moore_mlir_path,
-            '-o',
-            normalized_llhd_mlir_path
-          ]
-          normalize = run_external_command(tool: 'circt-opt', cmd: normalize_cmd, out_path: normalized_llhd_mlir_path)
-          return prepare_arc_failure(import: import, normalize: normalize, work_dir: work_dir) unless normalize[:success]
-
-          prepared = prepare_arc_mlir_from_circt_mlir(
-            mlir_path: normalized_llhd_mlir_path,
+          prepare_arc_mlir_from_circt_mlir(
+            mlir_path: core_path,
             work_dir: work_dir,
             base_name: 'import',
             stub_modules: stub_modules,
             cleanup_mode: cleanup_mode,
-            stage_index_offset: 3
-          )
-          prepared.merge(
-            import: import,
-            normalize: normalize,
-            moore_mlir_path: moore_mlir_path
-          )
+            stage_index_offset: 1
+          ).merge(import: import, core_mlir_path: core_path)
         end
 
         def prepare_arc_mlir_from_circt_mlir(mlir_path:, work_dir:, base_name: 'import', top: nil, strict: false,
@@ -199,19 +121,18 @@ module RHDL
           include_steps = normalize_arc_prep_include_steps(include)
           source_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 1, suffix: 'input.core.mlir')
           dbg_stripped_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 2, suffix: 'dbg_stripped.core.mlir')
-          normalized_llhd_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 3, suffix: 'prepared.normalized.llhd.mlir')
+          normalized_core_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 3, suffix: 'prepared.normalized.core.mlir')
           hwseq_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 4, suffix: 'hwseq.mlir')
           flattened_hwseq_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 5, suffix: 'flattened.hwseq.mlir')
           flattened_cleaned_hwseq_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 6, suffix: 'flattened.cleaned.hwseq.mlir')
           arc_mlir_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 7, suffix: 'arc.mlir')
-          syntax_cleanup_path = stage_artifact_path(work_dir: work_dir, base_name: base_name, step: stage_index_offset + 2, suffix: 'syntax.cleaned.core.mlir')
 
           text = File.read(mlir_path)
           File.write(source_mlir_path, text)
           current_path = source_mlir_path
           current_text = text
 
-          normalize = skipped_stage_result(tool: 'ruby-import-cleanup', out_path: normalized_llhd_mlir_path)
+          normalize = skipped_stage_result(tool: 'ruby-import-cleanup', out_path: normalized_core_mlir_path)
           transform = skipped_transform_result(current_text)
           flatten = skipped_stage_result(tool: 'circt-opt', out_path: flattened_hwseq_mlir_path)
           flatten_cleanup = skipped_stage_result(tool: 'circt-opt', out_path: flattened_cleaned_hwseq_mlir_path)
@@ -226,10 +147,21 @@ module RHDL
             dbg_stripped_mlir_path = nil
           end
 
-          if include_steps.include?(:strip_llhd)
+          if include_steps.include?(:normalize_core)
             normalize =
               case cleanup_mode
               when :semantic, :llhd_only
+                # Let upstream CIRCT resolve control flow and delta cycles
+                # before projecting the remaining signal overlays into HW.
+                if cleanup_mode == :semantic && current_text.include?('llhd.')
+                  begin
+                    current_text = lower_core_control_flow(current_path)
+                  rescue RuntimeError => e
+                    failure = failed_result(tool: 'circt-opt', cmd: core_control_flow_command(current_path),
+                                            out_path: normalized_core_mlir_path, stderr: e.message)
+                    return prepare_arc_failure(normalize: failure, work_dir: work_dir)
+                  end
+                end
                 cleaned_text = cleanup_imported_core_mlir_text(
                   current_text,
                   top: top,
@@ -238,19 +170,19 @@ module RHDL
                   stub_modules: stub_modules,
                   llhd_only: cleanup_mode == :llhd_only
                 )
-                File.write(normalized_llhd_mlir_path, cleaned_text)
+                File.write(normalized_core_mlir_path, cleaned_text)
                 {
                   success: true,
                   command: nil,
                   stdout: '',
                   stderr: '',
-                  output_path: normalized_llhd_mlir_path,
+                  output_path: normalized_core_mlir_path,
                   tool: cleanup_mode == :llhd_only ? 'ruby-import-cleanup-llhd-only' : 'ruby-import-cleanup'
                 }
               when :syntax_only
                 syntax_only_arc_input_cleanup!(
                   input_path: current_path,
-                  output_path: syntax_cleanup_path,
+                  output_path: normalized_core_mlir_path,
                   stub_modules: stub_modules
                 )
               end
@@ -259,93 +191,49 @@ module RHDL
             current_path = normalize.fetch(:output_path)
             current_text = File.read(current_path)
 
-            transform =
-              if cleanup_mode == :syntax_only
-                {
-                  success: true,
-                  output_text: current_text,
-                  transformed_modules: module_names_from_core_mlir(current_text),
-                  unsupported_modules: []
-                }
-              else
-                prepare_hwseq_from_circt_mlir_text(current_text)
-              end
+            if current_text.include?('llhd.')
+              failure = normalize.merge(success: false, stderr: 'CIRCT core normalization left unsupported LLHD operations')
+              return prepare_arc_failure(normalize: failure, work_dir: work_dir)
+            end
+            transform = {
+              success: true,
+              output_text: current_text,
+              transformed_modules: module_names_from_core_mlir(current_text),
+              unsupported_modules: []
+            }
             File.write(hwseq_mlir_path, transform.fetch(:output_text))
             current_path = hwseq_mlir_path
             current_text = transform.fetch(:output_text)
           else
-            normalized_llhd_mlir_path = nil
+            normalized_core_mlir_path = nil
             hwseq_mlir_path = nil
           end
 
           if include_steps.include?(:flatten)
-            flatten = if transform.fetch(:unsupported_modules).empty?
-                        flatten_hwseq_for_arc(
-                          hwseq_mlir_path: current_path,
-                          output_path: flattened_hwseq_mlir_path,
-                          work_dir: work_dir,
-                          base_name: base_name
-                        )
-                      else
-                        failed_result(
-                          tool: 'circt-opt',
-                          out_path: flattened_hwseq_mlir_path,
-                          cmd: arc_flatten_command(
-                            input_path: current_path,
-                            output_path: flattened_hwseq_mlir_path,
-                            work_dir: work_dir,
-                            base_name: base_name
-                          ),
-                          stderr: format_unsupported_modules(transform.fetch(:unsupported_modules))
-                        )
-                      end
+            flatten = flatten_hwseq_for_arc(
+              hwseq_mlir_path: current_path, output_path: flattened_hwseq_mlir_path,
+              work_dir: work_dir, base_name: base_name
+            )
             current_path = flattened_hwseq_mlir_path if flatten[:success]
           else
             flattened_hwseq_mlir_path = nil
           end
 
-          if include_steps.include?(:canonicalize)
-            flatten_cleanup = if transform.fetch(:unsupported_modules).empty? && flatten[:success]
-                                cleanup_flattened_hwseq_for_arc(
-                                  flattened_hwseq_mlir_path: current_path,
-                                  output_path: flattened_cleaned_hwseq_mlir_path,
-                                  work_dir: work_dir,
-                                  base_name: base_name
-                                )
-                              else
-                                failed_result(
-                                  tool: 'circt-opt',
-                                  out_path: flattened_cleaned_hwseq_mlir_path,
-                                  cmd: arc_cleanup_command(
-                                    input_path: current_path,
-                                    output_path: flattened_cleaned_hwseq_mlir_path,
-                                    work_dir: work_dir,
-                                    base_name: base_name
-                                  ),
-                                  stderr: flatten[:stderr]
-                                )
-                              end
+          if include_steps.include?(:canonicalize) && flatten[:success]
+            flatten_cleanup = cleanup_flattened_hwseq_for_arc(
+              flattened_hwseq_mlir_path: current_path, output_path: flattened_cleaned_hwseq_mlir_path,
+              work_dir: work_dir, base_name: base_name
+            )
             current_path = flattened_cleaned_hwseq_mlir_path if flatten_cleanup[:success]
           else
             flattened_cleaned_hwseq_mlir_path = nil
           end
 
-          if include_steps.include?(:to_arc)
-            arc_command = arc_convert_command(input_path: current_path, output_path: arc_mlir_path)
-            arc = if transform.fetch(:unsupported_modules).empty?
-                    run_external_command(
-                      tool: 'circt-opt',
-                      cmd: arc_command,
-                      out_path: arc_mlir_path
-                    )
-                  else
-                    failed_result(
-                      tool: 'circt-opt',
-                      out_path: arc_mlir_path,
-                      cmd: arc_command,
-                      stderr: format_unsupported_modules(transform.fetch(:unsupported_modules))
-                    )
-                  end
+          if include_steps.include?(:to_arc) && flatten[:success] && flatten_cleanup[:success]
+            arc = run_external_command(
+              tool: 'circt-opt', cmd: arc_convert_command(input_path: current_path, output_path: arc_mlir_path),
+              out_path: arc_mlir_path
+            )
           else
             arc_mlir_path = nil
           end
@@ -359,10 +247,10 @@ module RHDL
             flatten_cleanup: flatten_cleanup,
             canonicalize: flatten_cleanup,
             arc: arc,
-            moore_mlir_path: nil,
+            core_mlir_path: mlir_path,
             source_mlir_path: source_mlir_path,
             dbg_stripped_mlir_path: dbg_stripped_mlir_path && File.file?(dbg_stripped_mlir_path) ? dbg_stripped_mlir_path : nil,
-            normalized_llhd_mlir_path: normalized_llhd_mlir_path && File.file?(normalized_llhd_mlir_path) ? normalized_llhd_mlir_path : nil,
+            normalized_core_mlir_path: normalized_core_mlir_path && File.file?(normalized_core_mlir_path) ? normalized_core_mlir_path : nil,
             hwseq_mlir_path: hwseq_mlir_path && File.file?(hwseq_mlir_path) ? hwseq_mlir_path : nil,
             flattened_hwseq_mlir_path: flattened_hwseq_mlir_path && File.file?(flattened_hwseq_mlir_path) ? flattened_hwseq_mlir_path : nil,
             flattened_cleaned_hwseq_mlir_path: flattened_cleaned_hwseq_mlir_path && File.file?(flattened_cleaned_hwseq_mlir_path) ? flattened_cleaned_hwseq_mlir_path : nil,
@@ -408,6 +296,11 @@ module RHDL
         end
 
         def circt_mlir_to_verilog(mlir_path:, out_path:, tool: DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil)
+          unless tool_basename(tool) == DEFAULT_VERILOG_EXPORT_TOOL
+            return failed_result(tool: tool, out_path: out_path, cmd: [tool],
+                                 stderr: 'Verilog export requires firtool from the pinned CIRCT release')
+          end
+
           cmd = mlir_export_command(
             tool: tool,
             mlir_path: mlir_path,
@@ -415,18 +308,7 @@ module RHDL
             extra_args: extra_args,
             input_format: input_format
           )
-          stdout, stderr, status = Open3.capture3(*cmd)
-
-          {
-            success: status.success?,
-            command: shell_join(cmd),
-            stdout: stdout,
-            stderr: stderr,
-            output_path: out_path.to_s,
-            tool: tool
-          }
-        rescue Errno::ENOENT
-          failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: "Tool not found: #{tool}")
+          run_external_command(tool: tool, cmd: cmd, out_path: out_path)
         end
 
         def ghdl_analyze(vhdl_path:, workdir:, std: '08', work: 'work', tool: DEFAULT_VHDL_IMPORT_TOOL, extra_args: [])
@@ -475,19 +357,14 @@ module RHDL
         end
 
         def mlir_export_command(tool:, mlir_path:, out_path:, extra_args:, input_format:)
-          case tool_basename(tool)
-          when 'firtool'
-            args = Array(extra_args)
-            unless args.any? { |arg| arg.to_s.start_with?('--format=') }
-              args = ["--format=#{input_format || 'mlir'}"] + args
-            end
-            unless args.any? { |arg| arg.to_s.start_with?('--lowering-options=') }
-              args = ["--lowering-options=#{DEFAULT_FIRTOOL_LOWERING_OPTIONS}"] + args
-            end
-            [tool, mlir_path.to_s, '--verilog', '-o', out_path.to_s] + args
-          else
-            [tool, '--export-verilog', mlir_path.to_s, '-o', out_path.to_s] + Array(extra_args)
+          args = Array(extra_args)
+          unless args.any? { |arg| arg.to_s.start_with?('--format=') }
+            args = ["--format=#{input_format || 'mlir'}"] + args
           end
+          unless args.any? { |arg| arg.to_s.start_with?('--lowering-options=') }
+            args = ["--lowering-options=#{DEFAULT_FIRTOOL_LOWERING_OPTIONS}"] + args
+          end
+          [tool, mlir_path.to_s, '--verilog', '-o', out_path.to_s] + args
         end
 
         def tool_basename(tool)
@@ -515,10 +392,10 @@ module RHDL
             },
             flatten: nil,
             arc: nil,
-            moore_mlir_path: import && import[:output_path],
+            core_mlir_path: import && import[:output_path],
             source_mlir_path: stage_artifact_path(work_dir: work_dir, base_name: 'import', step: 1, suffix: 'input.core.mlir'),
             dbg_stripped_mlir_path: nil,
-            normalized_llhd_mlir_path: normalize && normalize[:output_path],
+            normalized_core_mlir_path: normalize && normalize[:output_path],
             hwseq_mlir_path: stage_artifact_path(work_dir: work_dir, base_name: 'import', step: 4, suffix: 'hwseq.mlir'),
             flattened_hwseq_mlir_path: nil,
             flattened_cleaned_hwseq_mlir_path: nil,
@@ -526,17 +403,6 @@ module RHDL
             transformed_modules: [],
             unsupported_modules: []
           }
-        end
-
-        def prepare_hwseq_from_circt_mlir_text(text)
-          return {
-            success: true,
-            output_text: text,
-            transformed_modules: module_names_from_core_mlir(text),
-            unsupported_modules: []
-          } unless text.include?('llhd.')
-
-          ArcPrepare.transform_normalized_llhd(text)
         end
 
         def cleanup_imported_core_mlir_text(text, top:, strict:, extern_modules:, stub_modules:, llhd_only: false)
@@ -643,12 +509,24 @@ module RHDL
           )
         end
 
+        def lower_core_control_flow(input_path)
+          cmd = core_control_flow_command(input_path)
+          result = run_external_command(tool: 'circt-opt', cmd: cmd, out_path: '-')
+          raise "CIRCT core normalization failed.\n#{result[:stderr]}" unless result[:success]
+
+          result.fetch(:stdout)
+        end
+
+        def core_control_flow_command(input_path)
+          ['circt-opt'] + DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + [input_path.to_s]
+        end
+
         def arc_input_syntax_cleanup_command(input_path:, output_path:)
-          ['circt-opt'] + DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + [input_path.to_s, '-o', output_path.to_s]
+          core_control_flow_command(input_path) + ['-o', output_path.to_s]
         end
 
         def cleanup_flattened_hwseq_for_arc(flattened_hwseq_mlir_path:, output_path:, work_dir:, base_name:)
-          cleanup = run_external_command(
+          run_external_command(
             tool: 'circt-opt',
             cmd: arc_cleanup_command(
               input_path: flattened_hwseq_mlir_path,
@@ -658,7 +536,6 @@ module RHDL
             ),
             out_path: output_path
           )
-          cleanup
         end
 
         def flatten_hwseq_for_arc(hwseq_mlir_path:, output_path:, work_dir:, base_name:)
@@ -698,16 +575,6 @@ module RHDL
           ['circt-opt', input_path, '--convert-to-arcs', '--arc-split-loops', '--arc-canonicalizer', '-o', output_path]
         end
 
-        def format_unsupported_modules(entries)
-          return 'Unsupported ARC preparation patterns' if entries.nil? || entries.empty?
-
-          details = entries.first(12).map do |entry|
-            "#{entry.fetch('module')}: #{entry.fetch('reason')}"
-          end
-          extra = entries.length > 12 ? "\n... #{entries.length - 12} more module(s)" : ''
-          "Unsupported ARC preparation patterns:\n#{details.join("\n")}#{extra}"
-        end
-
         def stage_artifact_path(work_dir:, base_name:, step:, suffix:)
           File.join(work_dir, format('%02d.%s.%s', step, base_name, suffix))
         end
@@ -733,6 +600,13 @@ module RHDL
         end
 
         def run_external_command(tool:, cmd:, out_path:)
+          if %w[circt-opt circt-verilog firtool arcilator].include?(tool_basename(tool))
+            begin
+              Verifier.require_tool!(tool.to_s)
+            rescue RuntimeError => e
+              return failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: e.message)
+            end
+          end
           stdout, stderr, status = Open3.capture3(*cmd)
           {
             success: status.success?,

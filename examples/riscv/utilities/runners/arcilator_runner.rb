@@ -631,7 +631,7 @@ module RHDL
           log = log_path
           FileUtils.rm_f(state_file)
           FileUtils.rm_f(ll_file)
-          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: mlir_file,
             state_file: state_file,
             out_path: ll_file,
