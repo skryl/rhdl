@@ -646,7 +646,14 @@ module RHDL
                 end function;
 
                 constant MEM_WIDTH : integer := max_int(width_a, width_b);
-                constant MEM_DEPTH : integer := max_int(numwords_a, numwords_b);
+                -- Address units are the width of each port. The narrow port
+                -- selects a lane within the same physical word as the wide one.
+                constant LANES_A : positive := MEM_WIDTH / width_a;
+                constant LANES_B : positive := MEM_WIDTH / width_b;
+                constant MEM_DEPTH : positive := max_int(
+                  (numwords_a + LANES_A - 1) / LANES_A,
+                  (numwords_b + LANES_B - 1) / LANES_B
+                );
 
                 type mem_t is array (0 to MEM_DEPTH - 1) of std_logic_vector(MEM_WIDTH - 1 downto 0);
                 signal mem : mem_t := (others => (others => '0'));
@@ -655,79 +662,76 @@ module RHDL
                 signal q_a_comb : std_logic_vector(width_a - 1 downto 0) := (others => '0');
                 signal q_b_comb : std_logic_vector(width_b - 1 downto 0) := (others => '0');
               begin
-                process (all)
-                  variable idx_a : integer;
-                  variable idx_b : integer;
-                  variable word_a : std_logic_vector(MEM_WIDTH - 1 downto 0);
-                  variable word_b : std_logic_vector(MEM_WIDTH - 1 downto 0);
-                begin
-                  word_a := (others => '0');
-                  idx_a := to_integer(unsigned(address_a));
-                  if idx_a >= 0 and idx_a < MEM_DEPTH then
-                    word_a := mem(idx_a);
-                    if wren_a = '1' and read_during_write_mode_port_a = "NEW_DATA_NO_NBE_READ" then
-                      word_a(width_a - 1 downto 0) := data_a;
-                    end if;
-                  end if;
-                  q_a_comb <= word_a(width_a - 1 downto 0);
+                assert MEM_WIDTH mod width_a = 0 and MEM_WIDTH mod width_b = 0
+                  report "altsyncram port widths must divide the physical word width" severity failure;
 
-                  word_b := (others => '0');
-                  idx_b := to_integer(unsigned(address_b));
-                  if idx_b >= 0 and idx_b < MEM_DEPTH then
-                    word_b := mem(idx_b);
-                    if wren_b = '1' and read_during_write_mode_port_b = "NEW_DATA_NO_NBE_READ" then
-                      word_b(width_b - 1 downto 0) := data_b;
+                process (all)
+                  variable addr : natural;
+                  variable word : std_logic_vector(MEM_WIDTH - 1 downto 0);
+                begin
+                  addr := to_integer(unsigned(address_a));
+                  q_a_comb <= (others => '0');
+                  if addr < numwords_a then
+                    word := mem(addr / LANES_A);
+                    for lane in 0 to LANES_A - 1 loop
+                      if addr mod LANES_A = lane then
+                        q_a_comb <= word((lane + 1) * width_a - 1 downto lane * width_a);
+                      end if;
+                    end loop;
+                    if wren_a = '1' and read_during_write_mode_port_a = "NEW_DATA_NO_NBE_READ" then
+                      q_a_comb <= data_a;
                     end if;
                   end if;
-                  q_b_comb <= word_b(width_b - 1 downto 0);
+                  addr := to_integer(unsigned(address_b));
+                  q_b_comb <= (others => '0');
+                  if addr < numwords_b then
+                    word := mem(addr / LANES_B);
+                    for lane in 0 to LANES_B - 1 loop
+                      if addr mod LANES_B = lane then
+                        q_b_comb <= word((lane + 1) * width_b - 1 downto lane * width_b);
+                      end if;
+                    end loop;
+                    if wren_b = '1' and read_during_write_mode_port_b = "NEW_DATA_NO_NBE_READ" then
+                      q_b_comb <= data_b;
+                    end if;
+                  end if;
                 end process;
 
                 process (clock0, clock1)
-                  variable idx_a : integer;
-                  variable idx_b : integer;
-                  variable word_a : std_logic_vector(MEM_WIDTH - 1 downto 0);
-                  variable word_b : std_logic_vector(MEM_WIDTH - 1 downto 0);
+                  variable addr : natural;
+                  variable word : std_logic_vector(MEM_WIDTH - 1 downto 0);
                 begin
                   if rising_edge(clock0) then
                     if clocken0 = '1' then
-                      idx_a := to_integer(unsigned(address_a));
-                      if idx_a >= 0 and idx_a < MEM_DEPTH then
-                        word_a := mem(idx_a);
-                        if wren_a = '1' then
-                          if read_during_write_mode_port_a = "NEW_DATA_NO_NBE_READ" then
-                            word_a(width_a - 1 downto 0) := data_a;
+                      addr := to_integer(unsigned(address_a));
+                      if wren_a = '1' and addr < numwords_a then
+                        word := mem(addr / LANES_A);
+                        for lane in 0 to LANES_A - 1 loop
+                          if addr mod LANES_A = lane then
+                            word((lane + 1) * width_a - 1 downto lane * width_a) := data_a;
                           end if;
-                          mem(idx_a) <= word_a;
-                        end if;
-                        if outdata_reg_a /= "UNREGISTERED" then
-                          q_a_reg <= word_a(width_a - 1 downto 0);
-                        end if;
-                      else
-                        if outdata_reg_a /= "UNREGISTERED" then
-                          q_a_reg <= (others => '0');
-                        end if;
+                        end loop;
+                        mem(addr / LANES_A) <= word;
+                      end if;
+                      if outdata_reg_a /= "UNREGISTERED" then
+                        q_a_reg <= q_a_comb;
                       end if;
                     end if;
                   end if;
-
                   if rising_edge(clock1) then
                     if clocken1 = '1' then
-                      idx_b := to_integer(unsigned(address_b));
-                      if idx_b >= 0 and idx_b < MEM_DEPTH then
-                        word_b := mem(idx_b);
-                        if wren_b = '1' then
-                          if read_during_write_mode_port_b = "NEW_DATA_NO_NBE_READ" then
-                            word_b(width_b - 1 downto 0) := data_b;
+                      addr := to_integer(unsigned(address_b));
+                      if wren_b = '1' and addr < numwords_b then
+                        word := mem(addr / LANES_B);
+                        for lane in 0 to LANES_B - 1 loop
+                          if addr mod LANES_B = lane then
+                            word((lane + 1) * width_b - 1 downto lane * width_b) := data_b;
                           end if;
-                          mem(idx_b) <= word_b;
-                        end if;
-                        if outdata_reg_b /= "UNREGISTERED" then
-                          q_b_reg <= word_b(width_b - 1 downto 0);
-                        end if;
-                      else
-                        if outdata_reg_b /= "UNREGISTERED" then
-                          q_b_reg <= (others => '0');
-                        end if;
+                        end loop;
+                        mem(addr / LANES_B) <= word;
+                      end if;
+                      if outdata_reg_b /= "UNREGISTERED" then
+                        q_b_reg <= q_b_comb;
                       end if;
                     end if;
                   end if;

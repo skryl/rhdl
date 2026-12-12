@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'tmpdir'
+require 'open3'
 require 'yaml'
 require 'json'
 require 'fileutils'
@@ -158,6 +159,51 @@ RSpec.describe RHDL::Examples::GameBoy::Import::SystemImporter do
   end
 
   describe '#write_altera_mf_altsyncram_entity' do
+    it 'shares boot ROM words across the 16-bit download and 8-bit CPU ports', timeout: 30 do
+      skip 'ghdl not available' unless HdlToolchain.which('ghdl')
+
+      Dir.mktmpdir('gameboy_boot_rom') do |dir|
+        entity = new_importer(output_dir: dir).send(:write_altera_mf_altsyncram_entity, dir)
+        bench = File.join(dir, 'check_boot.vhd')
+        File.write(bench, <<~VHDL)
+          library ieee;
+          use ieee.std_logic_1164.all;
+          entity check_boot is end;
+          architecture sim of check_boot is
+            signal clk, we_a, we_b : std_logic := '0';
+            signal addr : std_logic_vector(11 downto 0) := x"900";
+            signal byte_out : std_logic_vector(7 downto 0);
+            signal word_out : std_logic_vector(15 downto 0);
+          begin
+            ram: entity work.altsyncram generic map (
+              width_a => 8, widthad_a => 12, numwords_a => 4096,
+              width_b => 16, widthad_b => 11, numwords_b => 2048
+            ) port map (
+              clock0 => clk, clock1 => clk, address_a => addr, address_b => "10010000000",
+              data_a => x"77", data_b => x"FE31", wren_a => we_a, wren_b => we_b,
+              q_a => byte_out, q_b => word_out
+            );
+            process
+            begin
+              we_b <= '1'; wait for 1 ns; clk <= '1'; wait for 1 ns;
+              we_b <= '0'; clk <= '0'; wait for 1 ns;
+              assert byte_out = x"31" report "low byte" severity failure;
+              addr <= x"901"; wait for 1 ns;
+              assert byte_out = x"FE" report "high byte" severity failure;
+              we_a <= '1'; wait for 1 ns; clk <= '1'; wait for 1 ns;
+              assert word_out = x"7731" report "preserve adjacent byte" severity failure;
+              wait;
+            end process;
+          end;
+        VHDL
+
+        [%W[-a --std=08 #{entity} #{bench}], %w[-r --std=08 check_boot]].each do |args|
+          output, status = Open3.capture2e('ghdl', *args, chdir: dir)
+          expect(status.success?).to be(true), output
+        end
+      end
+    end
+
     it 'models UNREGISTERED outputs as combinational reads in the generated stub' do
       Dir.mktmpdir('gameboy_import_altsyncram_stub') do |out_dir|
         importer = new_importer(output_dir: out_dir)
