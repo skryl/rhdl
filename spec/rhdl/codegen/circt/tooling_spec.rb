@@ -571,6 +571,31 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
     end
   end
 
+  describe '.prepare_arcilator_input_from_circt_mlir' do
+    it 'leaves feedback registers in HW/Seq for Arcilator to lower' do
+      skip 'circt-opt or arcilator not available' unless HdlToolchain.which('circt-opt') && HdlToolchain.which('arcilator')
+
+      Dir.mktmpdir('arcilator_feedback') do |dir|
+        path = File.join(dir, 'capture.mlir')
+        File.write(path, <<~MLIR)
+          hw.module @capture(in %clk : !seq.clock, in %en : i1, in %d : i8, out q : i8) {
+            %next = comb.mux %en, %d, %q : i8
+            %q = seq.firreg %next clock %clk : i8
+            hw.output %q : i8
+          }
+        MLIR
+        prepared = described_class.prepare_arcilator_input_from_circt_mlir(mlir_path: path, work_dir: dir)
+        expect(prepared[:success]).to be(true)
+        expect(prepared.fetch(:include_steps)).not_to include(:to_arc)
+        input = prepared.fetch(:arcilator_input_mlir_path)
+        expect(File.read(input)).to include('seq.firreg')
+        output = File.join(dir, 'capture.ll')
+        expect(system('arcilator', input, '-o', output)).to be(true)
+        expect(File.read(output)).to include('capture_eval')
+      end
+    end
+  end
+
   describe '.preferred_arcilator_input_mlir_path' do
     it 'prefers cleaned flattened hwseq output when available' do
       Dir.mktmpdir('tooling_arcilator_input') do |dir|

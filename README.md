@@ -674,6 +674,7 @@ bundle exec rake bench:web[apple2]     # Benchmark Apple II web compiler vs arci
 bundle exec rake bench:web[riscv]      # Benchmark RISC-V web compiler vs arcilator vs verilator
 
 # Dependency checks
+bundle exec rake deps:install           # Install missing tools, including CIRCT firtool-1.143.0 and its LLVM tools
 bundle exec rake deps:check             # General dependency status
 bundle exec rake deps:check_gpu         # Fail-fast ArcToGPU toolchain check
 RHDL_ENABLE_ARCILATOR_GPU=1 bundle exec rspec spec/examples/8bit/hdl/cpu/arcilator_gpu_parity_spec.rb # Enable ArcToGPU parity test

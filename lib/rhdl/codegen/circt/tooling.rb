@@ -375,6 +375,8 @@ module RHDL
 
         def prepare_arcilator_input_from_circt_mlir(mlir_path:, work_dir:, base_name: 'import', top: nil, strict: false,
                                                     extern_modules: [], stub_modules: [], cleanup_mode: :semantic)
+          # Arcilator lowers HW/Seq directly. Running convert-to-arcs first
+          # can misidentify register feedback as a combinational loop.
           prepared = prepare_arc_mlir_from_circt_mlir(
             mlir_path: mlir_path,
             work_dir: work_dir,
@@ -383,7 +385,8 @@ module RHDL
             strict: strict,
             extern_modules: extern_modules,
             stub_modules: stub_modules,
-            cleanup_mode: cleanup_mode
+            cleanup_mode: cleanup_mode,
+            include: DEFAULT_ARC_PREP_INCLUDE_STEPS - [:to_arc]
           )
 
           prepared.merge(arcilator_input_mlir_path: preferred_arcilator_input_mlir_path(prepared))

@@ -2,7 +2,7 @@
 
 require_relative '../task'
 require_relative '../config'
-require 'json'
+require 'digest/sha2'
 require 'open3'
 require 'timeout'
 require 'tmpdir'
@@ -12,6 +12,13 @@ module RHDL
     module Tasks
       # Task for managing test dependencies
       class DepsTask < Task
+        # LLHD syntax and Arcilator's runtime ABI vary across CIRCT releases.
+        CIRCT_RELEASE = 'firtool-1.143.0'
+        CIRCT_SHA256 = {
+          'circt-full-shared-linux-x64.tar.gz' => '09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6',
+          'circt-full-shared-macos-x64.tar.gz' => '05c035e4738f838dcc8a12b2ee0b4deba403143610590888dc04786c410e1a72'
+        }.freeze
+
         def run
           if options[:check]
             check_status
@@ -87,7 +94,7 @@ module RHDL
             puts "[MISSING] arcilator tools not fully installed (missing or broken: #{missing_arcilator_tools.join(', ')})"
             puts
 
-            install_arcilator(platform, missing_tools: missing_arcilator_tools)
+            install_arcilator(platform)
 
             puts
             remaining = arcilator_health_checks.keys.reject do |tool|
@@ -102,7 +109,7 @@ module RHDL
                 diagnostic = command_output_first_line(arcilator_health_checks.fetch(tool))
                 puts "  #{tool}: #{diagnostic}" if diagnostic && !diagnostic.empty?
               end
-              puts "  Install CIRCT tools (firtool, arcilator, circt-verilog, llc) from https://github.com/llvm/circt"
+              puts "  Install CIRCT tools (firtool, arcilator, circt-verilog, circt-opt, llc) from https://github.com/llvm/circt"
             end
           end
 
@@ -212,6 +219,8 @@ module RHDL
             'firtool' => { cmd: 'firtool --version', optional: true, desc: 'CIRCT firtool (for Arcilator HDL simulation)' },
             'arcilator' => { cmd: 'arcilator --version', optional: true, desc: 'CIRCT Arcilator (cycle-based HDL simulator)' },
             'circt-verilog' => { cmd: 'circt-verilog --version', optional: false, desc: 'CIRCT Verilog frontend (core-dialect import)' },
+            'circt-opt' => { cmd: 'circt-opt --version', optional: true, desc: 'CIRCT optimizer (for Arcilator HDL simulation)' },
+            'llc' => { cmd: 'llc --version', optional: true, desc: 'LLVM static compiler (for Arcilator HDL simulation)' },
             'mlir-opt' => { cmd: 'mlir-opt --version', optional: true, desc: 'MLIR optimizer (GPU/SPIR-V lowering passes)' },
             'spirv-cross' => { cmd: 'spirv-cross --version', optional: true, desc: 'SPIR-V to Metal shader cross-compiler' },
             'circt-translate' => { cmd: 'circt-translate --version', optional: true, desc: 'CIRCT translate utility (MLIR export fallback / legacy translation paths)' },
@@ -304,6 +313,7 @@ module RHDL
             'firtool' => 'firtool --version',
             'arcilator' => 'arcilator --version',
             'circt-verilog' => 'circt-verilog --version',
+            'circt-opt' => 'circt-opt --version',
             'llc' => 'llc --version'
           }
         end
@@ -395,10 +405,6 @@ module RHDL
           ["command failed: #{e.message}", nil]
         end
 
-        def missing_commands(commands)
-          commands.reject { |cmd| command_available?(cmd) }
-        end
-
         def detect_platform
           case RUBY_PLATFORM
           when /linux/i then :linux
@@ -486,48 +492,6 @@ module RHDL
             puts "  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
             puts "Then run: brew install verilator"
           end
-        end
-
-        def install_arcilator(platform, missing_tools:)
-          case platform
-          when :linux
-            install_arcilator_linux(missing_tools: missing_tools)
-          when :macos
-            install_arcilator_macos(missing_tools: missing_tools)
-          when :windows
-            puts "On Windows, please install CIRCT tools manually:"
-            puts "  1. Download prebuilt CIRCT release from: https://github.com/llvm/circt/releases"
-            puts "  2. Add firtool/arcilator/circt-verilog/llc to PATH"
-          else
-            puts "Unknown platform. Attempting GitHub prebuilt CIRCT install..."
-            install_arcilator_from_release(platform: platform, missing_tools: missing_tools)
-          end
-        end
-
-        def install_arcilator_linux(missing_tools:)
-          if command_available?('apt-get')
-            puts "Installing LLVM tools via apt-get..."
-            if ENV['USER'] == 'root'
-              system('apt-get update && apt-get install -y llvm')
-            else
-              system('sudo apt-get update && sudo apt-get install -y llvm')
-            end
-
-            puts "Installing CIRCT tools via apt-get..."
-            if ENV['USER'] == 'root'
-              system('apt-get update && apt-get install -y circt')
-            else
-              system('sudo apt-get update && sudo apt-get install -y circt')
-            end
-          else
-            puts "apt-get not found. Please install CIRCT tools manually:"
-            puts "  sudo apt-get update && sudo apt-get install -y circt llvm"
-          end
-
-          # Ubuntu repos may not provide circt on all releases (e.g. noble);
-          # fall back to prebuilt CIRCT release for missing tools.
-          remaining = missing_commands(missing_tools)
-          install_arcilator_from_release(platform: :linux, missing_tools: remaining) unless remaining.empty?
         end
 
         def install_graphviz(platform)
@@ -622,117 +586,55 @@ module RHDL
           puts "  source ~/.bashrc   # or your shell profile"
         end
 
-        def install_arcilator_macos(missing_tools:)
-          # CIRCT formula is not consistently available on Homebrew; use GitHub release fallback.
-          install_arcilator_from_release(platform: :macos, missing_tools: missing_tools)
-        end
-
-        def install_arcilator_from_release(platform:, missing_tools:)
-          tools_to_install = missing_tools.dup
-          tools_to_install << 'circt-opt' unless tools_to_install.include?('circt-opt')
-          release_api = 'https://api.github.com/repos/llvm/circt/releases/latest'
-          install_dir = File.expand_path('~/.local/bin')
-          lib_install_dir = File.expand_path('~/.local/lib')
-          ensure_dir(install_dir)
-
-          puts "Installing CIRCT tools from GitHub prebuilt release..."
-          puts "  Target tools: #{tools_to_install.join(', ')}"
-
+        def install_arcilator(platform)
           asset_name, fallback_note = circt_release_asset_name_for(platform)
           unless asset_name
-            puts "Could not determine a supported CIRCT prebuilt asset for this platform."
+            puts "No supported CIRCT prebuilt asset for this platform. Install #{CIRCT_RELEASE} manually."
             return
           end
 
-          puts "  Using asset: #{asset_name}"
+          # Always use the llc from this archive, even if a system LLVM is present.
+          tools = arcilator_tool_health_checks.keys + %w[mlir-opt circt-translate llvm-link lli]
+          install_dir = File.expand_path('~/.local/bin')
+          lib_install_dir = File.expand_path('~/.local/lib')
+          url = "https://github.com/llvm/circt/releases/download/#{CIRCT_RELEASE}/#{asset_name}"
+
+          puts "Installing CIRCT #{CIRCT_RELEASE} from #{asset_name}..."
           puts "  Note: #{fallback_note}" if fallback_note
 
-          begin
-            metadata_json = `curl -fsSL #{release_api} 2>/dev/null`
-            if metadata_json.nil? || metadata_json.strip.empty?
-              puts "Failed to download CIRCT release metadata."
-              return
+          Dir.mktmpdir('rhdl-circt-') do |tmp|
+            archive_path = File.join(tmp, asset_name)
+            unless system('curl', '-fsSL', '--retry', '3', url, '-o', archive_path)
+              raise "Failed to download CIRCT archive from #{url}"
+            end
+            unless Digest::SHA256.file(archive_path).hexdigest == CIRCT_SHA256.fetch(asset_name)
+              raise "CIRCT archive SHA256 mismatch for #{asset_name}"
             end
 
-            metadata = JSON.parse(metadata_json)
-            asset = metadata.fetch('assets', []).find { |item| item['name'] == asset_name }
-            unless asset
-              puts "CIRCT release asset not found: #{asset_name}"
-              return
+            raise 'Failed to extract CIRCT archive' unless system('tar', '-xzf', archive_path, '-C', tmp)
+
+            source_bin = Dir.glob(File.join(tmp, '*', 'bin')).first
+            raise 'Missing CIRCT binaries in archive' unless source_bin
+
+            source_lib = File.join(File.dirname(source_bin), 'lib')
+            raise 'Missing CIRCT libraries in archive' unless File.directory?(source_lib)
+
+            ensure_dir(install_dir)
+            ensure_dir(lib_install_dir)
+            FileUtils.cp_r(File.join(source_lib, '.'), lib_install_dir)
+            tools.each do |tool|
+              source = File.join(source_bin, tool)
+              FileUtils.chmod(0o755, source)
+              FileUtils.mv(source, install_dir)
             end
-
-            Dir.mktmpdir('rhdl-circt-') do |tmp|
-              archive_path = File.join(tmp, asset_name)
-              extract_dir = File.join(tmp, 'extract')
-              ensure_dir(extract_dir)
-
-              puts "  Downloading CIRCT archive..."
-              unless system("curl -fL '#{asset['browser_download_url']}' -o '#{archive_path}'")
-                puts "Failed to download CIRCT archive."
-                return
-              end
-
-              puts "  Extracting CIRCT archive..."
-              unless system("tar -xzf '#{archive_path}' -C '#{extract_dir}'")
-                puts "Failed to extract CIRCT archive."
-                return
-              end
-
-              source_root = Dir.children(extract_dir)
-                               .map { |entry| File.join(extract_dir, entry) }
-                               .find { |path| File.directory?(path) }
-              unless source_root
-                puts "Failed to locate extracted CIRCT directory."
-                return
-              end
-
-              source_bin_dir = File.join(source_root, 'bin')
-              source_lib_dir = File.join(source_root, 'lib')
-
-              tools_to_install.each do |tool|
-                source = File.join(source_bin_dir, tool)
-                unless File.exist?(source)
-                  puts "  Missing tool in archive: #{tool}"
-                  next
-                end
-
-                target = File.join(install_dir, tool)
-                FileUtils.cp(source, target)
-                FileUtils.chmod(0o755, target)
-              end
-
-              if File.directory?(source_lib_dir)
-                ensure_dir(lib_install_dir)
-                FileUtils.cp_r(File.join(source_lib_dir, '.'), lib_install_dir)
-                puts "  Installed CIRCT shared libraries into #{lib_install_dir}"
-              else
-                puts "  Could not find CIRCT library directory in archive."
-              end
-            end
-          rescue JSON::ParserError
-            puts "Failed to parse CIRCT release metadata."
-            return
           end
 
           puts "Installed CIRCT tools into #{install_dir}"
-
-          path_entries = ENV.fetch('PATH', '').split(File::PATH_SEPARATOR)
-          unless path_entries.include?(install_dir)
-            ENV['PATH'] = "#{install_dir}#{File::PATH_SEPARATOR}#{ENV.fetch('PATH', '')}"
-            puts
-            puts "Updated PATH for current process: #{install_dir}"
-            puts "Add it permanently with:"
-            puts "  export PATH=\"#{install_dir}:$PATH\""
+          %w[PATH LD_LIBRARY_PATH].zip([install_dir, lib_install_dir]).each do |key, dir|
+            paths = ENV.fetch(key, '').split(File::PATH_SEPARATOR)
+            ENV[key] = ([dir] + paths.reject { |path| path == dir }).join(File::PATH_SEPARATOR)
           end
-
-          if File.directory?(lib_install_dir)
-            ld_path = ENV.fetch('LD_LIBRARY_PATH', '')
-            ld_entries = ld_path.split(File::PATH_SEPARATOR).reject(&:empty?)
-            unless ld_entries.include?(lib_install_dir)
-              ENV['LD_LIBRARY_PATH'] = ([lib_install_dir] + ld_entries).join(File::PATH_SEPARATOR)
-              puts "Updated LD_LIBRARY_PATH for current process: #{lib_install_dir}"
-            end
-          end
+          puts "For future shells, add #{install_dir} to the front of PATH."
         end
 
         def circt_release_asset_name_for(platform)

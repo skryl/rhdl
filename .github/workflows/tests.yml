@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - main
+      - master
 
 permissions:
   contents: read
@@ -20,7 +21,9 @@ concurrency:
 jobs:
   rspec:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    env:
+      OBJCACHE: ccache
 
     steps:
       - name: Checkout repository
@@ -45,6 +48,8 @@ jobs:
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
           bundle exec rake deps:install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
@@ -53,12 +58,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            lib/rhdl/codegen/netlist/sim/netlist_interpreter -> target
-            lib/rhdl/codegen/netlist/sim/netlist_jit -> target
-            lib/rhdl/codegen/netlist/sim/netlist_compiler -> target
-            lib/rhdl/codegen/ir/sim/ir_interpreter -> target
-            lib/rhdl/codegen/ir/sim/ir_jit -> target
-            lib/rhdl/codegen/ir/sim/ir_compiler -> target
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
             examples/mos6502/utilities/simulators/isa_simulator_native -> target
 
       - name: Build native extensions

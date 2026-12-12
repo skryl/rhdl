@@ -9,6 +9,7 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
     allow(task).to receive(:command_available?).with('iverilog').and_return(true)
     allow(task).to receive(:command_available?).with('verilator').and_return(true)
     allow(task).to receive(:command_available?).with('dot').and_return(true)
+    allow(task).to receive(:command_available?).with('bun').and_return(true)
     allow(task).to receive(:command_available?).with('firtool').and_return(firtool)
     allow(task).to receive(:command_available?).with('arcilator').and_return(arcilator)
     allow(task).to receive(:command_available?).with('circt-verilog').and_return(circt_verilog)
@@ -18,6 +19,7 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
     allow(task).to receive(:command_healthy?).with('firtool', 'firtool --version').and_return(firtool)
     allow(task).to receive(:command_healthy?).with('arcilator', 'arcilator --version').and_return(arcilator)
     allow(task).to receive(:command_healthy?).with('circt-verilog', 'circt-verilog --version').and_return(circt_verilog)
+    allow(task).to receive(:command_healthy?).with('circt-opt', 'circt-opt --version').and_return(true)
     allow(task).to receive(:command_healthy?).with('llc', 'llc --version').and_return(llc)
 
     allow(task).to receive(:command_output_first_line).and_return('installed')
@@ -28,6 +30,7 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
     allow(task).to receive(:`).with('verilator --version 2>&1').and_return("Verilator 4.038 2020-07-11\n")
     allow(task).to receive(:`).with('firtool --version 2>&1').and_return("firtool-1.62.0\n")
     allow(task).to receive(:`).with('dot -V 2>&1').and_return("dot - graphviz version 2.43.0\n")
+    allow(task).to receive(:`).with('bun --version 2>&1').and_return("1.3.0\n")
   end
 
   describe 'initialization' do
@@ -154,6 +157,12 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
 
       it 'checks for verilator availability' do
         expect { task.run }.to output(/verilator/).to_stdout
+      end
+
+      it 'installs the CIRCT toolchain when just circt-opt is missing' do
+        allow(task).to receive(:command_healthy?).with('circt-opt', 'circt-opt --version').and_return(false, true)
+        expect(task).to receive(:install_arcilator)
+        task.run
       end
 
       context 'when arcilator tools are missing' do
@@ -310,6 +319,51 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
 
   describe 'private methods' do
     let(:task) { described_class.new }
+
+    describe '#install_arcilator' do
+      let(:asset) { 'circt-full-shared-linux-x64.tar.gz' }
+      let(:url) { "https://github.com/llvm/circt/releases/download/firtool-1.143.0/#{asset}" }
+
+      around do |example|
+        original = ENV.to_h.slice('HOME', 'PATH', 'LD_LIBRARY_PATH')
+        Dir.mktmpdir do |home|
+          ENV['HOME'] = home
+          example.run
+        end
+      ensure
+        %w[HOME PATH LD_LIBRARY_PATH].each { |key| ENV[key] = original[key] }
+      end
+
+      before do
+        allow(task).to receive(:host_arch).and_return(:x64)
+        expect(task).to receive(:system).with('curl', any_args, url, '-o', anything) do |*args|
+          File.write(args.last, 'test archive')
+          true
+        end
+      end
+
+      it 'installs the pinned CIRCT tools and matching LLVM binaries together' do
+        tools = %w[firtool arcilator circt-verilog circt-opt llc mlir-opt circt-translate llvm-link lli]
+        stub_const("#{described_class}::CIRCT_SHA256", { asset => Digest::SHA256.hexdigest('test archive') })
+        expect(task).to receive(:system).with('tar', '-xzf', anything, '-C', anything) do |*args|
+          root = File.join(args.last, 'circt-obfuscator-1.143.0')
+          FileUtils.mkdir_p(File.join(root, 'bin'))
+          FileUtils.mkdir_p(File.join(root, 'lib'))
+          tools.each { |name| File.write(File.join(root, 'bin', name), name) }
+          true
+        end
+
+        task.send(:install_arcilator, :linux)
+        bin = File.join(Dir.home, '.local', 'bin')
+        expect(ENV['PATH'].split(File::PATH_SEPARATOR).first).to eq(bin)
+        tools.each { |name| expect(File.executable?(File.join(bin, name))).to be(true) }
+      end
+
+      it 'rejects a mismatched archive before extraction' do
+        expect(task).not_to receive(:system).with('tar', any_args)
+        expect { task.send(:install_arcilator, :linux) }.to raise_error(/SHA256/)
+      end
+    end
 
     describe '#detect_platform' do
       it 'returns a symbol' do

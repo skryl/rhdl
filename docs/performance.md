@@ -191,12 +191,16 @@ When Verilator is available, it's automatically included in benchmark comparison
 
 ## Installing CIRCT/MLIR Tools
 
-CIRCT/MLIR flows use `firtool` and `arcilator`:
+Run `bundle exec rake deps:install` to install missing CIRCT tools on supported Linux and macOS hosts.
+The installer downloads `firtool-1.143.0` with its matching LLVM tools and checks the archive's SHA256 digest.
+If you already have a complete toolchain, the installer leaves it in place. Use the same release as CI
+to avoid differences in LLHD syntax or the Arcilator runtime interface.
 
 ```bash
-# Verify installation
+export PATH="$HOME/.local/bin:$PATH"
 firtool --version
 arcilator --version
+llc --version
 ```
 
 Availability and packaging vary by platform; see CIRCT release/install docs for your environment.
