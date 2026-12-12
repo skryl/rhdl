@@ -24,10 +24,21 @@ Gem::Specification.new do |spec|
   spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  # Specify which files should be added to the gem when it is released.
+  # Bundler evaluates this file on every CLI startup. Walking the complete
+  # Linux checkout and Cargo build trees adds tens of thousands of files.
   spec.files = Dir.chdir(__dir__) do
-    Dir["lib/**/*", "docs/**/*", "examples/**/*", "exe/*", "LICENSE", "README.md", "CHANGELOG.md"].reject do |f|
-      File.directory?(f) || f.start_with?(".")
+    roots = %w[lib docs examples exe LICENSE README.md CHANGELOG.md]
+    if File.exist?(".git")
+      begin
+        paths = IO.popen(["git", "ls-files", "-z", "--", *roots], err: File::NULL, &:read)
+        # Git lists submodules as directory entries. Only ship tracked files.
+        next paths.split("\0").select { |path| File.file?(path) } if $?.success?
+      rescue Errno::ENOENT
+        # A source archive or build host may have no Git executable.
+      end
+    end
+    Dir["lib/**/*", "docs/**/*", "examples/**/*", "exe/*", "LICENSE", "README.md", "CHANGELOG.md"].select do |path|
+      File.file?(path)
     end
   end
 

@@ -4,7 +4,7 @@ require 'spec_helper'
 require 'open3'
 require 'rbconfig'
 
-RSpec.describe 'rhdl examples command' do
+RSpec.describe 'rhdl examples command', timeout: 30 do
   let(:project_root) { File.expand_path('../../..', __dir__) }
   let(:cli_path) { File.join(project_root, 'exe/rhdl') }
 

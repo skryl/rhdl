@@ -230,7 +230,7 @@ and exercise reference comparisons that the previous run skipped.
 
 ### Default suite result
 
-The final local run at `a215650` completed in 15 minutes 38 seconds with
+The local run at `a215650` completed in 15 minutes 38 seconds with
 exit status 0. The four RSpec processes ran 6,413 examples in total.
 6,316 passed, 97 were pending and none failed.
 
@@ -250,3 +250,25 @@ random seeds were 31911, 856, 26186 and 54753.
 | 5 | Three Apple II dead-test ROM checks and two Game Boy checks requiring `tobu.gb` |
 | 2 | Opt-in GPU comparisons |
 | 1 | Unimplemented MOS6502 netlist mode |
+
+### CLI follow-up on GitHub Actions
+
+[Run 48931821160](https://github.com/skryl/rhdl/actions/runs/48931821160)
+reported ten timeouts. Five CLI help cases ran twice because parallel
+workers loaded both the CLI aggregation file and the individual specs.
+Directory discovery now loads the individual files once. Running
+`bundle exec rspec spec/rhdl/cli_spec.rb` alone still loads the original
+229 examples.
+
+Bundler evaluated the gemspec on each CLI dispatch and traversed Linux and
+build directories. With 90,000 temporary files under the Linux submodule,
+`examples sparc64 --help` took 5.24 seconds. Selecting the tracked files
+within the package roots reduced the file count from 91,828 to 595 and
+the same command took 1.49 seconds. Source archives retain file discovery
+without Git. A new spec checks the package contents. Example dispatch tests
+use the existing 30-second subprocess budget from the AO486 CLI suite.
+
+The combined CLI directory, aggregation file and gemspec run passed all
+543 examples in 57.55 seconds with that test tree present. Discovery without
+the aggregation file also selected 543 examples. Subsequent parallel totals
+will differ from the earlier run because duplicate examples are gone.
