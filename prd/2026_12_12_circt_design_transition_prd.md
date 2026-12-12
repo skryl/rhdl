@@ -1,0 +1,48 @@
+# Verified CIRCT design and consumer cutover
+
+**Status** In Progress, 2026-12-12
+
+## Context and goals
+
+At `002c650`, the default suite passed but the branch review found 18
+failing checks, including repeated native backend failures. A design compiled
+through MLIR could give a different result from its flattened JSON. Establish
+one verified elaboration for DSL and imported HDL, require the pinned CIRCT
+release when compiling, preserve tool-free execution of compiled payloads
+and pure Ruby simulation, and ship tested web binaries.
+
+## Non-goals
+
+Rewriting native execution engines, embedding LLVM in the browser, implementing
+unrelated pending hardware features, publishing a release or merging the PR.
+
+## Phased plan and exit criteria
+
+- [ ] **Correctness.** Reproduce signedness loss, two-state predicate parsing,
+  omitted defaults, conflicting specializations, port collisions, wide I/O
+  truncation and zero-file CLI success. Compare independent expected vectors,
+  native execution and generated Verilog. All focused checks must pass.
+- [ ] **Consumers.** Reproduce WASM payload rejection, empty web metadata,
+  stale runner APIs and six duplicate assets. Consolidate native normalization,
+  migrate consumers, rebuild the checked-in binaries from current fixtures
+  and test creation and execution. Require clean hygiene and web checks.
+- [ ] **Canonical compilation.** Demonstrate bypasses with focused regressions.
+  Introduce a verified design, unify hierarchy and lowering, preserve typed
+  views for existing callers, retire redundant paths and bound cache use.
+  Require equivalent traces and fresh regeneration alongside source reuse.
+- [ ] **Final verification.** Run the full local default suite, opt-in checks,
+  native tests, web and example checks, external reproduction and GitHub CI.
+  Record any unavailable hardware separately and close this checklist only
+  after verifying the resulting revision.
+
+## Acceptance and risks
+
+Require existing and new regression tests to pass with real tools. Verify
+signed boundaries, wide buses, defaults, clocks, memory, parameterized modules
+and import round-trips. Test both fresh and cached artifacts. Compare cold
+and warm compilation, peak memory, output sizes and execution against the
+baseline. Investigate regressions above 10%. Check that missing tools produce
+diagnostics and that verified compiled payloads remain runnable without CIRCT.
+Large designs risk excessive serialization and memory use. Retain sharing,
+streaming serialization and bounded immutable caches. Web artifacts risk
+drifting from their inputs. Check content hashes as well as actual simulation.

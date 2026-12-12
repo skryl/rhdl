@@ -507,7 +507,7 @@ rhdl diagram RHDL::HDL::ALU --format svg # Single component diagram
 # Verilog export
 rhdl export --all                        # Export all components
 rhdl export --lang verilog --out ./out RHDL::HDL::Counter
-rhdl export --lang verilog --tool firtool --out ./out RHDL::HDL::Counter  # requires firtool or circt-translate
+rhdl export --lang verilog --tool firtool --out ./out RHDL::HDL::Counter  # uses the pinned firtool release
 
 # CIRCT import/raise
 rhdl import --mode verilog --input ./cpu.v --out ./generated   # requires circt-verilog

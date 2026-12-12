@@ -150,7 +150,7 @@ def handle_export(args)
     all: false,
     scope: 'all',
     clean: false,
-    tool: 'circt-translate',
+    tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL,
     tool_args: []
   }
 
@@ -169,7 +169,7 @@ def handle_export(args)
         rhdl export --all --scope examples
 
       CIRCT tooling export:
-        rhdl export --lang verilog --tool circt-translate --out ./output RHDL::HDL::Counter
+        rhdl export --lang verilog --tool firtool --out ./output RHDL::HDL::Counter
 
       Options:
     BANNER
@@ -178,7 +178,7 @@ def handle_export(args)
     opts.on('--scope SCOPE', 'Batch scope: all, lib, or examples') { |v| options[:scope] = v }
     opts.on('--clean', 'Clean all generated HDL files') { options[:clean] = true }
     opts.on('--lang LANG', 'Target language: verilog') { |v| options[:lang] = v }
-    opts.on('--tool CMD', 'External tool command for CIRCT MLIR->Verilog export (default: circt-translate)') { |v| options[:tool] = v }
+    opts.on('--tool CMD', "External tool command for CIRCT MLIR->Verilog export (default: #{options[:tool]})") { |v| options[:tool] = v }
     opts.on('--tool-arg ARG', 'Extra argument for external tool (repeatable)') do |v|
       options[:tool_args] << v
     end
