@@ -866,102 +866,67 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
 
       expect(lines).to include('strcmp(name, "cpu_pc_internal") == 0')
       expect(lines).not_to include('rootp->gb__DOT___cpu_A')
-      expect(lines).not_to include('rootp->gb__DOT__rt_tmp_22_1')
+      expect(lines).not_to include('rootp->gb__DOT__boot_rom_enabled')
     end
 
-    it 'uses normalized imported gb internals when the direct verilog source is normalized' do
-      runner.instance_variable_set(:@top_module_name, 'gb')
-      runner.instance_variable_set(
-        :@direct_verilog_source_plan,
-        {
-          resolved_root: '/tmp/import',
-          source_verilog_path: '/tmp/import/.mixed_import/gb.normalized.v'
-        }
-      )
-      runner.instance_variable_set(:@output_port_aliases, {})
+    [
+      ['gb', 'gb.normalized.v', 'gb__DOT__', ''],
+      ['gameboy', 'gb.normalized.v', 'gameboy__DOT__gb_core__DOT__', ''],
+      ['gameboy', 'gameboy.v', 'gameboy__DOT__gb_core__DOT__', '_q']
+    ].each do |top, filename, prefix, suffix|
+      it "reads #{filename} through the #{top} state buses, ports and named registers" do
+        runner.instance_variable_set(:@top_module_name, top)
+        runner.instance_variable_set(:@direct_verilog_source_plan, { source_verilog_path: "/tmp/import/#{filename}" })
+        runner.instance_variable_set(:@output_port_aliases, {})
+        lines = runner.send(:c_peek_dispatch_lines)
+        expect(lines).not_to match(/rt_tmp_|__DOT___GEN_/)
 
-      lines = runner.send(:c_peek_dispatch_lines)
-
-      expect(lines).to include('strcmp(name, "cpu_pc_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__pc;')
-      expect(lines).to include('strcmp(name, "cpu_addr_internal") == 0) return ctx->dut->rootp->gb__DOT___md_swizz_a_out;')
-      expect(lines).to include('strcmp(name, "cpu_addr_raw_internal") == 0) return ctx->dut->rootp->gb__DOT___cpu_A;')
-      expect(lines).to include('strcmp(name, "cpu_di_reg_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__di_reg;')
-      expect(lines).to include('strcmp(name, "cpu_t80_di_reg_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__di_reg;')
-      expect(lines).to include('strcmp(name, "cpu_set_addr_to_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__set_addr_to;')
-      expect(lines).to include('strcmp(name, "cpu_iorq_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__iorq_i;')
-      expect(lines).to include('strcmp(name, "cpu_mcycle_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__mcycle;')
-      expect(lines).to include('strcmp(name, "cpu_tstate_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__tstate;')
-      expect(lines).to include('strcmp(name, "cpu_save_mux_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__save_mux;')
-      expect(lines).to include('strcmp(name, "cpu_save_alu_r_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__save_alu_r;')
-      expect(lines).to include('strcmp(name, "cpu_clken_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__clken;')
-      expect(lines).to include('strcmp(name, "cpu_regdih_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdih;')
-      expect(lines).to include('strcmp(name, "cpu_regdil_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdil;')
-      expect(lines).to include('strcmp(name, "cpu_regweh_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regweh;')
-      expect(lines).to include('strcmp(name, "cpu_regwel_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regwel;')
-      expect(lines).to include('strcmp(name, "cpu_regaddra_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regaddra;')
-      expect(lines).to include('strcmp(name, "cpu_regbusa_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regbusa;')
-      expect(lines).to include('strcmp(name, "cpu_regbusc_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regbusc;')
-      expect(lines).to include('strcmp(name, "cpu_tmpaddr_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__tmpaddr;')
-      expect(lines).to include('strcmp(name, "cpu_id16_internal") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__id16;')
-      expect(lines).to include('strcmp(name, "boot_rom_enabled_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_22_1;')
-      expect(lines).to include('strcmp(name, "cpu_do_internal") == 0) return ctx->dut->rootp->gb__DOT___cpu_DO;')
-      expect(lines).to include('strcmp(name, "cpu_wr_n_internal") == 0) return ctx->dut->rootp->gb__DOT___cpu_WR_n;')
-      expect(lines).to include('strcmp(name, "cpu_rd_n_internal") == 0) return ctx->dut->rootp->gb__DOT___cpu_RD_n;')
-      expect(lines).to include('strcmp(name, "interrupt_flags_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_11_8;')
-      expect(lines).to include('strcmp(name, "old_vblank_irq_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_13_1;')
-      expect(lines).to include('strcmp(name, "old_video_irq_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_14_1;')
-      expect(lines).to include('strcmp(name, "old_timer_irq_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_15_1;')
-      expect(lines).to include('strcmp(name, "old_serial_irq_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_16_1;')
-      expect(lines).to include('strcmp(name, "old_ack_internal") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_17_1;')
-      expect(lines).to include('strcmp(name, "irq_ack_internal") == 0) return (ctx->dut->rootp->gb__DOT___cpu_IORQ_n == 0u && ctx->dut->rootp->gb__DOT___cpu_M1_n == 0u) ? 1u : 0u;')
-      expect(lines).to include('strcmp(name, "video_vblank_irq_internal") == 0) return ctx->dut->rootp->gb__DOT___video_vblank_irq;')
-      expect(lines).to include('strcmp(name, "sel_ff50_internal") == 0) return ctx->dut->rootp->gb__DOT___md_swizz_a_out == 0xFF50u ? 1u : 0u;')
-      expect(lines).to include('strcmp(name, "savestate_reset_out_internal") == 0) return ctx->dut->rootp->gb__DOT___gb_savestates_reset_out;')
-      expect(lines).to include('strcmp(name, "request_loadstate_internal") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_loadstate;')
-      expect(lines).to include('strcmp(name, "request_savestate_internal") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_savestate;')
-      expect(lines).to include('strcmp(name, "video_lcd_on_internal") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_on;')
-      expect(lines).to include('strcmp(name, "video_lcd_clkena_internal") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_clkena;')
-      expect(lines).to include('strcmp(name, "video_lcd_vsync_internal") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_vsync;')
-      expect(lines).to include('strcmp(name, "video_mode_internal") == 0) return ctx->dut->rootp->gb__DOT___video_mode;')
-    end
-
-    it 'uses wrapped gb_core internals for direct gameboy wrapper tops' do
-      runner.instance_variable_set(:@top_module_name, 'gameboy')
-      runner.instance_variable_set(
-        :@direct_verilog_source_plan,
-        {
-          resolved_root: '/tmp/import',
-          source_verilog_path: '/tmp/import/.mixed_import/gb.normalized.v'
-        }
-      )
-      runner.instance_variable_set(:@output_port_aliases, {})
-
-      lines = runner.send(:c_peek_dispatch_lines)
-
-      expect(lines).to include('strcmp(name, "cpu_pc_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__pc;')
-      expect(lines).to include('strcmp(name, "cpu_addr_raw_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_A;')
-      expect(lines).to include('strcmp(name, "cpu_di_reg_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__di_reg;')
-      expect(lines).to include('strcmp(name, "cpu_t80_di_reg_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__di_reg;')
-      expect(lines).to include('strcmp(name, "cpu_set_addr_to_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__set_addr_to;')
-      expect(lines).to include('strcmp(name, "cpu_iorq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__iorq_i;')
-      expect(lines).to include('strcmp(name, "cpu_mcycle_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__mcycle;')
-      expect(lines).to include('strcmp(name, "cpu_tstate_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__tstate;')
-      expect(lines).to include('strcmp(name, "cpu_regbusc_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regbusc;')
-      expect(lines).to include('strcmp(name, "cpu_tmpaddr_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__tmpaddr;')
-      expect(lines).to include('strcmp(name, "boot_rom_enabled_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_22_1;')
-      expect(lines).to include('strcmp(name, "interrupt_flags_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_11_8;')
-      expect(lines).to include('strcmp(name, "old_vblank_irq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_13_1;')
-      expect(lines).to include('strcmp(name, "old_video_irq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_14_1;')
-      expect(lines).to include('strcmp(name, "old_timer_irq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_15_1;')
-      expect(lines).to include('strcmp(name, "old_serial_irq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_16_1;')
-      expect(lines).to include('strcmp(name, "old_ack_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_17_1;')
-      expect(lines).to include('strcmp(name, "irq_ack_internal") == 0) return (ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_IORQ_n == 0u && ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_M1_n == 0u) ? 1u : 0u;')
-      expect(lines).to include('strcmp(name, "video_vblank_irq_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___video_vblank_irq;')
-      expect(lines).to include('strcmp(name, "savestate_reset_out_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_savestates_reset_out;')
-      expect(lines).to include('strcmp(name, "request_loadstate_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_statemanager_request_loadstate;')
-      expect(lines).to include('strcmp(name, "video_lcd_on_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_on;')
-      expect(lines).to include('strcmp(name, "ce_internal") == 0) return ctx->dut->rootp->gameboy__DOT__ce;')
-      expect(lines).to include('strcmp(name, "boot_upload_active_internal") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_active;')
+        gb = "ctx->dut->rootp->#{prefix}"
+        t80 = "#{gb}cpu__DOT__u0__DOT__"
+        register = "#{t80}regs__DOT__"
+        check = lambda do |signal, expression|
+          expect(lines).to include(%{strcmp(name, "#{signal}_internal") == 0) return #{expression};})
+        end
+        check.call(:cpu_pc, "#{t80}ireg_savestate_t80_1__DOT__din & 0xFFFFu")
+        check.call(:cpu_tmpaddr, "(#{t80}ireg_savestate_t80_1__DOT__din >> 32) & 0xFFFFu")
+        check.call(:cpu_addr, "#{gb}_md_swizz_a_out")
+        check.call(:cpu_addr_raw, "#{gb}_cpu_A")
+        check.call(:cpu_di, "#{gb}cpu__DOT__DI")
+        check.call(:cpu_di_reg, "#{t80}di")
+        check.call(:cpu_t80_di_reg, "#{t80}di")
+        check.call(:cpu_set_addr_to, "#{t80}mcode__DOT__set_addr_to")
+        check.call(:cpu_iorq, "#{t80}mcode__DOT__iorq")
+        check.call(:cpu_mcycle, "#{t80}mc")
+        check.call(:cpu_tstate, "#{t80}ts")
+        check.call(:cpu_save_alu_r, "((#{t80}ireg_savestate_t80_3__DOT__din >> 36) & 1u)")
+        check.call(:cpu_clken, "#{register}cen")
+        %w[dih dil weh wel addra].each { |part| check.call("cpu_reg#{part}", "#{register}#{part}") }
+        check.call(:cpu_regbusa, "((#{register}doah << 8) | #{register}doal)")
+        check.call(:cpu_regbusc, "(#{register}doch << 8) | #{register}docl")
+        expect(lines).to include("#{t80}mcode__DOT__incdec_16 & 8u", "#{t80}mcode__DOT__exchangerp ?")
+        check.call(:boot_rom_enabled, "#{gb}boot_rom_enabled#{suffix}")
+        check.call(:cpu_do, "#{gb}_cpu_DO")
+        check.call(:cpu_wr_n, "#{gb}_cpu_WR_n")
+        check.call(:cpu_rd_n, "#{gb}_cpu_RD_n")
+        check.call(:interrupt_flags, "#{gb}if_r#{suffix}")
+        check.call(:interrupt_enable, "#{gb}ie_r#{suffix}")
+        %w[old_vblank_irq old_video_irq old_timer_irq old_serial_irq old_ack].each do |field|
+          check.call(field, "#{gb}#{field}#{suffix}")
+        end
+        check.call(:irq_ack, "(#{gb}_cpu_M1_n == 0u) ? 1u : 0u")
+        check.call(:video_vblank_irq, "#{gb}_video_vblank_irq")
+        check.call(:sel_ff50, "#{gb}_md_swizz_a_out == 0xFF50u ? 1u : 0u")
+        check.call(:savestate_reset_out, "#{gb}_gb_savestates_reset_out")
+        check.call(:request_loadstate, "#{gb}_gb_statemanager_request_loadstate")
+        check.call(:request_savestate, "#{gb}_gb_statemanager_request_savestate")
+        %w[lcd_on lcd_clkena lcd_vsync].each { |field| check.call("video_#{field}", "#{gb}video__DOT__#{field}") }
+        %w[lcdc scy scx h_cnt v_cnt].each { |field| check.call("video_#{field}", "#{gb}video__DOT__#{field}#{suffix}") }
+        check.call(:video_mode, "#{gb}_video_mode")
+        if top == 'gameboy'
+          %w[ce ce_n ce_2x].each { |field| check.call(field, "ctx->dut->rootp->gameboy__DOT__#{field}") }
+          check.call(:boot_upload_active, "ctx->dut->rootp->gameboy__DOT__boot_upload_active#{suffix}")
+        end
+      end
     end
 
     it 'uses wrapped gb_core internals for staged direct gameboy wrapper tops' do
@@ -993,37 +958,6 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       expect(lines).to include('strcmp(name, "video_h_cnt_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__h_cnt;')
       expect(lines).to include('strcmp(name, "video_v_cnt_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__v_cnt;')
       expect(lines).to include('strcmp(name, "ce_internal") == 0) return ctx->dut->rootp->gameboy__DOT__ce;')
-      expect(lines).to include('strcmp(name, "boot_upload_active_internal") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_active;')
-    end
-
-    it 'uses wrapped gb_core internals for raw lowered gameboy tops' do
-      runner.instance_variable_set(:@top_module_name, 'gameboy')
-      runner.instance_variable_set(
-        :@direct_verilog_source_plan,
-        {
-          resolved_root: '/tmp/reexport',
-          source_verilog_path: '/tmp/reexport/gameboy.v'
-        }
-      )
-      runner.instance_variable_set(:@output_port_aliases, {})
-
-      lines = runner.send(:c_peek_dispatch_lines)
-
-      expect(lines).to include('strcmp(name, "cpu_pc_internal") == 0) return ctx->last_fetch_addr;')
-      expect(lines).to include('strcmp(name, "cpu_addr_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out;')
-      expect(lines).to include('strcmp(name, "boot_rom_enabled_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_22_1;')
-      expect(lines).to include('strcmp(name, "cpu_do_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_DO;')
-      expect(lines).to include('strcmp(name, "cpu_wr_n_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_WR_n;')
-      expect(lines).to include('strcmp(name, "savestate_reset_out_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_savestates_reset_out;')
-      expect(lines).to include('strcmp(name, "video_lcd_on_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_on;')
-      expect(lines).to include('strcmp(name, "video_lcdc_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcdc;')
-      expect(lines).to include('strcmp(name, "video_scy_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__scy;')
-      expect(lines).to include('strcmp(name, "video_scx_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__scx;')
-      expect(lines).to include('strcmp(name, "video_h_cnt_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__h_cnt;')
-      expect(lines).to include('strcmp(name, "video_v_cnt_internal") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__v_cnt;')
-      expect(lines).to include('strcmp(name, "ce_internal") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce;')
-      expect(lines).to include('strcmp(name, "ce_n_internal") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce_n;')
-      expect(lines).to include('strcmp(name, "ce_2x_internal") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce_2x;')
       expect(lines).to include('strcmp(name, "boot_upload_active_internal") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_active;')
     end
 

@@ -1080,6 +1080,92 @@ module RHDL
         lines.map { |line| "      #{line}" }.join("\n")
       end
 
+      # CIRCT folds GHDL aliases and renumbers temporary values. Sample the
+      # T80's public instance ports and its SS_1_BACK / SS_3_BACK state buses
+      # (rtl/T80/T80.vhd) in both normalized and re-elaborated designs.
+      def lowered_gb_probes
+        wrapped = @top_module_name == 'gameboy'
+        named_state = (wrapped ? normalized_direct_verilog_import_wrapper_gameboy? : normalized_direct_verilog_gb?)
+        suffix = named_state ? '' : '_q'
+        top = "ctx->dut->rootp->#{@top_module_name}__DOT__"
+        gb = wrapped ? "#{top}gb_core__DOT__" : top
+        cpu = "#{gb}cpu__DOT__"
+        t80 = "#{cpu}u0__DOT__"
+        regs = "#{t80}regs__DOT__"
+        mcode = "#{t80}mcode__DOT__"
+        alu = "#{t80}alu_inst__DOT__"
+        video = "#{gb}video__DOT__"
+        state1 = "#{t80}ireg_savestate_t80_1__DOT__din"
+        state3 = "#{t80}ireg_savestate_t80_3__DOT__din"
+        save_alu = "((#{state3} >> 36) & 1u)"
+        bus_a = "((#{regs}doah << 8) | #{regs}doal)"
+        probes = {
+          cpu_pc: "#{state1} & 0xFFFFu",
+          cpu_addr: "#{gb}_md_swizz_a_out",
+          cpu_addr_raw: "#{gb}_cpu_A",
+          cpu_di_reg: "#{t80}di",
+          cpu_t80_di_reg: "#{t80}di",
+          cpu_set_addr_to: "#{mcode}set_addr_to",
+          cpu_iorq: "#{mcode}iorq",
+          cpu_mcycle: "#{t80}mc",
+          cpu_tstate: "#{t80}ts",
+          cpu_save_alu_r: save_alu,
+          cpu_save_mux: "#{mcode}exchangerp ? #{alu}busb : (#{save_alu} ? #{alu}q : #{t80}di)",
+          cpu_clken: "#{regs}cen",
+          cpu_regdih: "#{regs}dih",
+          cpu_regdil: "#{regs}dil",
+          cpu_regweh: "#{regs}weh",
+          cpu_regwel: "#{regs}wel",
+          cpu_regaddra: "#{regs}addra",
+          cpu_regbusa: bus_a,
+          cpu_regbusc: "(#{regs}doch << 8) | #{regs}docl",
+          cpu_tmpaddr: "(#{state1} >> 32) & 0xFFFFu",
+          cpu_id16: "(#{bus_a} + ((#{mcode}incdec_16 & 8u) ? -1 : 1)) & 0xFFFFu",
+          boot_rom_enabled: "#{gb}boot_rom_enabled#{suffix}",
+          boot_rom_addr: "#{gb}boot_rom__DOT__address_a",
+          boot_rom_q: "#{gb}_boot_rom_q_a",
+          cart_do: "#{gb}cart_do",
+          cart_oe: "#{gb}cart_oe",
+          cpu_di: "#{cpu}DI",
+          cpu_do: "#{gb}_cpu_DO",
+          cpu_rd_n: "#{gb}_cpu_RD_n",
+          cpu_wr_n: "#{gb}_cpu_WR_n",
+          cpu_m1_n: "#{gb}_cpu_M1_n",
+          interrupt_flags: "#{gb}if_r#{suffix}",
+          interrupt_enable: "#{gb}ie_r#{suffix}",
+          irq_ack: "(#{gb}_cpu_M1_n == 0u) ? 1u : 0u",
+          video_irq: "#{gb}_video_irq",
+          video_vblank_irq: "#{gb}_video_vblank_irq",
+          sel_ff50: "#{gb}_md_swizz_a_out == 0xFF50u ? 1u : 0u",
+          savestate_reset_out: "#{gb}_gb_savestates_reset_out",
+          savestate_sleep: "#{gb}_gb_savestates_sleep_savestate",
+          request_loadstate: "#{gb}_gb_statemanager_request_loadstate",
+          request_savestate: "#{gb}_gb_statemanager_request_savestate",
+          video_mode: "#{gb}_video_mode"
+        }
+        %w[old_vblank_irq old_video_irq old_timer_irq old_serial_irq old_ack].each do |name|
+          probes[name] = "#{gb}#{name}#{suffix}"
+        end
+        %w[lcd_on lcd_clkena lcd_vsync].each { |name| probes["video_#{name}"] = "#{video}#{name}" }
+        %w[lcdc scy scx h_cnt v_cnt].each { |name| probes["video_#{name}"] = "#{video}#{name}#{suffix}" }
+        if wrapped
+          %w[ce ce_n ce_2x].each { |name| probes[name] = "#{top}#{name}" }
+          %w[boot_upload_active boot_upload_phase boot_upload_index].each do |name|
+            probes[name] = "#{top}#{name}#{suffix}"
+          end
+        end
+        probes
+      end
+
+      def lowered_gb_wrapper?
+        @top_module_name == 'gameboy' && (!direct_verilog_mode? ||
+          normalized_direct_verilog_import_wrapper_gameboy? || raw_direct_verilog_import_wrapper_gameboy?)
+      end
+
+      def lowered_gb_core?
+        @top_module_name == 'gb' && (!direct_verilog_mode? || normalized_direct_verilog_gb?)
+      end
+
       def c_peek_dispatch_lines
         lines = []
         @output_port_aliases.each_with_index do |(api_name, port_name), idx|
@@ -1087,83 +1173,11 @@ module RHDL
           lines << "#{keyword} (strcmp(name, \"#{api_name}\") == 0) return ctx->dut->#{port_name};"
         end
         keyword = lines.empty? ? 'if' : 'else if'
-        if @top_module_name == 'gb' && !direct_verilog_mode?
-          lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_A;"
-          lines << "else if (strcmp(name, \"cpu_addr_raw_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_A;"
-          lines << "else if (strcmp(name, \"boot_rom_enabled_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_22_1;"
-          lines << "else if (strcmp(name, \"boot_rom_addr_internal\") == 0) return ctx->dut->rootp->gb__DOT__boot_rom__DOT__address_a;"
-          lines << "else if (strcmp(name, \"boot_rom_q_internal\") == 0) return ctx->dut->rootp->gb__DOT___boot_rom_q_a;"
-          lines << "else if (strcmp(name, \"cart_do_internal\") == 0) return ctx->dut->rootp->gb__DOT__cart_do;"
-          lines << "else if (strcmp(name, \"cart_oe_internal\") == 0) return ctx->dut->rootp->gb__DOT__cart_oe;"
-          lines << "else if (strcmp(name, \"cpu_di_internal\") == 0) return ctx->dut->rootp->gb__DOT___GEN_178;"
-          lines << "else if (strcmp(name, \"cpu_do_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_DO;"
-          lines << "else if (strcmp(name, \"cpu_rd_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_RD_n;"
-          lines << "else if (strcmp(name, \"cpu_wr_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_WR_n;"
-          lines << "else if (strcmp(name, \"cpu_m1_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_M1_n;"
-          lines << "else if (strcmp(name, \"cpu_clken_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__clken;"
-          lines << "else if (strcmp(name, \"cpu_regdih_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdih;"
-          lines << "else if (strcmp(name, \"cpu_regdil_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdil;"
-          lines << "else if (strcmp(name, \"cpu_regweh_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regweh;"
-          lines << "else if (strcmp(name, \"cpu_regwel_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regwel;"
-          lines << "else if (strcmp(name, \"cpu_regaddra_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regaddra;"
-          lines << "else if (strcmp(name, \"cpu_regbusa_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regbusa;"
-          lines << "else if (strcmp(name, \"cpu_tmpaddr_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__tmpaddr;"
-          lines << "else if (strcmp(name, \"cpu_id16_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__id16;"
-          lines << "else if (strcmp(name, \"savestate_reset_out_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_savestates_reset_out;"
-          lines << "else if (strcmp(name, \"savestate_sleep_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_savestates_sleep_savestate;"
-          lines << "else if (strcmp(name, \"request_loadstate_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_loadstate;"
-          lines << "else if (strcmp(name, \"request_savestate_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_savestate;"
-        elsif normalized_direct_verilog_gb?
-          lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__pc;"
-          lines << "else if (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->gb__DOT___md_swizz_a_out;"
-          lines << "else if (strcmp(name, \"cpu_addr_raw_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_A;"
-          lines << "else if (strcmp(name, \"cpu_di_reg_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__di_reg;"
-          lines << "else if (strcmp(name, \"cpu_t80_di_reg_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__di_reg;"
-          lines << "else if (strcmp(name, \"cpu_set_addr_to_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__set_addr_to;"
-          lines << "else if (strcmp(name, \"cpu_iorq_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__iorq_i;"
-          lines << "else if (strcmp(name, \"cpu_mcycle_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__mcycle;"
-          lines << "else if (strcmp(name, \"cpu_tstate_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__tstate;"
-          lines << "else if (strcmp(name, \"cpu_save_mux_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__save_mux;"
-          lines << "else if (strcmp(name, \"cpu_save_alu_r_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__save_alu_r;"
-          lines << "else if (strcmp(name, \"cpu_clken_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__clken;"
-          lines << "else if (strcmp(name, \"cpu_regdih_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdih;"
-          lines << "else if (strcmp(name, \"cpu_regdil_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regdil;"
-          lines << "else if (strcmp(name, \"cpu_regweh_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regweh;"
-          lines << "else if (strcmp(name, \"cpu_regwel_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regwel;"
-          lines << "else if (strcmp(name, \"cpu_regaddra_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regaddra;"
-          lines << "else if (strcmp(name, \"cpu_regbusa_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regbusa;"
-          lines << "else if (strcmp(name, \"cpu_regbusc_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__regbusc;"
-          lines << "else if (strcmp(name, \"cpu_tmpaddr_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__tmpaddr;"
-          lines << "else if (strcmp(name, \"cpu_id16_internal\") == 0) return ctx->dut->rootp->gb__DOT__cpu__DOT__u0__DOT__id16;"
-          lines << "else if (strcmp(name, \"boot_rom_enabled_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_22_1;"
-          lines << "else if (strcmp(name, \"boot_rom_addr_internal\") == 0) return ctx->dut->rootp->gb__DOT__boot_rom__DOT__address_a;"
-          lines << "else if (strcmp(name, \"boot_rom_q_internal\") == 0) return ctx->dut->rootp->gb__DOT___boot_rom_q_a;"
-          lines << "else if (strcmp(name, \"cart_do_internal\") == 0) return ctx->dut->rootp->gb__DOT__cart_do;"
-          lines << "else if (strcmp(name, \"cart_oe_internal\") == 0) return ctx->dut->rootp->gb__DOT__cart_oe;"
-          lines << "else if (strcmp(name, \"cpu_di_internal\") == 0) return ctx->dut->rootp->gb__DOT___GEN_178;"
-          lines << "else if (strcmp(name, \"cpu_do_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_DO;"
-          lines << "else if (strcmp(name, \"cpu_rd_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_RD_n;"
-          lines << "else if (strcmp(name, \"cpu_wr_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_WR_n;"
-          lines << "else if (strcmp(name, \"cpu_m1_n_internal\") == 0) return ctx->dut->rootp->gb__DOT___cpu_M1_n;"
-          lines << "else if (strcmp(name, \"interrupt_flags_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_11_8;"
-          lines << "else if (strcmp(name, \"interrupt_enable_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_12_5;"
-          lines << "else if (strcmp(name, \"old_vblank_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_13_1;"
-          lines << "else if (strcmp(name, \"old_video_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_14_1;"
-          lines << "else if (strcmp(name, \"old_timer_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_15_1;"
-          lines << "else if (strcmp(name, \"old_serial_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_16_1;"
-          lines << "else if (strcmp(name, \"old_ack_internal\") == 0) return ctx->dut->rootp->gb__DOT__rt_tmp_17_1;"
-          lines << "else if (strcmp(name, \"irq_ack_internal\") == 0) return (ctx->dut->rootp->gb__DOT___cpu_IORQ_n == 0u && ctx->dut->rootp->gb__DOT___cpu_M1_n == 0u) ? 1u : 0u;"
-          lines << "else if (strcmp(name, \"video_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT___video_irq;"
-          lines << "else if (strcmp(name, \"video_vblank_irq_internal\") == 0) return ctx->dut->rootp->gb__DOT___video_vblank_irq;"
-          lines << "else if (strcmp(name, \"sel_ff50_internal\") == 0) return ctx->dut->rootp->gb__DOT___md_swizz_a_out == 0xFF50u ? 1u : 0u;"
-          lines << "else if (strcmp(name, \"savestate_reset_out_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_savestates_reset_out;"
-          lines << "else if (strcmp(name, \"savestate_sleep_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_savestates_sleep_savestate;"
-          lines << "else if (strcmp(name, \"request_loadstate_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_loadstate;"
-          lines << "else if (strcmp(name, \"request_savestate_internal\") == 0) return ctx->dut->rootp->gb__DOT___gb_statemanager_request_savestate;"
-          lines << "else if (strcmp(name, \"video_lcd_on_internal\") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_on;"
-          lines << "else if (strcmp(name, \"video_lcd_clkena_internal\") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_clkena;"
-          lines << "else if (strcmp(name, \"video_lcd_vsync_internal\") == 0) return ctx->dut->rootp->gb__DOT__video__DOT__lcd_vsync;"
-          lines << "else if (strcmp(name, \"video_mode_internal\") == 0) return ctx->dut->rootp->gb__DOT___video_mode;"
+        if lowered_gb_core? || lowered_gb_wrapper?
+          lowered_gb_probes.each do |probe, value|
+            lines << "#{keyword} (strcmp(name, \"#{probe}_internal\") == 0) return #{value};"
+            keyword = 'else if'
+          end
         elsif @top_module_name == 'game_boy_gameboy' && !direct_verilog_mode?
           lines << "#{keyword} (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus;"
           lines << "else if (strcmp(name, \"cpu_do_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_data_out;"
@@ -1177,89 +1191,6 @@ module RHDL
           lines << "else if (strcmp(name, \"video_lcd_vsync_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__lcd_vsync;"
           lines << "else if (strcmp(name, \"video_vblank_irq_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___video_unit_vblank_irq;"
           lines << "else if (strcmp(name, \"video_irq_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___video_unit_irq;"
-        elsif normalized_direct_verilog_import_wrapper_gameboy?
-          lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__pc;"
-          lines << "else if (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out;"
-          lines << "else if (strcmp(name, \"cpu_addr_raw_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_A;"
-          lines << "else if (strcmp(name, \"cpu_di_reg_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__di_reg;"
-          lines << "else if (strcmp(name, \"cpu_t80_di_reg_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__di_reg;"
-          lines << "else if (strcmp(name, \"cpu_set_addr_to_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__set_addr_to;"
-          lines << "else if (strcmp(name, \"cpu_iorq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__iorq_i;"
-          lines << "else if (strcmp(name, \"cpu_mcycle_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__mcycle;"
-          lines << "else if (strcmp(name, \"cpu_tstate_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__tstate;"
-          lines << "else if (strcmp(name, \"cpu_save_mux_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__save_mux;"
-          lines << "else if (strcmp(name, \"cpu_save_alu_r_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__save_alu_r;"
-          lines << "else if (strcmp(name, \"cpu_clken_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__clken;"
-          lines << "else if (strcmp(name, \"cpu_regdih_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regdih;"
-          lines << "else if (strcmp(name, \"cpu_regdil_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regdil;"
-          lines << "else if (strcmp(name, \"cpu_regweh_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regweh;"
-          lines << "else if (strcmp(name, \"cpu_regwel_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regwel;"
-          lines << "else if (strcmp(name, \"cpu_regaddra_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regaddra;"
-          lines << "else if (strcmp(name, \"cpu_regbusa_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regbusa;"
-          lines << "else if (strcmp(name, \"cpu_regbusc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__regbusc;"
-          lines << "else if (strcmp(name, \"cpu_tmpaddr_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__tmpaddr;"
-          lines << "else if (strcmp(name, \"cpu_id16_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__id16;"
-          lines << "else if (strcmp(name, \"boot_rom_enabled_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_22_1;"
-          lines << "else if (strcmp(name, \"boot_rom_q_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___boot_rom_q_a;"
-          lines << "else if (strcmp(name, \"cpu_di_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___GEN_178;"
-          lines << "else if (strcmp(name, \"cpu_rd_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_RD_n;"
-          lines << "else if (strcmp(name, \"cpu_wr_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_WR_n;"
-          lines << "else if (strcmp(name, \"cpu_m1_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_M1_n;"
-          lines << "else if (strcmp(name, \"interrupt_flags_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_11_8;"
-          lines << "else if (strcmp(name, \"interrupt_enable_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_12_5;"
-          lines << "else if (strcmp(name, \"old_vblank_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_13_1;"
-          lines << "else if (strcmp(name, \"old_video_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_14_1;"
-          lines << "else if (strcmp(name, \"old_timer_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_15_1;"
-          lines << "else if (strcmp(name, \"old_serial_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_16_1;"
-          lines << "else if (strcmp(name, \"old_ack_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_17_1;"
-          lines << "else if (strcmp(name, \"irq_ack_internal\") == 0) return (ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_IORQ_n == 0u && ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_M1_n == 0u) ? 1u : 0u;"
-          lines << "else if (strcmp(name, \"video_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___video_irq;"
-          lines << "else if (strcmp(name, \"video_vblank_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___video_vblank_irq;"
-          lines << "else if (strcmp(name, \"sel_ff50_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out == 0xFF50u ? 1u : 0u;"
-          lines << "else if (strcmp(name, \"savestate_reset_out_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_savestates_reset_out;"
-          lines << "else if (strcmp(name, \"savestate_sleep_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_savestates_sleep_savestate;"
-          lines << "else if (strcmp(name, \"request_loadstate_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_statemanager_request_loadstate;"
-          lines << "else if (strcmp(name, \"request_savestate_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_statemanager_request_savestate;"
-          lines << "else if (strcmp(name, \"video_lcd_on_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_on;"
-          lines << "else if (strcmp(name, \"video_lcd_clkena_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_clkena;"
-          lines << "else if (strcmp(name, \"video_lcd_vsync_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_vsync;"
-          lines << "else if (strcmp(name, \"video_mode_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___video_mode;"
-          lines << "else if (strcmp(name, \"video_lcdc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__rt_tmp_12_8;"
-          lines << "else if (strcmp(name, \"video_scy_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__rt_tmp_15_8;"
-          lines << "else if (strcmp(name, \"video_scx_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__rt_tmp_16_8;"
-          lines << "else if (strcmp(name, \"video_h_cnt_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__rt_tmp_32_8;"
-          lines << "else if (strcmp(name, \"video_v_cnt_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__rt_tmp_36_8;"
-          lines << "else if (strcmp(name, \"ce_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__ce;"
-          lines << "else if (strcmp(name, \"ce_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__ce_n;"
-          lines << "else if (strcmp(name, \"ce_2x_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__ce_2x;"
-          lines << "else if (strcmp(name, \"boot_upload_active_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_active;"
-          lines << "else if (strcmp(name, \"boot_upload_phase_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_phase;"
-          lines << "else if (strcmp(name, \"boot_upload_index_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_index;"
-        elsif raw_direct_verilog_import_wrapper_gameboy?
-          lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->last_fetch_addr;"
-          lines << "else if (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out;"
-          lines << "else if (strcmp(name, \"boot_rom_enabled_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_22_1;"
-          lines << "else if (strcmp(name, \"cpu_do_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_DO;"
-          lines << "else if (strcmp(name, \"cpu_rd_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_RD_n;"
-          lines << "else if (strcmp(name, \"cpu_wr_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_WR_n;"
-          lines << "else if (strcmp(name, \"interrupt_flags_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__rt_tmp_11_8;"
-          lines << "else if (strcmp(name, \"video_vblank_irq_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___video_vblank_irq;"
-          lines << "else if (strcmp(name, \"sel_ff50_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out == 0xFF50u ? 1u : 0u;"
-          lines << "else if (strcmp(name, \"savestate_reset_out_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT___gb_savestates_reset_out;"
-          lines << "else if (strcmp(name, \"video_lcd_on_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_on;"
-          lines << "else if (strcmp(name, \"video_lcd_clkena_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_clkena;"
-          lines << "else if (strcmp(name, \"video_lcd_vsync_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcd_vsync;"
-          lines << "else if (strcmp(name, \"video_lcdc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcdc;"
-          lines << "else if (strcmp(name, \"video_scy_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__scy;"
-          lines << "else if (strcmp(name, \"video_scx_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__scx;"
-          lines << "else if (strcmp(name, \"video_h_cnt_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__h_cnt;"
-          lines << "else if (strcmp(name, \"video_v_cnt_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__v_cnt;"
-          lines << "else if (strcmp(name, \"ce_internal\") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce;"
-          lines << "else if (strcmp(name, \"ce_n_internal\") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce_n;"
-          lines << "else if (strcmp(name, \"ce_2x_internal\") == 0) return ctx->dut->rootp->gameboy__DOT___speed_ctrl_ce_2x;"
-          lines << "else if (strcmp(name, \"boot_upload_active_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_active;"
-          lines << "else if (strcmp(name, \"boot_upload_phase_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_phase;"
-          lines << "else if (strcmp(name, \"boot_upload_index_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__boot_upload_index;"
         elsif staged_direct_verilog_import_wrapper_gameboy?
           lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__pc;"
           lines << "else if (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu_addr;"
@@ -1324,35 +1255,18 @@ module RHDL
 
       def c_cpu_write_watch_lines(indent:)
         signal_lines =
-          if @top_module_name == 'gb' && !direct_verilog_mode?
+          if lowered_gb_core? || lowered_gb_wrapper?
+            probes = lowered_gb_probes
             [
-              "#{indent}write_active = (ctx->dut->rootp->gb__DOT___cpu_WR_n == 0u);",
-              "#{indent}write_addr = ctx->dut->rootp->gb__DOT___cpu_A;",
-              "#{indent}write_data = ctx->dut->rootp->gb__DOT___cpu_DO & 0xFFu;"
-            ]
-          elsif normalized_direct_verilog_gb?
-            [
-              "#{indent}write_active = (ctx->dut->rootp->gb__DOT___cpu_WR_n == 0u);",
-              "#{indent}write_addr = ctx->dut->rootp->gb__DOT___md_swizz_a_out;",
-              "#{indent}write_data = ctx->dut->rootp->gb__DOT___cpu_DO & 0xFFu;"
+              "#{indent}write_active = (#{probes[:cpu_wr_n]} == 0u);",
+              "#{indent}write_addr = #{probes[:cpu_addr]};",
+              "#{indent}write_data = #{probes[:cpu_do]} & 0xFFu;"
             ]
           elsif @top_module_name == 'game_boy_gameboy' && !direct_verilog_mode?
             [
               "#{indent}write_active = (ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_wr_n == 0u);",
               "#{indent}write_addr = ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus;",
               "#{indent}write_data = ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_data_out & 0xFFu;"
-            ]
-          elsif normalized_direct_verilog_import_wrapper_gameboy?
-            [
-              "#{indent}write_active = (ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_WR_n == 0u);",
-              "#{indent}write_addr = ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out;",
-              "#{indent}write_data = ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_DO & 0xFFu;"
-            ]
-          elsif raw_direct_verilog_import_wrapper_gameboy?
-            [
-              "#{indent}write_active = (ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_WR_n == 0u);",
-              "#{indent}write_addr = ctx->dut->rootp->gameboy__DOT__gb_core__DOT___md_swizz_a_out;",
-              "#{indent}write_data = ctx->dut->rootp->gameboy__DOT__gb_core__DOT___cpu_DO & 0xFFu;"
             ]
           elsif staged_direct_verilog_import_wrapper_gameboy?
             [
@@ -2473,11 +2387,11 @@ module RHDL
         else
           ''
         end}
-      #{if @top_module_name == 'gb'
+      #{if lowered_gb_core?
           <<~CPP.chomp
               unsigned int byte_addr = addr & 0xFFFu;
               unsigned int word_addr = (byte_addr >> 1) & 0x7FFu;
-              unsigned int word = ctx->dut->rootp->gb__DOT__boot_rom__DOT__mem[word_addr];
+              unsigned int word = ctx->dut->rootp->gb__DOT__boot_rom__DOT__altsyncram_component__DOT__mem_ext__DOT__Memory[word_addr];
               return (byte_addr & 0x1u) ? ((word >> 8) & 0xFFu) : (word & 0xFFu);
           CPP
         else
@@ -2502,10 +2416,10 @@ module RHDL
                   return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__vram0__DOT__altsyncram_component__DOT__mem[addr & 0x1FFFu];
               }
           CPP
-        elsif normalized_direct_verilog_import_wrapper_gameboy?
+        elsif lowered_gb_wrapper?
           <<~CPP.chomp
               if (addr < 8192u) {
-                  return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__vram0__DOT__altsyncram_component__DOT__mem[addr];
+                  return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__vram0__DOT__altsyncram_component__DOT__mem_ext__DOT__Memory[addr];
               }
           CPP
         else
