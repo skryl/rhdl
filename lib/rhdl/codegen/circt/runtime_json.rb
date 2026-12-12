@@ -2302,7 +2302,7 @@ module RHDL
 
           hoisted = {}
           assigns = []
-          counter_ref = { value: temp_counter.to_i }
+          counter_ref = { value: temp_counter.to_i, reserved: EMPTY_SET }
           rewritten = rewrite_expr_for_runtime(
             expr,
             counts: counts,
@@ -2320,8 +2320,16 @@ module RHDL
           return mod unless counts.any? { |_, count| count > 1 }
           hoisted_assigns = []
           hoisted = {}
-          counter_ref = { value: 0 }
           prefix = sanitize_runtime_name("#{mod.name}_rt_shared")
+          temp_prefix = "#{prefix}_tmp_"
+          reserved = Set.new
+          [mod.ports, mod.nets, mod.regs, mod.memories].each do |declarations|
+            Array(declarations).each do |decl|
+              name = decl.name.to_s
+              reserved << name if name.start_with?(temp_prefix)
+            end
+          end
+          counter_ref = { value: 0, reserved: reserved }
           tree_width_cache = {}
 
           rewritten_assigns = Array(mod.assigns).map do |assign|
@@ -2690,8 +2698,10 @@ module RHDL
 
           if expr.width.to_i <= MAX_RUNTIME_SIGNAL_WIDTH &&
              runtime_expr_tree_fits_native_width?(expr, cache: tree_width_cache)
-            name = sanitize_runtime_name("#{prefix}_tmp_#{counter_ref[:value]}")
-            counter_ref[:value] += 1
+            begin
+              name = "#{prefix}_tmp_#{counter_ref[:value]}"
+              counter_ref[:value] += 1
+            end while counter_ref[:reserved].include?(name)
             signal = IR::Signal.new(name: name, width: expr.width.to_i)
             assigns << {
               net: IR::Net.new(name: name.to_sym, width: expr.width.to_i),

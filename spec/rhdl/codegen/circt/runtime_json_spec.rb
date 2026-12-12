@@ -434,6 +434,26 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
     expect(runtime_mod.fetch('nets')).to be_empty
   end
 
+  it 'skips declared names when assigning temporary nets for shared expressions' do
+    mlir = <<~MLIR
+      hw.module @ram(%ram_rt_shared_tmp_0: i8, %ram_rt_shared_tmp_1: i8) -> (y: i8) {
+        %sum = comb.add %ram_rt_shared_tmp_0, %ram_rt_shared_tmp_1 : i8
+        %twice = comb.add %sum, %sum : i8
+        hw.output %twice : i8
+      }
+    MLIR
+    result = RHDL::Codegen::CIRCT::Import.from_mlir(mlir, strict: true)
+    expect(result.success?).to be(true)
+    mod = JSON.parse(described_class.dump(result.modules)).fetch('modules').first
+    assigns = mod.fetch('assigns').to_h { |assign| [assign.fetch('target'), assign.fetch('expr')] }
+    temp = mod.fetch('nets').first.fetch('name')
+    expect(temp).to eq('ram_rt_shared_tmp_2')
+    expect(assigns.keys).to contain_exactly(temp, 'y')
+    expect(assigns.fetch(temp).values_at('left', 'right').map { |operand| operand.fetch('name') })
+      .to eq(%w[ram_rt_shared_tmp_0 ram_rt_shared_tmp_1])
+    expect(assigns.fetch('y').values_at('left', 'right')).to all(include('name' => temp))
+  end
+
   it 'can serialize shared runtime DAGs with compact expression refs' do
     sel = ir::Signal.new(name: :sel, width: 1)
     shared = ir::Mux.new(
