@@ -99,17 +99,19 @@ module RHDL
 
           File.write(mlir_path, mlir_text)
 
-          prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
+          prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
             mlir_path: mlir_path,
             work_dir: File.join(@work_dir, 'arc'),
             base_name: 'cpu_parity',
-            top: 'ao486',
-            include: %i[flatten to_arc]
+            top: 'ao486'
           )
-          raise "ARC preparation failed:\n#{prepared.dig(:arc, :stderr)}" unless prepared[:success]
+          unless prepared[:success]
+            error = %i[normalize flatten flatten_cleanup].filter_map { |stage| prepared.dig(stage, :stderr) }.join("\n")
+            raise "Arcilator input preparation failed:\n#{error}"
+          end
 
           stdout, stderr, status = Open3.capture3(*RHDL::Codegen::CIRCT::Tooling.arcilator_command(
-            mlir_path: prepared.fetch(:arc_mlir_path),
+            mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: state_path,
             out_path: ll_path,
             extra_args: ['--observe-ports', '--observe-wires', '--observe-registers']
@@ -212,18 +214,25 @@ module RHDL
         end
 
         def prepare_harness_executable!(ll_path:, harness_path:, obj_path:, bin_path:, linked_bc_path:)
-          if llvm_lli_available?
+          # Compile once for the whole parity program set when possible.
+          if native_compiler_available?
+            compile_llvm_ir_object!(ll_path: ll_path, obj_path: obj_path)
+            run_cmd!(['c++', '-std=c++17', '-O0', harness_path, obj_path, '-o', bin_path])
+            @binary_path = bin_path
+            @linked_bc_path = nil
+          elsif llvm_lli_available?
             harness_ll_path = harness_path.sub(/\.cpp\z/, '.harness.ll')
             run_cmd!(['clang++', '-std=c++17', '-O0', '-S', '-emit-llvm', harness_path, '-o', harness_ll_path])
             run_cmd!(['llvm-link', ll_path, harness_ll_path, '-o', linked_bc_path])
             @linked_bc_path = linked_bc_path
             @binary_path = nil
           else
-            compile_llvm_ir_object!(ll_path: ll_path, obj_path: obj_path)
-            run_cmd!(['c++', '-std=c++17', '-O0', harness_path, obj_path, '-o', bin_path])
-            @binary_path = bin_path
-            @linked_bc_path = nil
+            raise 'Arcilator parity requires llc or clang with c++, or lli with llvm-link and clang++'
           end
+        end
+
+        def native_compiler_available?
+          tool_available?('c++') && (tool_available?('llc') || tool_available?('clang'))
         end
 
         def llvm_lli_available?
@@ -231,10 +240,10 @@ module RHDL
         end
 
         def compile_llvm_ir_object!(ll_path:, obj_path:)
-          if tool_available?('clang')
-            run_cmd!(['clang', '-c', '-O0', '-fPIC', ll_path, '-o', obj_path])
-          elsif tool_available?('llc')
+          if tool_available?('llc')
             run_cmd!(['llc', '-filetype=obj', '-O0', '-relocation-model=pic', ll_path, '-o', obj_path])
+          elsif tool_available?('clang')
+            run_cmd!(['clang', '-c', '-O0', '-fPIC', ll_path, '-o', obj_path])
           else
             raise 'Neither clang nor llc is available for Arcilator harness object compilation'
           end
@@ -518,7 +527,7 @@ module RHDL
               #{eval_symbol}(state.data());
 
               bool burst_active = false;
-              bool burst_started = false;
+              int burst_ready_cycle = 0;
               uint32_t burst_base = 0;
               uint32_t burst_index = 0;
               uint32_t burst_total = 0;
@@ -526,7 +535,7 @@ module RHDL
               uint32_t prev_trace_wr_consumed = 0;
 
               for (int cycle = 0; cycle < max_cycles; ++cycle) {
-                bool deliver_read_beat = burst_active && burst_started;
+                bool deliver_read_beat = burst_active && cycle >= burst_ready_cycle;
                 if (deliver_read_beat) {
                   uint32_t addr = burst_base + burst_index * 4u;
                   write_u8(state, OFF_AVM_READDATAVALID, 1);
@@ -542,11 +551,12 @@ module RHDL
 
                 if (!burst_active && read_u8(state, OFF_AVM_READ)) {
                   burst_active = true;
-                  burst_started = false;
                   burst_base = read_u32(state, OFF_AVM_ADDRESS) << 2;
                   burst_index = 0;
                   burst_total = static_cast<uint32_t>(read_u8(state, OFF_AVM_BURSTCOUNT));
                   if (burst_total == 0) burst_total = 1;
+                  // L1 needs a cycle to select the replacement way before the first beat.
+                  burst_ready_cycle = cycle + (burst_total == 8 ? 2 : 1);
                 }
 
                 write_u8(state, OFF_CLK, 1);
@@ -579,19 +589,8 @@ module RHDL
                   prev_trace_wr_consumed = trace_wr_consumed;
                 }
 
-                if (burst_active) {
-                  if (deliver_read_beat) {
-                    burst_index += 1;
-                    if (burst_index >= burst_total) {
-                      burst_active = false;
-                      burst_started = false;
-                      burst_base = 0;
-                      burst_index = 0;
-                      burst_total = 0;
-                    }
-                  } else {
-                    burst_started = true;
-                  }
+                if (deliver_read_beat && ++burst_index >= burst_total) {
+                  burst_active = false;
                 }
               }
 

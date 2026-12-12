@@ -29,14 +29,15 @@ RSpec.describe 'AO486 imported CPU Arcilator compile', slow: true do
 
         expect(import_result.success?).to be(true), Array(import_result.diagnostics).join("\n")
 
-        prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
+        prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
           mlir_path: import_result.normalized_core_mlir_path,
           work_dir: File.join(out_dir, 'arc'),
           base_name: 'ao486_cpu',
           top: 'ao486'
         )
 
-        expect(prepared[:success]).to be(true), prepared.dig(:arc, :stderr).to_s
+        errors = %i[normalize flatten flatten_cleanup].filter_map { |stage| prepared.dig(stage, :stderr) }
+        expect(prepared[:success]).to be(true), errors.join("\n")
         expect(prepared.dig(:flatten, :success)).to be(true), prepared.dig(:flatten, :stderr).to_s
         expect(prepared.dig(:flatten_cleanup, :success)).to be(true), prepared.dig(:flatten_cleanup, :stderr).to_s
         expect(File.exist?(prepared.fetch(:flattened_hwseq_mlir_path))).to be(true)
@@ -46,14 +47,14 @@ RSpec.describe 'AO486 imported CPU Arcilator compile', slow: true do
         state_path = File.join(out_dir, 'arc', 'ao486_cpu.state.json')
         command = [
           'arcilator',
-          prepared.fetch(:arc_mlir_path),
+          prepared.fetch(:arcilator_input_mlir_path),
           '--observe-registers',
           "--state-file=#{state_path}",
           '-o',
           ll_path
         ]
 
-        expect(system(*command)).to be(true), "arcilator failed for #{prepared.fetch(:arc_mlir_path)}"
+        expect(system(*command)).to be(true), "arcilator failed for #{prepared.fetch(:arcilator_input_mlir_path)}"
         expect(File.exist?(ll_path)).to be(true)
         expect(File.exist?(state_path)).to be(true)
       end

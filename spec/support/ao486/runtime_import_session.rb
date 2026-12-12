@@ -141,8 +141,11 @@ module AO486UnitSupport
       @closure_modules = Array(import_result.closure_modules).map(&:to_s).uniq.sort.freeze
 
       module_to_file, module_to_body = importer.send(:build_module_index, reference_root)
-      @module_to_file = module_to_file.transform_keys(&:to_s).freeze
-      @module_to_body = module_to_body.transform_keys(&:to_s).freeze
+      # The CPU tree references the same external memory models that the
+      # importer stages alongside the reference files.
+      common_files, common_bodies = importer.send(:build_module_index, importer.send(:common_memories_root))
+      @module_to_file = common_files.merge(module_to_file).freeze
+      @module_to_body = common_bodies.merge(module_to_body).freeze
       @dependency_graph = build_dependency_graph(@closure_modules).freeze
 
       load_raised_results!
@@ -185,7 +188,7 @@ module AO486UnitSupport
       closure = dependency_closure(module_names)
       source_paths = records_for_source(source_relative_path).map(&:source_path).map { |path| File.expand_path(path) }.to_set
       closure.filter_map do |module_name|
-        path = @module_files_by_name[module_name]
+        path = @module_files_by_name[module_name] || @module_to_file[module_name]
         next unless path
 
         expanded = File.expand_path(path)

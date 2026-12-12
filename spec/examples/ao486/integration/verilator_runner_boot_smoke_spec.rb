@@ -178,6 +178,31 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     )
   end
 
+  it 'round-trips a sector through INT 13h without modifying the mounted source image' do
+    skip 'firtool not available' unless HdlToolchain.which('firtool')
+    skip 'verilator not available' unless HdlToolchain.verilator_available?
+
+    runner = described_class.new(headless: true)
+    sim = runner.ensure_sim!
+    image = ("\x00".b * 1024).freeze
+    sim.runner_load_hdd(image)
+    sim.set_hdd_geometry(bytes_per_sector: 512, heads: 1, sectors_per_track: 2, cylinders: 1)
+    sector = (0..255).to_a * 2
+    sim.runner_write_memory(0x2000, sector)
+    sim.send(:write_io_value, 0x0ED4, 2, 0x0002) # sector 2
+    sim.send(:write_io_value, 0x0ED6, 2, 0x0080) # first HDD
+    sim.send(:write_io_value, 0x0ED8, 2, 0x0000) # ES
+    [[0x0301, 0x2000], [0x0201, 0x3000]].each do |command, buffer|
+      sim.send(:write_io_value, 0x0ED0, 2, command)
+      sim.send(:write_io_value, 0x0ED2, 2, buffer)
+      sim.send(:write_io_value, 0x0EDA, 1, 0)
+      expect(sim.runner_ao486_dos_int13_state).to include(result_ax: 1, flags: 0)
+    end
+
+    expect(sim.runner_read_memory(0x3000, 512)).to eq(sector)
+    expect(image).to eq("\x00".b * 1024)
+  end
+
   it 'returns a CF-set INT 13h failure to guest code for DL=0x81 on the single-HDD runner path' do
     skip 'firtool not available' unless HdlToolchain.which('firtool')
     skip 'verilator not available' unless HdlToolchain.verilator_available?
@@ -512,14 +537,48 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     runner.load_bios
     runner.load_dos(path: dos622_disk_path)
 
-    runner.run(cycles: 100_000)
+    # MS-DOS 6.22 calls the BIOS directly while loading IO.SYS. Check the
+    # interrupt in the trace before later disk reads evict it from history.
+    runner.run(cycles: 12_000)
+    expect(runner.sim.runner_ao486_pc_history).to include(a_hash_including(trace: 0xF841, exception_vector: 0x12))
 
-    saved_vector_addr =
-      (described_class::SimBridge::DOS_INT12_WRAPPER_SEGMENT << 4) +
-      described_class::SimBridge::DOS_INT12_WRAPPER_SAVED_VECTOR_OFFSET
-
-    expect(runner.read_bytes(saved_vector_addr, 4, mapped: false)).to eq([0x41, 0xF8, 0x00, 0xF0])
+    runner.run(cycles: 88_000)
+    expect(runner.read_bytes(0x12 * 4, 4, mapped: false)).to eq([0x41, 0xF8, 0x00, 0xF0])
+    expect(runner.sim.runner_ao486_dos_int13_history).to include(
+      a_hash_including(function: 0x02, drive: 0, lba: 36, flags: 0)
+    )
     expect(runner.render_display).not_to include('Error - Interrupt 12')
+  end
+
+  it 'repairs a self-referencing INT 12h wrapper and returns the base memory size to the guest' do
+    skip 'firtool not available' unless HdlToolchain.which('firtool')
+    skip 'verilator not available' unless HdlToolchain.verilator_available?
+
+    runner = described_class.new(headless: true)
+    runner.load_bios
+    runner.load_dos(path: dos622_disk_path)
+
+    # Install an INT 12h wrapper at 0070:03CD whose saved vector points
+    # back to itself. A recursive far jump never reaches the store at 0900.
+    runner.load_bytes(0x0AC9, [
+      0xCD, 0x03, 0x70, 0x00,       # saved vector 0070:03CD
+      0x2E, 0xFF, 0x2E, 0xC9, 0x03  # jmp far cs:[0x03c9]
+    ])
+    runner.load_bytes(described_class::DOS_BOOT_SECTOR_ADDR, [
+      0xFA,                               # cli
+      0x31, 0xC0,                         # xor ax, ax
+      0x8E, 0xD8,                         # mov ds, ax
+      0xC7, 0x06, 0x48, 0x00, 0xCD, 0x03, # mov word [0x0048], 0x03cd
+      0xC7, 0x06, 0x4A, 0x00, 0x70, 0x00, # mov word [0x004a], 0x0070
+      0xCD, 0x12,                         # int 0x12
+      0xA3, 0x00, 0x09,                   # mov [0x0900], ax
+      0xEB, 0xFE                          # jmp $
+    ])
+
+    runner.run(cycles: 5_000)
+
+    expect(runner.read_bytes(0x0AC9, 4, mapped: false)).to eq([0x41, 0xF8, 0x00, 0xF0])
+    expect(runner.read_bytes(0x0900, 2, mapped: false)).to eq([0x7F, 0x02]) # 639 KiB
   end
 
   it 'reports mounted floppy geometry and drive count through INT 13h AH=08 on the generic custom-DOS hot-swap path' do
@@ -588,7 +647,8 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
 
     runner.run(cycles: 5_000)
 
-    expect(runner.read_bytes(0x0900, 6, mapped: false)).to eq([0x01, 0x00, 0x12, 0x4F, 0x02, 0x01])
+    # BL = type 4 (1.44 MB), CH/CL = last cylinder/sector, DH/DL = last head/drive count.
+    expect(runner.read_bytes(0x0900, 6, mapped: false)).to eq([0x04, 0x00, 0x12, 0x4F, 0x02, 0x01])
   end
 
 end

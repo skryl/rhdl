@@ -992,6 +992,13 @@ module RHDL
 
             staged_root = File.join(workspace, 'patched_source')
             copy_directory_contents(source_search_root, staged_root)
+            # The reference tree has CRLF sources while the patch series uses LF.
+            Dir.glob(File.join(staged_root, '**', '*.{v,vh,sv,svh}')).each do |path|
+              next if File.symlink?(path) || !File.file?(path)
+
+              source = File.binread(path)
+              File.binwrite(path, source) if source.gsub!("\r\n", "\n")
+            end
 
             patch_files = patch_roots.flat_map { |root| patch_series_files(root) }
             relative_source_path = path_relative_to_root(source_path, source_search_root)
@@ -999,17 +1006,16 @@ module RHDL
             patch_files.each do |patch_path|
               emit_progress("apply patch #{File.basename(patch_path)}")
 
-              check_cmd = ['patch', '--dry-run', '--batch', '-p1', '-i', patch_path]
-              check_result = run_command(check_cmd, chdir: staged_root)
-              command_log << check_result[:command]
-              append_diagnostics(diagnostics, check_result[:stderr], max_lines: 60)
-              return { success: false, patch_files: patch_files } unless check_result[:success]
+              [['--dry-run'], []].each do |flags|
+                result = run_command(['patch', *flags, '--batch', '-p1', '-i', patch_path], chdir: staged_root)
+                command_log << result[:command]
+                append_diagnostics(diagnostics, result[:stderr], max_lines: 60)
+                next if result[:success]
 
-              apply_cmd = ['patch', '--batch', '-p1', '-i', patch_path]
-              apply_result = run_command(apply_cmd, chdir: staged_root)
-              command_log << apply_result[:command]
-              append_diagnostics(diagnostics, apply_result[:stderr], max_lines: 60)
-              return { success: false, patch_files: patch_files } unless apply_result[:success]
+                diagnostics << "Failed to apply #{File.basename(patch_path)}"
+                append_diagnostics(diagnostics, result[:stdout], max_lines: 60)
+                return { success: false, patch_files: patch_files }
+              end
             end
 
             @prepared_source_search_root = staged_root

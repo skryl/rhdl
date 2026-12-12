@@ -19,6 +19,11 @@ module RHDL
         module CpuParityPrograms
           RESET_VECTOR_PHYSICAL = 0xFFFF0
           RESET_SEGMENT_BASE = 0xF0000
+          # The L1 clears 128 tags at startup. Even with cache_disable asserted
+          # a read fills the complete 32-byte line containing the reset vector.
+          ICACHE_STARTUP_CYCLES = 128
+          RESET_LINE_PC = (RESET_VECTOR_PHYSICAL & ~31) - RESET_SEGMENT_BASE
+          RESET_VECTOR_OFFSET = RESET_VECTOR_PHYSICAL & 31
 
           class Program
             attr_reader :name, :description, :source, :max_cycles, :min_fetch_groups
@@ -43,7 +48,10 @@ module RHDL
             end
 
             def expected_fetch_pc_trace
-              @expected_fetch_pc_trace.map { |pc, bytes| [pc, bytes.dup] }
+              return [] if @expected_fetch_pc_trace.empty?
+
+              initial_fetch_pc_groups(word_count: RESET_VECTOR_OFFSET / 4) +
+                @expected_fetch_pc_trace.map { |pc, bytes| [pc, bytes.dup] }
             end
 
             def expected_final_registers
@@ -61,11 +69,12 @@ module RHDL
 
             def initial_fetch_pc_groups(word_count: 8)
               Array.new(word_count) do |idx|
-                base = idx * 4
-                [
-                  0xFFF0 + base,
-                  Array.new(4) { |offset| bytes[base + offset] || 0 }
-                ]
+                base = idx * 4 - RESET_VECTOR_OFFSET
+                word = Array.new(4) do |offset|
+                  index = base + offset
+                  index.negative? ? 0 : bytes.fetch(index, 0)
+                end
+                [RESET_LINE_PC + idx * 4, word]
               end
             end
           end
@@ -154,7 +163,7 @@ module RHDL
                 inc bx
                 hlt
               ASM
-              max_cycles: 128,
+              max_cycles: ICACHE_STARTUP_CYCLES + 128,
               min_fetch_groups: 3,
               expected_memory: {}
             )

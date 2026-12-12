@@ -1,27 +1,37 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'fileutils'
-require 'tmpdir'
+require_relative '../../../support/ao486/parity_package'
 require_relative '../../../../examples/ao486/utilities/runners/ir_runner'
 
 RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
+  # The real L1 cache sweeps its tags on reset. Follow the instructions across
+  # refills instead of assuming a particular cycle for the BIOS handoff.
+  def trace_until(runner, target, limit:)
+    trace = []
+    limit.times do
+      runner.run(cycles: 1)
+      trace << runner.peek('trace_wr_eip')
+      break if target === trace.last
+    end
+    expect(trace.last).to match(target)
+    trace
+  end
+
+  # These payloads target the FreeDOS loader at 1FE0:7C5E. Its REP MOVSW
+  # overwrites the relocated copy, so wait for the far jump before patching it.
+  def enter_relocated_loader(runner)
+    runner.load_dos(path: freedos_path)
+    trace_until(runner, 0x7C5E, limit: 6_000)
+  end
+
+  let(:freedos_path) { File.join(described_class::BIN_ROOT, 'fdboot.img') }
+
   it 'builds imported parity runtimes from cleaned MLIR via the MLIR frontend', timeout: 360 do
     skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
-    out_dir = Dir.mktmpdir('ao486_ir_runner_import_out')
-    workspace_dir = Dir.mktmpdir('ao486_ir_runner_import_ws')
-    import_result = RHDL::Examples::AO486::Import::CpuImporter.new(
-      output_dir: out_dir,
-      workspace_dir: workspace_dir,
-      keep_workspace: true,
-      patches_dir: RHDL::Examples::AO486::Import::CpuImporter::DEFAULT_PATCHES_ROOT,
-      strict: false
-    ).run
-    expect(import_result.success?).to be(true), Array(import_result.diagnostics).join("\n")
-
     runner = described_class.build_from_cleaned_mlir(
-      File.read(import_result.normalized_core_mlir_path),
+      AO486SpecSupport::ParityPackage.mlir,
       backend: :compile
     )
     sim = runner.send(:build_imported_parity_simulator!)
@@ -30,8 +40,6 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     expect(sim.effective_input_format).to eq(:mlir)
   ensure
     sim&.close
-    FileUtils.rm_rf(out_dir) if out_dir && Dir.exist?(out_dir)
-    FileUtils.rm_rf(workspace_dir) if workspace_dir && Dir.exist?(workspace_dir)
   end
 
   it 'reaches the BIOS reset-vector fetch state with the compiler-backed runner' do
@@ -56,7 +64,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.run(cycles: 24)
+    trace_until(runner, 0xE05B, limit: 300)
 
     expect(runner.peek('pipeline_inst__decode_inst__eip')).to be >= 0xE05B
     expect(runner.peek('trace_wr_eip')).to be >= 0xE05B
@@ -67,11 +75,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    retired_eips = []
-    120.times do
-      runner.run(cycles: 1)
-      retired_eips << runner.peek('trace_wr_eip')
-    end
+    retired_eips = trace_until(runner, 0xE0A3, limit: 500)
 
     expect(retired_eips).to include(0xE06B)
     expect(retired_eips).to include(0xE071)
@@ -85,11 +89,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    retired_eips = []
-    220.times do
-      runner.run(cycles: 1)
-      retired_eips << runner.peek('trace_wr_eip')
-    end
+    retired_eips = trace_until(runner, 0xE0CC, limit: 1_500)
 
     expect(runner.read_bytes(0x0000, 4, mapped: true)).to eq([0x53, 0xFF, 0x00, 0xF0])
     expect(runner.read_bytes(0x0020, 4, mapped: false)).to eq([0xA5, 0xFE, 0x00, 0xF0])
@@ -174,11 +174,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     runner.load_bios
     runner.load_dos
 
-    retired_eips = []
-    1_200.times do
-      runner.run(cycles: 1)
-      retired_eips << runner.peek('trace_wr_eip')
-    end
+    retired_eips = trace_until(runner, 0x7C00..0x7DFF, limit: 2_500)
 
     expect(retired_eips.any? { |eip| (0x7C00..0x7DFF).cover?(eip) }).to be(true)
     expect(runner.peek('trace_wr_eip')).to be >= 0x0500
@@ -190,7 +186,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     payload = [
       0xE8, 0x0A, 0x00,
@@ -218,9 +214,11 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
-
-    runner.run(cycles: 3_500)
+    enter_relocated_loader(runner)
+    trace_until(runner, described_class::DOS_INT13_STUB_OFFSET, limit: 8_000)
+    trace_until(runner, 0x7C00..0x7DFF, limit: 2_000)
+    # Wait for the branch after IRET to clear the bridge from the pipeline.
+    trace_until(runner, 0x7DD8, limit: 300)
 
     expect(runner.peek('trace_wr_eip')).to be >= 0x7C00
     expect(runner.peek('pipeline_inst__decode_inst__eip')).to be >= 0x7C00
@@ -233,7 +231,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     base = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x5E
     payload = [
@@ -264,7 +262,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     base = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x5E
     payload = [
@@ -290,6 +288,11 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner.run(cycles: 5_000)
 
+    # CHS 9/0/9 on this 18-sector, two-head image is LBA 332. The
+    # interrupted stack sits in the sector at offsets 0x18e through 0x19f.
+    sector = File.binread(freedos_path, 512, 332 * 512).bytes
+    expect(runner.read_bytes(0x27800, 0x18E, mapped: false)).to eq(sector.first(0x18E))
+    expect(runner.read_bytes(0x279A0, 0x60, mapped: false)).to eq(sector.last(0x60))
     expect(runner.read_bytes(0x0900, 1, mapped: false)).to eq([0x5A])
     expect(runner.peek('trace_wr_eip')).to be >= 0x7C7B
     expect(runner.peek('pipeline_inst__decode_inst__eip')).to be >= 0x7C7B
@@ -300,7 +303,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     base = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x5E
     payload = [
@@ -323,9 +326,10 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner.run(cycles: 3_000)
 
-    expect(runner.read_bytes(0x0900, 2, mapped: false)).to eq([0x00, 0x04])
+    # AH=08 returns the 1.44 MB floppy type in BL and the mounted count in DL.
+    expect(runner.read_bytes(0x0900, 2, mapped: false)).to eq([0x04, 0x00])
     expect(runner.read_bytes(0x0902, 2, mapped: false)).to eq([0x12, 0x4F])
-    expect(runner.read_bytes(0x0904, 2, mapped: false)).to eq([0x02, 0x01])
+    expect(runner.read_bytes(0x0904, 2, mapped: false)).to eq([0x01, 0x01])
     expect(runner.read_bytes(0x0906, 1, mapped: false)).to eq([0x5A])
   end
 
@@ -334,7 +338,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     success_addr = 0x0900
     failure_addr = 0x0901
@@ -365,16 +369,20 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
-
-    runner.run(cycles: 7_000)
+    enter_relocated_loader(runner)
+    trace_until(runner, described_class::DOS_INT13_STUB_OFFSET, limit: 8_000)
 
     handoff_eip = runner.peek('trace_wr_eip')
-    later_trace_eips = []
-    12.times do
-      runner.run(cycles: 1_000)
-      later_trace_eips << runner.peek('trace_wr_eip')
+    later_trace_eips = trace_until(runner, 0x7C00..0x7DFF, limit: 2_000)
+    # The next two reads should both return to the loader and advance CHS.
+    initial_cx = runner.peek('trace_arch_ecx')
+    2.times do
+      trace_until(runner, described_class::DOS_INT13_STUB_OFFSET, limit: 2_000)
+      later_trace_eips.concat(trace_until(runner, 0x7C00..0x7DFF, limit: 2_000))
     end
+    expect(runner.peek('trace_arch_ecx')).to be > initial_cx
+    # Wait for the branch after IRET to clear the bridge from the pipeline.
+    trace_until(runner, 0x7DD8, limit: 300)
 
     expect(handoff_eip).to be >= described_class::DOS_INT13_STUB_OFFSET
     expect(later_trace_eips.max).to be >= 0x7C40
@@ -388,7 +396,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     payload = [
       0xB8, 0x03, 0x00,
@@ -416,7 +424,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     runner.load_bytes(0x0680, 'DOS'.bytes)
     payload = [
@@ -467,7 +475,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     payload = [
       0xB4, 0x00,
@@ -492,7 +500,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     payload = [
       0xBA, 0x64, 0x00,       # mov dx, 0x64
@@ -523,7 +531,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     runner.load_bytes(0x0680, 'KERNEL  SYS'.bytes)
     runner.load_bytes(0x0690, 'KERNEL  SYS'.bytes)
@@ -561,7 +569,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     fat = File.binread(runner.dos_path, 10 * 512).byteslice(512, 9 * 512).bytes
     runner.load_bytes(0x0800, fat)
@@ -609,7 +617,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     base = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x5E
     target = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x16C
@@ -639,7 +647,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner.run(cycles: 3_000)
 
-    expected_cluster = File.binread(runner.dos_path, 16, 33 * 512).bytes
+    expected_cluster = File.binread(freedos_path, 16, 33 * 512).bytes
     expect(runner.read_bytes(0x2200, 16, mapped: false)).to eq(expected_cluster)
   end
 
@@ -650,9 +658,9 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     runner.load_bios
     runner.load_dos
 
-    runner.run(cycles: 1_200)
+    trace_until(runner, 0x7C00, limit: 2_500)
 
-    expect(runner.read_bytes(0x0068, 4, mapped: false)).to eq([0x30, 0x11, 0x00, 0xF0])
+    expect(runner.read_bytes(0x0068, 4, mapped: false)).to eq([described_class::DOS_INT1A_STUB_OFFSET, 0xF000].pack('v2').bytes)
   end
 
   it 'executes the relocated DOS BPB arithmetic slice without trapping' do
@@ -660,7 +668,7 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     runner = described_class.new(backend: :compile, headless: true)
     runner.load_bios
-    runner.load_dos
+    enter_relocated_loader(runner)
 
     payload = [
       0xBD, 0x00, 0x7C,

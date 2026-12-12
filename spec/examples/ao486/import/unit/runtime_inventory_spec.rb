@@ -18,6 +18,8 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
       right = eval_ir_expr(expr.right, env)
       mask = (1 << expr.width) - 1
       case expr.op
+      when :+
+        (left + right) & mask
       when :|
         (left | right) & mask
       when :&
@@ -31,6 +33,9 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
       else
         raise "Unsupported IR binary op in test: #{expr.op.inspect}"
       end
+    when RHDL::Codegen::CIRCT::IR::Slice
+      low = [expr.range.begin, expr.range.end].min
+      mask_width(eval_ir_expr(expr.base, env) >> low, expr.width)
     when RHDL::Codegen::CIRCT::IR::Mux
       cond = eval_ir_expr(expr.condition, env)
       branch = cond.zero? ? expr.when_false : expr.when_true
@@ -94,6 +99,24 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
     end
   end
 
+  # A clock-enable mux may legitimately hold the current register value
+  # on its false arm. Verify reset and the entire tag sweep in both IRs.
+  def expect_tag_sweep(mod)
+    state = find_seq_assign(mod, 'rt_tmp_4_3').expr
+    address = find_seq_assign(mod, 'rt_tmp_5_7').expr
+    env = { 'RESET' => 1, 'rt_tmp_4_3' => 1, 'rt_tmp_5_7' => 99 }
+    expect(eval_ir_expr(state, env)).to eq(0)
+    expect(eval_ir_expr(address, env)).to eq(0)
+
+    env['RESET'] = 0
+    env['rt_tmp_4_3'] = 0
+    128.times do |index|
+      env['rt_tmp_5_7'] = index
+      expect(eval_ir_expr(state, env)).to eq(index == 127 ? 1 : 0)
+      expect(eval_ir_expr(address, env)).to eq((index + 1) % 128)
+    end
+  end
+
   it 'preserves l1_icache startup state updates in the in-memory raised IR', timeout: 480 do
     require_reference_tree!
     require_import_tool!
@@ -102,19 +125,7 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
     mod = session.source_result.modules.find { |entry| entry.name == 'l1_icache' }
     expect(mod).not_to be_nil
 
-    state_assign = find_seq_assign(mod, 'rt_tmp_4_3')
-    update_tag_addr_assign = find_seq_assign(mod, 'rt_tmp_5_7')
-
-    aggregate_failures do
-      expect(state_assign).not_to be_nil
-      expect(update_tag_addr_assign).not_to be_nil
-
-      expect(state_assign.expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
-      expect(update_tag_addr_assign.expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
-
-      expect(state_assign.expr.when_false).not_to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-      expect(update_tag_addr_assign.expr.when_false).not_to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-    end
+    expect_tag_sweep(mod)
   end
 
   it 'preserves l1_icache startup state updates in flattened imported IR for legacy runtime export', timeout: 480 do
@@ -124,19 +135,7 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
     session = described_class.current
     mod = session.module_record('l1_icache').component_class.to_flat_circt_nodes(top_name: 'l1_icache')
 
-    state_assign = find_seq_assign(mod, 'rt_tmp_4_3')
-    update_tag_addr_assign = find_seq_assign(mod, 'rt_tmp_5_7')
-
-    aggregate_failures do
-      expect(state_assign).not_to be_nil
-      expect(update_tag_addr_assign).not_to be_nil
-
-      expect(state_assign.expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
-      expect(update_tag_addr_assign.expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
-
-      expect(state_assign.expr.when_false).not_to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-      expect(update_tag_addr_assign.expr.when_false).not_to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-    end
+    expect_tag_sweep(mod)
   end
 
   it 'preserves l1_icache CPU request hold startup logic in flattened imported IR for legacy runtime export', timeout: 480 do

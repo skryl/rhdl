@@ -600,7 +600,7 @@ module RHDL
             pipeline_inst__write_inst__write_register_inst__wr_seg_cache_mask
           ].freeze
 
-          ReadBurst = Struct.new(:base, :beat_index, :beats_total, :started, keyword_init: true)
+          ReadBurst = Struct.new(:base, :beat_index, :beats_total, :ready_cycle, keyword_init: true)
 
           def initialize(library_path)
             @lib = self.class.load_shared_library(library_path)
@@ -613,8 +613,8 @@ module RHDL
             @ctx = @sim_create.call
             @memory = Hash.new(0)
             @rom = {}
-            @disk_drives = Hash.new { |hash, key| hash[key] = {} }
-            @hdd_store = Hash.new(0)
+            @disk_drives = Hash.new { |hash, key| hash[key] = ''.b }
+            @hdd_store = ''.b
             @hdd_geometry = nil
             @floppy_geometries = Hash.new { |hash, key| hash[key] = DEFAULT_FLOPPY_GEOMETRY.dup }
             set_floppy_geometry(0, DEFAULT_FLOPPY_GEOMETRY)
@@ -626,7 +626,7 @@ module RHDL
           end
 
           def runner_load_hdd(data, offset = 0)
-            load_store!(@hdd_store, data, offset)
+            load_disk_bytes!(@hdd_store, data, offset)
           end
 
           def set_hdd_geometry(geometry)
@@ -648,13 +648,13 @@ module RHDL
 
           def self.load_shared_library(library_path)
             sign_darwin_shared_library(library_path)
-            Fiddle.dlopen(library_path)
+            Fiddle::Handle.new(library_path, Fiddle::RTLD_LAZY)
           rescue Fiddle::DLError
             raise unless RbConfig::CONFIG['host_os'] =~ /darwin/
 
             sign_darwin_shared_library(library_path)
             sleep 0.1
-            Fiddle.dlopen(library_path)
+            Fiddle::Handle.new(library_path, Fiddle::RTLD_LAZY)
           end
 
           def self.sign_darwin_shared_library(library_path)
@@ -701,17 +701,18 @@ module RHDL
           end
 
           def runner_load_disk_for_drive(data, drive, offset = 0)
-            load_store!(disk_store_for_drive(drive), data, offset)
+            load_disk_bytes!(disk_store_for_drive(drive), data, offset)
           end
 
           def runner_replace_disk(data)
             drive_store = disk_store_for_drive(0)
             drive_store.clear
-            load_store!(drive_store, data, 0)
+            load_disk_bytes!(drive_store, data, 0)
           end
 
           def runner_read_disk(offset, length, drive = 0)
-            read_store(disk_store_for_drive(drive), offset, length, mapped: false)
+            store = disk_store_for_drive(drive)
+            Array.new(length) { |i| store.getbyte(offset + i) || 0 }
           end
 
           def runner_read_memory(offset, length, mapped: true)
@@ -738,7 +739,7 @@ module RHDL
               reset_active = @reset_cycles_remaining.positive?
               irq_vector = reset_active ? nil : active_irq_vector
               @last_irq_vector = irq_vector if irq_vector
-              read_response = if !reset_active && @pending_read_burst&.started && read_burst_consumer_active?
+              read_response = if !reset_active && @pending_read_burst && @host_cycles_total >= @pending_read_burst.ready_cycle
                 addr = @pending_read_burst.base + (@pending_read_burst.beat_index * 4)
                 little_endian_word(addr)
               end
@@ -762,21 +763,11 @@ module RHDL
 
               evaluate
               commit_memory_write_if_needed(committed_writes) unless reset_active
-              retargeted = retarget_code_burst_if_needed
-              if retargeted
-                poke('avm_readdatavalid', 0)
-                poke('avm_readdata', 0)
-                evaluate
-                commit_memory_write_if_needed(committed_writes) unless reset_active
-              end
-
               current_io_read_do = !reset_active && peek('io_read_do') != 0
               current_io_write_do = !reset_active && peek('io_write_do') != 0
 
               unless reset_active
                 arm_read_burst_if_needed
-                queue_follow_on_code_burst_if_needed
-                drop_stale_unstarted_code_burst_if_needed
                 queue_io_requests_if_needed(current_io_read_do, current_io_write_do)
               end
 
@@ -794,7 +785,7 @@ module RHDL
                 maybe_seed_post_init_ivt
                 advance_timers
               end
-              advance_read_burst(retargeted ? false : !read_response.nil?)
+              advance_read_burst unless read_response.nil?
               @reset_cycles_remaining = [@reset_cycles_remaining - 1, 0].max
               @host_cycles_total += 1
               @prev_io_read_do = current_io_read_do
@@ -904,7 +895,6 @@ module RHDL
             @fdc_expected_len = 0
             @fdc_result = []
             @pending_read_burst = nil
-            @queued_code_bursts = []
             @pending_io_read_data = nil
             @pending_io_write_ack = false
             @post_init_ivt_seeded = false
@@ -935,6 +925,14 @@ module RHDL
             write_bios_tick_count(0)
             @memory[0x0470] = 0
             @reset_cycles_remaining = 1
+          end
+
+          # Keep disk images packed. A per-byte Hash for a 32 MiB HDD can use over 2 GiB.
+          def load_disk_bytes!(store, data, offset)
+            bytes = data.is_a?(String) ? data.b : Array(data).pack('C*')
+            store << ("\x00".b * (offset - store.bytesize)) if offset > store.bytesize
+            store[offset, bytes.bytesize] = bytes
+            true
           end
 
           def load_store!(store, data, offset)
@@ -998,106 +996,21 @@ module RHDL
           def arm_read_burst_if_needed
             return if @pending_read_burst || peek('avm_read').zero?
 
-            is_code_read = current_avm_read_is_code_burst?
-            beats_total = is_code_read ? 8 : [peek('avm_burstcount'), 1].max
-            base = if is_code_read
-              peek('avm_address') << 2
-            else
-              peek('avm_address') << 2
-            end
-            @pending_read_burst = ReadBurst.new(base: base, beat_index: 0, beats_total: beats_total, started: true)
+            # Avalon accepts a single outstanding burst. Give the L1 instruction
+            # cache one cycle to select the replacement way before returning the
+            # first word of an eight-beat line fill.
+            beats = [peek('avm_burstcount'), 1].max
+            @pending_read_burst = ReadBurst.new(
+              base: peek('avm_address') << 2,
+              beat_index: 0,
+              beats_total: beats,
+              ready_cycle: @host_cycles_total + (beats == 8 ? 2 : 1)
+            )
           end
 
-          def queue_follow_on_code_burst_if_needed
-            return unless @pending_read_burst
-            return unless @pending_read_burst.beats_total == 8
-            return if peek('memory_inst__avalon_mem_inst__readcode_do').zero?
-
-            target = peek('memory_inst__avalon_mem_inst__readcode_address') & ~0x3
-            return if target == @pending_read_burst.base
-            return if @queued_code_bursts.any? { |burst| burst.base == target }
-
-            @queued_code_bursts << ReadBurst.new(base: target, beat_index: 0, beats_total: 8, started: false)
-          end
-
-          def drop_stale_unstarted_code_burst_if_needed
-            return unless @pending_read_burst
-            return unless @pending_read_burst.beats_total == 8
-            return if @pending_read_burst.started
-
-            linear_pc = current_linear_code_pointer
-            return unless linear_pc
-            return if code_burst_relevant_to_linear?(@pending_read_burst.base, linear_pc)
-
-            replacement = @queued_code_bursts.find { |burst| code_burst_relevant_to_linear?(burst.base, linear_pc) }
-            @queued_code_bursts.delete(replacement) if replacement
-            @pending_read_burst = replacement
-          end
-
-          def retarget_code_burst_if_needed
-            return false unless current_avm_read_is_code_burst?
-            return false unless @pending_read_burst
-            return false if @pending_read_burst.beats_total != 8 || @pending_read_burst.started
-
-            target = peek('avm_address') << 2
-            return false if @pending_read_burst.base == target
-
-            @pending_read_burst.base = target
-            @pending_read_burst.beat_index = 0
-            @pending_read_burst.started = false
-            true
-          end
-
-          def advance_read_burst(delivered)
-            return unless @pending_read_burst
-
-            if delivered
-              @pending_read_burst.beat_index += 1
-              if @pending_read_burst.beat_index >= @pending_read_burst.beats_total
-                @pending_read_burst = @queued_code_bursts.shift
-              end
-            else
-              @pending_read_burst.started = true
-            end
-          end
-
-          def current_avm_read_is_code_burst?
-            peek('avm_read') != 0 &&
-              peek('avm_burstcount') >= 8
-          end
-
-          def read_burst_consumer_active?
-            return true if peek('avm_read') != 0
-
-            case peek('memory_inst__avalon_mem_inst__state')
-            when 2, 3, 5 then true
-            else false
-            end
-          end
-
-          def current_linear_code_pointer
-            cs_base = current_stage_cs_base
-            return nil if cs_base.nil?
-            return nil if cs_base >= 0x10_0000
-
-            eip = [peek('pipeline_inst__decode_inst__eip'), peek('trace_arch_eip'), peek('trace_wr_eip')].find do |value|
-              value.to_i.positive?
-            end
-            return nil unless eip
-
-            (cs_base + (eip & 0xFFFF_FFFF)) & 0xFFFF_FFFF
-          end
-
-          def code_burst_covers_linear?(base, linear_pc)
-            return false if base.nil? || linear_pc.nil?
-
-            linear_pc >= base && linear_pc < (base + 32)
-          end
-
-          def code_burst_relevant_to_linear?(base, linear_pc)
-            return false if base.nil? || linear_pc.nil?
-
-            linear_pc >= (base - 32) && linear_pc < (base + 64)
+          def advance_read_burst
+            @pending_read_burst.beat_index += 1
+            @pending_read_burst = nil if @pending_read_burst.beat_index >= @pending_read_burst.beats_total
           end
 
           def queue_io_requests_if_needed(current_io_read_do, current_io_write_do)
@@ -1394,7 +1307,7 @@ module RHDL
             bps = geometry.fetch(:bytes_per_sector).to_i
             start_lba = ((cylinder * geometry.fetch(:heads).to_i) + head) * geometry.fetch(:sectors_per_track).to_i + (sector - 1)
             disk_offset = start_lba * bps
-            (count * bps).times { |i| @memory[buffer + i] = store.fetch(disk_offset + i, 0) }
+            (count * bps).times { |i| @memory[buffer + i] = store.getbyte(disk_offset + i) || 0 }
 
             end_lba = start_lba + count - 1
             track_span = geometry.fetch(:heads).to_i * geometry.fetch(:sectors_per_track).to_i
@@ -1426,7 +1339,9 @@ module RHDL
             bps = geometry.fetch(:bytes_per_sector).to_i
             start_lba = ((cylinder * geometry.fetch(:heads).to_i) + head) * geometry.fetch(:sectors_per_track).to_i + (sector - 1)
             disk_offset = start_lba * bps
-            (count * bps).times { |i| store[disk_offset + i] = @memory.fetch(buffer + i, 0) }
+            return invalid_dos_disk_request(cylinder, head, sector) if disk_offset + (count * bps) > store.bytesize
+
+            (count * bps).times { |i| store.setbyte(disk_offset + i, @memory.fetch(buffer + i, 0)) }
 
             @dos_int13_result_flags = 0
             count
@@ -2109,7 +2024,7 @@ module RHDL
 
             unless @dma_ch2_masked
               transfer_len.times do |index|
-                @memory[dma_address + index] = disk_store.fetch(disk_offset + index, 0)
+                @memory[dma_address + index] = disk_store.getbyte(disk_offset + index) || 0
               end
               @dma_ch2_current_addr = (@dma_ch2_current_addr + transfer_len) & 0xFFFF
               @dma_ch2_current_count = (@dma_ch2_current_count - [transfer_len - 1, 0].max) & 0xFFFF
@@ -2522,7 +2437,7 @@ module RHDL
 
             struct BurstState {
               bool active = false;
-              bool started = false;
+              int ready_cycle = 0;
               uint32_t base = 0;
               int beat_index = 0;
               int beats_total = 8;
@@ -2632,7 +2547,7 @@ module RHDL
               };
 
               for (int cycle = 0; cycle < max_cycles; ++cycle) {
-                bool deliver_read_beat = burst.active && burst.started;
+                bool deliver_read_beat = burst.active && cycle >= burst.ready_cycle;
                 if (deliver_read_beat) {
                   uint32_t addr = burst.base + static_cast<uint32_t>(burst.beat_index * 4);
                   dut->avm_readdatavalid = 1;
@@ -2648,11 +2563,12 @@ module RHDL
 
                 if (!burst.active && dut->avm_read) {
                   burst.active = true;
-                  burst.started = false;
                   burst.base = static_cast<uint32_t>(dut->avm_address) << 2;
                   burst.beat_index = 0;
                   burst.beats_total = static_cast<int>(dut->avm_burstcount);
                   if (burst.beats_total <= 0) burst.beats_total = 1;
+                  // L1 needs a cycle to select the replacement way before the first beat.
+                  burst.ready_cycle = cycle + (burst.beats_total == 8 ? 2 : 1);
                 }
 
                 dut->clk = 1;
@@ -2675,15 +2591,8 @@ module RHDL
 
                 emit_step_trace();
 
-                if (burst.active) {
-                  if (deliver_read_beat) {
-                    burst.beat_index += 1;
-                    if (burst.beat_index >= burst.beats_total) {
-                      burst = BurstState{};
-                    }
-                  } else {
-                    burst.started = true;
-                  }
+                if (deliver_read_beat && ++burst.beat_index >= burst.beats_total) {
+                  burst = BurstState{};
                 }
               }
 

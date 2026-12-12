@@ -2,8 +2,10 @@
 
 require 'digest'
 require 'fileutils'
+require 'json'
 require 'set'
 
+require_relative '../sparc64/parity_helper'
 require_relative '../../../examples/ao486/utilities/import/cpu_importer'
 
 module RHDL
@@ -11,6 +13,35 @@ module RHDL
     module AO486
       module Unit
         module SourceFileDriver
+          # Keep the parity helper's normalization rules, but hash each node once.
+          # A shared mux subgraph can have exponentially many paths to its leaves.
+          class ExpressionSignatures
+            include Sparc64ParityHelper
+            public :process_signature
+
+            def initialize
+              @digests = {}.compare_by_identity
+            end
+
+            def expr_signature(expr)
+              @digests[expr] ||= Digest::SHA256.hexdigest(JSON.generate(super(expand_comparison(expr))))
+            end
+
+            private
+
+            # Raised DSL uses strict comparison OR equality for inclusive
+            # comparisons because <= also assigns to an output proxy.
+            def expand_comparison(expr)
+              binary = RHDL::Codegen::CIRCT::IR::BinaryOp
+              return expr unless expr.is_a?(binary) && %i[<= >=].include?(expr.op)
+
+              strict = expr.op == :<= ? :< : :>
+              comparison = binary.new(op: strict, left: expr.left, right: expr.right, width: 1)
+              equality = binary.new(op: :==, left: expr.left, right: expr.right, width: 1)
+              binary.new(op: :|, left: comparison, right: equality, width: expr.width)
+            end
+          end
+
           module_function
 
           def install_examples(example_group, source_relative_path:, module_names:)
@@ -282,12 +313,22 @@ module RHDL
           end
 
           def normalized_semantic_signature_from_mlir(mlir, module_names: nil)
+            selected = Array(module_names).map(&:to_s)
+            # Verilog elaboration needs the full dependency closure. The
+            # comparison only inspects the requested module definitions.
+            if selected.one?
+              cleanup = RHDL::Codegen::CIRCT::ImportCleanup
+              package = cleanup.split_top_level_package(mlir)
+              entries = package.fetch(:entries).select do |entry|
+                selected.include?(cleanup.module_name_for_entry(entry))
+              end
+              mlir = entries.join("\n")
+            end
             import_result = RHDL::Codegen.import_circt_mlir(mlir)
             unless import_result.success?
               raise "CIRCT import failed:\n#{Sparc64ParityHelper.diagnostic_messages(import_result.diagnostics).join("\n")}"
             end
 
-            selected = Array(module_names).map(&:to_s)
             modules = if selected.empty?
                         import_result.modules
                       else
@@ -308,17 +349,43 @@ module RHDL
 
           def semantic_signature_for_module_from_package(mod, module_map, cache)
             cache.fetch(mod.name.to_s) do
+              signatures = ExpressionSignatures.new
               cache[mod.name.to_s] = {
                 parameters: Sparc64ParityHelper.stable_sort((mod.parameters || {}).map { |key, value| [key.to_s, value] }),
                 ports: Sparc64ParityHelper.stable_sort(mod.ports.map { |port| [port.direction.to_s, port.width.to_i] }),
                 regs: Sparc64ParityHelper.stable_sort(mod.regs.map { |reg| [reg.width.to_i, reg.reset_value] }),
-                assigns: Sparc64ParityHelper.stable_sort(mod.assigns.map { |assign| Sparc64ParityHelper.expr_signature(assign.expr) }),
-                processes: Sparc64ParityHelper.stable_sort(mod.processes.map { |process| Sparc64ParityHelper.process_signature(process) }),
+                assigns: assignment_signatures(mod, signatures),
+                processes: Sparc64ParityHelper.stable_sort(mod.processes.map { |process| signatures.process_signature(process) }),
                 instances: Sparc64ParityHelper.stable_sort(
                   mod.instances.map { |inst| instance_signature_from_package(inst) }
                 )
               }
             end
+          end
+
+          def assignment_signatures(mod, signatures)
+            # An output can be driven directly by a register or instance
+            # result. The exported MLIR gives the producer a new SSA name,
+            # making this same connection an explicit signal assignment.
+            direct = mod.regs.map { |reg| reg.name.to_s }.to_set
+            mod.instances.each do |inst|
+              inst.connections.each do |conn|
+                next unless conn.direction.to_sym == :out
+
+                direct << (conn.signal.respond_to?(:name) ? conn.signal.name : conn.signal).to_s
+              end
+            end
+            assigns = mod.assigns.map do |assign|
+              direct.delete(assign.target.to_s)
+              signatures.expr_signature(assign.expr)
+            end
+            mod.ports.each do |port|
+              next unless port.direction.to_sym == :out && direct.include?(port.name.to_s)
+
+              signal = RHDL::Codegen::CIRCT::IR::Signal.new(name: port.name, width: port.width)
+              assigns << signatures.expr_signature(signal)
+            end
+            Sparc64ParityHelper.stable_sort(assigns)
           end
 
           def instance_signature_from_package(inst)

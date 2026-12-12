@@ -36,10 +36,13 @@ module RHDL
           trace_wr_ready
           trace_retired
         ].freeze
-        POST_INIT_IVT_CALL_OFFSET = 0xE0C6
+        POST_INIT_IVT_CALL_OFFSET = 0xE0C9
         POST_INIT_IVT_CALL_PATCH = [0x90, 0x90, 0x90].freeze
         DOS_POST_BOOTSTRAP_HELPER_OFFSET = 0x1080
-        DOS_POST_BOOTSTRAP_PATCH = [0xE9, 0xB7, 0x2F].freeze
+        # JMP rel16 is relative to the end of the replaced CALL.
+        DOS_POST_BOOTSTRAP_PATCH = [
+          0xE9, *[DOS_POST_BOOTSTRAP_HELPER_OFFSET - (POST_INIT_IVT_CALL_OFFSET + 3)].pack('v').bytes
+        ].freeze
         DOS_BOOT_SECTOR_ADDR = 0x7C00
         DOS_RELOCATED_BOOT_SECTOR_ADDR = 0x27A00
         DOS_INT19_STUB_ADDR = 0x0500
@@ -84,6 +87,7 @@ module RHDL
         DOS_EQUIPMENT_WORD = 0x000D
         POST_FAST_PATH_CALL_PATCH = [0x90, 0x90, 0x90].freeze
         POST_FAST_PATH_CALL_OFFSETS = [
+          0xE0C6, # diagnostic call immediately preceding the IVT helper
           0xE134, # _keyboard_init
           0xE14E, # detect_parport (LPT1)
           0xE154, # detect_parport (LPT2)
@@ -135,9 +139,7 @@ module RHDL
 
         class << self
           def preferred_import_backend
-            # Prefer JIT for ao486: the compiler backend currently rejects ao486
-            # designs that contain combinational assigns it cannot compile
-            # (fast-path blocker).  JIT handles them without issue.
+            # Avoid compiling a full CPU for short import probes.
             return :jit if RHDL::Sim::Native::IR::JIT_AVAILABLE
             return :compiler if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
@@ -505,7 +507,13 @@ module RHDL
         end
 
         def reset_imported_parity_runtime!
-          @sim = build_imported_parity_simulator!
+          # Both native backends restore register and memory contents on reset.
+          # Keep the compiled model when loading another parity program.
+          if @sim
+            @sim.reset
+          else
+            @sim = build_imported_parity_simulator!
+          end
           @read_burst = nil
           @delivered_read_beat = false
           @previous_trace_key = nil
@@ -638,7 +646,7 @@ module RHDL
             @read_burst[:beat_index] += 1
             @read_burst = nil if @read_burst[:beat_index] >= @read_burst[:beats_total]
           else
-            @read_burst[:started] = true
+            @read_burst[:latency] -= 1
           end
         end
 
@@ -646,16 +654,19 @@ module RHDL
           return unless @read_burst.nil?
           return unless @sim.peek('avm_read') == 1
 
+          beats = [@sim.peek('avm_burstcount'), 1].max
+          # The instruction cache selects a replacement way on its first
+          # fill cycle. Return the first word on the following cycle.
           @read_burst = {
             base: @sim.peek('avm_address') << 2,
             beat_index: 0,
-            beats_total: [@sim.peek('avm_burstcount'), 1].max,
-            started: false
+            beats_total: beats,
+            latency: beats == 8 ? 2 : 1
           }
         end
 
         def deliver_imported_parity_read_beat?
-          @read_burst && @read_burst[:started]
+          @read_burst && @read_burst[:latency].zero?
         end
 
         def capture_step_event(cycle)
@@ -1026,6 +1037,14 @@ module RHDL
             0xEF,                   # out dx, ax
             0x8B, 0x46, 0xF6,       # mov ax, [bp-10]
             0xBA, 0xD8, 0x0E,       # mov dx, 0x0ed8
+            0xEF,                   # out dx, ax
+            # Tell the disk bridge where our saved registers and IRET frame
+            # live. A sector read can otherwise overwrite its own return IP.
+            0x8C, 0xD0,             # mov ax, ss
+            0xBA, 0x18, 0x0F,       # mov dx, 0x0f18
+            0xEF,                   # out dx, ax
+            0x89, 0xE0,             # mov ax, sp
+            0xBA, 0x1A, 0x0F,       # mov dx, 0x0f1a
             0xEF,                   # out dx, ax
             0xBA, 0xDA, 0x0E,       # mov dx, 0x0eda
             0x30, 0xC0,             # xor al, al

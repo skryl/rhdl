@@ -68,7 +68,7 @@ RSpec.describe RHDL::Examples::AO486::Import::CpuImporter do
     PATCH
   end
 
-  it 'applies an opt-in patch series against the staged CPU source tree only' do
+  it 'applies LF patches to staged CRLF CPU sources without changing the originals' do
     skip 'patch not available' unless HdlToolchain.which('patch')
 
     Dir.mktmpdir('ao486_cpu_import_patch_root') do |root|
@@ -76,7 +76,7 @@ RSpec.describe RHDL::Examples::AO486::Import::CpuImporter do
       FileUtils.mkdir_p(rtl_root)
 
       source_path = File.join(rtl_root, 'ao486.v')
-      File.write(source_path, "module ao486;\nendmodule\n")
+      File.binwrite(source_path, "module ao486;\r\nendmodule\r\n")
 
       patches_dir = File.join(root, 'patches')
       FileUtils.mkdir_p(patches_dir)
@@ -102,10 +102,32 @@ RSpec.describe RHDL::Examples::AO486::Import::CpuImporter do
       expect(prepared_source[:success]).to be(true), diagnostics.join("\n")
 
       prepared = importer.send(:prepare_workspace, workspace, strategy: :stubbed)
-      expect(File.read(source_path)).to eq("module ao486;\nendmodule\n")
+      expect(File.binread(source_path)).to eq("module ao486;\r\nendmodule\r\n")
       expect(File.read(prepared[:staged_system_path])).to include('patched_cpu')
       expect(prepared[:module_source_relpaths]).to include('ao486' => 'ao486/ao486.v')
       expect(command_log.any? { |cmd| cmd.include?('patch --batch -p1 -i') }).to be(true)
+    end
+  end
+
+  it 'includes patch stdout in diagnostics when a dry run fails' do
+    Dir.mktmpdir('ao486_patch_error') do |root|
+      rtl = File.join(root, 'rtl', 'ao486')
+      patches = File.join(root, 'patches')
+      FileUtils.mkdir_p([rtl, patches])
+      File.write(File.join(rtl, 'ao486.v'), "module ao486;\nendmodule\n")
+      File.write(File.join(patches, 'broken.patch'), 'invalid')
+      importer = described_class.new(
+        source_path: File.join(rtl, 'ao486.v'), output_dir: File.join(root, 'out'), patches_dir: patches
+      )
+      allow(importer).to receive(:tool_available?).with('patch').and_return(true)
+      expect(importer).to receive(:run_command).once.and_return(
+        success: false, stdout: "Hunk #1 FAILED\n", stderr: '', command: 'patch --dry-run'
+      )
+
+      diagnostics = []
+      result = importer.send(:prepare_import_source_tree, File.join(root, 'workspace'), diagnostics: diagnostics, command_log: [])
+      expect(result[:success]).to be(false)
+      expect(diagnostics).to include('Failed to apply broken.patch', 'Hunk #1 FAILED')
     end
   end
 

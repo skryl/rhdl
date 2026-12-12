@@ -34,9 +34,7 @@ module AO486SpecSupport
       return requested if backend_available?(requested)
       return nil if requested
 
-      # Prefer JIT for ao486: the compiler backend currently rejects ao486
-      # designs that contain a small number of combinational assigns it cannot
-      # compile (fast-path blocker).  JIT handles them without issue.
+      # Avoid compiling a full CPU for short import probes.
       return :jit if backend_available?(:jit)
       return :compiler if backend_available?(:compiler)
 
@@ -48,9 +46,10 @@ module AO486SpecSupport
       return requested if backend_available?(requested)
       return nil if requested
 
-      # Same JIT-first preference as preferred_ir_backend (see comment above).
-      return :jit if backend_available?(:jit)
+      # CPU parity uses the native MLIR frontend. Its compiled model is cached
+      # across programs and includes the full instruction-cache startup sweep.
       return :compiler if backend_available?(:compiler)
+      return :jit if backend_available?(:jit)
 
       nil
     end

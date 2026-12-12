@@ -277,12 +277,9 @@ RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
     expect(screen).to include('Speed:1.2K')
   end
 
-  it 'exposes the same runner contract across all AO486 public modes', timeout: 60 do
-    {
-      ir: :ir,
-      verilog: :verilator,
-      circt: :arcilator
-    }.each do |mode, backend|
+  # Each mode can require a cold import and a full CPU compilation.
+  { ir: :ir, verilog: :verilator, circt: :arcilator }.each do |mode, backend|
+    it "exposes the headless runner contract in #{mode} mode", timeout: 360 do
       runner = described_class.new(mode: mode, headless: true, cycles: 1)
       runner.send_keys("dir\r")
       state = runner.run
