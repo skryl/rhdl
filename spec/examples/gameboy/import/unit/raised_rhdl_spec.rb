@@ -7,7 +7,7 @@ require_relative 'support'
 RSpec.describe 'GameBoy imported per-component raised RHDL', slow: true do
   include GameBoyImportUnitSupport
 
-  RAISE_DEGRADE_OPS = %w[
+  raise_degrade_ops = %w[
     raise.behavior
     raise.expr
     raise.memory_read
@@ -49,7 +49,7 @@ RSpec.describe 'GameBoy imported per-component raised RHDL', slow: true do
 
   it 'raises the imported package without degrade diagnostics' do
     degrade_diags = Array(fixture[:raise_source_result].diagnostics) + Array(fixture[:raise_component_result].diagnostics)
-    degrade_diags = degrade_diags.select { |diag| RAISE_DEGRADE_OPS.include?(diag.respond_to?(:op) ? diag.op.to_s : nil) }
+    degrade_diags = degrade_diags.select { |diag| raise_degrade_ops.include?(diag.respond_to?(:op) ? diag.op.to_s : nil) }
     expect(degrade_diags).to be_empty, degrade_diags.map(&:message).join("\n")
   end
 

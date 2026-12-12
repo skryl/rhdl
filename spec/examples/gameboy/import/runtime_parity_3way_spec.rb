@@ -8,11 +8,11 @@ require_relative './headless_runtime_support'
 RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRunner/VerilatorRunner/ArcilatorRunner)', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
-  MAX_CYCLES = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_MAX_CYCLES', '4000000'))
-  TRACE_CYCLES = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_CYCLES', '16384'))
-  TRACE_SAMPLE_EVERY = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_SAMPLE_EVERY', '128'))
-  TRACE_COMPARE_LIMIT = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_COMPARE_LIMIT', '64'))
-  PARITY_LEGS = %i[staged normalized arcilator].freeze
+  max_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_MAX_CYCLES', '4000000'))
+  trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_CYCLES', '16384'))
+  trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_SAMPLE_EVERY', '128'))
+  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_COMPARE_LIMIT', '64'))
+  parity_legs = %i[staged normalized arcilator].freeze
 
   def require_non_verilator_parity_enabled!
     return if ENV['RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY'] == '1'
@@ -41,15 +41,15 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
     import_gameboy!(out_dir: out_dir, workspace: workspace)
 
     results = {}
-    PARITY_LEGS.each do |leg|
+    parity_legs.each do |leg|
       announce_parity_phase!("collecting #{leg} capture")
       with_headless_runner(leg: leg, out_dir: out_dir) do |headless|
         results[leg] = collect_runtime_capture(
           headless,
           rom_bytes: rom_bytes,
-          trace_cycles: TRACE_CYCLES,
-          trace_sample_every: TRACE_SAMPLE_EVERY,
-          total_cycles: MAX_CYCLES
+          trace_cycles: trace_cycles,
+          trace_sample_every: trace_sample_every,
+          total_cycles: max_cycles
         )
       end
       trim_ruby_heap!
@@ -58,12 +58,12 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
     failures = []
     summary_lines = []
 
-    PARITY_LEGS.each do |leg|
+    parity_legs.each do |leg|
       video = results.fetch(leg).fetch(:video)
       summary_lines << "#{leg}: #{video_summary(video)}"
     end
 
-    PARITY_LEGS.combination(2) do |lhs, rhs|
+    parity_legs.combination(2) do |lhs, rhs|
       lhs_result = results.fetch(lhs)
       rhs_result = results.fetch(rhs)
       record_trace_comparison!(
@@ -73,7 +73,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
         lhs_trace: lhs_result.fetch(:trace),
         rhs_name: rhs.to_s,
         rhs_trace: rhs_result.fetch(:trace),
-        limit: TRACE_COMPARE_LIMIT
+        limit: trace_compare_limit
       )
       record_video_comparison!(
         summary_lines: summary_lines,

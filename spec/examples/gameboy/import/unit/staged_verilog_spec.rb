@@ -33,7 +33,7 @@ RSpec.describe 'GameBoy import staged Verilog mapping', slow: true do
     expect(manifest_names).to eq(imported_names)
   end
 
-  def assert_staged_module_matches_source(module_name)
+  def assert_staged_module_matches_source(module_name, expected)
     component = component_provenance_by_module(fixture[:report]).fetch(module_name)
     staged_path = component.fetch('staged_verilog_path')
     staged_module_name = component.fetch('staged_verilog_module_name')
@@ -42,26 +42,15 @@ RSpec.describe 'GameBoy import staged Verilog mapping', slow: true do
     expect(module_names_in_file(staged_path)).to include(staged_module_name)
     expect(staged_module_name).to eq(module_name)
 
-    actual_signature = normalized_module_signature_from_verilog(
-      module_name,
-      staged_closure_verilog_source(fixture, module_name),
-      base_dir: File.join(fixture[:workspace], 'staged_signature_checks'),
-      stem: "actual_#{module_name}"
-    )
-
-    expected_signature = normalized_module_signature_from_verilog(
-      module_name,
-      original_closure_verilog_source(fixture, module_name),
-      base_dir: File.join(fixture[:workspace], 'staged_signature_checks'),
-      stem: "expected_#{module_name}"
-    )
-
-    expect(actual_signature).to eq(expected_signature)
+    actual = semantic_signature_for_module(fixture[:modules_by_name].fetch(module_name))
+    expect(actual).to eq(expected.fetch(module_name))
   end
 
   it 'preserves staged Verilog semantics for every imported module', timeout: 240 do
+    expected = regenerated_module_signatures(fixture)
+    expect(expected.keys.sort).to eq(fixture[:modules_by_name].keys.sort)
     each_imported_component(fixture) do |module_name|
-      assert_staged_module_matches_source(module_name)
+      assert_staged_module_matches_source(module_name, expected)
     end
   end
 

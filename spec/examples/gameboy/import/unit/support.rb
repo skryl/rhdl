@@ -174,131 +174,66 @@ module GameBoyImportUnitSupport
     end
   end
 
-  def component_dependency_closure_module_names(fixture, module_name)
-    fixture[:component_dependency_closure_cache] ||= {}
-    return fixture[:component_dependency_closure_cache][module_name] if fixture[:component_dependency_closure_cache].key?(module_name)
-
-    staged_paths = component_provenance_entries(fixture[:report]).map { |entry| entry.fetch('staged_verilog_path') }.uniq.sort
-    module_graph = fixture[:component_module_reference_graph] ||=
-      fixture[:importer].send(:module_reference_graph, staged_paths)
-
-    fixture[:component_dependency_closure_cache][module_name] =
-      fixture[:importer].send(:module_closure, module_name, module_graph)
-  end
-
-  def staged_closure_verilog_source(fixture, module_name)
-    components = component_provenance_by_module(fixture[:report])
-    closure_paths =
-      component_dependency_closure_module_names(fixture, module_name)
-        .filter_map { |name| components.fetch(name).fetch('staged_verilog_path') }
-        .uniq
-        .sort
-
-    closure_paths.map { |path| File.read(path) }.join("\n")
-  end
-
-  def original_closure_verilog_source(fixture, module_name)
-    components = component_provenance_by_module(fixture[:report])
-    root_component = components.fetch(module_name)
-    seen = Set.new
-
-    component_dependency_closure_module_names(fixture, module_name).filter_map do |name|
-      component = components.fetch(name)
-      if root_component.fetch('origin_kind') == 'source_verilog' &&
-         name != module_name &&
-         %w[source_vhdl_generated generated_helper].include?(component.fetch('origin_kind'))
-        dedupe_key = [:staged_generated_dependency, File.expand_path(component.fetch('staged_verilog_path'))]
-        next if seen.include?(dedupe_key)
-
-        seen << dedupe_key
-        next File.read(component.fetch('staged_verilog_path'))
-      end
-
-      dedupe_key = original_component_source_cache_key(component)
-      next if seen.include?(dedupe_key)
-
-      seen << dedupe_key
-      original_component_verilog_source(fixture, component)
-    end.join("\n")
-  end
-
-  def original_component_source_cache_key(component)
-    case component.fetch('origin_kind')
-    when 'source_verilog'
-      [:source_verilog, File.expand_path(component.fetch('original_source_path'))]
-    when 'source_vhdl_generated', 'generated_helper'
-      synth = component.fetch('vhdl_synth')
-      [
-        :generated_verilog,
-        synth.fetch('entity'),
-        synth.fetch('module_name'),
-        synth.fetch('library', 'work'),
-        synth.fetch('standard', '08'),
-        synth.fetch('workdir', ''),
-        Array(synth['extra_args'])
-      ]
-    else
-      raise "Unknown origin_kind #{component['origin_kind'].inspect} for #{component['module_name'] || component['verilog_module_name']}"
-    end
+  # Elaborate one complete design. Elaborating each child as a new top
+  # changes parameter binding and repeats the same GHDL synthesis many times.
+  def regenerated_module_signatures(fixture)
+    sources = fixture.fetch(:components).uniq { |component| component.fetch('staged_verilog_path') }
+    verilog = sources.map { |component| original_component_verilog_source(fixture, component) }.join("\n")
+    top = fixture.fetch(:report).fetch('top')
+    mlir = convert_verilog_to_mlir(verilog, base_dir: fixture.fetch(:workspace), top: top)
+    module_signatures_from_mlir(mlir)
   end
 
   def original_component_verilog_source(fixture, component)
-    fixture[:original_component_verilog_source_cache] ||= {}
-    cache_key = original_component_source_cache_key(component)
-    return fixture[:original_component_verilog_source_cache][cache_key] if fixture[:original_component_verilog_source_cache].key?(cache_key)
+    case component.fetch('origin_kind')
+    when 'source_verilog'
+      original_source_path = component.fetch('original_source_path')
+      expect(File.file?(original_source_path)).to be(true), original_source_path
 
-    source =
-      case component.fetch('origin_kind')
-      when 'source_verilog'
-        original_source_path = component.fetch('original_source_path')
-        expect(File.file?(original_source_path)).to be(true), original_source_path
+      normalized = fixture[:importer].send(
+        :normalize_verilog_for_import,
+        File.read(original_source_path),
+        source_path: original_source_path
+      )
+      rewritten = import_task_private_helper(
+        fixture,
+        :rewrite_vhdl_specialized_instantiations,
+        normalized,
+        rewrite_plan: mixed_specialization(fixture).fetch(:rewrite_plan)
+      )
+      import_task_private_helper(fixture, :materialize_vhdl_input_defaults, rewritten, mixed_specialization(fixture).fetch(:input_defaults))
+    when 'source_vhdl_generated', 'generated_helper'
+      synth = component.fetch('vhdl_synth')
+      expect(synth).not_to be_nil
 
-        normalized = fixture[:importer].send(
-          :normalize_verilog_for_import,
-          File.read(original_source_path),
-          source_path: original_source_path
+      Dir.mktmpdir("gameboy_stage_vhdl_#{component.fetch('module_name')}") do |tmp_dir|
+        regenerated_path = File.join(tmp_dir, "#{component.fetch('module_name')}.v")
+        synth_result = RHDL::Codegen::CIRCT::Tooling.ghdl_synth_to_verilog(
+          entity: synth.fetch('entity'),
+          out_path: regenerated_path,
+          workdir: synth.fetch('workdir', File.join(fixture[:output_dir], '.mixed_import', 'ghdl_work')),
+          std: synth.fetch('standard', '08'),
+          work: synth.fetch('library', 'work'),
+          extra_args: Array(synth['extra_args'])
         )
-        rewritten = import_task_private_helper(
-          fixture,
-          :rewrite_vhdl_specialized_instantiations,
-          normalized,
-          rewrite_plan: mixed_specialization_rewrite_plan(fixture)
+        expect(synth_result[:success]).to be(true), <<~MSG
+          GHDL synth failed for #{component.fetch('module_name')}
+          Command: #{synth_result[:command]}
+          #{synth_result[:stderr]}
+        MSG
+
+        RHDL::CLI::Tasks::ImportTask.new(mode: :mixed, out: tmp_dir).send(
+          :postprocess_generated_vhdl_verilog!,
+          entity: synth.fetch('entity'),
+          out_path: regenerated_path,
+          module_name: synth.fetch('module_name')
         )
-        import_task_private_helper(fixture, :materialize_vhdl_default_memory_ports, rewritten)
-      when 'source_vhdl_generated', 'generated_helper'
-        synth = component.fetch('vhdl_synth')
-        expect(synth).not_to be_nil
 
-        Dir.mktmpdir("gameboy_stage_vhdl_#{component.fetch('module_name')}") do |tmp_dir|
-          regenerated_path = File.join(tmp_dir, "#{component.fetch('module_name')}.v")
-          synth_result = RHDL::Codegen::CIRCT::Tooling.ghdl_synth_to_verilog(
-            entity: synth.fetch('entity'),
-            out_path: regenerated_path,
-            workdir: synth.fetch('workdir', File.join(fixture[:output_dir], '.mixed_import', 'ghdl_work')),
-            std: synth.fetch('standard', '08'),
-            work: synth.fetch('library', 'work'),
-            extra_args: Array(synth['extra_args'])
-          )
-          expect(synth_result[:success]).to be(true), <<~MSG
-            GHDL synth failed for #{component.fetch('module_name')}
-            Command: #{synth_result[:command]}
-            #{synth_result[:stderr]}
-          MSG
-
-          RHDL::CLI::Tasks::ImportTask.new(mode: :mixed, out: tmp_dir).send(
-            :postprocess_generated_vhdl_verilog!,
-            entity: synth.fetch('entity'),
-            out_path: regenerated_path,
-            module_name: synth.fetch('module_name')
-          )
-
-          File.read(regenerated_path)
-        end
-      else
-        raise "Unknown origin_kind #{component['origin_kind'].inspect} for #{component['module_name'] || component['verilog_module_name']}"
+        File.read(regenerated_path)
       end
-
-    fixture[:original_component_verilog_source_cache][cache_key] = source
+    else
+      raise "Unknown origin_kind #{component['origin_kind'].inspect} for #{component['module_name'] || component['verilog_module_name']}"
+    end
   end
 
   def import_task_private_helper(fixture, method_name, *args, **kwargs)
@@ -306,10 +241,10 @@ module GameBoyImportUnitSupport
     fixture[:import_task_for_support].send(method_name, *args, **kwargs)
   end
 
-  def mixed_specialization_rewrite_plan(fixture)
-    fixture[:mixed_specialization_rewrite_plan] ||= begin
+  def mixed_specialization(fixture)
+    fixture[:mixed_specialization] ||= begin
       manifest_path = fixture.dig(:report, 'mixed_import', 'manifest_path')
-      return fixture.dig(:report, 'mixed_import', 'specialization_rewrite_plan') unless manifest_path && File.file?(manifest_path)
+      expect(File.file?(manifest_path)).to be(true)
 
       config = import_task_private_helper(
         fixture,
@@ -317,30 +252,36 @@ module GameBoyImportUnitSupport
         manifest_path: manifest_path,
         out_dir: fixture[:output_dir]
       )
-      specialization = import_task_private_helper(
+      import_task_private_helper(
         fixture,
         :expand_vhdl_synth_targets_for_specializations,
         synth_targets: config.fetch(:vhdl_synth_targets),
         verilog_files: config.fetch(:verilog_files),
         vhdl_files: config.fetch(:vhdl_files)
       )
-      specialization.fetch(:rewrite_plan)
     end
   end
 
-  def convert_verilog_to_mlir(verilog_source, base_dir:, stem:)
+  def convert_verilog_to_mlir(verilog_source, base_dir:, top:)
     FileUtils.mkdir_p(base_dir)
-    verilog_path = File.join(base_dir, "#{stem}.v")
-    core_mlir_path = File.join(base_dir, "#{stem}.core.mlir")
+    verilog_path = File.join(base_dir, "regenerated.v")
+    core_mlir_path = File.join(base_dir, "regenerated.core.mlir")
     File.write(verilog_path, verilog_source)
 
     result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
       verilog_path: verilog_path,
       out_path: core_mlir_path,
-      tool: 'circt-verilog'
+      tool: 'circt-verilog',
+      extra_args: ["--top=#{top}"]
     )
     expect(result[:success]).to be(true), "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}"
-    File.read(core_mlir_path)
+    text = File.read(core_mlir_path)
+    return text unless text.include?('llhd.')
+
+    lowered = RHDL::Codegen::CIRCT::Tooling.lower_core_control_flow(core_mlir_path)
+    cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(lowered, top: top, strict: true)
+    expect(cleanup.success?).to be(true), diagnostic_summary(cleanup.import_result)
+    cleanup.cleaned_text
   end
 
   def module_signatures_from_mlir(mlir_source, top: nil)
@@ -356,24 +297,6 @@ module GameBoyImportUnitSupport
     import_result.modules.each_with_object({}) { |mod, acc| acc[mod.name.to_s] = semantic_signature_for_module(mod) }
   end
 
-  def normalized_module_signatures_from_verilog(verilog_source, base_dir:, stem:)
-    mlir = convert_verilog_to_mlir(verilog_source, base_dir: base_dir, stem: stem)
-    import_result = RHDL::Codegen.import_circt_mlir(mlir, strict: true)
-    return import_result.modules.each_with_object({}) { |mod, acc| acc[mod.name.to_s] = semantic_signature_for_module(mod) } if import_result.success?
-
-    cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
-      mlir,
-      strict: true
-    )
-    expect(cleanup.success?).to be(true), diagnostic_summary(import_result) + "\n" + diagnostic_summary(cleanup.import_result)
-
-    module_signatures_from_mlir(cleanup.cleaned_text)
-  end
-
-  def normalized_module_signature_from_verilog(module_name, verilog_source, base_dir:, stem:)
-    normalized_module_signatures_from_verilog(verilog_source, base_dir: base_dir, stem: stem).fetch(module_name)
-  end
-
   def module_signature_from_component(component, module_name)
     emitted_mlir =
       if component.respond_to?(:to_ir_hierarchy)
@@ -383,16 +306,6 @@ module GameBoyImportUnitSupport
       end
 
     module_signatures_from_mlir(emitted_mlir, top: module_name).fetch(module_name)
-  end
-
-  def module_signatures_from_component_map(components)
-    modules = components.map do |module_name, component|
-      component.to_circt_nodes(top_name: module_name)
-    end
-    mlir = RHDL::Codegen::CIRCT::MLIR.generate(
-      RHDL::Codegen::CIRCT::IR::Package.new(modules: modules)
-    )
-    module_signatures_from_mlir(mlir)
   end
 
   def semantic_signature_for_module(mod)
@@ -427,6 +340,10 @@ module GameBoyImportUnitSupport
     output_signatures = outputs.map do |port|
       expr = select_driver_expr(assigns_by_target[port.name.to_s], port.name.to_s)
       expr ||= process_outputs[port.name.to_s]
+      # hw.output may refer directly to an eponymous register.
+      if expr.nil? && state_names.include?(port.name.to_s)
+        expr = RHDL::Codegen::CIRCT::IR::Signal.new(name: port.name.to_s, width: port.width.to_i)
+      end
       expr ||= RHDL::Codegen::CIRCT::IR::Literal.new(value: 0, width: port.width.to_i)
       resolved = resolve_expr_signals(expr, resolve_ctx, resolve_memo)
       raw_complexity = bounded_expr_complexity(resolved, EARLY_COMPLEXITY_BAILOUT)

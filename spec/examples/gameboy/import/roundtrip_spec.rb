@@ -148,6 +148,10 @@ RSpec.describe 'GameBoy mixed import Verilog roundtrip AST comparison', slow: tr
     output_signatures = outputs.map do |port|
       expr = select_driver_expr(assigns_by_target[port.name.to_s], port.name.to_s)
       expr ||= process_outputs[port.name.to_s]
+      # hw.output may refer directly to an eponymous register.
+      if expr.nil? && state_names.include?(port.name.to_s)
+        expr = RHDL::Codegen::CIRCT::IR::Signal.new(name: port.name.to_s, width: port.width.to_i)
+      end
       expr ||= RHDL::Codegen::CIRCT::IR::Literal.new(value: 0, width: port.width.to_i)
       resolved = resolve_expr_signals(expr, resolve_ctx, resolve_memo)
       raw_complexity = bounded_expr_complexity(resolved, EARLY_COMPLEXITY_BAILOUT)
@@ -1297,6 +1301,21 @@ RSpec.describe 'GameBoy mixed import Verilog roundtrip AST comparison', slow: tr
         expect(unexpected).to be_empty, summary
       end
     end
+  end
+
+  it 'recognizes a directly connected output register and distinguishes it from a tie-off' do
+    direct = <<~MLIR
+      hw.module @timer(in %clk : i1, in %d : i1, out irq : i1) {
+        %clock = seq.to_clock %clk
+        %irq = seq.firreg %d clock %clock : i1
+        hw.output %irq : i1
+      }
+    MLIR
+    aliased = direct.gsub('%irq', '%irq_q')
+    tied = direct.sub('hw.output %irq', "%low = hw.constant false\n  hw.output %low")
+    reference = module_signatures_from_mlir(direct)
+    expect(module_signatures_from_mlir(aliased)).to eq(reference)
+    expect(module_signatures_from_mlir(tied)).not_to eq(reference)
   end
 
   it 'normalizes nested concats with equivalent flat packing the same way' do

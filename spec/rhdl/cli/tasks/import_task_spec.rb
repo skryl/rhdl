@@ -724,6 +724,47 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect(File.exist?(File.join(tmp_dir, 'bad.runtime.json'))).to be(false)
   end
 
+  it 'binds named VHDL generic overrides and input defaults by declared entity and port' do
+    vhdl = File.join(tmp_dir, 'storage.vhd')
+    File.write(vhdl, <<~VHDL)
+      entity storage is
+        generic (N, M : positive := 1);
+        port (
+          Gate, read_enable : in std_logic := '1';
+          -- Ignored : in std_logic := '1';
+          clear : in bit := '0';
+          data : in std_logic_vector(N-1 downto 0) := (others => '0');
+          q : out std_logic := '1'
+        );
+      end storage;
+    VHDL
+    verilog = File.join(tmp_dir, 'tb.v')
+    File.write(verilog, <<~VERILOG)
+      module tb;
+        storage #(.N(3)) a(.Gate(1'b0), .q(x));
+        storage #(.M(3)) b(.q(y));
+        dpram__vhdl_abcd c(.q(z));
+        // storage d(.q(x));
+      endmodule
+    VERILOG
+    task = described_class.new(mode: :mixed, out: tmp_dir)
+    entries = [{ path: verilog }]
+    plan = task.send(:expand_vhdl_synth_targets_for_specializations,
+                     synth_targets: [{ entity: 'storage' }], verilog_files: entries, vhdl_files: [{ path: vhdl }])
+    stage = task.send(:stage_mixed_verilog_files!, verilog_files: entries, pure_verilog_root: File.join(tmp_dir, 'rtl'),
+                      source_root: tmp_dir, specialization_rewrites: plan.fetch(:rewrite_plan),
+                      input_defaults: plan.fetch(:input_defaults))
+    output = File.read(stage.first.fetch(:path))
+    names = plan.fetch(:targets).map { |target| target.fetch(:module_name) }
+    expect(names.uniq.size).to eq(2)
+    expect(output).to include("#{names.first} a(", "#{names.last} b(", ".Gate(1'b0)", 'dpram__vhdl_abcd c(.q(z));')
+    expect(output.scan(".Gate(1'b1)").length).to eq(1)
+    expect(output.scan(".read_enable(1'b1)").length).to eq(2)
+    expect(output.scan(".clear(1'b0)").length).to eq(2)
+    expect(output.scan(".data('0)").length).to eq(2)
+    expect(output).not_to match(/ignored|clken|\.q\(1'b1\)/i)
+  end
+
   it 'materializes VHDL defaulted memory control ports in staged Verilog instances' do
     task = described_class.new(mode: :mixed, out: tmp_dir)
     source = <<~VERILOG
@@ -747,7 +788,14 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
       endmodule
     VERILOG
 
-    rewritten = task.send(:materialize_vhdl_default_memory_ports, source)
+    ram = File.join(tmp_dir, 'ram.vhd')
+    File.write(ram, <<~VHDL)
+      entity dpram is port (clken_a, clken_b : in std_logic := '1'); end dpram;
+      entity dpram_dif is port (enable_a, cs_a, enable_b, cs_b : in std_logic := '1'); end dpram_dif;
+    VHDL
+    entities = task.send(:discover_vhdl_entities, [{ path: ram }])
+    defaults = entities.transform_keys { |key| "#{key}__vhdl_deadbeef" }.transform_values { |meta| meta.fetch(:input_defaults) }
+    rewritten = task.send(:materialize_vhdl_input_defaults, source, defaults)
 
     expect(rewritten).to include(".clken_a(1'b1)")
     expect(rewritten).to include(".clken_b(1'b1)")

@@ -8,12 +8,12 @@ require_relative './headless_runtime_support'
 RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRunner/VerilatorRunner/VerilatorRunner)', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
-  MAX_CYCLES = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_MAX_CYCLES', '4000000'))
-  TRACE_CYCLES = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_CYCLES', '16384'))
-  TRACE_SAMPLE_EVERY = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_SAMPLE_EVERY', '128'))
-  TRACE_COMPARE_LIMIT = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_COMPARE_LIMIT', '64'))
-  PARITY_LEGS = %i[staged normalized raised].freeze
-  DEFAULT_PARITY_LEGS = %i[staged normalized].freeze
+  max_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_MAX_CYCLES', '4000000'))
+  trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_CYCLES', '16384'))
+  trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_SAMPLE_EVERY', '128'))
+  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_COMPARE_LIMIT', '64'))
+  parity_legs = %i[staged normalized raised].freeze
+  default_parity_legs = %i[staged normalized].freeze
 
   def announce_parity_phase!(label)
     return unless ENV['RHDL_IMPORT_PARITY_PROGRESS'] == '1'
@@ -31,8 +31,8 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
 
     enabled_legs = parity_leg_filter(
       env_key: 'RHDL_GAMEBOY_VERILATOR_PARITY_LEGS',
-      default_legs: DEFAULT_PARITY_LEGS,
-      allowed_legs: PARITY_LEGS
+      default_legs: default_parity_legs,
+      allowed_legs: parity_legs
     )
 
     out_dir, workspace = stable_import_dirs('gameboy_runtime_parity_verilator')
@@ -46,9 +46,9 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
         leg: leg,
         out_dir: out_dir,
         rom_bytes: rom_bytes,
-        trace_cycles: TRACE_CYCLES,
-        trace_sample_every: TRACE_SAMPLE_EVERY,
-        total_cycles: MAX_CYCLES
+        trace_cycles: trace_cycles,
+        trace_sample_every: trace_sample_every,
+        total_cycles: max_cycles
       )
       trim_ruby_heap!
     end
@@ -74,7 +74,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
         lhs_trace: lhs_result.fetch(:trace),
         rhs_name: rhs.to_s,
         rhs_trace: rhs_result.fetch(:trace),
-        limit: TRACE_COMPARE_LIMIT
+        limit: trace_compare_limit
       )
       record_video_comparison!(
         summary_lines: summary_lines,

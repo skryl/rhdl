@@ -8,7 +8,7 @@ require 'digest'
 require_relative '../../../../examples/gameboy/utilities/import/system_importer'
 
 RSpec.describe 'GameBoy mixed import integration', slow: true do
-  RAISE_DEGRADE_OPS = %w[
+  raise_degrade_ops = %w[
     raise.behavior
     raise.expr
     raise.memory_read
@@ -107,7 +107,7 @@ RSpec.describe 'GameBoy mixed import integration', slow: true do
         expect(gb_component.fetch('keep_structure_relative_path')).to eq(File.join('rtl', 'gb.rb'))
 
         degrade_diags = Array(report.fetch('raise_diagnostics', [])).select do |diag|
-          RAISE_DEGRADE_OPS.include?(diag['op'].to_s)
+          raise_degrade_ops.include?(diag['op'].to_s)
         end
         expect(degrade_diags).to be_empty, "Raise degrade diagnostics present:\n#{degrade_diags.map { |d| d['op'] }.join("\n")}"
 

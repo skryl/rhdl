@@ -594,7 +594,8 @@ module RHDL
             verilog_files: config[:verilog_files],
             pure_verilog_root: pure_verilog_root,
             source_root: config.fetch(:source_root),
-            specialization_rewrites: specialization && specialization.fetch(:rewrite_plan)
+            specialization_rewrites: specialization && specialization.fetch(:rewrite_plan),
+            input_defaults: specialization ? specialization.fetch(:input_defaults) : {}
           )
           staged_source_files = staged_source_entries.map { |entry| entry.fetch(:path) } +
             generated_verilog_entries.map { |entry| entry.fetch(:path) }
@@ -914,14 +915,15 @@ module RHDL
           vhdl_files.each do |entry|
             next unless File.file?(entry.fetch(:path))
 
-            text = File.read(entry.fetch(:path))
+            text = File.read(entry.fetch(:path)).gsub(/--.*$/, '')
             text.scan(/\bentity\s+([A-Za-z_][A-Za-z0-9_]*)\s+is\b(.*?)\bend(?:\s+entity)?(?:\s+\1)?\s*;/im) do |name, body|
               key = name.downcase
               entities[key] ||= {
                 entity: name,
                 library: entry[:library],
                 source_path: entry[:path],
-                generic_names: extract_vhdl_generic_names(body.to_s)
+                generic_names: extract_vhdl_generic_names(body.to_s),
+                input_defaults: vhdl_input_defaults(body)
               }
             end
           end
@@ -944,7 +946,7 @@ module RHDL
           File.write(staged_verilog_path, "#{lines.join("\n")}\n")
         end
 
-        def stage_mixed_verilog_files!(verilog_files:, pure_verilog_root:, source_root:, specialization_rewrites: {})
+        def stage_mixed_verilog_files!(verilog_files:, pure_verilog_root:, source_root:, specialization_rewrites: {}, input_defaults: {})
           Array(verilog_files).map do |entry|
             source_path = File.expand_path(entry.fetch(:path))
             relative = staged_mixed_source_relative_path(path: source_path, source_root: source_root)
@@ -955,7 +957,7 @@ module RHDL
               source,
               rewrite_plan: specialization_rewrites
             )
-            rewritten = materialize_vhdl_default_memory_ports(rewritten)
+            rewritten = materialize_vhdl_input_defaults(rewritten, input_defaults)
             File.write(staged_path, rewritten)
             {
               path: staged_path,
@@ -968,52 +970,60 @@ module RHDL
           end
         end
 
-        def materialize_vhdl_default_memory_ports(source)
-          updated = source.dup
-          [
-            [/\bdpram__vhdl_[A-Za-z0-9_]+\b/, %w[clken_a clken_b]],
-            [/\bdpram_dif__vhdl_[A-Za-z0-9_]+\b/, %w[enable_a cs_a enable_b cs_b]]
-          ].each do |module_pattern, required_ports|
-            updated = inject_default_ports_into_verilog_instances(
-              source: updated,
-              module_pattern: module_pattern,
-              required_ports: required_ports
-            )
+        # GHDL emits ports without VHDL defaults. Preserve literal defaults at
+        # the mixed-language boundary for named connections. A vector fill is
+        # sized by the specialized input type, including generic widths.
+        def vhdl_input_defaults(entity_body)
+          header = entity_body.match(/\bport\s*\(/i)
+          return {} unless header
+
+          ports, = extract_verilog_parenthesized(entity_body, header.end(0) - 1)
+          ports.split(';').each_with_object({}) do |clause, defaults|
+            match = clause.match(/\A\s*(?:signal\s+)?([\w,\s]+?)\s*:\s*(?:in\s+)?(?:std_u?logic|bit)(?:_vector\s*\(.*?\))?\s*:=\s*(.*?)\s*\z/im)
+            next unless match
+
+            value = case match[2]
+                    when /\A'([01])'\z/ then "1'b#{$1}"
+                    when /\A\(\s*others\s*=>\s*'([01])'\s*\)\z/i then "'#{$1}"
+                    when /\A"([01_]+)"\z/ then "#{$1.delete('_').length}'b#{$1}"
+                    end
+            next unless value
+
+            match[1].split(/\s*,\s*/).each { |port| defaults[port] = value }
           end
-          updated
         end
 
-        def inject_default_ports_into_verilog_instances(source:, module_pattern:, required_ports:)
+        def materialize_vhdl_input_defaults(source, input_defaults)
+          return source if input_defaults.empty?
+
+          # Keep character offsets stable when skipping comments and strings.
+          code = verilog_code_mask(source)
+          pattern = /\b(#{Regexp.union(input_defaults.keys)})\s+[\w$]+\s*\(/
           result = +''
           cursor = 0
-          pattern = /#{module_pattern.source}\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(/m
-
-          while (found = pattern.match(source, cursor))
-            open_index = source.index('(', found.begin(0))
-            break unless open_index
-
-            args_text, end_index = extract_verilog_parenthesized(source, open_index)
-            missing_ports = Array(required_ports).reject do |port|
-              args_text.match?(/\.\s*#{Regexp.escape(port)}\s*\(/)
+          while (found = pattern.match(code, cursor))
+            args, end_index = extract_verilog_parenthesized(code, found.end(0) - 1)
+            args = args.strip
+            if (args.empty? || args.start_with?('.')) && !args.match?(/\.\s*\*/)
+              connected = args.scan(/\.\s*([\w$]+)/).flatten
+              missing = input_defaults.fetch(found[1]).except(*connected)
+              unless missing.empty?
+                result << source[cursor...(end_index - 1)]
+                result << ",\n" unless args.empty? || args.end_with?(',')
+                result << missing.map { |port, value| "  .#{port}(#{value})" }.join(",\n") << ')'
+              else
+                result << source[cursor...end_index]
+              end
+            else
+              result << source[cursor...end_index]
             end
-
-            result << source[cursor...(open_index + 1)]
-            result << inject_default_ports_into_argument_list(args_text, missing_ports)
-            cursor = end_index - 1
+            cursor = end_index
           end
-
           result << source[cursor..]
-          result
         end
 
-        def inject_default_ports_into_argument_list(args_text, missing_ports)
-          return args_text if missing_ports.empty?
-
-          body = args_text.rstrip
-          additions = missing_ports.map { |port| "  .#{port}(1'b1)" }
-          return additions.join(",\n") if body.empty?
-
-          "#{body},\n#{additions.join(",\n")}"
+        def verilog_code_mask(text)
+          text.gsub(%r{//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"}m) { |token| ' ' * token.length }
         end
 
         def staged_mixed_source_relative_path(path:, source_root:)
@@ -1266,14 +1276,14 @@ module RHDL
               )
               next if parameter_overrides.empty?
 
+              module_name = specialized_vhdl_module_name(entity_name: entity_name, parameter_overrides: parameter_overrides)
+              plan = rewrite_plan[entity_name.downcase] ||= {}
+              plan[specialization_key_from_params(instance.fetch(:params))] = module_name
               {
                 entity: entity_name,
                 library: target[:library],
                 source_path: source_path,
-                module_name: specialized_vhdl_module_name(
-                  entity_name: entity_name,
-                  parameter_overrides: parameter_overrides
-                ),
+                module_name: module_name,
                 extra_args: parameter_overrides.map { |name, value| "-g#{name}=#{value}" }
               }
             end
@@ -1281,22 +1291,18 @@ module RHDL
             if specializations.empty?
               [target.merge(source_path: source_path)]
             else
-              rewrite_plan[entity_name.downcase] = specializations.each_with_object({}) do |specialization, acc|
-                key = specialization_value_key(
-                  Array(specialization[:extra_args]).map do |arg|
-                    _name, value = arg.to_s.sub(/\A-g/, '').split('=', 2)
-                    normalize_vhdl_generic_override_value(value)
-                  end
-                )
-                acc[key] = specialization.fetch(:module_name)
-              end
               specializations.uniq { |entry| [entry.fetch(:module_name), Array(entry[:extra_args])] }
             end
           end
 
           {
             targets: expanded_targets.uniq { |entry| [entry.fetch(:entity).to_s.downcase, entry[:module_name].to_s, Array(entry[:extra_args]), entry[:library].to_s] },
-            rewrite_plan: rewrite_plan
+            rewrite_plan: rewrite_plan,
+            input_defaults: expanded_targets.each_with_object({}) do |target, defaults|
+              name = target.fetch(:entity)
+              inputs = entity_metadata.dig(name.downcase, :input_defaults)
+              defaults[target[:module_name] || name] = inputs if inputs && !inputs.empty?
+            end
           }
         end
 
@@ -1326,7 +1332,8 @@ module RHDL
           pattern = /\b#{Regexp.escape(module_name)}\b/i
           matches = []
           cursor = 0
-          while (found = pattern.match(source, cursor))
+          code = verilog_code_mask(source)
+          while (found = pattern.match(code, cursor))
             start_index = found.begin(0)
             scan_index = skip_verilog_spacing(source, found.end(0))
             unless source[scan_index] == '#'
@@ -1436,19 +1443,7 @@ module RHDL
         end
 
         def specialization_key_from_params(params)
-          specialization_value_key(
-            Array(params).map { |value| normalize_vhdl_generic_override_value(value) }
-          )
-        end
-
-        def specialization_key_from_overrides(parameter_overrides)
-          Array(parameter_overrides).map do |name, value|
-            "#{name}=#{normalize_vhdl_generic_override_value(value)}"
-          end.join("\u001f")
-        end
-
-        def specialization_value_key(values)
-          Array(values).map { |value| normalize_vhdl_generic_override_value(value) }.join("\u001f")
+          Array(params).map { |value| normalize_vhdl_generic_override_value(value) }.join("\u001f")
         end
 
         def skip_verilog_spacing(source, index)
