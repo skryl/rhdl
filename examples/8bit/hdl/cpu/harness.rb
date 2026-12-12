@@ -331,7 +331,7 @@ module RHDL
           @halted = false
 
           # Create CPU (with internal control unit) and 64K memory
-          @cpu = CPU.new(name || "cpu")
+          @cpu = CPU.new(name || "cpu").cache_combinational_behavior!
           @memory = Memory64K.new
           @ram = @memory  # Alias for backwards compatibility
 
