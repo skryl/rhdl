@@ -2,11 +2,32 @@
 // tick helper implements this same schedule with statically indexed registers.
 impl CoreSimulator {
     #[inline]
-    fn tick_scheduled(&mut self) {
+    pub fn tick(&mut self) {
+        self.tick_mode(false);
+    }
+
+    // Only a runner with settled low-phase inputs and a guaranteed
+    // evaluate() on return to low may use this pulse. Derived clocks and
+    // combinational uses of the clock require the full scheduler.
+    #[inline]
+    pub(crate) fn tick_from_settled_low(&mut self, clock: usize) {
+        let settled = self.direct_clock.first() == Some(&clock);
+        if settled {
+            for &index in &self.direct_clock {
+                self.signals[index] = 1;
+            }
+        }
+        self.tick_mode(settled);
+    }
+
+    #[inline]
+    fn tick_scheduled(&mut self, settled: bool) {
         // Record edges before writing any registers. In particular a clock can
         // be the direct output of a register, with no intervening combinational
         // assignment. Each domain can fire at most once in a tick.
-        self.settle_combinational();
+        if !settled {
+            self.settle_combinational();
+        }
         for _ in 0..10 {
             let mut any = false;
             for (slot, &clock) in self.clock_indices.iter().enumerate() {
@@ -31,6 +52,9 @@ impl CoreSimulator {
                     let (seq, target) = self.clock_domain_assigns[slot][i];
                     self.commit_sample(seq, target);
                 }
+            }
+            if settled {
+                break;
             }
             self.settle_combinational();
         }

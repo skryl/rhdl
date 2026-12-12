@@ -327,6 +327,110 @@ impl ModuleIR {
     }
 
     // Stable topological order over every driver of each referenced signal.
+    fn visit_signals<'a>(
+        &'a self,
+        root: &'a ExprDef,
+        seen: &mut HashSet<usize>,
+        work: &mut Vec<&'a ExprDef>,
+        mut visit: impl FnMut(&str),
+    ) {
+        seen.clear();
+        work.push(root);
+        while let Some(expr) = work.pop() {
+            match expr {
+                ExprDef::Signal { name, .. } => {
+                    visit(name);
+                }
+                ExprDef::ExprRef { id, .. } => {
+                    if seen.insert(*id) {
+                        work.push(&self.exprs[*id]);
+                    }
+                }
+                ExprDef::UnaryOp { operand, .. } => work.push(operand),
+                ExprDef::BinaryOp { left, right, .. } => {
+                    work.push(left);
+                    work.push(right);
+                }
+                ExprDef::Mux {
+                    condition,
+                    when_true,
+                    when_false,
+                    ..
+                } => {
+                    work.push(condition);
+                    work.push(when_true);
+                    work.push(when_false);
+                }
+                ExprDef::Slice { base, .. } => work.push(base),
+                ExprDef::Concat { parts, .. } => work.extend(parts),
+                ExprDef::Resize { expr, .. } => work.push(expr),
+                ExprDef::MemRead { addr, .. } => work.push(addr),
+                ExprDef::Literal { .. } | ExprDef::SignalIndex { .. } => {}
+            }
+        }
+    }
+
+    /// A batched pulse can sample settled data directly only if the clock
+    /// drives every domain and has no other combinational fanout. Include all
+    /// copies so a sequential RHS reading the clock sees its high level.
+    pub(crate) fn direct_clock_tree(
+        &self,
+        root: &str,
+        indices: &HashMap<String, usize>,
+        clocks: &[usize],
+    ) -> Vec<usize> {
+        let Some(&input) = indices.get(root) else {
+            return Vec::new();
+        };
+        if clocks.is_empty()
+            || !self
+                .ports
+                .iter()
+                .any(|port| port.name == root && port.width == 1 && port.direction == Direction::In)
+        {
+            return Vec::new();
+        }
+        let mut tree = vec![input];
+        let mut names = HashSet::from([root]);
+        // Assignments are in topological order. Only unmodified one-bit
+        // copies are safe, never gates, inversions or feedback.
+        for assign in &self.assigns {
+            if let ExprDef::Signal { name, width: 1 } = &assign.expr {
+                if names.contains(name.as_str()) {
+                    let Some(&target) = indices.get(&assign.target) else {
+                        return Vec::new();
+                    };
+                    if !names.insert(&assign.target) {
+                        return Vec::new();
+                    }
+                    tree.push(target);
+                }
+            }
+        }
+        if !clocks.iter().all(|index| tree.contains(index)) {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut work = Vec::new();
+        for assign in &self.assigns {
+            if names.contains(assign.target.as_str()) {
+                if matches!(&assign.expr, ExprDef::Signal { name, width: 1 } if names.contains(name.as_str()))
+                {
+                    continue;
+                }
+                return Vec::new();
+            }
+            let mut uses_clock = false;
+            self.visit_signals(&assign.expr, &mut seen, &mut work, |name| {
+                uses_clock |= names.contains(name)
+            });
+            if uses_clock {
+                return Vec::new();
+            }
+        }
+        tree
+    }
+
     // Registers, including synchronous reads, break combinational paths. Keep
     // the declaration order for unresolved feedback (for example SR latches).
     fn schedule_assignments(&mut self) {
@@ -342,43 +446,12 @@ impl ModuleIR {
         let mut deps = HashSet::new();
         let mut work = Vec::new();
         for (i, assign) in self.assigns.iter().enumerate() {
-            seen.clear();
             deps.clear();
-            work.push(&assign.expr);
-            while let Some(expr) = work.pop() {
-                match expr {
-                    ExprDef::Signal { name, .. } => {
-                        if let Some(indices) = writers.get(name.as_str()) {
-                            deps.extend(indices.iter().copied());
-                        }
-                    }
-                    ExprDef::ExprRef { id, .. } => {
-                        if seen.insert(*id) {
-                            work.push(&self.exprs[*id]);
-                        }
-                    }
-                    ExprDef::UnaryOp { operand, .. } => work.push(operand),
-                    ExprDef::BinaryOp { left, right, .. } => {
-                        work.push(left);
-                        work.push(right);
-                    }
-                    ExprDef::Mux {
-                        condition,
-                        when_true,
-                        when_false,
-                        ..
-                    } => {
-                        work.push(condition);
-                        work.push(when_true);
-                        work.push(when_false);
-                    }
-                    ExprDef::Slice { base, .. } => work.push(base),
-                    ExprDef::Concat { parts, .. } => work.extend(parts),
-                    ExprDef::Resize { expr, .. } => work.push(expr),
-                    ExprDef::MemRead { addr, .. } => work.push(addr),
-                    ExprDef::Literal { .. } | ExprDef::SignalIndex { .. } => {}
+            self.visit_signals(&assign.expr, &mut seen, &mut work, |name| {
+                if let Some(indices) = writers.get(name) {
+                    deps.extend(indices.iter().copied());
                 }
-            }
+            });
             pending[i] = deps.len();
             if deps.is_empty() {
                 ready.push(i);
@@ -529,5 +602,35 @@ impl WordAnalysis<'_> {
                 self.mem_name_to_idx.contains_key(memory) && fits(addr, false)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_unconditional_clock_copies_allow_settled_pulses() {
+        let mut ir: ModuleIR = serde_json::from_value(json!({
+            "name": "tree", "ports": [{"name": "clk", "direction": "in", "width": 1}],
+            "nets": [], "regs": [], "processes": [],
+            "assigns": [{"target":"alias", "expr":{"kind":"signal","name":"clk","width":1}}],
+            "exprs": [{"kind":"signal","name":"alias","width":1}]
+        }))
+        .unwrap();
+        let indices = HashMap::from([("clk".to_string(), 1), ("alias".to_string(), 2)]);
+        assert_eq!(ir.direct_clock_tree("clk", &indices, &[1, 2]), vec![1, 2]);
+        assert!(ir.direct_clock_tree("clk", &indices, &[2, 3]).is_empty());
+
+        ir.assigns.push(AssignDef {
+            target: "gated".into(),
+            expr: ExprDef::UnaryOp {
+                op: "~".into(),
+                width: 1,
+                operand: Box::new(ExprDef::ExprRef { id: 0, width: 1 }),
+            },
+        });
+        assert!(ir.direct_clock_tree("clk", &indices, &[1, 2]).is_empty());
     }
 }

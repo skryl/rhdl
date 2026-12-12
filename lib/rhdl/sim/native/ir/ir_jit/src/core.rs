@@ -67,6 +67,7 @@ pub struct CoreSimulator {
     clock_domain_assigns: Vec<Vec<(usize, usize)>>,
     /// Unique clock signal indices
     pub clock_indices: Vec<usize>,
+    direct_clock: Vec<usize>,
     /// Previous clock values (for edge detection)
     pub prev_clock_values: Vec<u64>,
     tick_rising_clocks: Vec<bool>,
@@ -169,6 +170,7 @@ impl CoreSimulator {
         }
         let mut clock_indices: Vec<usize> = clock_set.into_iter().collect();
         clock_indices.sort();
+        let direct_clock = ir.direct_clock_tree("clk", &name_to_idx, &clock_indices);
         let prev_clock_values = vec![0u64; clock_indices.len()];
         let mut clock_domain_assigns = vec![Vec::new(); clock_indices.len()];
         for (seq, clock) in seq_clocks.iter().enumerate() {
@@ -251,6 +253,7 @@ impl CoreSimulator {
             runtime_expr_cache: RefCell::new(RuntimeExprEvalCache::new(expr_count)),
             clock_domain_assigns,
             clock_indices,
+            direct_clock,
             tick_rising_clocks: vec![false; prev_clock_values.len()],
             prev_clock_values,
             word_program,
@@ -523,8 +526,8 @@ impl CoreSimulator {
     }
 
     #[inline(always)]
-    pub fn tick(&mut self) {
-        self.tick_scheduled();
+    fn tick_mode(&mut self, settled: bool) {
+        self.tick_scheduled(settled);
     }
 
     fn settle_combinational(&mut self) {

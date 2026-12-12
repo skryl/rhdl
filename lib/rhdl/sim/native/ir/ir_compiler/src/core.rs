@@ -28,7 +28,7 @@ type CompiledLibrary = ();
 type CompiledLibrary = libloading::Library;
 #[cfg(not(feature = "aot"))]
 type CompiledEvalFn = unsafe extern "C" fn(*mut SignalValue, *const u64, *const *const u64, usize);
-pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue);
+pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue, bool);
 
 const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
 const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 32;
@@ -160,6 +160,7 @@ pub struct CoreSimulator {
     pub seq_clocks: Vec<usize>,
     /// All unique clock signal indices
     pub clock_indices: Vec<usize>,
+    direct_clock: Vec<usize>,
     /// Old clock values for edge detection
     pub prev_clock_values: Vec<SignalValue>,
     /// Pre-grouped: for each clock domain, list of (seq_assign_idx, target_idx)
@@ -356,6 +357,7 @@ impl CoreSimulator {
         }
         let mut clock_indices: Vec<usize> = clock_indices_set.into_iter().collect();
         clock_indices.sort();
+        let direct_clock = ir.direct_clock_tree("clk", &name_to_idx, &clock_indices);
         let clock_index_to_slot: HashMap<usize, usize> = clock_indices
             .iter()
             .enumerate()
@@ -473,6 +475,7 @@ impl CoreSimulator {
             seq_targets,
             seq_clocks,
             clock_indices,
+            direct_clock,
             prev_clock_values,
             clock_domain_assigns,
             tick_rising_clocks: vec![false; clock_domain_count],
@@ -1402,7 +1405,7 @@ impl CoreSimulator {
         self.name_to_idx.get(name).copied()
     }
 
-    pub fn tick(&mut self) {
+    fn tick_mode(&mut self, settled: bool) {
         if !self.compiled {
             return;
         }
@@ -1418,12 +1421,13 @@ impl CoreSimulator {
                     self.signals.len(),
                     self.prev_clock_values.as_mut_ptr(),
                     self.next_regs.as_mut_ptr(),
+                    settled,
                 );
             }
             return;
         }
 
-        self.tick_scheduled();
+        self.tick_scheduled(settled);
     }
 
     fn settle_combinational(&mut self) {
@@ -3107,11 +3111,17 @@ impl CoreSimulator {
         // This wrapper updates old_clocks AFTER tick_inline for the regular tick() path
         // (MOS6502 extension calls tick_inline directly and manages old_clocks itself)
         code.push_str("#[no_mangle]\n");
-        code.push_str(&format!("pub unsafe extern \"C\" fn tick(signals: *mut u128, len: usize, old_clocks: *mut u128, next_regs: *mut u128) {{\n"));
+        code.push_str(&format!("pub unsafe extern \"C\" fn tick(signals: *mut u128, len: usize, old_clocks: *mut u128, next_regs: *mut u128, settled: bool) {{\n"));
         code.push_str("    let signals = std::slice::from_raw_parts_mut(signals, len);\n");
         code.push_str(&format!("    let old_clocks = &mut *(old_clocks as *mut [u128; {}]);\n", num_clocks));
         code.push_str(&format!("    let next_regs = &mut *(next_regs as *mut [u128; {}]);\n", num_regs.max(1)));
-        code.push_str("    tick_inline(signals, old_clocks, next_regs);\n");
+        code.push_str("    if settled {\n");
+        code.push_str("        sample_next_regs_inline(signals, next_regs);\n");
+        code.push_str("        apply_write_ports_inline(signals, old_clocks);\n");
+        code.push_str("        apply_next_regs_inline(signals, next_regs);\n");
+        code.push_str("    } else {\n");
+        code.push_str("        tick_inline(signals, old_clocks, next_regs);\n");
+        code.push_str("    }\n");
 
         // Update old_clocks to current clock signal values for next tick() call
         for (domain_idx, &clk_idx) in clock_indices.iter().enumerate() {
