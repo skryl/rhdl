@@ -4357,10 +4357,11 @@ module RHDL
         end
 
         def compile_object!(ll_path:, obj_path:, log_path:)
-          cmd = if command_available?('clang')
-                  ['clang', '-c', '-O0', '-fPIC', ll_path, '-o', obj_path]
-                else
+          # Read bitcode with the same LLVM release as llvm-link when available.
+          cmd = if llvm_object_compiler == 'llc'
                   ['llc', '-filetype=obj', '-O0', '-relocation-model=pic', ll_path, '-o', obj_path]
+                else
+                  ['clang', '-c', '-O0', '-fPIC', ll_path, '-o', obj_path]
                 end
           stdout, stderr, status = Open3.capture3(*cmd)
 

@@ -337,6 +337,21 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
   end
 
   describe '#llvm_object_compiler' do
+    it 'uses the selected LLVM reader for linked runtime bitcode' do
+      runner = described_class.allocate
+      allow(runner).to receive(:command_available?).and_return(true)
+      allow(runner).to receive(:llvm_object_compiler).and_return('llc')
+      expect(Open3).to receive(:capture3)
+        .with('llc', '-filetype=obj', '-O0', '-relocation-model=pic', 'runtime.bc', '-o', 'runtime.o')
+        .and_return(['', '', double(success?: true)])
+
+      Dir.mktmpdir do |dir|
+        log = File.join(dir, 'build.log')
+        File.write(log, '')
+        runner.send(:compile_object!, ll_path: 'runtime.bc', obj_path: 'runtime.o', log_path: log)
+      end
+    end
+
     it 'honors an explicit compiler override and otherwise prefers llc' do
       runner = described_class.allocate
       previous = ENV['RHDL_GAMEBOY_ARC_OBJECT_COMPILER']
