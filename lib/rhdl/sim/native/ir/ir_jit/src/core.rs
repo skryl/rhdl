@@ -8,11 +8,6 @@ use serde::Deserialize;
 use crate::runtime_frontend::{parse_module, ExpressionStorage};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::mem;
-
-use cranelift::prelude::*;
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Linkage, Module};
 
 use crate::signal_value::{
     deserialize_optional_signal_value,
@@ -210,548 +205,9 @@ struct ResolvedWritePort {
     enable: ExprDef,
 }
 
-// ============================================================================
-// JIT-compiled function types
-// ============================================================================
-
-/// Function signature for evaluate: fn(signals: *mut u128, mem_ptrs: *const *const u128) -> ()
-pub type EvaluateFn = unsafe extern "C" fn(*mut SimValue, *const *const SimValue);
-
-/// Function signature for tick: fn(signals: *mut u128, next_regs: *mut u128, mem_ptrs: *const *const u128) -> ()
-pub type TickFn = unsafe extern "C" fn(*mut SimValue, *mut SimValue, *const *const SimValue);
-
-unsafe extern "C" fn noop_evaluate_fn(_signals: *mut SimValue, _mem_ptrs: *const *const SimValue) {}
-
-unsafe extern "C" fn noop_tick_fn(_signals: *mut SimValue, _next_regs: *mut SimValue, _mem_ptrs: *const *const SimValue) {}
-
-// ============================================================================
-// Cranelift JIT Compiler
-// ============================================================================
-
-pub struct JitCompiler {
-    /// Cranelift JIT module
-    module: JITModule,
-    /// Signal name to index mapping
-    pub name_to_idx: HashMap<String, usize>,
-    /// Signal widths
-    pub widths: Vec<usize>,
-    /// Memory name to index mapping
-    mem_name_to_idx: HashMap<String, usize>,
-    /// Memory depths (for bounds checking)
-    mem_depths: Vec<usize>,
-}
-
-impl JitCompiler {
-    pub fn new() -> Result<Self, String> {
-        let mut flag_builder = settings::builder();
-        flag_builder.set("opt_level", "speed").map_err(|e| e.to_string())?;
-        flag_builder.set("is_pic", "false").map_err(|e| e.to_string())?;
-
-        let isa_builder = cranelift_native::builder()
-            .map_err(|e| format!("Failed to create ISA builder: {}", e))?;
-        let isa = isa_builder
-            .finish(settings::Flags::new(flag_builder))
-            .map_err(|e| format!("Failed to create ISA: {}", e))?;
-
-        let builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-        let module = JITModule::new(builder);
-
-        Ok(Self {
-            module,
-            name_to_idx: HashMap::new(),
-            widths: Vec::new(),
-            mem_name_to_idx: HashMap::new(),
-            mem_depths: Vec::new(),
-        })
-    }
-
-    pub fn set_mappings(
-        &mut self,
-        name_to_idx: HashMap<String, usize>,
-        widths: Vec<usize>,
-        mem_name_to_idx: HashMap<String, usize>,
-        mem_depths: Vec<usize>,
-    ) {
-        self.name_to_idx = name_to_idx;
-        self.widths = widths;
-        self.mem_name_to_idx = mem_name_to_idx;
-        self.mem_depths = mem_depths;
-    }
-
-    fn compile_mask(width: usize) -> SimValue {
-        if width == 0 {
-            0
-        } else if width >= 128 {
-            SimValue::MAX
-        } else {
-            (1u128 << width) - 1
-        }
-    }
-
-    fn emit_const(builder: &mut FunctionBuilder, value: SimValue) -> cranelift::prelude::Value {
-        let low = builder.ins().iconst(types::I64, value as u64 as i64);
-        let high = builder.ins().iconst(types::I64, (value >> 64) as u64 as i64);
-        builder.ins().iconcat(low, high)
-    }
-
-    /// Compile an expression, returning the Cranelift value
-    fn compile_expr(
-        &self,
-        builder: &mut FunctionBuilder,
-        expr: &ExprDef,
-        signals_ptr: cranelift::prelude::Value,
-        mem_ptrs: &[cranelift::prelude::Value],
-    ) -> cranelift::prelude::Value {
-        let pointer_type = builder.func.dfg.value_type(signals_ptr);
-        match expr {
-            ExprDef::Signal { name, .. } => {
-                let idx = *self.name_to_idx.get(name).unwrap_or(&0);
-                let offset = (idx * std::mem::size_of::<SimValue>()) as i32;
-                builder.ins().load(types::I128, MemFlags::trusted(), signals_ptr, offset)
-            }
-            ExprDef::Literal { value, width } => {
-                let mask = Self::compile_mask(*width);
-                let masked = (*value as i128 as SimValue) & mask;
-                Self::emit_const(builder, masked)
-            }
-            ExprDef::ExprRef { .. } => builder.ins().iconst(types::I128, 0),
-            ExprDef::UnaryOp { op, operand, width } => {
-                let src = self.compile_expr(builder, operand, signals_ptr, mem_ptrs);
-                let mask = Self::compile_mask(*width);
-                let mask_val = Self::emit_const(builder, mask);
-
-                match op.as_str() {
-                    "~" | "not" => {
-                        let not_val = builder.ins().bnot(src);
-                        builder.ins().band(not_val, mask_val)
-                    }
-                    "&" | "reduce_and" => {
-                        let op_width = Self::expr_width(operand, &self.widths, &self.name_to_idx);
-                        let op_mask = Self::compile_mask(op_width);
-                        let op_mask_val = Self::emit_const(builder, op_mask);
-                        let masked = builder.ins().band(src, op_mask_val);
-                        let cmp = builder.ins().icmp(IntCC::Equal, masked, op_mask_val);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    "|" | "reduce_or" => {
-                        let zero = builder.ins().iconst(types::I128, 0);
-                        let cmp = builder.ins().icmp(IntCC::NotEqual, src, zero);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    "^" | "reduce_xor" => {
-                        let popcnt = builder.ins().popcnt(src);
-                        let one = builder.ins().iconst(types::I128, 1);
-                        builder.ins().band(popcnt, one)
-                    }
-                    _ => src,
-                }
-            }
-            ExprDef::BinaryOp { op, left, right, width } => {
-                let l = self.compile_expr(builder, left, signals_ptr, mem_ptrs);
-                let r = self.compile_expr(builder, right, signals_ptr, mem_ptrs);
-                let mask = Self::compile_mask(*width);
-                let mask_val = Self::emit_const(builder, mask);
-
-                let result = match op.as_str() {
-                    "&" => builder.ins().band(l, r),
-                    "|" => builder.ins().bor(l, r),
-                    "^" => builder.ins().bxor(l, r),
-                    "+" => builder.ins().iadd(l, r),
-                    "-" => builder.ins().isub(l, r),
-                    "*" => builder.ins().imul(l, r),
-                    "/" => {
-                        let zero = builder.ins().iconst(types::I128, 0);
-                        let one = builder.ins().iconst(types::I128, 1);
-                        let is_zero = builder.ins().icmp(IntCC::Equal, r, zero);
-                        let safe_r = builder.ins().select(is_zero, one, r);
-                        let div_result = builder.ins().udiv(l, safe_r);
-                        builder.ins().select(is_zero, zero, div_result)
-                    }
-                    "%" => {
-                        let zero = builder.ins().iconst(types::I128, 0);
-                        let one = builder.ins().iconst(types::I128, 1);
-                        let is_zero = builder.ins().icmp(IntCC::Equal, r, zero);
-                        let safe_r = builder.ins().select(is_zero, one, r);
-                        let mod_result = builder.ins().urem(l, safe_r);
-                        builder.ins().select(is_zero, zero, mod_result)
-                    }
-                    "<<" => {
-                        let shift = builder.ins().ireduce(types::I8, r);
-                        builder.ins().ishl(l, shift)
-                    }
-                    ">>" => {
-                        let shift = builder.ins().ireduce(types::I8, r);
-                        builder.ins().ushr(l, shift)
-                    }
-                    "==" => {
-                        let cmp = builder.ins().icmp(IntCC::Equal, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    "!=" => {
-                        let cmp = builder.ins().icmp(IntCC::NotEqual, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    "<" => {
-                        let cmp = builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    ">" => {
-                        let cmp = builder.ins().icmp(IntCC::UnsignedGreaterThan, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    "<=" | "le" => {
-                        let cmp = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    ">=" => {
-                        let cmp = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, l, r);
-                        builder.ins().uextend(types::I128, cmp)
-                    }
-                    _ => l,
-                };
-
-                builder.ins().band(result, mask_val)
-            }
-            ExprDef::Mux { condition, when_true, when_false, width } => {
-                let cond = self.compile_expr(builder, condition, signals_ptr, mem_ptrs);
-                let t = self.compile_expr(builder, when_true, signals_ptr, mem_ptrs);
-                let f = self.compile_expr(builder, when_false, signals_ptr, mem_ptrs);
-
-                let zero = builder.ins().iconst(types::I128, 0);
-                let cond_bool = builder.ins().icmp(IntCC::NotEqual, cond, zero);
-                let result = builder.ins().select(cond_bool, t, f);
-
-                let mask = Self::compile_mask(*width);
-                let mask_val = Self::emit_const(builder, mask);
-                builder.ins().band(result, mask_val)
-            }
-            ExprDef::Slice { base, low, width, .. } => {
-                let src = self.compile_expr(builder, base, signals_ptr, mem_ptrs);
-                let mask = Self::compile_mask(*width);
-                let mask_val = Self::emit_const(builder, mask);
-                let shift = builder.ins().iconst(types::I8, *low as i64);
-                let shifted = builder.ins().ushr(src, shift);
-                builder.ins().band(shifted, mask_val)
-            }
-            ExprDef::Concat { parts, width } => {
-                let mut result = builder.ins().iconst(types::I128, 0);
-                let mut shift_acc = 0u8;
-
-                for part in parts.iter().rev() {
-                    let part_val = self.compile_expr(builder, part, signals_ptr, mem_ptrs);
-                    let part_width = Self::expr_width(part, &self.widths, &self.name_to_idx);
-                    let part_mask = Self::compile_mask(part_width);
-                    let mask_val = Self::emit_const(builder, part_mask);
-                    let masked = builder.ins().band(part_val, mask_val);
-
-                    if shift_acc > 0 {
-                        let shift = builder.ins().iconst(types::I8, shift_acc as i64);
-                        let shifted = builder.ins().ishl(masked, shift);
-                        result = builder.ins().bor(result, shifted);
-                    } else {
-                        result = builder.ins().bor(result, masked);
-                    }
-
-                    shift_acc = shift_acc.saturating_add(part_width.min(128) as u8);
-                }
-
-                let final_mask = Self::compile_mask(*width);
-                let final_mask_val = Self::emit_const(builder, final_mask);
-                builder.ins().band(result, final_mask_val)
-            }
-            ExprDef::Resize { expr, width } => {
-                let src = self.compile_expr(builder, expr, signals_ptr, mem_ptrs);
-                let mask = Self::compile_mask(*width);
-                let mask_val = Self::emit_const(builder, mask);
-                builder.ins().band(src, mask_val)
-            }
-            ExprDef::MemRead { memory, addr, width } => {
-                let mem_idx = *self.mem_name_to_idx.get(memory).unwrap_or(&0);
-                let depth = self.mem_depths.get(mem_idx).copied().unwrap_or(256);
-
-                let addr_val = self.compile_expr(builder, addr, signals_ptr, mem_ptrs);
-
-                if mem_idx < mem_ptrs.len() {
-                    let mem_ptr = mem_ptrs[mem_idx];
-
-                    let depth_val = Self::emit_const(builder, depth as SimValue);
-                    let bounded_addr = builder.ins().urem(addr_val, depth_val);
-
-                    let elem_size = Self::emit_const(builder, std::mem::size_of::<SimValue>() as SimValue);
-                    let byte_offset = builder.ins().imul(bounded_addr, elem_size);
-                    let byte_offset_ptr = builder.ins().ireduce(pointer_type, byte_offset);
-
-                    let elem_ptr = builder.ins().iadd(mem_ptr, byte_offset_ptr);
-
-                    let loaded = builder.ins().load(types::I128, MemFlags::trusted(), elem_ptr, 0);
-
-                    let mask = Self::compile_mask(*width);
-                    let mask_val = Self::emit_const(builder, mask);
-                    builder.ins().band(loaded, mask_val)
-                } else {
-                    builder.ins().iconst(types::I128, 0)
-                }
-            }
-        }
-    }
-
-    fn expr_width(expr: &ExprDef, widths: &[usize], name_to_idx: &HashMap<String, usize>) -> usize {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                name_to_idx.get(name).and_then(|&idx| widths.get(idx).copied()).unwrap_or(*width)
-            }
-            ExprDef::Literal { width, .. } => *width,
-            ExprDef::ExprRef { width, .. } => *width,
-            ExprDef::UnaryOp { width, .. } => *width,
-            ExprDef::BinaryOp { width, .. } => *width,
-            ExprDef::Mux { width, .. } => *width,
-            ExprDef::Slice { width, .. } => *width,
-            ExprDef::Concat { width, .. } => *width,
-            ExprDef::Resize { width, .. } => *width,
-            ExprDef::MemRead { width, .. } => *width,
-        }
-    }
-
-    /// Extract signal indices that an expression depends on
-    fn expr_dependencies(&self, expr: &ExprDef) -> HashSet<usize> {
-        let mut deps = HashSet::new();
-        self.collect_expr_deps(expr, &mut deps);
-        deps
-    }
-
-    fn collect_expr_deps(&self, expr: &ExprDef, deps: &mut HashSet<usize>) {
-        match expr {
-            ExprDef::Signal { name, .. } => {
-                if let Some(&idx) = self.name_to_idx.get(name) {
-                    deps.insert(idx);
-                }
-            }
-            ExprDef::Literal { .. } => {}
-            ExprDef::ExprRef { .. } => {}
-            ExprDef::UnaryOp { operand, .. } => {
-                self.collect_expr_deps(operand, deps);
-            }
-            ExprDef::BinaryOp { left, right, .. } => {
-                self.collect_expr_deps(left, deps);
-                self.collect_expr_deps(right, deps);
-            }
-            ExprDef::Mux { condition, when_true, when_false, .. } => {
-                self.collect_expr_deps(condition, deps);
-                self.collect_expr_deps(when_true, deps);
-                self.collect_expr_deps(when_false, deps);
-            }
-            ExprDef::Slice { base, .. } => {
-                self.collect_expr_deps(base, deps);
-            }
-            ExprDef::Concat { parts, .. } => {
-                for part in parts {
-                    self.collect_expr_deps(part, deps);
-                }
-            }
-            ExprDef::Resize { expr, .. } => {
-                self.collect_expr_deps(expr, deps);
-            }
-            ExprDef::MemRead { addr, .. } => {
-                self.collect_expr_deps(addr, deps);
-            }
-        }
-    }
-
-    /// Group assignments into levels based on dependencies (topological sort)
-    fn compute_assignment_levels(&self, assigns: &[AssignDef]) -> Vec<Vec<usize>> {
-        let n = assigns.len();
-
-        let mut target_to_assigns: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, assign) in assigns.iter().enumerate() {
-            if let Some(&idx) = self.name_to_idx.get(&assign.target) {
-                target_to_assigns.entry(idx).or_insert_with(Vec::new).push(i);
-            }
-        }
-
-        let mut assign_deps: Vec<HashSet<usize>> = Vec::with_capacity(n);
-        for assign in assigns {
-            let signal_deps = self.expr_dependencies(&assign.expr);
-            let mut deps = HashSet::new();
-            for sig_idx in signal_deps {
-                if let Some(assign_indices) = target_to_assigns.get(&sig_idx) {
-                    for &assign_idx in assign_indices {
-                        deps.insert(assign_idx);
-                    }
-                }
-            }
-            assign_deps.push(deps);
-        }
-
-        let mut levels: Vec<Vec<usize>> = Vec::new();
-        let mut assigned_level: Vec<Option<usize>> = vec![None; n];
-
-        loop {
-            let mut made_progress = false;
-            for i in 0..n {
-                if assigned_level[i].is_some() {
-                    continue;
-                }
-                let mut max_dep_level = None;
-                let mut all_deps_ready = true;
-                for &dep_idx in &assign_deps[i] {
-                    if dep_idx == i {
-                        continue;
-                    }
-                    match assigned_level[dep_idx] {
-                        Some(lvl) => {
-                            max_dep_level = Some(max_dep_level.map_or(lvl, |m: usize| m.max(lvl)));
-                        }
-                        None => {
-                            all_deps_ready = false;
-                            break;
-                        }
-                    }
-                }
-                if all_deps_ready {
-                    let my_level = max_dep_level.map_or(0, |l| l + 1);
-                    assigned_level[i] = Some(my_level);
-                    while levels.len() <= my_level {
-                        levels.push(Vec::new());
-                    }
-                    levels[my_level].push(i);
-                    made_progress = true;
-                }
-            }
-            if !made_progress {
-                let last_level = levels.len();
-                for i in 0..n {
-                    if assigned_level[i].is_none() {
-                        if levels.len() <= last_level {
-                            levels.push(Vec::new());
-                        }
-                        levels[last_level].push(i);
-                    }
-                }
-                break;
-            }
-            if assigned_level.iter().all(|l| l.is_some()) {
-                break;
-            }
-        }
-
-        levels
-    }
-
-    /// Compile the evaluate function
-    pub fn compile_evaluate(&mut self, assigns: &[AssignDef], num_memories: usize) -> Result<EvaluateFn, String> {
-        let mut ctx = self.module.make_context();
-        let pointer_type = self.module.target_config().pointer_type();
-
-        let mut sig = self.module.make_signature();
-        sig.params.push(AbiParam::new(pointer_type));
-        sig.params.push(AbiParam::new(pointer_type));
-
-        ctx.func.signature = sig;
-
-        let func_id = self.module
-            .declare_function("evaluate", Linkage::Export, &ctx.func.signature)
-            .map_err(|e| e.to_string())?;
-
-        let mut builder_ctx = FunctionBuilderContext::new();
-        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
-
-        let entry_block = builder.create_block();
-        builder.append_block_params_for_function_params(entry_block);
-        builder.switch_to_block(entry_block);
-        builder.seal_block(entry_block);
-
-        let signals_ptr = builder.block_params(entry_block)[0];
-        let mem_ptrs_base = builder.block_params(entry_block)[1];
-
-        let mut mem_ptrs: Vec<cranelift::prelude::Value> = Vec::new();
-        for i in 0..num_memories {
-            let offset = (i * std::mem::size_of::<*const SimValue>()) as i32;
-            let mem_ptr = builder.ins().load(pointer_type, MemFlags::trusted(), mem_ptrs_base, offset);
-            mem_ptrs.push(mem_ptr);
-        }
-
-        let levels = self.compute_assignment_levels(assigns);
-        for level in &levels {
-            for &assign_idx in level {
-                let assign = &assigns[assign_idx];
-                let target_idx = match self.name_to_idx.get(&assign.target) {
-                    Some(&idx) => idx,
-                    None => continue,
-                };
-                let value = self.compile_expr(&mut builder, &assign.expr, signals_ptr, &mem_ptrs);
-
-                let offset = (target_idx * std::mem::size_of::<SimValue>()) as i32;
-                builder.ins().store(MemFlags::trusted(), value, signals_ptr, offset);
-            }
-        }
-
-        builder.ins().return_(&[]);
-        builder.finalize();
-
-        self.module.define_function(func_id, &mut ctx)
-            .map_err(|e| e.to_string())?;
-        self.module.clear_context(&mut ctx);
-        self.module.finalize_definitions()
-            .map_err(|e| e.to_string())?;
-
-        let code_ptr = self.module.get_finalized_function(func_id);
-        Ok(unsafe { mem::transmute::<*const u8, EvaluateFn>(code_ptr) })
-    }
-
-    /// Compile sequential assignment sampling function
-    pub fn compile_seq_sample(&mut self, seq_assigns: &[(String, ExprDef)], num_memories: usize) -> Result<TickFn, String> {
-        let mut ctx = self.module.make_context();
-        let pointer_type = self.module.target_config().pointer_type();
-
-        let mut sig = self.module.make_signature();
-        sig.params.push(AbiParam::new(pointer_type));
-        sig.params.push(AbiParam::new(pointer_type));
-        sig.params.push(AbiParam::new(pointer_type));
-
-        ctx.func.signature = sig;
-
-        let func_id = self.module
-            .declare_function("seq_sample", Linkage::Export, &ctx.func.signature)
-            .map_err(|e| e.to_string())?;
-
-        let mut builder_ctx = FunctionBuilderContext::new();
-        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
-
-        let entry_block = builder.create_block();
-        builder.append_block_params_for_function_params(entry_block);
-        builder.switch_to_block(entry_block);
-        builder.seal_block(entry_block);
-
-        let signals_ptr = builder.block_params(entry_block)[0];
-        let next_regs_ptr = builder.block_params(entry_block)[1];
-        let mem_ptrs_base = builder.block_params(entry_block)[2];
-
-        let mut mem_ptrs: Vec<cranelift::prelude::Value> = Vec::new();
-        for i in 0..num_memories {
-            let offset = (i * std::mem::size_of::<*const SimValue>()) as i32;
-            let mem_ptr = builder.ins().load(pointer_type, MemFlags::trusted(), mem_ptrs_base, offset);
-            mem_ptrs.push(mem_ptr);
-        }
-
-        for (i, (_target, expr)) in seq_assigns.iter().enumerate() {
-            let value = self.compile_expr(&mut builder, expr, signals_ptr, &mem_ptrs);
-            let offset = (i * std::mem::size_of::<SimValue>()) as i32;
-            builder.ins().store(MemFlags::trusted(), value, next_regs_ptr, offset);
-        }
-
-        builder.ins().return_(&[]);
-        builder.finalize();
-
-        self.module.define_function(func_id, &mut ctx)
-            .map_err(|e| e.to_string())?;
-        self.module.clear_context(&mut ctx);
-        self.module.finalize_definitions()
-            .map_err(|e| e.to_string())?;
-
-        let code_ptr = self.module.get_finalized_function(func_id);
-        Ok(unsafe { mem::transmute::<*const u8, TickFn>(code_ptr) })
-    }
-}
+#[path = "word_jit.rs"]
+mod word_jit;
+use word_jit::{JitCompiler, WordProgram};
 
 // ============================================================================
 // Core JIT Simulator
@@ -796,10 +252,7 @@ pub struct CoreSimulator {
     pub prev_clock_values: Vec<u64>,
     tick_rising_clocks: Vec<bool>,
 
-    /// JIT-compiled evaluate function
-    evaluate_fn: EvaluateFn,
-    /// JIT-compiled sequential sample function
-    seq_sample_fn: TickFn,
+    word_program: Option<WordProgram>,
 
     /// Runtime and host writes share full-width cells. Mirroring all cells on
     /// each evaluation would make every clock edge scale with memory depth.
@@ -876,7 +329,7 @@ impl CoreSimulator {
     }
 
     pub fn new(json: &str) -> Result<Self, String> {
-        let ir: ModuleIR = parse_module(json, ExpressionStorage::Inline)?;
+        let ir: ModuleIR = parse_module(json, ExpressionStorage::Pooled)?;
         let expr_ref_use_counts = Self::compute_expr_ref_use_counts(&ir);
         let expr_count = ir.exprs.len();
 
@@ -926,7 +379,7 @@ impl CoreSimulator {
         let mut seq_assigns: Vec<(String, ExprDef)> = Vec::new();
         let mut seq_targets = Vec::new();
         let mut seq_clocks = Vec::new();
-        let mut clock_set: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut clock_set: HashSet<usize> = HashSet::new();
 
         for process in &ir.processes {
             if !process.clocked {
@@ -987,7 +440,7 @@ impl CoreSimulator {
             .map(|(idx, &value)| RuntimeValue::from_u128(value as SimValue, widths.get(idx).copied().unwrap_or(0)))
             .collect();
         let memory_reset_arrays = memory_arrays.clone();
-        let mut compiler = JitCompiler::new()?;
+        let mut compiler = JitCompiler::new(&ir.exprs)?;
         compiler.set_mappings(name_to_idx.clone(), widths.clone(), mem_name_to_idx.clone(), mem_depths.clone());
         let comb_assigns: Vec<(usize, ExprDef)> = compiler.compute_assignment_levels(&ir.assigns)
             .into_iter()
@@ -1017,8 +470,10 @@ impl CoreSimulator {
             });
         }
 
-        let evaluate_fn = noop_evaluate_fn as EvaluateFn;
-        let seq_sample_fn = noop_tick_fn as TickFn;
+        let word_program = compiler.compile(&ir, &seq_assigns, &memory_reset_arrays)?;
+        if word_program.is_some() {
+            memory_arrays.clear();
+        }
 
         Ok(Self {
             signals,
@@ -1040,8 +495,7 @@ impl CoreSimulator {
             clock_indices,
             tick_rising_clocks: vec![false; prev_clock_values.len()],
             prev_clock_values,
-            evaluate_fn,
-            seq_sample_fn,
+            word_program,
             memory_arrays,
             memory_widths: mem_widths,
             memory_reset_arrays,
@@ -1067,6 +521,9 @@ impl CoreSimulator {
     }
 
     fn signal_runtime_value(&self, idx: usize, width: usize) -> RuntimeValue {
+        if self.word_program.is_some() {
+            return RuntimeValue::from_u128(self.signals[idx] as SimValue, width);
+        }
         self.wide_signals
             .get(idx)
             .cloned()
@@ -1085,6 +542,9 @@ impl CoreSimulator {
     }
 
     fn memory_runtime_value(&self, memory_idx: usize, width: usize, addr: usize) -> RuntimeValue {
+        if let Some(program) = &self.word_program {
+            return RuntimeValue::from_u128(program.memories[memory_idx][addr] as SimValue, width);
+        }
         self.memory_arrays
             .get(memory_idx)
             .and_then(|mem| mem.get(addr))
@@ -1094,13 +554,15 @@ impl CoreSimulator {
     }
 
     fn store_memory_runtime_value(&mut self, memory_idx: usize, width: usize, addr: usize, value: RuntimeValue) {
-        if let Some(cell) = self.memory_arrays.get_mut(memory_idx).and_then(|mem| mem.get_mut(addr)) {
+        if let Some(program) = &mut self.word_program {
+            program.memories[memory_idx][addr] = value.mask(width).low_u128() as u64;
+        } else if let Some(cell) = self.memory_arrays.get_mut(memory_idx).and_then(|mem| mem.get_mut(addr)) {
             *cell = value.mask(width);
         }
     }
 
     pub(crate) fn write_memory_bytes(&mut self, memory_idx: usize, offset: usize, bytes: &[u8]) {
-        let Some(mem) = self.memory_arrays.get_mut(memory_idx) else {
+        let Some(mem) = self.memory_reset_arrays.get(memory_idx) else {
             return;
         };
         let depth = mem.len();
@@ -1109,7 +571,7 @@ impl CoreSimulator {
         }
         let width = self.memory_widths[memory_idx];
         for (i, &byte) in bytes.iter().enumerate() {
-            mem[(offset + i) % depth] = RuntimeValue::from_u128(byte as SimValue, width);
+            self.store_memory_runtime_value(memory_idx, width, (offset + i) % depth, RuntimeValue::from_u128(byte as SimValue, width));
         }
     }
 
@@ -1135,10 +597,10 @@ impl CoreSimulator {
     }
 
     fn sample_next_regs(&mut self) {
-        // Keep the JIT-compiled combinational evaluator, but use the proven
-        // runtime evaluator for next-state sampling. Imported CIRCT packages can
-        // generate very large nested mux trees that the compiled seq-sample path
-        // does not yet handle reliably.
+        if let Some(program) = &mut self.word_program {
+            program.sample(&mut self.signals);
+            return;
+        }
         let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
         unsafe {
             (*cache).next_epoch();
@@ -1287,7 +749,7 @@ impl CoreSimulator {
                 let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
                     return RuntimeValue::zero(*width);
                 };
-                let Some(mem) = self.memory_arrays.get(memory_idx) else {
+                let Some(mem) = self.memory_reset_arrays.get(memory_idx) else {
                     return RuntimeValue::zero(*width);
                 };
                 if mem.is_empty() {
@@ -1423,6 +885,10 @@ impl CoreSimulator {
 
     #[inline(always)]
     fn evaluate_no_clock_capture(&mut self) {
+        if let Some(program) = &self.word_program {
+            program.evaluate(&mut self.signals);
+            return;
+        }
         self.sync_wide_from_low_views();
         let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
         unsafe {
@@ -1439,7 +905,6 @@ impl CoreSimulator {
     #[inline(always)]
     pub fn evaluate(&mut self) {
         self.evaluate_no_clock_capture();
-        self.sync_low_views_from_wide();
 
         // Mirror compiler semantics so direct low-phase evaluate() calls record
         // the current clock levels for the next tick() edge check.
@@ -1455,11 +920,14 @@ impl CoreSimulator {
 
     fn settle_combinational(&mut self) {
         self.evaluate_no_clock_capture();
-        self.sync_low_views_from_wide();
     }
 
     fn commit_sample(&mut self, seq: usize, target: usize) {
-        self.store_signal_runtime_value(target, self.widths[target], self.next_regs[seq].clone());
+        if let Some(program) = &self.word_program {
+            self.signals[target] = program.next[seq];
+        } else {
+            self.store_signal_runtime_value(target, self.widths[target], self.next_regs[seq].clone());
+        }
     }
 
     pub fn reset(&mut self) {
@@ -1475,8 +943,16 @@ impl CoreSimulator {
         for val in self.prev_clock_values.iter_mut() {
             *val = 0;
         }
-        for (mem, initial) in self.memory_arrays.iter_mut().zip(self.memory_reset_arrays.iter()) {
-            mem.clone_from(initial);
+        if let Some(program) = &mut self.word_program {
+            for (mem, initial) in program.memories.iter_mut().zip(&self.memory_reset_arrays) {
+                for (word, value) in mem.iter_mut().zip(initial) {
+                    *word = value.low_u128() as u64;
+                }
+            }
+        } else {
+            for (mem, initial) in self.memory_arrays.iter_mut().zip(&self.memory_reset_arrays) {
+                mem.clone_from(initial);
+            }
         }
         self.sync_low_views_from_wide();
     }
@@ -1500,6 +976,38 @@ impl CoreSimulator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compiles_pooled_word_operations_and_handles_wide_shift_counts() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "shift",
+                "ports": [
+                    {"name": "data", "direction": "in", "width": 64},
+                    {"name": "distance", "direction": "in", "width": 16},
+                    {"name": "result", "direction": "out", "width": 64}
+                ],
+                "nets": [{"name": "wire", "width": 64}],
+                "regs": [], "processes": [], "instances": [], "memories": [],
+                "assigns": [
+                    {"target": "result", "expr": {"kind": "expr_ref", "id": 0, "width": 64}},
+                    {"target": "wire", "expr": {"kind": "signal", "name": "data", "width": 64}}
+                ],
+                "exprs": [{"kind": "binary", "op": ">>", "width": 64,
+                    "left": {"kind": "signal", "name": "wire", "width": 64},
+                    "right": {"kind": "signal", "name": "distance", "width": 16}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.word_program.is_some());
+        for (distance, expected) in [(0, u64::MAX), (63, 1), (64, 0), (256, 0)] {
+            sim.poke("data", u64::MAX).unwrap();
+            sim.poke("distance", distance).unwrap();
+            sim.evaluate();
+            assert_eq!(sim.peek("result").unwrap(), expected);
+        }
+    }
 
     #[test]
     fn memory_preserves_high_bits_across_evaluation_host_writes_and_reset() {
@@ -1699,7 +1207,8 @@ mod tests {
         let ExprDef::Mux { when_true, when_false, width: 5, .. } = &sim.exprs[*update] else {
             panic!("expected a five-bit update mux");
         };
-        assert!(matches!(when_true.as_ref(), ExprDef::Mux { width: 5, .. }));
+        assert!(matches!(when_true.as_ref(), ExprDef::ExprRef { id, width: 5 }
+            if matches!(&sim.exprs[*id], ExprDef::Mux { width: 5, .. })));
         assert!(matches!(when_false.as_ref(), ExprDef::ExprRef { id, .. } if id == reset));
     }
 
