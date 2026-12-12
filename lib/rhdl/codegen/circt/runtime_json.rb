@@ -61,6 +61,7 @@ module RHDL
             simplification_cache = {}
             live_assign_targets = runtime_live_assign_targets(
               mod,
+              signal_widths: signal_widths,
               assign_map: assign_map,
               inlineable_names: inlineable_names,
               runtime_sensitive_names: runtime_sensitive_names,
@@ -68,7 +69,7 @@ module RHDL
               simplify_cache: simplification_cache
             )
 
-            normalize_module_for_runtime(
+            normalized = normalize_module_for_runtime(
               mod,
               live_assign_targets: live_assign_targets,
               assign_map: assign_map,
@@ -76,11 +77,12 @@ module RHDL
               signal_widths: signal_widths,
               runtime_sensitive_names: runtime_sensitive_names,
               needs_cache: simplification_needed_cache,
-              simplify_cache: simplification_cache,
-              # Keep shared-expression hoisting opt-in; on large real designs
-              # like SPARC64 it makes export materially more expensive.
-              hoist_shared_exprs: false
+              simplify_cache: simplification_cache
             )
+            # Plain JSON and native decoding of compact expression references
+            # both expand nested expressions inline. Materialize reused children
+            # to bound that expansion while retaining shared assignment roots.
+            hoist_module_shared_exprs(normalized, include_roots: false)
           end
         end
 
@@ -98,6 +100,7 @@ module RHDL
             simplification_cache = {}
             live_assign_targets = runtime_live_assign_targets(
               mod,
+              signal_widths: signal_widths,
               assign_map: assign_map,
               inlineable_names: inlineable_names,
               runtime_sensitive_names: runtime_sensitive_names,
@@ -1889,7 +1892,7 @@ module RHDL
         end
 
         def runtime_live_assign_targets(mod, assign_map: nil, inlineable_names: nil, runtime_sensitive_names: nil,
-                                        needs_cache: nil, simplify_cache: nil)
+                                        signal_widths: nil, needs_cache: nil, simplify_cache: nil)
           output_targets = Array(mod.ports)
                            .select { |port| port.direction.to_sym == :out }
                            .map { |port| port.name.to_s }
@@ -1898,7 +1901,7 @@ module RHDL
           processed_targets = Set.new
           assign_map ||= build_assign_map(mod.assigns)
           inlineable_names ||= Array(mod.nets).map { |net| net.name.to_s }.to_set
-          signal_widths = build_signal_width_map(mod)
+          signal_widths ||= build_signal_width_map(mod)
           if runtime_sensitive_names.nil?
             runtime_sensitive_names = runtime_sensitive_signal_names(
               assign_map: assign_map,
@@ -2037,7 +2040,8 @@ module RHDL
             next unless assign.expr.is_a?(IR::Signal)
 
             source_name = assign.expr.name.to_s
-            next if source_name == target_name
+            # Keep the parent-side probe for a flattened child output.
+            next if source_name == target_name || hierarchical_runtime_signal_name?(source_name)
 
             alias_targets[target_name] = source_name
           end
@@ -2311,8 +2315,9 @@ module RHDL
           [rewritten, assigns]
         end
 
-        def hoist_module_shared_exprs(mod)
-          counts = module_expr_reference_counts(mod)
+        def hoist_module_shared_exprs(mod, include_roots: true)
+          counts = module_expr_reference_counts(mod, include_roots: include_roots)
+          return mod unless counts.any? { |_, count| count > 1 }
           hoisted_assigns = []
           hoisted = {}
           counter_ref = { value: 0 }
@@ -2427,25 +2432,23 @@ module RHDL
           )
         end
 
-        def module_expr_reference_counts(mod)
+        def module_expr_reference_counts(mod, include_roots: true)
           counts = Hash.new(0)
           seen = Set.new
           stack = collect_module_expr_roots(mod)
 
-          stack.each { |root| counts[root.object_id] += 1 }
+          stack.each { |root| counts[root.object_id] += 1 } if include_roots
 
           until stack.empty?
             expr = stack.pop
             next if expr.nil?
 
-            children = expr_children(expr)
-            children.each { |child| counts[child.object_id] += 1 }
+            next unless seen.add?(expr.object_id)
 
-            oid = expr.object_id
-            next if seen.include?(oid)
-
-            seen << oid
-            children.each { |child| stack << child }
+            expr_children(expr).each do |child|
+              counts[child.object_id] += 1
+              stack << child
+            end
           end
 
           counts
@@ -2669,7 +2672,7 @@ module RHDL
           return expr if expr.nil? || expr.is_a?(IR::Literal) || expr.is_a?(IR::Signal)
 
           oid = expr.object_id
-          return hoisted[oid][:signal] if hoisted.key?(oid)
+          return hoisted[oid] if hoisted.key?(oid)
 
           rewritten_children = expr_children(expr).map do |child|
             rewrite_expr_for_runtime(
@@ -2683,21 +2686,22 @@ module RHDL
             )
           end
           rewritten = rebuild_expr(expr, rewritten_children)
+          return rewritten unless counts[oid].to_i > 1
 
-          if counts[oid].to_i > 1 &&
-             expr.width.to_i <= MAX_RUNTIME_SIGNAL_WIDTH &&
+          if expr.width.to_i <= MAX_RUNTIME_SIGNAL_WIDTH &&
              runtime_expr_tree_fits_native_width?(expr, cache: tree_width_cache)
             name = sanitize_runtime_name("#{prefix}_tmp_#{counter_ref[:value]}")
             counter_ref[:value] += 1
             signal = IR::Signal.new(name: name, width: expr.width.to_i)
-            hoisted[oid] = { signal: signal }
             assigns << {
               net: IR::Net.new(name: name.to_sym, width: expr.width.to_i),
               assign: IR::Assign.new(target: name, expr: rewritten)
             }
-            signal
+            hoisted[oid] = signal
           else
-            rewritten
+            # The compact expression pool can still share an overwide node.
+            # Rewriting it once per path would expand a DAG into a tree.
+            hoisted[oid] = rewritten
           end
         end
 
@@ -2743,14 +2747,12 @@ module RHDL
             expr = stack.pop
             next if expr.nil?
 
-            children = expr_children(expr)
-            children.each { |child| counts[child.object_id] += 1 }
+            next unless seen.add?(expr.object_id)
 
-            oid = expr.object_id
-            next if seen.include?(oid)
-
-            seen << oid
-            children.each { |child| stack << child }
+            expr_children(expr).each do |child|
+              counts[child.object_id] += 1
+              stack << child
+            end
           end
 
           counts
@@ -3238,7 +3240,7 @@ module RHDL
           key = expr.object_id
           return cache[key] if cache.key?(key)
 
-          cache[key] = case expr
+          descriptor = case expr
                        when IR::Signal
                          [:signal, expr.name.to_s, expr.width.to_i]
                        when IR::Literal
@@ -3262,6 +3264,10 @@ module RHDL
                        else
                          [:unknown, expr.class.to_s]
                        end
+          # Intern exact structural identities bottom-up. Nested arrays would
+          # recursively hash all descendants for each reference to a shared node.
+          ids = cache[:structural_ids] ||= {}
+          cache[key] = ids[descriptor] ||= ids.size
         end
 
         def compact_structural_pool_key(expr, cache:)

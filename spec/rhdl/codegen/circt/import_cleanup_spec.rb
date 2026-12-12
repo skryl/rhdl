@@ -144,9 +144,8 @@ RSpec.describe RHDL::Codegen::CIRCT::ImportCleanup do
 
     expect(result).to be_success
     expect(result.cleaned_text).not_to include('llhd.')
-    expect(result.cleaned_text).to include('seq.compreg')
     output_match = result.cleaned_text.match(/hw\.output [^,\n]+, (?<dout>%[A-Za-z0-9_]+) : i64, i61/)
-    reg_match = result.cleaned_text.match(/(?<reg>%[A-Za-z0-9_]+) = seq\.compreg .* : i61/)
+    reg_match = result.cleaned_text.match(/(?<reg>%[A-Za-z0-9_]+) = seq\.firreg .* : i61/)
     expect(output_match).not_to be_nil
     expect(reg_match).not_to be_nil
     expect(output_match[:dout]).to eq(reg_match[:reg])
@@ -233,7 +232,7 @@ RSpec.describe RHDL::Codegen::CIRCT::ImportCleanup do
 
     expect(result).to be_success
     expect(result.cleaned_text).not_to include('llhd.')
-    expect(result.cleaned_text).to include('seq.compreg')
+    expect(result.cleaned_text).to match(/seq\.firreg .* : i16/)
     expect(result.cleaned_text).to include('comb.extract')
 
     firtool_result = firtool_accepts?(result.cleaned_text)
@@ -364,7 +363,7 @@ RSpec.describe RHDL::Codegen::CIRCT::ImportCleanup do
 
     expect(result).to be_success
     expect(result.cleaned_text).not_to include('llhd.')
-    expect(result.cleaned_text).to include('seq.compreg')
+    expect(result.cleaned_text).to match(/seq\.firreg .* reset async %rst, .* : i1/)
     expect(result.cleaned_text).to include('hw.output')
 
     imported = imported_module_for(result.cleaned_text, top: 'async_result_proc')
@@ -631,8 +630,9 @@ RSpec.describe RHDL::Codegen::CIRCT::ImportCleanup do
       read_clock_tokens = result.cleaned_text.scan(/seq\.firmem\.read_port %mem\[[^\]]+\], clock (%[A-Za-z0-9_]+)/).flatten
       expect(read_clock_tokens.length).to eq(2)
       expect(read_clock_tokens.uniq.length).to eq(2)
-      expect(result.cleaned_text).not_to include('seq.compreg %rt_tmp_1_256')
-      expect(result.cleaned_text).not_to include('seq.compreg %rt_tmp_3_256')
+      expect(result.cleaned_text).not_to match(/seq\.(?:compreg|firreg) .* : i256/)
+      imported = imported_module_for(result.cleaned_text, top: 'simple_dpram')
+      expect(imported.write_ports.map(&:clock)).to contain_exactly('clock0', 'clock1')
       firtool_result = firtool_accepts?(result.cleaned_text)
       expect(firtool_result).not_to eq(false)
     end

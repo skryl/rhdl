@@ -1598,7 +1598,7 @@ module RHDL
             lines = ["#{' ' * indent}("]
             lines.concat(left_lines)
             lines.concat(right_lines)
-            lines << "#{' ' * indent})"
+            lines << "#{' ' * indent})#{binary_width_suffix(expr)}"
             lines
           when IR::Mux
             condition_lines = render_expr_lines(
@@ -1691,6 +1691,15 @@ module RHDL
           false
         end
 
+        # CIRCT wraps each operation before its result is consumed. The DSL
+        # widens sums and products, and simulation can retain negative
+        # differences or high bits from a left shift until assignment.
+        def binary_width_suffix(expr)
+          return '' unless %i[+ - * <<].include?(expr.op.to_sym)
+
+          "[#{expr.width.to_i - 1}..0]"
+        end
+
         def expr_to_ruby(expr, diagnostics, strict: false, cache: nil)
           cache ||= {}
 
@@ -1714,7 +1723,7 @@ module RHDL
                 "(#{left} #{expr.op} #{right})"
               end
             else
-              "(#{left} #{expr.op} #{right})"
+              "(#{left} #{expr.op} #{right})#{binary_width_suffix(expr)}"
             end
           when IR::UnaryOp
             operand = expr_to_ruby_cached(expr.operand, diagnostics, strict: strict, cache: cache)
@@ -1742,7 +1751,14 @@ module RHDL
 
             "cat(#{parts.join(', ')})"
           when IR::Resize
-            expr_to_ruby_cached(expr.expr, diagnostics, strict: strict, cache: cache)
+            value = expr_to_ruby_cached(expr.expr, diagnostics, strict: strict, cache: cache)
+            return nil if value.nil?
+
+            padding = expr.width.to_i - expr.expr.width.to_i
+            return "cat(lit(0, width: #{padding}), #{value})" if padding.positive?
+            return "#{value}[#{expr.width.to_i - 1}..0]" if padding.negative?
+
+            value
           when IR::Case
             selector = expr_to_ruby_cached(expr.selector, diagnostics, strict: strict, cache: cache)
             return nil if selector.nil?

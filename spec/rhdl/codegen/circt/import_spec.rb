@@ -133,6 +133,115 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(mux_depth.call(expr)).to be <= 20
     end
 
+    it 'preserves arbitrary dynamic reads beyond 512 literal array elements' do
+      mlir = <<~MLIR
+        hw.module @large_table(%index: i10) -> (y: i10) {
+          %table = hw.aggregate_constant [#{1023.downto(0).map { |n| "#{n} : i10" }.join(', ')}] : !hw.array<1024xi10>
+          %entry = hw.array_get %table[%index] : !hw.array<1024xi10>, i10
+          hw.output %entry : i10
+        }
+      MLIR
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      node = result.modules.first.assigns.first.expr
+      while node.is_a?(RHDL::Codegen::CIRCT::IR::Mux)
+        condition = node.condition
+        match = 900.public_send(condition.op, condition.right.value)
+        node = match ? node.when_true : node.when_false
+      end
+      expect(node.value).to eq(900)
+    end
+
+    it 'holds each packed array element when a conditional indexed write is disabled' do
+      ir = RHDL::Codegen::CIRCT::IR
+      memory = described_class::ArrayForwardRef.new(token: '%mem', name: 'mem', length: 128, element_width: 2)
+      enable = ir::Signal.new(name: 'wren', width: 1)
+      write = described_class::ArrayWriteCandidate.new(
+        base_value: memory, base_token: '%mem', base_name: 'mem', length: 128, element_width: 2,
+        index_expr: ir::Signal.new(name: 'addr', width: 7),
+        new_element: ir::Signal.new(name: 'data', width: 2), enable_expr: enable
+      )
+
+      elements = described_class.send(:array_elements_from_value, write, length: 128, element_width: 2)
+      expect(elements[33].condition).to equal(enable)
+      expect(elements[33].when_false).to have_attributes(base: have_attributes(name: 'mem'), range: 66..67)
+      expect(elements[33].when_true.when_true.name).to eq('data')
+    end
+
+    let(:clearable_ram_mlir) do
+      <<~MLIR
+        hw.module @ram(%clk: i1, %clear: i1, %flush: i1, %en: i1, %wr: i10, %rd: i10, %data: i32) -> (q: i32) {
+          %time = llhd.constant_time <0ns, 1d, 0e>
+          %true = hw.constant true
+          %false = hw.constant false
+          %zero = hw.constant 0 : i32768
+          %empty = hw.bitcast %zero : (i32768) -> !hw.array<1024xi32>
+          %mem = llhd.sig %empty : !hw.array<1024xi32>
+          %p:2 = llhd.process -> !hw.array<1024xi32>, i1 {
+            cf.br ^bb1(%empty, %false : !hw.array<1024xi32>, i1)
+          ^bb1(%next: !hw.array<1024xi32>, %valid: i1):
+            llhd.wait yield (%next, %valid : !hw.array<1024xi32>, i1), (%clk : i1), ^bb2(%clk : i1)
+          ^bb2(%prev: i1):
+            %lo = comb.xor bin %prev, %true : i1
+            %edge = comb.and bin %lo, %clk : i1
+            cf.cond_br %edge, ^bb3, ^bb1(%probe, %false : !hw.array<1024xi32>, i1)
+          ^bb3:
+            cf.cond_br %clear, ^bb1(%empty, %true : !hw.array<1024xi32>, i1), ^bb4
+          ^bb4:
+            cf.cond_br %flush, ^bb1(%empty, %true : !hw.array<1024xi32>, i1), ^bb5
+          ^bb5:
+            %updated = hw.array_inject %probe[%wr], %data : !hw.array<1024xi32>, i10
+            cf.br ^bb1(%updated, %en : !hw.array<1024xi32>, i1)
+          }
+          llhd.drv %mem, %p#0 after %time if %p#1 : !hw.array<1024xi32>
+          %probe = llhd.prb %mem : !hw.array<1024xi32>
+          %read = hw.array_get %probe[%rd] : !hw.array<1024xi32>, i10
+          hw.output %read : i32
+        }
+      MLIR
+    end
+
+    it 'lowers a clearable LLHD RAM with a forward probe to one indexed memory port' do
+      result = described_class.from_mlir(clearable_ram_mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      mod = result.modules.first
+      expect(mod.memories).to contain_exactly(have_attributes(name: 'mem', depth: 1024, width: 32))
+      expect(mod.write_ports).to contain_exactly(have_attributes(memory: 'mem', clock: 'clk'))
+      read = mod.assigns.first.expr
+      expect(read.when_true).to have_attributes(memory: 'mem', addr: have_attributes(name: 'rd'))
+      expect(read.when_false.value).to eq(0)
+      expect(mod.regs.map(&:width).max).to be <= 64
+
+      emitted = RHDL::Codegen::CIRCT::MLIR.generate(result.modules)
+      expect(emitted).to include('seq.firmem.read_port', 'seq.firmem.write_port')
+      expect(emitted).not_to include('i32768')
+    end
+
+    it 'preserves both nested RAM clears and suppresses writes on either clear' do
+      result = RHDL::Codegen::CIRCT::Raise.to_components(clearable_ram_mlir, namespace: Module.new, top: 'ram', strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      ram = result.components.fetch('ram').new
+      ram.set_input(:wr, 700)
+      ram.set_input(:rd, 700)
+      cycle = lambda do |clear: 0, flush: 0, en: 0, data: 0|
+        ram.set_input(:clear, clear)
+        ram.set_input(:flush, flush)
+        ram.set_input(:en, en)
+        ram.set_input(:data, data)
+        [0, 1, 0].each do |clk|
+          ram.set_input(:clk, clk)
+          ram.propagate
+        end
+        ram.get_output(:q)
+      end
+
+      expect(cycle.call(en: 1, data: 45)).to eq(45)
+      expect(cycle.call(data: 99)).to eq(45)
+      expect(cycle.call(flush: 1, data: 89)).to eq(0)
+      expect(cycle.call(en: 1, data: 67)).to eq(67)
+      expect(cycle.call(clear: 1, en: 1, data: 52)).to eq(0)
+    end
+
     it 'imports modules with multiline hw.module signatures' do
       mlir = <<~MLIR
         hw.module @wide_adder(
@@ -461,6 +570,40 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(signal_names.call(q_assign.expr)).to include('d')
     end
 
+    it 'holds a clocked register when its LLHD drive enable is low' do
+      mlir = <<~MLIR
+        hw.module @conditional_write(in %we : i1, in %d : i1, in %clk : i1, out q : i1) {
+          %t0 = llhd.constant_time <0ns, 1d, 0e>
+          %true = hw.constant true
+          %false = hw.constant false
+          %q_sig = llhd.sig %false : i1
+          %proc:2 = llhd.process -> i1, i1 {
+            cf.br ^bb1(%clk, %false, %false : i1, i1, i1)
+          ^bb1(%prev_clk: i1, %value: i1, %enable: i1):
+            llhd.wait yield (%value, %enable : i1, i1), (%clk : i1), ^bb2(%prev_clk : i1)
+          ^bb2(%seen_clk: i1):
+            %edge = comb.xor bin %seen_clk, %true : i1
+            %posedge = comb.and bin %edge, %clk : i1
+            cf.cond_br %posedge, ^bb3, ^bb1(%clk, %false, %false : i1, i1, i1)
+          ^bb3:
+            cf.br ^bb1(%clk, %d, %we : i1, i1, i1)
+          }
+          llhd.drv %q_sig, %proc#0 after %t0 if %proc#1 : i1
+          %q_value = llhd.prb %q_sig : i1
+          hw.output %q_value : i1
+        }
+      MLIR
+
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+
+      statement = result.modules.first.processes.first.statements.first
+      expect(statement).to be_a(RHDL::Codegen::CIRCT::IR::If)
+      expect(statement.condition.name).to eq('we')
+      expect(statement.then_statements.first.expr.name).to eq('d')
+      expect(statement.else_statements).to be_empty
+    end
+
     it 'parses one-shot resultful llhd array init processes with intervening drives' do
       mlir = <<~MLIR
         hw.module @resultful_array_init(in %clk : i1, in %rd : i1, out y : i8) {
@@ -599,51 +742,51 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(signal_names.call(arr_assign.expr)).to include('din')
     end
 
-    it 'imports long resultful LLHD clear loops without falling back to the generic process parser' do
+    it 'imports 1,024-iteration resultful LLHD clear loops without falling back to the generic process parser' do
       mlir = <<~MLIR
         hw.module @long_resultful_clear(in %clk : i1, in %aclr : i1, out y : i4) {
           %t0 = llhd.constant_time <0ns, 1d, 0e>
           %true = hw.constant true
           %false = hw.constant false
           %c0_i4 = hw.constant 0 : i4
-          %c0_i7 = hw.constant 0 : i7
-          %c-1_i7 = hw.constant -1 : i7
-          %c0_i25 = hw.constant 0 : i25
+          %c0_i10 = hw.constant 0 : i10
+          %c-1_i10 = hw.constant -1 : i10
+          %c0_i22 = hw.constant 0 : i22
           %c0_i32 = hw.constant 0 : i32
           %c1_i32 = hw.constant 1 : i32
-          %c127_i32 = hw.constant 127 : i32
-          %c128_i32 = hw.constant 128 : i32
-          %c0_i512 = hw.constant 0 : i512
-          %zero_arr = hw.bitcast %c0_i512 : (i512) -> !hw.array<128xi4>
-          %mem = llhd.sig %zero_arr : !hw.array<128xi4>
-          %proc:4 = llhd.process -> i32, i1, !hw.array<128xi4>, i1 {
-            cf.br ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<128xi4>, i1)
-          ^bb1(%prev_clk: i1, %prev_aclr: i1, %idx: i32, %en: i1, %acc: !hw.array<128xi4>, %done: i1):
-            llhd.wait yield (%idx, %en, %acc, %done : i32, i1, !hw.array<128xi4>, i1), (%clk, %aclr : i1, i1), ^bb2(%prev_clk, %prev_aclr : i1, i1)
+          %c1023_i32 = hw.constant 1023 : i32
+          %c1024_i32 = hw.constant 1024 : i32
+          %c0_i4096 = hw.constant 0 : i4096
+          %zero_arr = hw.bitcast %c0_i4096 : (i4096) -> !hw.array<1024xi4>
+          %mem = llhd.sig %zero_arr : !hw.array<1024xi4>
+          %proc:4 = llhd.process -> i32, i1, !hw.array<1024xi4>, i1 {
+            cf.br ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<1024xi4>, i1)
+          ^bb1(%prev_clk: i1, %prev_aclr: i1, %idx: i32, %en: i1, %acc: !hw.array<1024xi4>, %done: i1):
+            llhd.wait yield (%idx, %en, %acc, %done : i32, i1, !hw.array<1024xi4>, i1), (%clk, %aclr : i1, i1), ^bb2(%prev_clk, %prev_aclr : i1, i1)
           ^bb2(%seen_clk: i1, %seen_aclr: i1):
             %clk_edge_n = comb.xor bin %seen_clk, %true : i1
             %posedge_clk = comb.and bin %clk_edge_n, %clk : i1
             %aclr_edge_n = comb.xor bin %seen_aclr, %true : i1
             %posedge_aclr = comb.and bin %aclr_edge_n, %aclr : i1
             %trigger = comb.or bin %posedge_clk, %posedge_aclr : i1
-            cf.cond_br %trigger, ^bb3, ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<128xi4>, i1)
+            cf.cond_br %trigger, ^bb3, ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<1024xi4>, i1)
           ^bb3:
-            cf.cond_br %aclr, ^bb4(%c0_i32, %zero_arr, %false : i32, !hw.array<128xi4>, i1), ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<128xi4>, i1)
-          ^bb4(%loop_i: i32, %loop_acc: !hw.array<128xi4>, %loop_done: i1):
-            %lt = comb.icmp slt %loop_i, %c128_i32 : i32
-            cf.cond_br %lt, ^bb5, ^bb1(%clk, %aclr, %loop_i, %true, %loop_acc, %loop_done : i1, i1, i32, i1, !hw.array<128xi4>, i1)
+            cf.cond_br %aclr, ^bb4(%c0_i32, %zero_arr, %false : i32, !hw.array<1024xi4>, i1), ^bb1(%clk, %aclr, %c0_i32, %false, %zero_arr, %false : i1, i1, i32, i1, !hw.array<1024xi4>, i1)
+          ^bb4(%loop_i: i32, %loop_acc: !hw.array<1024xi4>, %loop_done: i1):
+            %lt = comb.icmp slt %loop_i, %c1024_i32 : i32
+            cf.cond_br %lt, ^bb5, ^bb1(%clk, %aclr, %loop_i, %true, %loop_acc, %loop_done : i1, i1, i32, i1, !hw.array<1024xi4>, i1)
           ^bb5:
-            %mirror = comb.sub %c127_i32, %loop_i : i32
-            %high = comb.extract %mirror from 7 : (i32) -> i25
-            %in_range = comb.icmp eq %high, %c0_i25 : i25
-            %low = comb.extract %mirror from 0 : (i32) -> i7
-            %slot = comb.mux %in_range, %low, %c-1_i7 : i7
-            %next_acc = hw.array_inject %loop_acc[%slot], %c0_i4 : !hw.array<128xi4>, i7
+            %mirror = comb.sub %c1023_i32, %loop_i : i32
+            %high = comb.extract %mirror from 10 : (i32) -> i22
+            %in_range = comb.icmp eq %high, %c0_i22 : i22
+            %low = comb.extract %mirror from 0 : (i32) -> i10
+            %slot = comb.mux %in_range, %low, %c-1_i10 : i10
+            %next_acc = hw.array_inject %loop_acc[%slot], %c0_i4 : !hw.array<1024xi4>, i10
             %next_i = comb.add %loop_i, %c1_i32 : i32
-            cf.br ^bb4(%next_i, %next_acc, %true : i32, !hw.array<128xi4>, i1)
+            cf.br ^bb4(%next_i, %next_acc, %true : i32, !hw.array<1024xi4>, i1)
           }
-          llhd.drv %mem, %proc#2 after %t0 if %proc#3 : !hw.array<128xi4>
-          %read = hw.array_get %mem[%false] : !hw.array<128xi4>, i1
+          llhd.drv %mem, %proc#2 after %t0 if %proc#3 : !hw.array<1024xi4>
+          %read = hw.array_get %mem[%false] : !hw.array<1024xi4>, i1
           hw.output %read : i4
         }
       MLIR
@@ -686,6 +829,56 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       end
 
       expect(contains_array_forward_ref.call(process)).to be(false)
+    end
+
+    it 'merges conditional loop updates before following the shared continuation' do
+      # Enumerating the paths through 14 independent updates used to exhaust
+      # the block budget and silently discard the later control-flow arms.
+      mlir = <<~MLIR
+        hw.module @last_match(in %clk : i1, in %sel : i14, out y : i4) {
+          %t = llhd.constant_time <0ns, 1d, 0e>
+          %one = hw.constant 1 : i4
+          %zero = hw.constant 0 : i4
+          %end = hw.constant 14 : i4
+          %true = hw.constant true
+          %q = llhd.sig %zero : i4
+          %proc:2 = llhd.process -> i4, i1 {
+            cf.br ^bb1(%clk, %zero, %true : i1, i4, i1)
+          ^bb1(%prev: i1, %out: i4, %en: i1):
+            llhd.wait yield (%out, %en : i4, i1), (%clk : i1), ^bb2(%prev : i1)
+          ^bb2(%last: i1):
+            %inv = comb.xor bin %last, %true : i1
+            %edge = comb.and bin %inv, %clk : i1
+            cf.cond_br %edge, ^bb3(%zero, %zero : i4, i4), ^bb1(%clk, %zero, %true : i1, i4, i1)
+          ^bb3(%i: i4, %acc: i4):
+            %lt = comb.icmp ult %i, %end : i4
+            cf.cond_br %lt, ^bb4, ^bb1(%clk, %acc, %true : i1, i4, i1)
+          ^bb4:
+            %wide = comb.concat %zero, %zero, %i : i4, i4, i4
+            %pad = hw.constant 0 : i2
+            %amount = comb.concat %pad, %wide : i2, i12
+            %shifted = comb.shru %sel, %amount : i14
+            %match = comb.extract %shifted from 0 : (i14) -> i1
+            cf.cond_br %match, ^bb5, ^bb6(%acc : i4)
+          ^bb5:
+            cf.br ^bb6(%i : i4)
+          ^bb6(%next: i4):
+            %inc = comb.add %i, %one : i4
+            cf.br ^bb3(%inc, %next : i4, i4)
+          }
+          llhd.drv %q, %proc#0 after %t if %proc#1 : i4
+          hw.output %q : i4
+        }
+      MLIR
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      expr = result.modules.first.processes.first.statements.first.expr
+      13.downto(1) do |index|
+        expect(expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
+        expect(expr.when_true.value).to eq(index)
+        expr = expr.when_false
+      end
+      expect(expr.value).to eq(0)
     end
 
     it 'prunes literal branches in short resultful LLHD concat-counted loops' do
@@ -783,6 +976,29 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(process.reset).to eq('rst_l')
       expect(process.reset_active_low).to be(true)
       expect(process.reset_values.values).to eq([0])
+    end
+
+    ['seq.compreg %d, %clock', 'seq.firreg %d clock %clock'].each do |op|
+      it "recovers the active-low reset input behind an inverted #{op.split.first} reset" do
+        mlir = <<~MLIR
+          hw.module @inverted_reset(in %clk: i1, in %d: i8, in %rst_l: i1, out q: i8) {
+            %clock = seq.to_clock %clk
+            %one = hw.constant -1 : i1
+            %rst = comb.xor %rst_l, %one : i1
+            %initial = hw.constant 3 : i8
+            %q = #{op} reset async %rst, %initial : i8
+            hw.output %q : i8
+          }
+        MLIR
+
+        result = described_class.from_mlir(mlir, strict: true)
+        expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+
+        process = result.modules.first.processes.first
+        expect(process.reset).to eq('rst_l')
+        expect(process.reset_active_low).to be(true)
+        expect(process.reset_values.values).to eq([3])
+      end
     end
 
     it 'imports seq.to_clock plus seq.firreg as sequential state' do
@@ -1383,6 +1599,22 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(by_target['yne'].op).to eq(:'!=')
     end
 
+    it 'slices arrays in CIRCT index order with unsigned offsets' do
+      mlir = <<~MLIR
+        hw.module @array_slice(%a: i8, %b: i8, %c: i8, %d: i8) -> (y: i16) {
+          %arr = hw.array_create %a, %b, %c, %d : i8
+          %offset = hw.constant -2 : i2
+          %slice = hw.array_slice %arr[%offset] : (!hw.array<4xi8>) -> !hw.array<2xi8>
+          %packed = hw.bitcast %slice : (!hw.array<2xi8>) -> i16
+          hw.output %packed : i16
+        }
+      MLIR
+
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      expect(result.modules.first.assigns.first.expr.parts.map(&:name)).to eq(%w[a b])
+    end
+
     it 'parses hw.array_create and hw.array_get with dynamic index' do
       mlir = <<~MLIR
         hw.module @array_get(%a: i8, %b: i8, %idx: i1) -> (y: i8) {
@@ -1489,6 +1721,19 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(mod.assigns.first.expr.memory).to eq('mem')
       expect(mod.assigns.first.expr.addr).to be_a(RHDL::Codegen::CIRCT::IR::Signal)
       expect(mod.assigns.first.expr.addr.name).to eq('rd')
+    end
+
+    it 'preserves shared expressions when rewriting packed memory reads' do
+      ir = RHDL::Codegen::CIRCT::IR
+      memory = ir::Signal.new(name: 'mem', width: 32)
+      slot = ir::Slice.new(base: memory, range: 8..15, width: 8)
+      both = ir::Concat.new(parts: [slot, slot], width: 16)
+      recovered = { 'mem' => { element_width: 8, depth: 4 } }
+
+      rewritten = described_class.send(:rewrite_memory_like_register_reads, both, recovered)
+      expect(rewritten.parts.first).to be_a(ir::MemoryRead)
+      expect(rewritten.parts.first.addr.value).to eq(1)
+      expect(rewritten.parts.last).to equal(rewritten.parts.first)
     end
 
     it 'recovers packed vector register files as CIRCT memory IR' do

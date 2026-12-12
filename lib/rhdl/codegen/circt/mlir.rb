@@ -109,6 +109,18 @@ module RHDL
                 collect_memory_reads(statement)
               end
             end
+
+            # A single array register loses independent write clocks and is
+            # expensive to lower for large RAMs. A zero-latency firmem retains
+            # combinational reads and gives each write port its own clock.
+            @mod.write_ports.group_by { |port| port.memory.to_s }.each do |name, ports|
+              memory = @memory_by_name[name]
+              next unless memory
+
+              if memory.depth > IR::MAX_REGISTER_ARRAY_DEPTH || ports.map { |port| port.clock.to_s }.uniq.length > 1
+                @async_memory_names.delete(name)
+              end
+            end
           end
 
           def emit_header
@@ -765,33 +777,34 @@ module RHDL
             "\"#{escaped}\""
           end
 
-	          def instance_params_suffix(parameters, module_parameters: {})
-              module_parameter_widths = {}
-              module_parameters.each do |k, v|
-                key = k.to_s
-                next unless v.is_a?(Integer)
+          def instance_params_suffix(parameters, module_parameters: {})
+            module_parameter_widths = {}
+            module_parameters.each do |k, v|
+              next unless v.is_a?(Integer)
 
-                width = [v.abs.bit_length + (v.negative? ? 1 : 0), 1].max
-                module_parameter_widths[key] = width
-              end
+              module_parameter_widths[k.to_s] = [v.abs.bit_length + (v.negative? ? 1 : 0), 1].max
+            end
 
-	            parts = parameters.map do |k, v|
-	              case v
+            parts = parameters.filter_map do |k, v|
+              case v
               when Integer
                 width = module_parameter_widths[k.to_s] || [v.abs.bit_length + (v.negative? ? 1 : 0), 1].max
-                "#{sanitize(k)}: i#{width} = #{normalize_const(v, width)}"
+                # Parameters are re-imported as integers. Preserve the sign when
+                # the value fits, even if the high bit of a positive value is set.
+                value = v.negative? ? normalize_const(v, width) : v & mask_for_width(width)
+                "#{sanitize(k)}: i#{width} = #{value}"
               when true, false
                 "#{sanitize(k)}: i1 = #{v ? 1 : 0}"
               end
-            end.compact
+            end
             return '' if parts.empty?
 
-	            "<#{parts.join(', ')}>"
-	          end
+            "<#{parts.join(', ')}>"
+          end
 
-	          def module_params_suffix(parameters)
-	            instance_params_suffix(parameters)
-	          end
+          def module_params_suffix(parameters)
+            instance_params_suffix(parameters)
+          end
 
           def resolve_signal(name, width)
             key = name.to_s
@@ -874,22 +887,7 @@ module RHDL
               @lines << "  #{out} = comb.mux #{cond}, #{tval}, #{fval} : #{iwidth(expr.width)}"
               emitted = out
             when IR::Slice
-              base = emit_expr(expr.base)
-              range_begin = expr.range.begin.to_i
-              range_end = expr.range.end.to_i
-              range_end -= 1 if expr.range.exclude_end?
-              low = [range_begin, range_end].min
-              base_width = [expr.base&.width.to_i, find_value_width(base), 1].max
-              target_width = [expr.width.to_i, 1].max
-              emitted = if low >= base_width
-                          emit_zero(target_width)
-                        else
-                          available_width = base_width - low
-                          extract_width = [available_width, target_width].min
-                          extracted = fresh(extract_width)
-                          @lines << "  #{extracted} = comb.extract #{base} from #{low} : (#{iwidth(base_width)}) -> #{iwidth(extract_width)}"
-                          resize_value(extracted, extract_width, target_width)
-                        end
+              emitted = emit_slice(expr)
             when IR::Concat
               emitted = emit_concat(expr)
             when IR::Resize
@@ -908,12 +906,39 @@ module RHDL
             @active_exprs.delete(expr_key) if expr_key
           end
 
-          def emit_binary(expr)
+          def emit_slice(expr)
+            range_end = expr.range.end.to_i
+            range_end -= 1 if expr.range.exclude_end?
+            low = [expr.range.begin.to_i, range_end].min
+            target_width = [expr.width.to_i, 1].max
+            source = expr.base
+
+            # A raised fixed-width operation may be expressed as the low
+            # bits of a wider DSL sum or product. Emit it at operand width
+            # without first extending both inputs and discarding high bits.
+            if low.zero? && source.is_a?(IR::BinaryOp)
+              return emit_expr(source) if source.width == target_width
+              if %i[+ *].include?(source.op.to_sym) && source.width > target_width &&
+                 source.left.width == target_width && source.right.width == target_width
+                return emit_binary(source, result_width: target_width)
+              end
+            end
+
+            base = emit_expr(source)
+            base_width = [source&.width.to_i, find_value_width(base), 1].max
+            return emit_zero(target_width) if low >= base_width
+
+            extract_width = [base_width - low, target_width].min
+            extracted = fresh(extract_width)
+            @lines << "  #{extracted} = comb.extract #{base} from #{low} : (#{iwidth(base_width)}) -> #{iwidth(extract_width)}"
+            resize_value(extracted, extract_width, target_width)
+          end
+
+          def emit_binary(expr, result_width: expr.width)
             left = emit_expr(expr.left)
             right = emit_expr(expr.right)
             left_width = expr.left.respond_to?(:width) ? expr.left.width : find_value_width(left)
             right_width = expr.right.respond_to?(:width) ? expr.right.width : find_value_width(right)
-            result_width = expr.width
             op = expr.op.to_s
 
             case op

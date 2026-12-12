@@ -4,6 +4,10 @@ module RHDL
   module Codegen
     module CIRCT
       module IR
+        # Above this depth, keep indexed RAM operations instead of expanding
+        # a register and its write logic for every element.
+        MAX_REGISTER_ARRAY_DEPTH = 512
+
         class Package
           attr_reader :modules
 

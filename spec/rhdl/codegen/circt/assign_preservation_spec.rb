@@ -92,7 +92,8 @@ RSpec.describe 'CIRCT assign-preservation roundtrip' do
     when RHDL::Codegen::CIRCT::IR::Signal
       [:signal, expr.width.to_i]
     when RHDL::Codegen::CIRCT::IR::Literal
-      [:literal, expr.width.to_i, expr.value]
+      # hw.constant uses a signed spelling for signless bits, including -1 for i1 true.
+      [:literal, expr.width.to_i, expr.value & ((1 << expr.width) - 1)]
     when RHDL::Codegen::CIRCT::IR::UnaryOp
       [:unary, expr.op.to_s, expr.width.to_i, expr_signature(expr.operand)]
     when RHDL::Codegen::CIRCT::IR::BinaryOp

@@ -99,18 +99,21 @@ module RHDL
         def to_mlir_hierarchy(top_name: nil, core_mlir_path: nil)
           source_module_texts = extract_module_texts_from_mlir(core_mlir_path)
 
-          module_texts = collect_submodule_specs.map do |component_class, parameters|
-            component_class.mlir_text_for_hierarchy_export(
+          entries = collect_submodule_specs.map do |component_class, parameters|
+            component_class.mlir_hierarchy_entry(
               source_module_texts: source_module_texts,
               parameters: parameters || {}
             )
           end
-          module_texts << mlir_text_for_hierarchy_export(
-            source_module_texts: source_module_texts,
-            top_name: top_name
-          )
+          entries << mlir_hierarchy_entry(source_module_texts: source_module_texts, top_name: top_name)
 
-          module_texts.join("\n\n")
+          # hw.instance is positional. Resolve every child signature before
+          # emitting any parent, even when the DSL omits or reorders ports.
+          mlir = RHDL::Codegen::CIRCT::MLIR
+          lookup = mlir.build_module_lookup(entries.map(&:first))
+          entries.map do |mod, source_text|
+            source_text || mlir.generate_module(mod, module_lookup: lookup)
+          end.join("\n\n")
         end
 
         # Returns true if this module's raw MLIR text has the broken
@@ -227,6 +230,11 @@ module RHDL
 
         # Generate flattened CIRCT nodes for simulation/runtime export.
         def to_flat_circt_nodes(top_name: nil, prefix: '', parameters: {})
+          if prefix.empty? && prefer_imported_circt_flat_export?(parameters: parameters)
+            flat = flatten_imported_circt_hierarchy(top_name: top_name || verilog_module_name)
+            return flat if flat
+          end
+
           build_flat_circt_module(top_name: top_name, prefix: prefix, parameters: parameters)
         end
 
@@ -378,7 +386,6 @@ module RHDL
 
         def build_flat_circt_module(top_name: nil, prefix: '', parameters: {})
           name = top_name || verilog_module_name
-          resolved_params = resolve_codegen_parameters(parameters)
 
           all_ports = []
           all_nets = []
@@ -422,8 +429,15 @@ module RHDL
             append_flat_reg!(all_regs, reg_names, name: prefixed_name, width: reg.width, reset_value: reg.reset_value)
           end
 
+          # DSL output connections are already assignments in the parent
+          # module. Imported modules may instead carry only port connections.
+          output_bridges = Set.new
           ir.assigns.each do |assign|
-            all_assigns << prefix_circt_assign(assign, prefix)
+            prefixed = prefix_circt_assign(assign, prefix)
+            all_assigns << prefixed
+            if prefixed.expr.is_a?(RHDL::Codegen::CIRCT::IR::Signal)
+              output_bridges << [prefixed.target.to_s, prefixed.expr.name.to_s]
+            end
           end
 
           ir.processes.each do |process|
@@ -498,7 +512,7 @@ module RHDL
                     target: child_signal,
                     expr: RHDL::Codegen::CIRCT::IR::Signal.new(name: parent_sig, width: port_width)
                   )
-                else
+                elsif output_bridges.add?([parent_sig, child_signal])
                   all_assigns << RHDL::Codegen::CIRCT::IR::Assign.new(
                     target: parent_sig,
                     expr: RHDL::Codegen::CIRCT::IR::Signal.new(name: child_signal, width: port_width)
@@ -508,31 +522,24 @@ module RHDL
                 append_flat_net!(all_nets, net_names, reg_names: reg_names, name: child_signal.to_sym, width: port_width)
               end
 
-              component_class._port_defs.each do |port_def|
-                next if connected_ports.include?(port_def[:name])
-                next unless port_def[:direction] == :in
-                next if port_def[:default].nil?
+              sub_ir.ports.each do |port|
+                next if connected_ports.include?(port.name)
+                next unless port.direction == :in
+                next if port.default.nil?
 
-                child_signal = "#{inst_prefix}__#{port_def[:name]}"
+                child_signal = "#{inst_prefix}__#{port.name}"
                 default_value = evaluate_port_default(
-                  port_def[:default],
-                  resolved_params: resolved_params,
-                  resolved_width: resolved_width
+                  port.default,
+                  resolved_params: sub_ir.parameters,
+                  resolved_width: port.width
                 )
-
-                raw_width = port_def[:width]
-                resolved_width = if raw_width.is_a?(Symbol)
-                  inst_params[raw_width] || component_class._parameter_defs[raw_width] || 1
-                else
-                  raw_width
-                end
 
                 all_assigns << RHDL::Codegen::CIRCT::IR::Assign.new(
                   target: child_signal,
-                  expr: RHDL::Codegen::CIRCT::IR::Literal.new(value: default_value, width: resolved_width)
+                  expr: RHDL::Codegen::CIRCT::IR::Literal.new(value: default_value, width: port.width)
                 )
 
-                append_flat_net!(all_nets, net_names, reg_names: reg_names, name: child_signal.to_sym, width: resolved_width)
+                append_flat_net!(all_nets, net_names, reg_names: reg_names, name: child_signal.to_sym, width: port.width)
               end
             end
           end
@@ -962,6 +969,10 @@ module RHDL
           base_text = instance_variable_get(:@_imported_circt_module_text)
           return nil if base_text && module_text_needs_regeneration?(base_text)
 
+          imported_module_with_name(base, top_name)
+        end
+
+        def imported_module_with_name(base, top_name)
           desired_name = top_name ? top_name.to_s : base.name.to_s
           return base if desired_name == base.name.to_s
 
@@ -1012,27 +1023,37 @@ module RHDL
           renamed
         end
 
+        # Use the original instance connections together with the cached module
+        # bodies. Raised DSL ports have sanitized names and may reference bridge
+        # wires that only exist when regenerating those bodies from the DSL.
+        def flatten_imported_circt_hierarchy(top_name:)
+          top = cached_imported_circt_module(top_name: top_name, parameters: {})
+          return unless top && top.instances.any?
+
+          modules = collect_submodule_specs.map do |component, params|
+            child = component.cached_imported_circt_module(top_name: nil, parameters: params)
+            return unless child
+
+            child
+          end
+          RHDL::Codegen::CIRCT::Flatten.to_flat_module(modules << top, top: top_name)
+        end
+
         def prefer_imported_circt_flat_export?(parameters:)
           return false unless parameters.nil? || parameters.empty?
 
           instance_variable_get(:@_raised_from_imported_circt) == true
         end
 
-        def mlir_text_for_hierarchy_export(source_module_texts:, top_name: nil, parameters: {})
+        def mlir_hierarchy_entry(source_module_texts:, top_name: nil, parameters: {})
           source_text = source_backed_mlir_text_for_hierarchy_export(
             source_module_texts: source_module_texts,
             top_name: top_name,
             parameters: parameters
           )
-          return source_text if source_text
-
-          imported_text = imported_circt_module_text_for_hierarchy_export(
-            top_name: top_name,
-            parameters: parameters
-          )
-          return imported_text if imported_text
-
-          to_ir(top_name: top_name, parameters: parameters)
+          mod = imported_circt_module_for_hierarchy_export(top_name: top_name, parameters: parameters)
+          mod ||= to_circt_nodes(top_name: top_name, parameters: parameters)
+          [mod, source_text]
         end
 
         def source_backed_mlir_text_for_hierarchy_export(source_module_texts:, top_name: nil, parameters: {})
@@ -1061,37 +1082,14 @@ module RHDL
           normalized_text.sub(header, "\\k<prefix>@#{desired_name}")
         end
 
-        def imported_circt_module_text_for_hierarchy_export(top_name:, parameters: {})
+        def imported_circt_module_for_hierarchy_export(top_name:, parameters: {})
           return nil unless parameters.nil? || parameters.empty?
           return nil unless instance_variable_get(:@_raised_from_imported_circt) == true
 
           base = instance_variable_get(:@_imported_circt_module)
           return nil unless base
 
-          desired_name = top_name ? top_name.to_s : base.name.to_s
-          mod =
-            if desired_name == base.name.to_s
-              base
-            else
-              cached_by_name = instance_variable_get(:@_imported_circt_module_by_name) || {}
-              cached_by_name[desired_name] ||= RHDL::Codegen::CIRCT::IR::ModuleOp.new(
-                name: desired_name,
-                ports: base.ports,
-                nets: base.nets,
-                regs: base.regs,
-                assigns: base.assigns,
-                processes: base.processes,
-                instances: base.instances,
-                memories: base.memories,
-                write_ports: base.write_ports,
-                sync_read_ports: base.sync_read_ports,
-                parameters: base.parameters
-              )
-              instance_variable_set(:@_imported_circt_module_by_name, cached_by_name)
-              cached_by_name[desired_name]
-            end
-
-          RHDL::Codegen::CIRCT::MLIR.generate(mod)
+          imported_module_with_name(base, top_name)
         end
 
         # Generate CIRCT IR from Memory DSL definitions

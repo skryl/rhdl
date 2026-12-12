@@ -15,6 +15,33 @@ module RHDL
         y <= a + b
       end
     end
+
+    class CIRCTPortOrderChild < RHDL::Sim::Component
+      input :first
+      input :second
+      output :foo
+      output :unused
+      output :bar
+
+      behavior do
+        foo <= first
+        unused <= first & second
+        bar <= second
+      end
+    end
+
+    class CIRCTPortOrderTop < RHDL::Sim::Component
+      input :a
+      input :b
+      output :x
+      output :y
+
+      instance :u, CIRCTPortOrderChild
+      port :b => [:u, :second]
+      port :a => [:u, :first]
+      port [:u, :bar] => :y
+      port [:u, :foo] => :x
+    end
   end
 end
 
@@ -26,6 +53,15 @@ RSpec.describe 'RHDL::Codegen CIRCT APIs' do
         hw.output %sum : i8
       }
     MLIR
+  end
+
+  it 'emits all instance ports in child declaration order regardless of connection order' do
+    hierarchy = RHDL::SpecFixtures::CIRCTPortOrderTop.to_mlir_hierarchy
+    instance = hierarchy.lines.find { |line| line.include?('hw.instance') }
+    expect(instance).to include('(first: %a: i1, second: %b: i1) -> (foo: i1, unused: i1, bar: i1)')
+    results = instance.split(' = ').first.strip.split(', ')
+    expect(results.size).to eq(3)
+    expect(hierarchy).to include("hw.output #{results.first}, #{results.last} : i1, i1")
   end
 
   describe '.import_circt_mlir' do

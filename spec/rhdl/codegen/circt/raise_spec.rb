@@ -515,6 +515,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(result.success?).to be(true)
       source = result.sources.fetch('long_logic')
       expect(source).to match(/y <=\n\s+\(/)
+      expect(source.scan('[31..0]').size).to eq(input_names.size - 1)
     end
 
     it 'raises deep mux chains without stack overflow' do
@@ -772,6 +773,83 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
   end
 
   describe '.to_components' do
+    it 'wraps intermediate arithmetic at the MLIR width before concatenations and comparisons' do
+      mlir = <<~MLIR
+        hw.module @wrap(%a: i4, %b: i4) -> (packed: i12, larger: i1, shifted: i1) {
+          %sum = comb.add %a, %b : i4
+          %product = comb.mul %a, %b : i4
+          %packed = comb.concat %a, %sum, %product : i4, i4, i4
+          %diff = comb.sub %a, %b : i4
+          %larger = comb.icmp ugt %diff, %a : i4
+          %nine = hw.constant 9 : i4
+          %shift = comb.shl %nine, %b : i4
+          %shifted = comb.icmp ult %shift, %nine : i4
+          hw.output %packed, %larger, %shifted : i12, i1, i1
+        }
+      MLIR
+
+      result = described_class.to_components(mlir, namespace: Module.new, top: 'wrap', strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      component = result.components.fetch('wrap')
+      dut = component.new
+      dut.set_input(:a, 15)
+      dut.set_input(:b, 2)
+      dut.propagate
+      expect(dut.get_output(:packed)).to eq(0xf1e)
+      expect(dut.get_output(:shifted)).to eq(1)
+      dut.set_input(:a, 1)
+      dut.propagate
+      expect(dut.get_output(:larger)).to eq(1)
+
+      rebuilt = component.to_ir(top_name: 'wrap')
+      expect(rebuilt).to include('comb.add %a, %b : i4', 'comb.mul %a, %b : i4')
+      expect(rebuilt).not_to include('comb.extract')
+    end
+
+    it 'preserves explicit zero extension inside concatenations' do
+      mlir = <<~MLIR
+        hw.module @extended(%a: i4) -> (y: i12) {
+          %ext = arith.extui %a : i4 to i8
+          %packed = comb.concat %a, %ext : i4, i8
+          hw.output %packed : i12
+        }
+      MLIR
+      result = described_class.to_components(mlir, namespace: Module.new, top: 'extended', strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      dut = result.components.fetch('extended').new
+      dut.set_input(:a, 10)
+      dut.propagate
+      expect(dut.get_output(:y)).to eq(0xa0a)
+    end
+
+    it 'narrows a sum locally without discarding the carry used by another expression' do
+      a = ir::Signal.new(name: :a, width: 4)
+      b = ir::Signal.new(name: :b, width: 4)
+      sum = ir::BinaryOp.new(op: :+, left: a, right: b, width: 5)
+      low = ir::Resize.new(expr: sum, width: 4)
+      carry = ir::Slice.new(base: sum, range: 4..4, width: 1)
+      packed = ir::Concat.new(parts: [carry, a, low], width: 9)
+      mod = ir::ModuleOp.new(
+        name: 'carry_out',
+        ports: [
+          ir::Port.new(name: :a, direction: :in, width: 4),
+          ir::Port.new(name: :b, direction: :in, width: 4),
+          ir::Port.new(name: :y, direction: :out, width: 9)
+        ],
+        nets: [], regs: [], processes: [],
+        assigns: [ir::Assign.new(target: :y, expr: packed)]
+      )
+
+      result = described_class.to_components(mod, namespace: Module.new, top: 'carry_out', strict: true)
+      component = result.components.fetch('carry_out')
+      dut = component.new
+      dut.set_input(:a, 15)
+      dut.set_input(:b, 1)
+      dut.propagate
+      expect(dut.get_output(:y)).to eq(0x1f0)
+      expect(component.to_ir(top_name: 'carry_out')).to include('from 4 : (i5) -> i1')
+    end
+
     it 'loads raised classes into provided namespace' do
       namespace = Module.new
       result = described_class.to_components(simple_mlir, namespace: namespace, top: 'simple')

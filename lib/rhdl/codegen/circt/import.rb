@@ -24,7 +24,6 @@ module RHDL
 
       module Import
         module_function
-        MAX_ARRAY_SELECT_ELEMENTS = 512
 
         SSA_TOKEN_PATTERN = '%[A-Za-z0-9_$.\\-]+'
         LLHD_VALUE_TOKEN_PATTERN = '%[A-Za-z0-9_$.\\-]+(?:#\\d+)?'
@@ -40,7 +39,7 @@ module RHDL
         end
         ArrayMeta = Struct.new(:token, :name, :length, :element_width, keyword_init: true)
         ArrayElementRef = Struct.new(:array_token, :array_name, :length, :element_width, :index_expr, keyword_init: true)
-        ArrayForwardRef = Struct.new(:token, :name, :length, :element_width, keyword_init: true) do
+        ArrayForwardRef = Struct.new(:token, :name, :length, :element_width, :valid_words, keyword_init: true) do
           def width
             length.to_i * element_width.to_i
           end
@@ -54,6 +53,7 @@ module RHDL
           :length,
           :element_width,
           :enable_expr,
+          :clear_expr,
           :hold_token,
           :hold_name,
           keyword_init: true
@@ -403,6 +403,7 @@ module RHDL
               end_line: idx
             }
 
+            lower_large_array_writes(processes, value_map, regs, memories, write_ports) unless array_meta.empty?
             if resolve_forward_refs && Thread.current[:rhdl_circt_import_forward_refs_seen]
               resolution_state = {
                 declared_names: declared_signal_names(input_ports, output_ports, nets, regs, memories),
@@ -1019,8 +1020,7 @@ module RHDL
               value_map: seeded_entry_map,
               diagnostics: diagnostics,
               line_no: line_no,
-              strict: strict,
-              ignore_enable: true
+              strict: strict
             )
             return false if seq_statements.empty?
             seq_statements = simplify_seq_statements(seq_statements) unless llhd_only_import?
@@ -1160,113 +1160,98 @@ module RHDL
         def resolve_llhd_stop_env(blocks:, current_label:, stop_label:, stop_block:, value_map:, array_meta:,
                                   array_element_refs:, diagnostics:, line_no:, strict:, stack:,
                                   call_counter: nil)
-          block = blocks[current_label]
-          return {} unless block
-
+          # Follow deterministic edges iteratively. A reset loop can visit
+          # thousands of blocks before yielding, even with no symbolic forks.
           call_counter ||= [0]
-          call_counter[0] += 1
-          return {} if call_counter[0] > LLHD_STOP_ENV_MAX_CALLS
-          local_map = value_map.dup
+          visited = Set.new(stack)
+          loop do
+            block = blocks[current_label]
+            return {} unless block
 
-          Array(block[:instructions]).each do |instruction|
-            parse_non_drive_process_instruction(
-              instruction,
-              value_map: local_map,
-              array_meta: array_meta,
-              array_element_refs: array_element_refs,
-              diagnostics: diagnostics,
-              line_no: line_no,
-              strict: strict
-            )
-          end
+            call_counter[0] += 1
+            return {} if call_counter[0] > LLHD_STOP_ENV_MAX_CALLS
+            local_map = value_map.dup
 
-          state_key = llhd_block_state_key(current_label: current_label, block: block, value_map: local_map)
-          return {} if stack.include?(state_key)
+            Array(block[:instructions]).each do |instruction|
+              parse_non_drive_process_instruction(
+                instruction,
+                value_map: local_map,
+                array_meta: array_meta,
+                array_element_refs: array_element_refs,
+                diagnostics: diagnostics,
+                line_no: line_no,
+                strict: strict
+              )
+            end
 
-          next_stack = stack + [state_key]
+            state_key = llhd_block_state_key(current_label: current_label, block: block, value_map: local_map)
+            return {} unless visited.add?(state_key)
 
-          terminator = block[:terminator].to_s.strip
-          return {} if terminator == 'llhd.yield' || parse_llhd_halt(terminator)
+            terminator = block[:terminator].to_s.strip
+            return {} if terminator == 'llhd.yield' || parse_llhd_halt(terminator)
 
-          if (cond_br = parse_cf_cond_br(terminator))
-            cond_expr = simplify_expr(lookup_value(local_map, cond_br[:cond_token], width: 1))
-            if cond_expr.is_a?(IR::Literal)
+            if (cond_br = parse_cf_cond_br(terminator))
+              cond_expr = simplify_expr(lookup_value(local_map, cond_br[:cond_token], width: 1))
+              unless cond_expr.is_a?(IR::Literal)
+                # A conditional update inside a loop usually jumps straight
+                # back to the other arm's destination. Merge the SSA block
+                # arguments there, before evaluating the shared continuation.
+                # Otherwise every symbolic update doubles the remaining paths.
+                join = llhd_branch_join(blocks, cond_br, stop_label)
+                destination = join || stop_label
+                envs = %i[true false].map do |arm|
+                  resolve_llhd_branch_stop_env(
+                    blocks: blocks,
+                    target_label: cond_br.fetch(:"#{arm}_target"),
+                    branch_args: cond_br.fetch(:"#{arm}_args"),
+                    stop_label: destination,
+                    stop_block: join ? blocks.fetch(join) : stop_block,
+                    local_map: local_map,
+                    array_meta: array_meta,
+                    array_element_refs: array_element_refs,
+                    diagnostics: diagnostics,
+                    line_no: line_no,
+                    strict: strict,
+                    stack: visited,
+                    call_counter: call_counter
+                  )
+                end
+                merged = merge_expr_envs(cond_expr, *envs)
+                return merged unless join
+
+                current_label = join
+                value_map = local_map.merge(merged)
+                next
+              end
               target_label, branch_args =
                 if cond_expr.value.to_i.zero?
                   [cond_br[:false_target], cond_br[:false_args]]
                 else
                   [cond_br[:true_target], cond_br[:true_args]]
                 end
-
-              return resolve_llhd_branch_stop_env(
-                blocks: blocks,
-                target_label: target_label,
-                branch_args: branch_args,
-                stop_label: stop_label,
-                stop_block: stop_block,
-                local_map: local_map,
-                array_meta: array_meta,
-                array_element_refs: array_element_refs,
-                diagnostics: diagnostics,
-                line_no: line_no,
-                strict: strict,
-                stack: next_stack,
-                call_counter: call_counter
-              )
+            elsif (br = parse_cf_br(terminator))
+              target_label = br[:target]
+              branch_args = br[:args]
+            else
+              return {}
             end
 
-            true_env = resolve_llhd_branch_stop_env(
-              blocks: blocks,
-              target_label: cond_br[:true_target],
-              branch_args: cond_br[:true_args],
-              stop_label: stop_label,
-              stop_block: stop_block,
-              local_map: local_map,
-              array_meta: array_meta,
-              array_element_refs: array_element_refs,
-              diagnostics: diagnostics,
-              line_no: line_no,
-              strict: strict,
-              stack: next_stack,
-              call_counter: call_counter
-            )
-            false_env = resolve_llhd_branch_stop_env(
-              blocks: blocks,
-              target_label: cond_br[:false_target],
-              branch_args: cond_br[:false_args],
-              stop_label: stop_label,
-              stop_block: stop_block,
-              local_map: local_map,
-              array_meta: array_meta,
-              array_element_refs: array_element_refs,
-              diagnostics: diagnostics,
-              line_no: line_no,
-              strict: strict,
-              stack: next_stack,
-              call_counter: call_counter
-            )
-            return merge_expr_envs(cond_expr, true_env, false_env)
-          end
+            if target_label == stop_label
+              return stop_env_from_branch_args(value_map: local_map, stop_block: stop_block, branch_args: branch_args)
+            end
 
-          if (br = parse_cf_br(terminator))
-            return resolve_llhd_branch_stop_env(
-              blocks: blocks,
-              target_label: br[:target],
-              branch_args: br[:args],
-              stop_label: stop_label,
-              stop_block: stop_block,
-              local_map: local_map,
-              array_meta: array_meta,
-              array_element_refs: array_element_refs,
-              diagnostics: diagnostics,
-              line_no: line_no,
-              strict: strict,
-              stack: next_stack,
-              call_counter: call_counter
-            )
+            current_label = target_label
+            value_map = apply_llhd_block_args(value_map: local_map, target_block: blocks[current_label], branch_args: branch_args)
           end
+        end
 
-          {}
+        def llhd_branch_join(blocks, branch, stop_label)
+          lhs = branch[:true_target]
+          rhs = branch[:false_target]
+          return if lhs == stop_label || rhs == stop_label
+
+          return rhs if lhs == rhs || parse_cf_br(blocks.dig(lhs, :terminator))&.fetch(:target) == rhs
+          return lhs if parse_cf_br(blocks.dig(rhs, :terminator))&.fetch(:target) == lhs
         end
 
         def resolve_llhd_branch_stop_env(blocks:, target_label:, branch_args:, stop_label:, stop_block:, local_map:,
@@ -1355,6 +1340,33 @@ module RHDL
           array_type = array_type_for_value(when_true) || array_type_for_value(when_false)
           return nil unless array_type
 
+          if array_type[:len] > IR::MAX_REGISTER_ARRAY_DEPTH
+            write, other = when_false.is_a?(ArrayWriteCandidate) ? [when_false, when_true] : [when_true, when_false]
+            if write.is_a?(ArrayWriteCandidate) && other.is_a?(ArrayValue) &&
+               other.elements.all? { |element| literal_zero_expr?(element, width: other.element_width) }
+              clear = write.equal?(when_false) ? condition : invert_boolean_expr(condition)
+              cleared = write.dup
+              cleared.clear_expr = write.clear_expr ? combine_boolean_exprs(clear, write.clear_expr, op: :|) : clear
+              return cleared
+            end
+          end
+
+          # A conditional update to the same word needs a data mux, not a
+          # separate array-wide mux for every byte-enable branch.
+          if when_true.is_a?(ArrayWriteCandidate) && when_false.is_a?(ArrayWriteCandidate) &&
+             when_true.base_token == when_false.base_token &&
+             when_true.hold_token == when_false.hold_token &&
+             expr_equivalent?(when_true.index_expr, when_false.index_expr) &&
+             expr_equivalent?(when_true.enable_expr, when_false.enable_expr) &&
+             expr_equivalent?(when_true.clear_expr, when_false.clear_expr)
+            merged = when_true.dup
+            merged.new_element = IR::Mux.new(
+              condition: condition, when_true: when_true.new_element, when_false: when_false.new_element,
+              width: array_type[:element_width]
+            )
+            return merged
+          end
+
           if when_true.is_a?(ArrayWriteCandidate) &&
              array_base_matches?(
                when_false,
@@ -1362,18 +1374,7 @@ module RHDL
                base_name: when_true.base_name,
                total_width: array_type[:total_width]
              )
-            return ArrayWriteCandidate.new(
-              base_value: when_true.base_value,
-              base_token: when_true.base_token,
-              base_name: when_true.base_name,
-              index_expr: when_true.index_expr,
-              new_element: when_true.new_element,
-              length: when_true.length,
-              element_width: when_true.element_width,
-              enable_expr: merge_array_enable(condition, when_true.enable_expr),
-              hold_token: when_true.hold_token,
-              hold_name: when_true.hold_name
-            )
+            return gate_array_write(when_true, condition)
           end
 
           if when_false.is_a?(ArrayWriteCandidate) &&
@@ -1383,18 +1384,7 @@ module RHDL
                base_name: when_false.base_name,
                total_width: array_type[:total_width]
              )
-            return ArrayWriteCandidate.new(
-              base_value: when_false.base_value,
-              base_token: when_false.base_token,
-              base_name: when_false.base_name,
-              index_expr: when_false.index_expr,
-              new_element: when_false.new_element,
-              length: when_false.length,
-              element_width: when_false.element_width,
-              enable_expr: merge_array_enable(invert_boolean_expr(condition), when_false.enable_expr),
-              hold_token: when_false.hold_token,
-              hold_name: when_false.hold_name
-            )
+            return gate_array_write(when_false, invert_boolean_expr(condition))
           end
 
           true_elements = array_elements_from_value(
@@ -1439,6 +1429,13 @@ module RHDL
           when ArrayForwardRef
             { len: value.length.to_i, element_width: value.element_width.to_i, total_width: value.width.to_i }
           end
+        end
+
+        def gate_array_write(write, enable)
+          gated = write.dup
+          gated.enable_expr = merge_array_enable(enable, write.enable_expr)
+          gated.clear_expr = merge_array_enable(enable, write.clear_expr) if write.clear_expr
+          gated
         end
 
         def merge_array_enable(branch_condition, existing_enable)
@@ -1498,7 +1495,7 @@ module RHDL
         end
 
         def build_resultful_llhd_drive_statements(process_token:, drive_lines:, stop_block:, stop_env:, yield_tokens:,
-                                                  value_map:, diagnostics:, line_no:, strict:, ignore_enable: false)
+                                                  value_map:, diagnostics:, line_no:, strict:)
           result_token_map = resultful_llhd_result_token_map(
             process_token: process_token,
             stop_block: stop_block,
@@ -1516,8 +1513,15 @@ module RHDL
             value_expr = stop_env[value_name]
             next [] if value_expr.nil?
 
+            if value_expr.is_a?(ArrayWriteCandidate) && value_expr.length > IR::MAX_REGISTER_ARRAY_DEPTH &&
+               value_map[parsed_drive[:target_token]].is_a?(ArrayForwardRef)
+              enable = stop_env[enable_name] if enable_name
+              write = enable ? gate_array_write(value_expr, enable) : value_expr
+              next [IR::SeqAssign.new(target: value_map[parsed_drive[:target_token]].name, expr: write)]
+            end
+
             enable_expr =
-              if enable_name && !ignore_enable
+              if enable_name
                 stop_env[enable_name] || IR::Literal.new(value: 0, width: 1)
               else
                 IR::Literal.new(value: 1, width: 1)
@@ -2401,6 +2405,21 @@ module RHDL
           end
         end
 
+        def explicit_register_reset(value_map, token, reset_value)
+          # Inverted resets are inlined expressions, not named wires. Recover
+          # the input and its polarity before the SSA temporary disappears.
+          expr = lookup_value(value_map, token, width: 1)
+          if expr.is_a?(IR::BinaryOp) && expr.op == :^ && expr.width == 1
+            signal, mask = expr.left, expr.right
+            signal, mask = mask, signal if signal.is_a?(IR::Literal)
+            if signal.is_a?(IR::Signal) && mask.is_a?(IR::Literal) && mask.value.to_i.odd?
+              return { name: signal.name.to_s, active_low: true, reset_value: reset_value || 0 }
+            end
+          end
+
+          { name: clock_name_for_token(value_map, token), active_low: false, reset_value: reset_value || 0 }
+        end
+
         def infer_implicit_clocked_reset(expr, reg_name:, clock_name:)
           simplified = simplify_expr(expr)
           return nil unless simplified.is_a?(IR::Mux)
@@ -2715,6 +2734,9 @@ module RHDL
           entries = Array(elements)
           return entries if entries.empty?
 
+          # Fold induction-variable arithmetic before deciding whether this
+          # write needs a mux per element.
+          index_expr = simplify_expr(index_expr, assume_mux_condition_truth: false)
           width = [index_expr.width.to_i, 1].max
           if index_expr.is_a?(IR::Literal)
             idx = [[index_expr.value.to_i, 0].max, entries.length - 1].min
@@ -2737,6 +2759,87 @@ module RHDL
               width: element_width
             )
           end
+        end
+
+        # A resultful LLHD process can probe its own RAM through a later SSA
+        # declaration. Wait until those aliases are known before deciding which
+        # updates can be implemented by a single memory write.
+        def lower_large_array_writes(processes, value_map, regs, memories, write_ports)
+          processes.delete_if do |process|
+            next false unless process.clocked
+            next false unless process.statements.any? { |s| s.is_a?(IR::SeqAssign) && s.expr.is_a?(ArrayWriteCandidate) }
+
+            statements = process.statements.flat_map do |stmt|
+              next stmt unless stmt.is_a?(IR::SeqAssign) && stmt.expr.is_a?(ArrayWriteCandidate)
+
+              write = stmt.expr
+              base = value_map[write.base_token]
+              name = stmt.target.to_s
+              unless base.is_a?(ArrayForwardRef) && base.name.to_s == name
+                next IR::SeqAssign.new(target: stmt.target, expr: pack_array_value(write))
+              end
+
+              enable = write.enable_expr || import_literal(value: 1, width: 1)
+              clear = write.clear_expr
+              enable = merge_array_enable(invert_boolean_expr(clear), enable) if clear
+              regs.reject! { |reg| reg.name.to_s == name }
+              unless memories.any? { |memory| memory.name.to_s == name }
+                memories << IR::Memory.new(name: name, depth: write.length, width: write.element_width, initial_data: [])
+              end
+              write_ports << IR::MemoryWritePort.new(
+                memory: name, clock: process.clock, addr: write.index_expr, data: write.new_element, enable: enable
+              )
+              next [] unless clear
+
+              build_memory_valid_words(base, write.index_expr, enable, clear, regs)
+            end
+            process.statements.replace(statements)
+            statements.empty?
+          end
+        end
+
+        # seq.firmem has no bulk clear. A reset clears one validity bit per
+        # address, avoiding a write port per row or an array-wide shift.
+        def build_memory_valid_words(base, addr, enable, clear, regs)
+          word_index, bit_index = memory_valid_indices(base, addr)
+          base.valid_words = []
+          mask = IR::BinaryOp.new(op: :<<, left: import_literal(value: 1, width: 64), right: bit_index, width: 64)
+          zero = import_literal(value: 0, width: 64)
+          Array.new((base.length + 63) / 64) do |slot|
+            name = "#{base.name}__valid_#{slot}"
+            regs << IR::Reg.new(name: name, width: 64)
+            word = import_signal(name: name, width: 64)
+            base.valid_words << word
+            selected = IR::BinaryOp.new(
+              op: :==, left: word_index, right: import_literal(value: slot, width: word_index.width), width: 1
+            )
+            updated = IR::BinaryOp.new(op: :|, left: word, right: mask, width: 64)
+            data = IR::Mux.new(
+              condition: merge_array_enable(selected, enable), when_true: updated, when_false: word, width: 64
+            )
+            IR::SeqAssign.new(
+              target: name, expr: IR::Mux.new(condition: clear, when_true: zero, when_false: data, width: 64)
+            )
+          end
+        end
+
+        def memory_valid_indices(base, addr)
+          width = Math.log2(base.length).ceil
+          addr = IR::Resize.new(expr: addr, width: width) if addr.width != width
+          [
+            IR::Slice.new(base: addr, range: (6...addr.width), width: addr.width - 6),
+            IR::Slice.new(base: addr, range: (0..5), width: 6)
+          ]
+        end
+
+        def read_valid_memory(base, addr, read)
+          word_index, bit_index = memory_valid_indices(base, addr)
+          word = select_array_element(elements: base.valid_words, index_expr: word_index, element_width: 64)
+          bit = IR::BinaryOp.new(op: :>>, left: word, right: bit_index, width: 64)
+          valid = IR::Slice.new(base: bit, range: (0..0), width: 1)
+          IR::Mux.new(
+            condition: valid, when_true: read, when_false: import_literal(value: 0, width: read.width), width: read.width
+          )
         end
 
         def pack_array_value(value)
@@ -3130,6 +3233,25 @@ module RHDL
               length: array_type[:len],
               element_width: array_type[:element_width]
             )
+            return
+          end
+
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_slice\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*\((!hw\.array<\d+xi\d+>)\)\s*->\s*(!hw\.array<\d+xi\d+>)\z/))
+            source = parse_array_type(m[4])
+            slice = parse_array_type(m[5])
+            array = lookup_array_value(value_map, m[2], source)
+            index_width = [Math.log2(source[:len]).ceil, 1].max
+            start = lookup_value(value_map, m[3], width: index_width)
+            elements = Array.new(slice[:len]) do |offset|
+              # CIRCT prints some unsigned offsets as negative bit patterns.
+              index = if start.is_a?(IR::Literal)
+                        import_literal(value: (start.value + offset) & ((1 << index_width) - 1), width: index_width)
+                      else
+                        IR::BinaryOp.new(op: :+, left: start, right: import_literal(value: offset, width: index_width), width: index_width)
+                      end
+              read_array_value(value: array, index_expr: index, length: source[:len], element_width: source[:element_width])
+            end
+            value_map[m[1]] = ArrayValue.new(elements: elements, length: slice[:len], element_width: slice[:element_width])
             return
           end
 
@@ -4421,7 +4543,6 @@ module RHDL
 
           data_expr = lookup_value(value_map, parsed[:data], width: width)
           clock_name = clock_name_for_token(value_map, parsed[:clock])
-          clock_name = clock_name_for_token(value_map, parsed[:clock])
           seq_expr = if parsed[:reset]
                        IR::Mux.new(
                          condition: lookup_value(value_map, parsed[:reset], width: 1),
@@ -4433,11 +4554,11 @@ module RHDL
                        data_expr
                      end
           seq_expr = simplify_expr(seq_expr, assume_mux_condition_truth: false)
-          implicit_reset = parsed[:reset] ? nil : infer_implicit_clocked_reset(
-            seq_expr,
-            reg_name: reg_name,
-            clock_name: clock_name
-          )
+          reset = if parsed[:reset]
+                    explicit_register_reset(value_map, parsed[:reset], reg_reset)
+                  else
+                    infer_implicit_clocked_reset(seq_expr, reg_name: reg_name, clock_name: clock_name)
+                  end
 
           seq_stmt = IR::SeqAssign.new(target: reg_name, expr: seq_expr)
           processes << IR::Process.new(
@@ -4445,19 +4566,9 @@ module RHDL
             statements: [seq_stmt],
             clocked: true,
             clock: clock_name,
-            reset: if parsed[:reset]
-                     clock_name_for_token(value_map, parsed[:reset])
-                   else
-                     implicit_reset&.fetch(:name, nil)
-                   end,
-            reset_active_low: parsed[:reset] ? false : implicit_reset&.fetch(:active_low, false) || false,
-            reset_values: if parsed[:reset]
-                            { reg_name => (reg_reset || 0) }
-                          elsif implicit_reset
-                            { reg_name => implicit_reset.fetch(:reset_value, 0) }
-                          else
-                            {}
-                          end
+            reset: reset&.fetch(:name),
+            reset_active_low: reset&.fetch(:active_low) || false,
+            reset_values: reset ? { reg_name => reset.fetch(:reset_value) } : {}
           )
           value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
           true
@@ -4678,11 +4789,11 @@ module RHDL
                        data_expr
                      end
           seq_expr = simplify_expr(seq_expr, assume_mux_condition_truth: false)
-          implicit_reset = parsed[:reset] ? nil : infer_implicit_clocked_reset(
-            seq_expr,
-            reg_name: reg_name,
-            clock_name: clock_name
-          )
+          reset = if parsed[:reset]
+                    explicit_register_reset(value_map, parsed[:reset], reg_reset)
+                  else
+                    infer_implicit_clocked_reset(seq_expr, reg_name: reg_name, clock_name: clock_name)
+                  end
 
           seq_stmt = IR::SeqAssign.new(target: reg_name, expr: seq_expr)
           processes << IR::Process.new(
@@ -4690,19 +4801,9 @@ module RHDL
             statements: [seq_stmt],
             clocked: true,
             clock: clock_name,
-            reset: if parsed[:reset]
-                     clock_name_for_token(value_map, parsed[:reset])
-                   else
-                     implicit_reset&.fetch(:name, nil)
-                   end,
-            reset_active_low: parsed[:reset] ? false : implicit_reset&.fetch(:active_low, false) || false,
-            reset_values: if parsed[:reset]
-                            { reg_name => (reg_reset || 0) }
-                          elsif implicit_reset
-                            { reg_name => implicit_reset.fetch(:reset_value, 0) }
-                          else
-                            {}
-                          end
+            reset: reset&.fetch(:name),
+            reset_active_low: reset&.fetch(:active_low) || false,
+            reset_values: reset ? { reg_name => reset.fetch(:reset_value) } : {}
           )
           value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
           true
@@ -4851,7 +4952,7 @@ module RHDL
                          length: length,
                          element_width: element_width
                        )
-                       write_array_elements(
+                       updates = write_array_elements(
                          elements: base_elements,
                          index_expr: ensure_expr_with_width(
                            value.index_expr,
@@ -4860,6 +4961,21 @@ module RHDL
                          new_element: ensure_expr_with_width(value.new_element, width: element_width),
                          element_width: element_width
                        )
+                       updates.each_with_index.map do |updated, idx|
+                         if value.enable_expr
+                           updated = IR::Mux.new(
+                             condition: value.enable_expr, when_true: updated,
+                             when_false: base_elements[idx], width: element_width
+                           )
+                         end
+                         if value.clear_expr
+                           updated = IR::Mux.new(
+                             condition: value.clear_expr, when_true: import_literal(value: 0, width: element_width),
+                             when_false: updated, width: element_width
+                           )
+                         end
+                         updated
+                       end
                      when ArrayForwardRef
                        base = import_signal(name: value.name, width: value.width)
                        Array.new(length) do |idx|
@@ -4891,13 +5007,6 @@ module RHDL
 
         def select_array_element(elements:, index_expr:, element_width:)
           return import_literal(value: 0, width: element_width) if elements.empty?
-          # Large dynamic array selects (for inferred RAMs) can explode into
-          # extremely large mux trees that are not loadable by Ruby parsers.
-          # Keep import stable by capping expansion size.
-          if elements.length > MAX_ARRAY_SELECT_ELEMENTS && !index_expr.is_a?(IR::Literal)
-            return import_literal(value: 0, width: element_width)
-          end
-
           if index_expr.is_a?(IR::Literal)
             idx = [[index_expr.value.to_i, 0].max, elements.length - 1].min
             return elements[idx]
@@ -5555,14 +5664,15 @@ module RHDL
               expr_memo: expr_memo,
               visiting: visiting
             )
-            if memory_names.include?(expr.base_name.to_s)
-              resolved = IR::MemoryRead.new(
-                memory: expr.base_name,
-                addr: resolved_addr,
-                width: expr.width
-              )
+            base = value_map[expr.base_token]
+            name = base.is_a?(ArrayForwardRef) ? base.name : expr.base_name
+            if memory_names.include?(name.to_s)
+              resolved = IR::MemoryRead.new(memory: name, addr: resolved_addr, width: expr.width)
+              if base.is_a?(ArrayForwardRef) && base.valid_words
+                resolved = read_valid_memory(base, resolved_addr, resolved)
+              end
             else
-              base_signal = import_signal(name: expr.base_name, width: expr.length.to_i * expr.element_width.to_i)
+              base_signal = import_signal(name: name, width: expr.length.to_i * expr.element_width.to_i)
               elements = Array.new(expr.length.to_i) do |idx|
                 low = idx * expr.element_width.to_i
                 IR::Slice.new(
@@ -6302,6 +6412,8 @@ module RHDL
             end
           end
 
+          # CIRCT expressions form a DAG. Preserve sharing across all reads in this module.
+          memo = {}.compare_by_identity
           [
             IR::ModuleOp.new(
               name: mod.name,
@@ -6309,15 +6421,15 @@ module RHDL
               nets: mod.nets,
               regs: Array(mod.regs).reject { |reg| recovered.key?(reg.name.to_s) },
               assigns: Array(mod.assigns).map do |assign|
-              IR::Assign.new(
-                target: assign.target,
-                expr: simplify_expr(rewrite_memory_like_register_reads(assign.expr, recovered))
-              )
-            end,
-            processes: Array(remaining_processes).map do |process|
-              IR::Process.new(
-                name: process.name,
-                  statements: rewrite_memory_like_register_statements(process.statements, recovered),
+                IR::Assign.new(
+                  target: assign.target,
+                  expr: simplify_expr(rewrite_memory_like_register_reads(assign.expr, recovered, memo))
+                )
+              end,
+              processes: Array(remaining_processes).map do |process|
+                IR::Process.new(
+                  name: process.name,
+                  statements: rewrite_memory_like_register_statements(process.statements, recovered, memo),
                   clocked: process.clocked,
                   clock: process.clock,
                   sensitivity_list: process.sensitivity_list,
@@ -6611,19 +6723,19 @@ module RHDL
           )
         end
 
-        def rewrite_memory_like_register_statements(statements, recovered)
+        def rewrite_memory_like_register_statements(statements, recovered, memo)
           Array(statements).map do |stmt|
             case stmt
             when IR::SeqAssign
               IR::SeqAssign.new(
                 target: stmt.target,
-                expr: simplify_expr(rewrite_memory_like_register_reads(stmt.expr, recovered))
+                expr: simplify_expr(rewrite_memory_like_register_reads(stmt.expr, recovered, memo))
               )
             when IR::If
               IR::If.new(
-                condition: simplify_expr(rewrite_memory_like_register_reads(stmt.condition, recovered)),
-                then_statements: rewrite_memory_like_register_statements(stmt.then_statements, recovered),
-                else_statements: rewrite_memory_like_register_statements(stmt.else_statements, recovered)
+                condition: simplify_expr(rewrite_memory_like_register_reads(stmt.condition, recovered, memo)),
+                then_statements: rewrite_memory_like_register_statements(stmt.then_statements, recovered, memo),
+                else_statements: rewrite_memory_like_register_statements(stmt.else_statements, recovered, memo)
               )
             else
               stmt
@@ -6631,9 +6743,13 @@ module RHDL
           end
         end
 
-        def rewrite_memory_like_register_reads(expr, recovered)
+        def rewrite_memory_like_register_reads(expr, recovered, memo = {}.compare_by_identity)
           return expr if expr.nil?
 
+          memo[expr] ||= rewrite_memory_like_register_read(expr, recovered, memo)
+        end
+
+        def rewrite_memory_like_register_read(expr, recovered, memo)
           if expr.is_a?(IR::Slice) && (info = recovered[expr.base.name.to_s] if expr.base.is_a?(IR::Signal))
             low = [expr.range.begin.to_i, (expr.range.exclude_end? ? expr.range.end.to_i - 1 : expr.range.end.to_i)].min
             slot_index = low / info[:element_width].to_i
@@ -6653,44 +6769,44 @@ module RHDL
           when IR::UnaryOp
             IR::UnaryOp.new(
               op: expr.op,
-              operand: rewrite_memory_like_register_reads(expr.operand, recovered),
+              operand: rewrite_memory_like_register_reads(expr.operand, recovered, memo),
               width: expr.width.to_i
             )
           when IR::BinaryOp
             IR::BinaryOp.new(
               op: expr.op,
-              left: rewrite_memory_like_register_reads(expr.left, recovered),
-              right: rewrite_memory_like_register_reads(expr.right, recovered),
+              left: rewrite_memory_like_register_reads(expr.left, recovered, memo),
+              right: rewrite_memory_like_register_reads(expr.right, recovered, memo),
               width: expr.width.to_i
             )
           when IR::Mux
             IR::Mux.new(
-              condition: rewrite_memory_like_register_reads(expr.condition, recovered),
-              when_true: rewrite_memory_like_register_reads(expr.when_true, recovered),
-              when_false: rewrite_memory_like_register_reads(expr.when_false, recovered),
+              condition: rewrite_memory_like_register_reads(expr.condition, recovered, memo),
+              when_true: rewrite_memory_like_register_reads(expr.when_true, recovered, memo),
+              when_false: rewrite_memory_like_register_reads(expr.when_false, recovered, memo),
               width: expr.width.to_i
             )
           when IR::Concat
             IR::Concat.new(
-              parts: Array(expr.parts).map { |part| rewrite_memory_like_register_reads(part, recovered) },
+              parts: Array(expr.parts).map { |part| rewrite_memory_like_register_reads(part, recovered, memo) },
               width: expr.width.to_i
             )
           when IR::Slice
             IR::Slice.new(
-              base: rewrite_memory_like_register_reads(expr.base, recovered),
+              base: rewrite_memory_like_register_reads(expr.base, recovered, memo),
               range: expr.range,
               width: expr.width.to_i
             )
           when IR::Resize
             IR::Resize.new(
-              expr: rewrite_memory_like_register_reads(expr.expr, recovered),
+              expr: rewrite_memory_like_register_reads(expr.expr, recovered, memo),
               width: expr.width.to_i
             )
           when IR::Case
             IR::Case.new(
-              selector: rewrite_memory_like_register_reads(expr.selector, recovered),
-              cases: expr.cases.transform_values { |value| rewrite_memory_like_register_reads(value, recovered) },
-              default: rewrite_memory_like_register_reads(expr.default, recovered),
+              selector: rewrite_memory_like_register_reads(expr.selector, recovered, memo),
+              cases: expr.cases.transform_values { |value| rewrite_memory_like_register_reads(value, recovered, memo) },
+              default: rewrite_memory_like_register_reads(expr.default, recovered, memo),
               width: expr.width.to_i
             )
           else
@@ -6881,10 +6997,15 @@ module RHDL
               length: value.length,
               element_width: value.element_width,
               enable_expr: value.enable_expr ? simplify_expr(value.enable_expr, assume_mux_condition_truth: assume_mux_condition_truth) : nil,
+              clear_expr: value.clear_expr,
               hold_token: value.hold_token,
               hold_name: value.hold_name
             )
           when ArrayValue
+            # Preserve shared elements across loop iterations. An array clear
+            # otherwise rebuilds every untouched slice on each indexed write.
+            return value if value.length > IR::MAX_REGISTER_ARRAY_DEPTH
+
             ArrayValue.new(
               elements: Array(value.elements).map do |element|
                 simplify_expr(element, assume_mux_condition_truth: assume_mux_condition_truth)

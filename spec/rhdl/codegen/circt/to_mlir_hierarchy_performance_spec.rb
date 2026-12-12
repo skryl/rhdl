@@ -232,7 +232,7 @@ RSpec.describe 'RHDL::Codegen CIRCT fresh export performance' do
     expect(source.scan(/q[01] <= #{Regexp.escape(shared_local)}\b/).length).to eq(2)
   end
 
-  it 'reuses raised shared locals during fresh hierarchy export across assignments' do
+  it 'reuses shared expressions in both raised hierarchy and fresh DSL exports' do
     mod = shared_slice_outputs_module
 
     capture_ir_ctor_counts do |counts|
@@ -246,7 +246,13 @@ RSpec.describe 'RHDL::Codegen CIRCT fresh export performance' do
       expect(result.success?).to be(true)
       component_class = result.components.fetch('shared_slice_outputs')
 
-      mlir = component_class.to_mlir_hierarchy(top_name: 'shared_slice_outputs')
+      # Hierarchy export reuses the attached imported module. Direct export
+      # rebuilds the raised DSL and exercises its expression cache.
+      hierarchy = component_class.to_mlir_hierarchy(top_name: 'shared_slice_outputs')
+      expect(hierarchy).to include('hw.module @shared_slice_outputs')
+      expect(hierarchy).to include('comb.extract %a from 4')
+
+      mlir = component_class.to_mlir(top_name: 'shared_slice_outputs')
 
       expect(mlir).to include('hw.module @shared_slice_outputs')
       expect(counts[:slice]).to eq(2)

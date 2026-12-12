@@ -137,7 +137,7 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
       expect(mlir).to include('comb.add')
       expect(mlir).to include('comb.icmp')
       expect(mlir).to include('comb.mux')
-      expect(mlir).to include('seq.compreg')
+      expect(mlir).to include('seq.firreg')
       expect(mlir).to include('hw.output')
     end
 
@@ -229,6 +229,33 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
       expect(imported).to be_success
     end
 
+    it 'keeps large writable memories as zero-latency firmem reads and clocked writes' do
+      addr = ir::Signal.new(name: :addr, width: 18)
+      mod = ir::ModuleOp.new(
+        name: 'large_mem',
+        ports: [
+          ir::Port.new(name: :clk, direction: :in, width: 1),
+          ir::Port.new(name: :addr, direction: :in, width: 18),
+          ir::Port.new(name: :din, direction: :in, width: 8),
+          ir::Port.new(name: :dout, direction: :out, width: 8)
+        ],
+        nets: [], regs: [], processes: [],
+        assigns: [ir::Assign.new(target: :dout, expr: ir::MemoryRead.new(memory: :mem, addr: addr, width: 8))],
+        memories: [ir::Memory.new(name: :mem, depth: 232_960, width: 8)],
+        write_ports: [
+          ir::MemoryWritePort.new(memory: :mem, clock: :clk, addr: addr,
+                                  data: ir::Signal.new(name: :din, width: 8),
+                                  enable: ir::Literal.new(value: 1, width: 1))
+        ]
+      )
+
+      mlir = described_class.generate(mod)
+      expect(mlir).to include('seq.firmem 0, 1, undefined, port_order : <232960 x 8>')
+      expect(mlir).to include('seq.firmem.read_port %mem[%addr]')
+      expect(mlir).to include('seq.firmem.write_port %mem[%addr] = %din')
+      expect(mlir).not_to include('hw.array_inject')
+    end
+
     it 'short-circuits mux emission when the condition resolves to a constant' do
       mod = ir::ModuleOp.new(
         name: 'const_mux_short_circuit',
@@ -303,7 +330,7 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
       expect(mlir).to include('hw.module @b')
     end
 
-    it 'lowers nested sequential if trees into mux expressions and one compreg per target' do
+    it 'lowers nested sequential if trees into mux expressions and one firreg per target' do
       mod = ir::ModuleOp.new(
         name: 'seq_nested_if',
         ports: [
@@ -344,11 +371,11 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
 
       mlir = described_class.generate(mod)
       expect(mlir.scan(/comb\.mux/).length).to be >= 2
-      expect(mlir.scan(/seq\.compreg/).length).to eq(1)
+      expect(mlir.scan(/seq\.firreg/).length).to eq(1)
       expect(mlir).to include('hw.output')
     end
 
-    it 'resizes sequential next-state expressions to the declared register width before seq.compreg' do
+    it 'resizes sequential next-state expressions to the declared register width before seq.firreg' do
       mod = ir::ModuleOp.new(
         name: 'seq_width_trim',
         ports: [
@@ -386,8 +413,8 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
 
       mlir = described_class.generate(mod)
       expect(mlir).to include('comb.extract')
-      expect(mlir).to match(/seq\.compreg .* : i8/)
-      expect(mlir).not_to match(/%q_8 = seq\.compreg .* : i9/)
+      expect(mlir).to match(/seq\.firreg .* : i8/)
+      expect(mlir).not_to match(/seq\.firreg .* : i9/)
     end
 
     it 'emits divu and modu for division and modulo binary ops' do
@@ -838,6 +865,9 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
 
       mlir = described_class.generate(mod)
       expect(mlir).to include('hw.module @param_mod<width: i4 = 8, enable: i1 = 1>(in %a: i8, out y: i8) {')
+      imported = RHDL::Codegen.import_circt_mlir(mlir, strict: true, top: 'param_mod')
+      expect(imported).to be_success
+      expect(imported.modules.first.parameters).to include('width' => 8, 'enable' => 1)
     end
   end
 end

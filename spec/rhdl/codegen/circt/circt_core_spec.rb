@@ -32,6 +32,19 @@ module RHDL
       port [:u, :y] => :y
     end
 
+    class CIRCTDefaultChild < RHDL::Sim::Component
+      parameter :bits, default: 4
+      parameter :offset, default: 1
+      input :data, width: :bits, default: ->(width, params) { (1 << width) - params.fetch(:offset) }
+      input :enable, default: 1
+    end
+
+    class CIRCTDefaultTop < RHDL::Sim::Component
+      input :enable
+      instance :u, CIRCTDefaultChild, bits: 6, offset: 3
+      port :enable => [:u, :enable]
+    end
+
     class CIRCTSharedChildTop < RHDL::Sim::Component
       input :a, width: 8
       output :y0, width: 8
@@ -109,6 +122,15 @@ RSpec.describe 'CIRCT core IR pipeline' do
         .once
       expect(assign_targets).to include('u0__a', 'u1__a', 'y0', 'y1')
       expect(net_names).to include('u0__y', 'u1__y')
+    end
+
+    it 'evaluates unconnected input defaults with the child instance width and parameters' do
+      flat = RHDL::SpecFixtures::CIRCTDefaultTop.to_flat_circt_nodes
+      data = flat.assigns.find { |assign| assign.target.to_s == 'u__data' }
+      enable = flat.assigns.select { |assign| assign.target.to_s == 'u__enable' }
+
+      expect(data.expr).to have_attributes(width: 6, value: 61)
+      expect(enable.map(&:expr)).to contain_exactly(have_attributes(name: 'enable'))
     end
 
     it 'serializes instance connections with structured expression payloads' do

@@ -381,24 +381,24 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
     [expr.respond_to?(:width) ? expr.width.to_i : 0, child_width].max
   end
 
-  it 'dumps shared expression DAGs without timing out' do
+  def build_shared_runtime_dag(width:)
     sel = ir::Signal.new(name: :sel, width: 1)
-    shared = ir::Signal.new(name: :a, width: 8)
+    shared = ir::Signal.new(name: :a, width: width)
     100.times do |idx|
       shared = ir::Mux.new(
         condition: idx.even? ? sel : ir::UnaryOp.new(op: :'~', operand: sel, width: 1),
         when_true: shared,
         when_false: shared,
-        width: 8
+        width: width
       )
     end
 
-    mod = ir::ModuleOp.new(
+    ir::ModuleOp.new(
       name: 'runtime_shared_dag',
       ports: [
         ir::Port.new(name: :sel, direction: :in, width: 1),
-        ir::Port.new(name: :a, direction: :in, width: 8),
-        ir::Port.new(name: :y, direction: :out, width: 8)
+        ir::Port.new(name: :a, direction: :in, width: width),
+        ir::Port.new(name: :y, direction: :out, width: width)
       ],
       nets: [],
       regs: [],
@@ -410,19 +410,28 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
       sync_read_ports: [],
       parameters: {}
     )
+  end
 
-    json = nil
-    expect do
-      Timeout.timeout(2) do
-        json = described_class.dump(mod)
-      end
-    end.not_to raise_error
+  it 'dumps shared expression DAGs without timing out' do
+    mod = build_shared_runtime_dag(width: 8)
+    [false, true].each do |compact|
+      json = Timeout.timeout(2) { described_class.dump(mod, compact_exprs: compact) }
+      payload = JSON.parse(json)
+      expect(payload.fetch('circt_json_version')).to eq(1)
+      runtime_mod = payload.fetch('modules').fetch(0)
+      expect(runtime_mod.fetch('nets')).not_to be_empty
+      expect(runtime_mod.fetch('assigns').length).to be > 1
+    end
+  end
 
-    payload = JSON.parse(json)
-    expect(payload.fetch('circt_json_version')).to eq(1)
-    runtime_mod = payload.fetch('modules').fetch(0)
-    expect(runtime_mod.fetch('nets')).not_to be_empty
-    expect(runtime_mod.fetch('assigns').length).to be > 1
+  it 'shares wide subexpressions in compact JSON without creating overwide temporary nets' do
+    mod = build_shared_runtime_dag(width: 129)
+    json = Timeout.timeout(2) { described_class.dump(mod, compact_exprs: true) }
+    runtime_mod = JSON.parse(json).fetch('modules').first
+    muxes = runtime_mod.fetch('exprs').select { |expr| expr.fetch('kind') == 'mux' }
+    expect(muxes.length).to eq(100)
+    expect(muxes).to all(satisfy { |mux| mux.fetch('when_true') == mux.fetch('when_false') })
+    expect(runtime_mod.fetch('nets')).to be_empty
   end
 
   it 'can serialize shared runtime DAGs with compact expression refs' do
