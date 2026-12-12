@@ -3,30 +3,21 @@
 require 'spec_helper'
 require 'rhdl/codegen'
 
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_aoi21_4x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_aoi22_2x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_buf_10x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_inv_10x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_minbuf_5x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_muxi21_2x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_nand2_10x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_nand3_4x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_nor3_8x'
-require_relative '../../../../../../../examples/sparc64/import/T1-common/u1/bw_u1_soffm2_4x'
+RSpec.describe 'SPARC64 U1 runtime primitives', timeout: 480 do
+  include Sparc64UnitSupport::RuntimeImportRequirements
 
-RSpec.describe 'SPARC64 U1 runtime primitives' do
-  def build_sim(component_class)
+  def build_sim(module_name)
     skip 'IR compiler backend unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
     ir_json = RHDL::Sim::Native::IR.sim_json(
-      component_class.to_flat_circt_nodes(top_name: component_class.verilog_module_name),
+      imported_component(module_name).to_flat_circt_nodes(top_name: module_name),
       backend: :compiler
     )
     RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :compiler)
   end
 
   it 'implements the combinational gate shims on the compiler backend' do
-    inv = build_sim(BwU1Inv10x)
+    inv = build_sim('bw_u1_inv_10x')
     inv.reset
     inv.poke('a', 0)
     inv.evaluate
@@ -35,13 +26,13 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     inv.evaluate
     expect(inv.peek('z')).to eq(0)
 
-    buf = build_sim(BwU1Buf10x)
+    buf = build_sim('bw_u1_buf_10x')
     buf.reset
     buf.poke('a', 1)
     buf.evaluate
     expect(buf.peek('z')).to eq(1)
 
-    minbuf = build_sim(BwU1Minbuf5x)
+    minbuf = build_sim('bw_u1_minbuf_5x')
     minbuf.reset
     minbuf.poke('a', 0)
     minbuf.evaluate
@@ -50,7 +41,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     minbuf.evaluate
     expect(minbuf.peek('z')).to eq(1)
 
-    nand2 = build_sim(BwU1Nand210x)
+    nand2 = build_sim('bw_u1_nand2_10x')
     nand2.reset
     nand2.poke('a', 1)
     nand2.poke('b', 1)
@@ -60,7 +51,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     nand2.evaluate
     expect(nand2.peek('z')).to eq(1)
 
-    nand3 = build_sim(BwU1Nand34x)
+    nand3 = build_sim('bw_u1_nand3_4x')
     nand3.reset
     nand3.poke('a', 1)
     nand3.poke('b', 1)
@@ -71,7 +62,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     nand3.evaluate
     expect(nand3.peek('z')).to eq(1)
 
-    nor3 = build_sim(BwU1Nor38x)
+    nor3 = build_sim('bw_u1_nor3_8x')
     nor3.reset
     nor3.poke('a', 0)
     nor3.poke('b', 0)
@@ -82,7 +73,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     nor3.evaluate
     expect(nor3.peek('z')).to eq(0)
 
-    aoi21 = build_sim(BwU1Aoi214x)
+    aoi21 = build_sim('bw_u1_aoi21_4x')
     aoi21.reset
     aoi21.poke('a', 0)
     aoi21.poke('b1', 0)
@@ -93,7 +84,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     aoi21.evaluate
     expect(aoi21.peek('z')).to eq(0)
 
-    aoi22 = build_sim(BwU1Aoi222x)
+    aoi22 = build_sim('bw_u1_aoi22_2x')
     aoi22.reset
     aoi22.poke('a1', 0)
     aoi22.poke('a2', 1)
@@ -106,7 +97,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
     aoi22.evaluate
     expect(aoi22.peek('z')).to eq(0)
 
-    muxi = build_sim(BwU1Muxi212x)
+    muxi = build_sim('bw_u1_muxi21_2x')
     muxi.reset
     muxi.poke('s', 0)
     muxi.poke('d0', 0)
@@ -119,7 +110,7 @@ RSpec.describe 'SPARC64 U1 runtime primitives' do
   end
 
   it 'implements the scanable mux flop shim on the compiler backend' do
-    sim = build_sim(BwU1Soffm24x)
+    sim = build_sim('bw_u1_soffm2_4x')
     sim.reset
 
     sim.poke('ck', 0)

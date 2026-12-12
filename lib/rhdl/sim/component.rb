@@ -135,6 +135,12 @@ module RHDL
 
         # Build the graph
         @local_dependency_graph.build
+
+        # Direct instance-to-instance connections can change without touching
+        # a parent wire. Track them too when testing for a stable hierarchy.
+        @sibling_wires = self.class._connection_defs.filter_map do |connection|
+          resolve_wire(connection[:source]) if connection[:source].is_a?(Array) && connection[:dest].is_a?(Array)
+        end.uniq
       end
 
       def input(name, width: 1)
@@ -192,6 +198,10 @@ module RHDL
 
         rising_edges = []
         collect_component_rising_edges(self, rising_edges)
+        # Sampling only queues updates, including asynchronous resets.
+        # Without any pending updates the first settle is still valid.
+        return if rising_edges.empty?
+
         rising_edges.each(&:update_outputs)
 
         stabilize_component_hierarchy(self, max_iterations: max_iterations)
@@ -203,46 +213,70 @@ module RHDL
           component.class.sequential_defined?
       end
 
-      def component_state_snapshot(component)
-        snapshot = {}
-
-        component.outputs.each do |name, wire|
-          snapshot[[:out, name]] = wire.get
-        end
-
-        component.internal_signals.each do |name, wire|
-          snapshot[[:sig, name]] = wire.get
-        end
-
-        snapshot
+      def component_state_snapshot
+        # Ports and wires have a fixed order throughout a settle pass.
+        # Compare the values without building a composite key for every wire.
+        wires = @outputs.values.concat(@internal_signals.values)
+        wires.concat(@sibling_wires) if @sibling_wires
+        wires.map!(&:get)
       end
+
+      # Opt in for hierarchies whose combinational blocks depend only on
+      # wires. Custom behavior can read external state, so leave it off by
+      # default. Clock sampling and register updates always run separately.
+      def cache_combinational_behavior!
+        @behavior_snapshots = {}.compare_by_identity
+        self
+      end
+
+      def behavior_changed?(component)
+        return true unless @behavior_snapshots
+        return true unless component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
+        return true if component.respond_to?(:mem_read)
+
+        # The block can read its own outputs and internal signals. Compare
+        # the values from before evaluation so feedback still settles.
+        values = component.inputs.values.concat(component.outputs.values)
+        values.concat(component.internal_signals.values).map!(&:get)
+        return false if @behavior_snapshots[component] == values
+
+        @behavior_snapshots[component] = values
+        true
+      end
+
+      def settle_behavior(component)
+        return unless component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
+
+        component.execute_behavior if behavior_changed?(component)
+      end
+      private :behavior_changed?, :settle_behavior
 
       def stabilize_component_hierarchy(component, max_iterations:)
         iterations = 0
 
         while iterations < max_iterations
-          old_values = component_state_snapshot(component)
+          old_values = component.component_state_snapshot
 
-          component.execute_behavior if component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
+          settle_behavior(component)
 
           component.instance_variable_get(:@subcomponents)&.each_value do |sub|
             if sequential_component_node?(sub)
               # Sequential descendants hold their current state during the
               # settle phase. If they also expose combinational behavior,
               # refresh that behavior without advancing the clocked state.
-              sub.execute_behavior if sub.class.respond_to?(:behavior_defined?) && sub.class.behavior_defined?
+              settle_behavior(sub)
             elsif sub.instance_variable_defined?(:@subcomponents) &&
                   sub.instance_variable_get(:@subcomponents)&.any?
               stabilize_component_hierarchy(sub, max_iterations: max_iterations)
-            else
+            elsif behavior_changed?(sub)
               sub.propagate
             end
           end
 
-          component.execute_behavior if component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
+          settle_behavior(component)
 
           iterations += 1
-          break if component_state_snapshot(component) == old_values
+          break if component.component_state_snapshot == old_values
         end
       end
 

@@ -293,6 +293,9 @@ module RHDL
           # Define state initialization method
           define_method(:_init_seq_state) do
             return if @_seq_state
+            @_derived_controls = self.class._sequential_blocks.any? do |seq_block|
+              !@inputs.key?(seq_block.clock) || (seq_block.reset && !@inputs.key?(seq_block.reset))
+            end
             @_seq_state = {}
             self.class._reset_values.each do |name, value|
               @_seq_state[name] = value
@@ -315,8 +318,9 @@ module RHDL
             @_prev_clk_by_name ||= {}
             rising_by_clock = {}
             blocks.map(&:clock).compact.map(&:to_sym).uniq.each do |clock_name|
-              clk_val = in_val(clock_name)
-              prev_clk = @_prev_clk_by_name.fetch(clock_name, 0)
+              clk_val = resolve_wire(clock_name)&.get || 0
+              # An inverted clock can start high without having seen an edge.
+              prev_clk = @_prev_clk_by_name.fetch(clock_name) { @inputs.key?(clock_name) ? 0 : clk_val }
               rising_by_clock[clock_name] = (prev_clk == 0 && clk_val == 1)
               @_prev_clk_by_name[clock_name] = clk_val
             end
@@ -327,7 +331,7 @@ module RHDL
             blocks.each do |seq_block|
               needs_reset =
                 if seq_block.reset
-                  reset_value = in_val(seq_block.reset)
+                  reset_value = resolve_wire(seq_block.reset)&.get || 0
                   if RHDL::DSL::Sequential.active_low_reset_name?(seq_block.reset)
                     reset_value == 0
                   else
@@ -439,6 +443,10 @@ module RHDL
             # Propagate subcomponents first (if any)
             if @local_dependency_graph && !@subcomponents.empty?
               propagate_subcomponents
+            elsif @_derived_controls && self.class.behavior_defined?
+              # Hierarchies settle combinational logic before sampling. Do the
+              # same for standalone components with derived clocks or resets.
+              self.class.execute_behavior_for_simulation(self)
             end
 
             # Single-phase: sample and update together

@@ -129,13 +129,17 @@ module Sparc64ParityHelper
     staged_inputs = Array(staged_paths || staged_path).compact
     stem = File.basename(original_inputs.first || staged_inputs.first, File.extname(original_inputs.first || staged_inputs.first))
 
+    # Both dependency closures still go through circt-verilog. If their MLIR
+    # is identical, a second import would rebuild the same hierarchy.
+    signature_cache = {}
     original_report = semantic_signature_report_for_verilog_paths(
       inputs: original_inputs,
       base_dir: File.join(base_dir, 'original'),
       stem: stem,
       include_dirs: original_include_dirs,
       top_module: top_module,
-      module_names: module_names
+      module_names: module_names,
+      signature_cache: signature_cache
     )
     staged_report = semantic_signature_report_for_verilog_paths(
       inputs: staged_inputs,
@@ -143,7 +147,8 @@ module Sparc64ParityHelper
       stem: stem,
       include_dirs: staged_include_dirs,
       top_module: top_module,
-      module_names: module_names
+      module_names: module_names,
+      signature_cache: signature_cache
     )
 
     {
@@ -180,7 +185,8 @@ module Sparc64ParityHelper
     if expected_level == :sequential && !source.include?('sequential clock:')
       issues << "expected sequential DSL for #{module_name}, but #{generated_ruby_path} does not include `sequential clock:`"
     end
-    if %i[sequential behavioral].include?(expected_level) && !source.include?('behavior do')
+    if %i[sequential behavioral].include?(expected_level) && !source.include?('behavior do') &&
+       !(expected_level == :sequential && registered_outputs_only?(expected_body, source))
       issues << "expected behavioral DSL for #{module_name}, but #{generated_ruby_path} does not include `behavior do`"
     end
     if expected_level == :structural && actual_level == :unknown && !outputless_module?(expected_body)
@@ -275,7 +281,9 @@ module Sparc64ParityHelper
           sim.poke(vector_plan[:clock_name], 1)
           sim.tick
           sim.poke(vector_plan[:clock_name], 0)
-          sim.evaluate
+          # Verilator samples after both edges. An evaluate here would
+          # swallow the rising edge of an inverted clock.
+          sim.tick
         else
           sim.tick
         end
@@ -301,6 +309,9 @@ module Sparc64ParityHelper
 
   def ruby_runtime_report(component_class:, vector_plan:)
     component = component_class.new('dut')
+    # Raised combinational blocks are pure functions of their wires. Reuse
+    # unchanged results while settling large hierarchies on the Ruby backend.
+    component.cache_combinational_behavior!
     outputs = component_ports(component_class).select { |port| port[:direction] == :out }
 
     results = vector_plan.fetch(:steps).map do |step|
@@ -414,8 +425,10 @@ module Sparc64ParityHelper
         '--top-module', wrapper_top,
         '--x-assign', '0',
         '--x-initial', '0',
-        '--no-timing',
-        '-O0',
+        # Keep Verilator's module inlining. These short vector runs spend
+        # most of their time compiling the generated C++, not simulating.
+        '-CFLAGS', '-O0',
+        '--output-split', '100000',
         '--Mdir', obj_dir,
         *VERILATOR_WARNING_FLAGS,
         *Array(include_dirs).sort.map { |dir| "-I#{dir}" },
@@ -507,13 +520,8 @@ module Sparc64ParityHelper
       return 'IR native parity backend unavailable'
     end
 
-    runtime_probe = compiler_runtime_probe(component_class)
-    unless runtime_probe[:success]
-      return "IR native parity runtime export is not available for #{component_class}: #{runtime_probe[:error]}"
-    end
-
-    runtime_json = runtime_probe[:runtime_json]
-
+    # A full hierarchy export can take minutes. Check declared widths before
+    # flattening, then check the generated nets, registers and memories too.
     unsupported_ports = unsupported_ir_ports(component_class, max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH)
     unless unsupported_ports.empty?
       port_list = unsupported_ports.first(8).map do |port|
@@ -526,10 +534,22 @@ module Sparc64ParityHelper
              "#{component_class} exposes #{port_list}#{suffix} (max #{max_width})"
     end
 
-    unsupported_signals = unsupported_ir_internal_signals(
-      runtime_json: runtime_json,
-      max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
-    )
+    unsupported_signals = component_class._signals.filter_map do |signal|
+      { name: signal.name, width: signal.width } if signal.width.to_i > MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
+    end
+    if unsupported_signals.empty?
+      runtime_probe = compiler_runtime_probe(component_class)
+      unless runtime_probe[:success]
+        return "IR native parity runtime export is not available for #{component_class}: #{runtime_probe[:error]}"
+      end
+
+      runtime_json = runtime_probe[:runtime_json]
+
+      unsupported_signals = unsupported_ir_internal_signals(
+        runtime_json: runtime_json,
+        max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
+      )
+    end
     unless unsupported_signals.empty?
       signal_list = unsupported_signals.first(8).map do |signal|
         "#{signal[:name]}(#{signal[:width]})"
@@ -880,7 +900,8 @@ module Sparc64ParityHelper
     normalized_semantic_signature_from_mlir(mlir)
   end
 
-  def semantic_signature_report_for_verilog_paths(inputs:, base_dir:, stem:, include_dirs:, top_module:, module_names:)
+  def semantic_signature_report_for_verilog_paths(inputs:, base_dir:, stem:, include_dirs:, top_module:, module_names:,
+                                                 signature_cache: {})
     primary_path = Array(inputs).first
     extra_paths = Array(inputs).drop(1)
     signature = normalized_semantic_signature_from_verilog_path(
@@ -890,7 +911,8 @@ module Sparc64ParityHelper
       extra_verilog_paths: extra_paths,
       include_dirs: include_dirs,
       top_module: top_module,
-      module_names: module_names
+      module_names: module_names,
+      signature_cache: signature_cache
     )
     {
       signature: signature,
@@ -906,7 +928,8 @@ module Sparc64ParityHelper
       extra_verilog_paths: [],
       include_dirs: include_dirs,
       top_module: top_module,
-      module_names: module_names
+      module_names: module_names,
+      signature_cache: signature_cache
     )
     {
       signature: signature,
@@ -915,7 +938,8 @@ module Sparc64ParityHelper
   end
 
   def normalized_semantic_signature_from_verilog_path(verilog_path, base_dir:, stem:, module_names: nil,
-                                                      extra_verilog_paths: [], include_dirs: nil, top_module: nil)
+                                                      extra_verilog_paths: [], include_dirs: nil, top_module: nil,
+                                                      signature_cache: {})
     normalized_source = normalized_verilog_for_semantic_compare(File.read(verilog_path), source_path: verilog_path)
     selected_modules = Array(module_names || module_names_in_verilog_source(normalized_source)).map(&:to_s).sort
     mlir = convert_verilog_path_to_mlir(
@@ -927,7 +951,8 @@ module Sparc64ParityHelper
       include_dirs: include_dirs,
       top_module: top_module
     )
-    normalized_semantic_signature_from_mlir(mlir, module_names: selected_modules)
+    signature_cache[[mlir, selected_modules]] ||=
+      normalized_semantic_signature_from_mlir(mlir, module_names: selected_modules)
   end
 
   def convert_verilog_to_mlir(verilog_source, base_dir:, stem:)
@@ -1057,7 +1082,7 @@ module Sparc64ParityHelper
     when RHDL::Codegen::CIRCT::IR::Signal
       [:signal, expr.width.to_i]
     when RHDL::Codegen::CIRCT::IR::Literal
-      [:literal, expr.width.to_i, expr.value]
+      [:literal, expr.width.to_i, expr.value.to_i & ((1 << expr.width.to_i) - 1)]
     when RHDL::Codegen::CIRCT::IR::UnaryOp
       [:unary, expr.op.to_s, expr.width.to_i, expr_signature(expr.operand)]
     when RHDL::Codegen::CIRCT::IR::BinaryOp
@@ -1144,6 +1169,17 @@ module Sparc64ParityHelper
     :unknown
   end
 
+  # No separate combinational block is needed when the sequential blocks
+  # drive every output directly in both the Verilog and raised DSL.
+  def registered_outputs_only?(verilog_body, source)
+    outputs = source.scan(/^\s*output\s+:(\w+)/).flatten
+    return false if outputs.empty?
+
+    verilog_targets = verilog_body.scan(/\b(\w+)\s*(?:\[[^\]]+\]\s*)?<=/).flatten
+    ruby_targets = source.scan(/^\s*(\w+)\s*<=/).flatten
+    (outputs - (verilog_targets & ruby_targets)).empty?
+  end
+
   def module_body(verilog_source, module_name)
     stripped = strip_comments(verilog_source)
     match = stripped.match(/\bmodule\s+#{Regexp.escape(module_name.to_s)}\b(.*?)\bendmodule\b/m)
@@ -1185,20 +1221,26 @@ module Sparc64ParityHelper
   end
 
   def original_port_by_component_name(component_class:, original_verilog_path:, staged_verilog_path:, module_name:)
-    component_names = component_ports(component_class).map { |port| port[:name].to_s }
-    original_order = parse_port_order(File.read(original_verilog_path), module_name)
-    staged_order = if staged_verilog_path
-                     parse_port_order(File.read(staged_verilog_path), module_name)
-                   else
-                     original_order.dup
-                   end
+    ports = component_ports(component_class)
+    staged_order = parse_port_order(File.read(staged_verilog_path), module_name) if staged_verilog_path
+    original_order = parse_port_order(File.read(original_verilog_path), module_name, expected: staged_order)
+    staged_order ||= original_order
 
     index_by_staged_name = staged_order.each_with_index.to_h
     original_name_by_sanitized_name = unique_mapping(original_order) { |name| sanitized_rhdl_identifier(name) }
     staged_index_by_sanitized_name = unique_mapping(staged_order.each_with_index.to_a) do |(name, _)|
       sanitized_rhdl_identifier(name)
     end
-    component_names.each_with_index.each_with_object({}) do |(name, fallback_index), mapping|
+    # Fast-boot staging adds inputs (e.g. LSU packet bit 49). Keep driving
+    # them on the raised design, but never alias a neighboring reference pin.
+    added_inputs = (staged_order - original_order) if (original_order - staged_order).empty?
+    ports.each_with_index.each_with_object({}) do |(port, fallback_index), mapping|
+      name = port.fetch(:name)
+      if port[:direction] == :in && added_inputs&.include?(name)
+        mapping[name] = nil
+        next
+      end
+
       if original_order.include?(name)
         mapping[name] = name
         next
@@ -1214,18 +1256,19 @@ module Sparc64ParityHelper
     end
   end
 
-  def parse_port_order(verilog_source, module_name)
+  def parse_port_order(verilog_source, module_name, expected: nil)
     stripped = strip_comments(verilog_source)
-    match = stripped.match(/\bmodule\s+#{Regexp.escape(module_name.to_s)}\b\s*(?:#\s*\(.*?\)\s*)?\((.*?)\)\s*;/m)
-    raise "Unable to parse port order for #{module_name.inspect}" unless match
+    headers = stripped.scan(/\bmodule\s+#{Regexp.escape(module_name.to_s)}\b\s*(?:#\s*\(.*?\)\s*)?\((.*?)\)\s*;/m)
+    raise "Unable to parse port order for #{module_name.inspect}" if headers.empty?
 
-    header = match[1]
-    header = header.gsub(/\b(?:input|output|inout|wire|reg|logic|signed)\b/, ' ')
-    header = header.gsub(/\[[^\]]+\]/, ' ')
-    header.split(',').map do |token|
-      cleaned = token.strip.gsub(/\s+/, ' ')
-      cleaned.split(' ').last
-    end.compact.reject(&:empty?)
+    # An original source can define multiple versions under different
+    # preprocessor branches. The staged header identifies the selected one.
+    orders = headers.map do |(header)|
+      header = header.gsub(/\b(?:input|output|inout|wire|reg|logic|signed)\b/, ' ')
+      header = header.gsub(/\[[^\]]+\]/, ' ')
+      header.split(',').filter_map { |token| token.split.last }
+    end
+    orders.find { |order| order == expected } || orders.first
   end
 
   def infer_verilog_parameter_overrides(component_class:, module_name:, original_verilog_path:)
@@ -1289,8 +1332,10 @@ module Sparc64ParityHelper
     end
     lines << ''
     lines << "  #{original_module_name}#{wrapper_parameter_suffix(parameter_overrides)} uut ("
-    lines << component_ports.map do |port|
+    lines << component_ports.filter_map do |port|
       original_name = original_port_by_component_name.fetch(port[:name], port[:name])
+      next unless original_name
+
       "    .#{original_name}(#{port[:name]})"
     end.join(",\n")
     lines << '  );'

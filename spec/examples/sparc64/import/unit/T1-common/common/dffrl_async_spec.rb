@@ -2,9 +2,9 @@
 
 require 'spec_helper'
 
-require_relative '../../../../../../../examples/sparc64/import/T1-common/common/dffrl_async'
+RSpec.describe 'SPARC64 dffrl_async', timeout: 480 do
+  include Sparc64UnitSupport::RuntimeImportRequirements
 
-RSpec.describe DffrlAsync do
   def clock_cycle(component)
     component.set_input(:clk, 0)
     component.propagate
@@ -12,7 +12,7 @@ RSpec.describe DffrlAsync do
     component.propagate
   end
 
-  let(:component) { described_class.new }
+  let(:component) { imported_component('dffrl_async').new }
 
   before do
     component.set_input(:clk, 0)

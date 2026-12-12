@@ -6,12 +6,20 @@ require_relative '../../../../examples/sparc64/utilities/integration/import_load
 require_relative '../../../../examples/sparc64/utilities/integration/import_patch_set'
 
 RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
+  include Sparc64UnitSupport::RuntimeImportRequirements
+
   before do
     described_class.instance_variable_set(:@loaded_from, nil)
   end
 
-  it 'loads the committed SPARC64 import tree and resolves S1Top' do
-    skip 'SPARC64 committed import tree not available' unless Dir.exist?(described_class::DEFAULT_IMPORT_DIR)
+  it 'loads the generated SPARC64 import tree and resolves S1Top', timeout: 480 do
+    require_reference_tree!
+    require_import_tool!
+    session = Sparc64UnitSupport::RuntimeImportSession.current
+    stub_const("#{described_class.name}::DEFAULT_IMPORT_DIR", session.output_dir)
+    # The loader replaces global component classes. Restore the suite's
+    # originals afterwards so inventory checks remain order independent.
+    session.emitted_ruby_records.each { |record| hide_const(record.class_name) }
 
     klass = described_class.load_component_class(top: 'S1Top')
     expect(klass.name).to eq('S1Top')

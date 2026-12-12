@@ -3,20 +3,20 @@
 require 'spec_helper'
 require 'rhdl/codegen'
 
-require_relative '../../../../../../../examples/sparc64/import/T1-common/common/cluster_header'
+RSpec.describe 'SPARC64 cluster_header', timeout: 480 do
+  include Sparc64UnitSupport::RuntimeImportRequirements
 
-RSpec.describe ClusterHeader do
   def create_sim
     skip 'IR compiler backend unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
     ir_json = RHDL::Sim::Native::IR.sim_json(
-      described_class.to_flat_circt_nodes(top_name: 'cluster_header'),
+      imported_component('cluster_header').to_flat_circt_nodes(top_name: 'cluster_header'),
       backend: :compiler
     )
     RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :compiler)
   end
 
-  it 'propagates reset/debug repeaters across the native runner low/high clock phases' do
+  it 'captures reset/debug inputs on the falling edge of rclk in the FPGA reference' do
     sim = create_sim
     sim.reset
 
@@ -38,22 +38,20 @@ RSpec.describe ClusterHeader do
     expect(sim.peek('dbginit_l')).to eq(0)
     expect(sim.peek('so')).to eq(0)
 
-    sim.poke('gclk', 0)
     sim.poke('grst_l', 1)
     sim.poke('gdbginit_l', 1)
-    sim.evaluate
-
-    expect(sim.peek('cluster_grst_l')).to eq(1)
-    expect(sim.peek('dbginit_l')).to eq(1)
-    expect(sim.peek('rclk')).to eq(0)
-
     sim.poke('gclk', 1)
-    sim.poke('grst_l', 1)
-    sim.poke('gdbginit_l', 1)
+    sim.tick
+
+    expect(sim.peek('cluster_grst_l')).to eq(0)
+    expect(sim.peek('dbginit_l')).to eq(0)
+    expect(sim.peek('rclk')).to eq(1)
+
+    sim.poke('gclk', 0)
     sim.tick
 
     expect(sim.peek('cluster_grst_l')).to eq(1)
     expect(sim.peek('dbginit_l')).to eq(1)
-    expect(sim.peek('rclk')).to eq(1)
+    expect(sim.peek('rclk')).to eq(0)
   end
 end

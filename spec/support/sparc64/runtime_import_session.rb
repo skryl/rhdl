@@ -424,6 +424,12 @@ module Sparc64UnitSupport
   module RuntimeImportRequirements
     module_function
 
+    def imported_component(module_name)
+      require_reference_tree!
+      require_import_tool!
+      RuntimeImportSession.current.module_record(module_name).component_class
+    end
+
     def require_reference_tree!(importer_class = RHDL::Examples::SPARC64::Import::SystemImporter)
       skip 'SPARC64 reference tree not available' unless Dir.exist?(importer_class::DEFAULT_REFERENCE_ROOT)
       skip 'SPARC64 top source file not available' unless File.file?(importer_class::DEFAULT_TOP_FILE)

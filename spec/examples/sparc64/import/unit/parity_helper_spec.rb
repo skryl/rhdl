@@ -611,6 +611,20 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
+  it 'imports identical CIRCT output only once per staged comparison' do
+    require_semantic_tool!
+
+    Dir.mktmpdir('sparc64_parity_helper_same_mlir') do |dir|
+      original = write(File.join(dir, 'original', 'helper.v'), simple_passthrough_verilog)
+      staged = write(File.join(dir, 'staged', 'helper.v'), simple_passthrough_verilog)
+      expect(RHDL::Codegen).to receive(:import_circt_mlir).once.and_call_original
+      report = described_class.staged_verilog_semantic_report(
+        original_path: original, staged_path: staged, base_dir: File.join(dir, 'semantic_report')
+      )
+      expect(report[:match]).to be(true)
+    end
+  end
+
   it 'normalizes the full dependency closure before staged semantic comparison', timeout: 120 do
     require_semantic_tool!
 
@@ -853,6 +867,31 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
+  it 'requires a behavior block unless every output is driven directly by sequential logic' do
+    Dir.mktmpdir('sparc64_registered_outputs') do |dir|
+      verilog = write(File.join(dir, 'seq_capture.v'), sequential_verilog)
+      ruby = write(File.join(dir, 'seq_capture.rb'), <<~RUBY)
+        class SeqCapture < RHDL::Sim::SequentialComponent
+          input :clk
+          input :d, width: 8
+          output :q, width: 8
+          sequential clock: :clk do
+            q <= d
+          end
+        end
+      RUBY
+      paths = { generated_ruby_path: ruby, original_verilog_path: verilog, module_name: 'seq_capture' }
+      expect(described_class.rhdl_level_report(**paths)[:issues]).to be_empty
+
+      File.write(verilog, sequential_verilog.gsub('q <=', 'q[SIZE-1:0] <='))
+      expect(described_class.rhdl_level_report(**paths)[:issues]).to be_empty
+
+      File.write(ruby, File.read(ruby).sub('q <= d', 'other <= d'))
+      issues = described_class.rhdl_level_report(**paths)[:issues]
+      expect(issues).to include(a_string_including('expected behavioral DSL'))
+    end
+  end
+
   it 'allows behavioral lowering for active-low async resets and structural lowering for outputless sinks' do
     Dir.mktmpdir('sparc64_parity_helper_rhdl_edge_cases') do |dir|
       active_low_path = write(File.join(dir, 'rtl', 'dffrl_async.v'), active_low_async_verilog)
@@ -914,6 +953,54 @@ RSpec.describe Sparc64ParityHelper do
       expect(sink_report[:issues]).to eq([])
       expect(sink_report[:expected_level]).to eq(:structural)
       expect(sink_report[:actual_level]).to eq(:unknown)
+    end
+  end
+
+  it 'matches the staged module header when the original contains conditional port variants' do
+    Dir.mktmpdir('sparc64_parity_helper_conditional_ports') do |dir|
+      original = <<~VERILOG
+        `ifdef SINGLE_THREAD
+        module reserved_port_probe(legacy, out);
+        endmodule
+        `else
+        module reserved_port_probe(in, out);
+        endmodule
+        `endif
+      VERILOG
+
+      mapping = described_class.original_port_by_component_name(
+        component_class: reserved_port_component_class,
+        original_verilog_path: write(File.join(dir, 'original.v'), original),
+        staged_verilog_path: write(File.join(dir, 'staged.v'), 'module reserved_port_probe(in, out); endmodule'),
+        module_name: 'reserved_port_probe'
+      )
+
+      expect(mapping).to eq('_in' => 'in', 'out' => 'out')
+    end
+  end
+
+  it 'keeps a staged-only input on the wrapper without aliasing the next original port' do
+    Dir.mktmpdir('sparc64_parity_added_input') do |dir|
+      component = Class.new(RHDL::Sim::Component) do
+        input :b49
+        input :b50
+        output :result
+      end
+      mapping = described_class.original_port_by_component_name(
+        component_class: component,
+        original_verilog_path: write(File.join(dir, 'original.v'), 'module probe(b50, result); endmodule'),
+        staged_verilog_path: write(File.join(dir, 'staged.v'), 'module probe(b49, b50, result); endmodule'),
+        module_name: 'probe'
+      )
+      wrapper = described_class.wrapper_source(
+        wrapper_top: 'Dut', original_module_name: 'probe',
+        component_ports: described_class.component_ports(component),
+        parameter_overrides: {}, original_port_by_component_name: mapping
+      )
+
+      expect(wrapper).to include('input b49;', '.b50(b50)', '.result(result)')
+      expect(wrapper.scan(/\.b50\(/).size).to eq(1)
+      expect(wrapper).not_to include('.b49(')
     end
   end
 
@@ -1050,6 +1137,29 @@ RSpec.describe Sparc64ParityHelper do
       expect(report[:verilator_results].first[:y]).to eq(0x3F9E_8746_4A01_7FDD_F3)
       expect(report[:ir_results].first[:y]).to eq(0x3F9E_8746_4A01_7FDD_F3)
     end
+  end
+
+  it 'samples falling-edge registers before comparing outputs with Verilator' do
+    require_parity_backends!
+    component = stub_const('Sparc64FallingEdgeFixture', Class.new(RHDL::Sim::SequentialComponent) do
+      include RHDL::DSL::Sequential
+      include RHDL::DSL::Behavior
+      input :clk
+      input :d
+      wire :inverted
+      output :q
+      sequential clock: :inverted do
+        q <= d
+      end
+      behavior do
+        inverted <= ~clk
+      end
+    end)
+
+    plan = { sequential: true, clock_name: 'clk', steps: [{ inputs: { d: 1 } }, { inputs: { d: 0 } }] }
+    report = described_class.ir_runtime_report(component_class: component, vector_plan: plan)
+    expect(report[:success]).to be(true), report[:error]
+    expect(report[:results]).to eq([{ q: 1 }, { q: 0 }])
   end
 
   it 'matches IR compiler and Verilator for a sequential module using reset heuristics', timeout: 180 do
@@ -1193,6 +1303,16 @@ RSpec.describe Sparc64ParityHelper do
       expect(too_wide_reason).to include('din(160)', 'dout(160)', '128 bits')
       expect(too_wide_internal_reason).to include('wide_state(160)', '128 bits')
     end
+  end
+
+  it 'detects over-wide ports and wires before exporting a flattened native runtime' do
+    require_native_ir_parity_backends!
+    expect(described_class).not_to receive(:compiler_runtime_probe)
+
+    expect(described_class.compiler_parity_skip_reason(component_class: too_wide_port_component_class))
+      .to include('din(160)', 'dout(160)')
+    expect(described_class.compiler_parity_skip_reason(component_class: narrow_port_too_wide_internal_component_class))
+      .to include('wide_state(160)')
   end
 
   it 'routes 128-bit parity through the compiler backend and reserves JIT for truly over-wide modules' do

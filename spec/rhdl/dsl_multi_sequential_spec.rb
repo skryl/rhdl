@@ -86,6 +86,41 @@ RSpec.describe 'RHDL DSL multiple sequential blocks' do
     expect(targets).to include(:q, :r)
   end
 
+  it 'samples a derived falling-edge clock and asynchronous reset from the current inputs' do
+    fixture = Class.new(RHDL::Sim::SequentialComponent) do
+      include RHDL::DSL::Behavior
+      include RHDL::DSL::Sequential
+
+      input :clk
+      input :reset_n
+      input :d
+      wire :inverted_clk
+      wire :clear
+      output :q
+
+      sequential clock: :inverted_clk, reset: :clear, reset_values: { q: 0 } do
+        q <= d
+      end
+
+      behavior do
+        inverted_clk <= (clk ^ lit(1, width: 1))
+        clear <= (reset_n ^ lit(1, width: 1))
+      end
+    end
+
+    component = fixture.new('derived_clock')
+    component.set_input(:reset_n, 1)
+    component.set_input(:d, 1)
+    clock_cycle(component)
+    expect(component.get_output(:q)).to eq(0)
+    component.set_input(:clk, 0)
+    component.propagate
+    expect(component.get_output(:q)).to eq(1)
+    component.set_input(:reset_n, 0)
+    component.propagate
+    expect(component.get_output(:q)).to eq(0)
+  end
+
   it 'preserves reset metadata when flattening child sequential processes' do
     ir = reset_parent_fixture.to_flat_circt_nodes
     process = ir.processes.find { |entry| entry.name.to_s == 'child__seq_logic' }

@@ -507,6 +507,107 @@ RSpec.describe 'Behavior DSL' do
       component.propagate
     end
 
+    class BehaviorHierarchyBuffer < RHDL::HDL::Component
+      input :src
+      output :out
+      wire :buffered
+
+      instance :gate, BehaviorAndGate
+      port :src => [[:gate, :a], [:gate, :b]]
+      port [:gate, :y] => :buffered
+
+      behavior do
+        out <= buffered
+      end
+    end
+
+    it 'settles direct sibling connections even when the consumer runs before the producer' do
+      chain = Class.new(RHDL::HDL::Component) do
+        input :src
+        output :out
+        instance :consumer, BehaviorHierarchyBuffer
+        instance :producer, BehaviorHierarchyBuffer
+        port :src => [:producer, :src]
+        port [:producer, :out] => [:consumer, :src]
+        port [:consumer, :out] => :out
+      end.new('chain')
+
+      [1, 0].each do |value|
+        chain.set_input(:src, value)
+        chain.propagate
+        expect(chain.get_output(:out)).to eq(value)
+      end
+    end
+
+    class BehaviorHierarchyResetReg < RHDL::HDL::Component
+      include RHDL::DSL::Sequential
+
+      input :clk
+      input :rst
+      input :din
+      output :q
+      sequential clock: :clk, reset: :rst, reset_values: { q: 0 } do
+        q <= din
+      end
+    end
+
+    it 'propagates an asynchronous reset through dependent combinational logic with the clock low' do
+      top = Class.new(RHDL::HDL::Component) do
+        input :clk
+        input :rst
+        input :src
+        output :out
+        wire :reg_q
+        instance :reg, BehaviorHierarchyResetReg
+        port :clk => [:reg, :clk]
+        port :rst => [:reg, :rst]
+        port :src => [:reg, :din]
+        port [:reg, :q] => :reg_q
+
+        behavior do
+          out <= reg_q
+        end
+      end.new('reset_top')
+
+      top.set_input(:src, 1)
+      tick_behavior_component(top)
+      expect(top.get_output(:out)).to eq(1)
+      top.set_input(:rst, 1)
+      top.propagate
+      expect(top.get_output(:out)).to eq(0)
+    end
+
+    it 'settles the hierarchy only once when no register needs updating' do
+      top = BehaviorHierarchySiblingTop.new('idle_top')
+      allow(top).to receive(:stabilize_component_hierarchy).and_call_original
+
+      top.set_input(:src, 1)
+      top.propagate
+
+      expect(top).to have_received(:stabilize_component_hierarchy).with(top, max_iterations: anything).once
+      expect(top.get_output(:producer_q)).to eq(0)
+    end
+
+    it 'reuses settled wire-only behavior while still sampling all clock edges' do
+      top = BehaviorHierarchySiblingTop.new('cached_top')
+      top.cache_combinational_behavior!
+      top.propagate
+      allow(top).to receive(:execute_behavior).and_call_original
+      top.propagate
+      expect(top).not_to have_received(:execute_behavior)
+
+      top.out_set(:producer_q, 1)
+      top.propagate
+      expect(top.get_output(:producer_q)).to eq(0)
+
+      top.set_input(:src, 1)
+      tick_behavior_component(top)
+      expect(top.get_output(:producer_q)).to eq(1)
+      expect(top.get_output(:consumer_q)).to eq(0)
+      tick_behavior_component(top)
+      expect(top.get_output(:consumer_q)).to eq(1)
+    end
+
     it 'samples sequential descendants across sibling composites before any update' do
       top = BehaviorHierarchySiblingTop.new('hier_top')
 
@@ -535,6 +636,16 @@ RSpec.describe 'Behavior DSL' do
       def propagate
         out_set(:y, in_val(:a) & in_val(:b))
       end
+    end
+
+    it 'still visits custom propagation methods when caching combinational DSL blocks' do
+      top = BehaviorHierarchySiblingTop.new('cached_top')
+      gate = TraditionalGate.new('custom')
+      top.add_subcomponent(:custom, gate)
+      allow(gate).to receive(:propagate).and_call_original
+      top.cache_combinational_behavior!
+      2.times { top.propagate }
+      expect(gate).to have_received(:propagate).twice
     end
 
     it 'traditional propagate still works' do
