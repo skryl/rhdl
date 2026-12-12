@@ -1,6 +1,6 @@
 # Test Suite Failure Remediation PRD
 
-**Status:** In Progress
+**Status:** Completed 2026-12-12
 **Date:** 2026-03-13
 
 ## Context
@@ -144,13 +144,109 @@ A full test suite run across all 8 scopes revealed 254 failures grouped into 10 
 
 ## Implementation Checklist
 
-- [ ] Family 1: IR compiler codegen arg mismatch
-- [ ] Family 2: ao486 stack overflow in strip_trailing_loc
-- [ ] Family 3: ao486 fast path blocker
-- [ ] Family 4: CIRCT assign preservation
-- [ ] Family 5: Gameboy speedcontrol
-- [ ] Family 6: Apple2 arcilator runner
-- [ ] Family 7: Apple2 IR timeout
-- [ ] Family 8: Sparc64 timeout
-- [ ] Family 9: ao486 Verilog tree strategy
-- [ ] Family 10: Miscellaneous one-offs
+- [x] Family 1: IR compiler codegen arg mismatch
+- [x] Family 2: ao486 stack overflow in strip_trailing_loc
+- [x] Family 3: ao486 fast path blocker
+- [x] Family 4: CIRCT assign preservation
+- [x] Family 5: Gameboy speedcontrol
+- [x] Family 6: Apple2 arcilator runner
+- [x] Family 7: Apple2 IR timeout
+- [x] Family 8: Sparc64 timeout
+- [x] Family 9: ao486 Verilog tree strategy
+- [x] Family 10: Miscellaneous one-offs
+
+## Branch verification on 2026-12-12
+
+The March failure counts above describe the original run. This
+follow-up starts at `codex/circt` commit `5eac35e`, 27 commits ahead of
+`master`. PR #258's RSpec job failed and the logs expired. Subsequent commits
+had already corrected some March failures, including the compiler call arity.
+Use the checks below to assess the current revision.
+
+### Scope and acceptance
+
+The goal is a clean run of the default CI suite with native simulators and
+pinned reference sources. Record the scope of opt-in stress tests separately.
+Do not make failing examples pending or count a dry run as a pass.
+
+### Implementation plan
+
+- [x] Reproduce test discovery on a clean checkout. Seven load errors exposed
+  dependencies on untracked SPARC64 and Game Boy imports. Resolve generated
+  inputs at execution time and verify all files load with RSpec dry-run.
+- [x] Reproduce compiler tool drift with firtool 1.165.0. Install the verified
+  1.143.0 release with its matching LLVM tools and confirm the dependency
+  installer and ARC preparation specs on Linux.
+- [x] Repair CIRCT import, export and native simulation. Exercise long LLHD
+  loops, shared expressions, clocked memories, hierarchy connections, and
+  wide values with focused tests. Require the native Rust checks and Ruby
+  integration checks to agree.
+- [x] Verify each example system against its existing reference, including
+  processor boot and memory timing checks. Fix shared causes before retrying
+  individual cases. Keep real simulator assertions.
+- [x] Run the complete default suite, record remaining pending examples
+  separately and verify the CI configuration against the current tree.
+
+### Risks and mitigations
+
+A full reference import and repeated Verilator builds can exceed CI budgets.
+Reuse builds and process-local imports while isolating mutable simulator
+state. Compare native outputs and register values across backends to catch
+behavior changes hidden by successful parsing. Use the test workflow's Ruby
+3.3 series for reproducibility.
+
+### Verification notes
+
+The clean checkout originally failed during RSpec discovery. With discovery
+restored, the first complete diagnostic run reported 33 failures and 112
+pending examples across 6,397 examples. Its workers had loaded the earlier
+AO486 and SPARC64 implementations. The following checks cover those failures
+and exercise reference comparisons that the previous run skipped.
+
+- All seven native simulators loaded with `bundle exec rake native:check`.
+  The three native IR crates passed 33 Rust tests in total.
+- All 26 default AO486 IR boot checks passed together. The BIOS, L1 cache
+  and interrupt checks follow CPU milestones. Relocation tests explicitly
+  load the FreeDOS image. The default image remains MS-DOS 6.22.
+- The headless interface test exceeded ten seconds when it compiled
+  Verilator before other examples. Its seven-example file passed in 49
+  seconds with the runner build timeout. All 1,614 examples in that
+  parallel group then passed together.
+- The four opt-in AO486 CPU comparisons passed for instruction fetch,
+  writeback, benchmark results and final architectural state.
+- The SPARC64 S1 top-level comparison passed within the original 480-second
+  bound. The load/store unit matched all 133 Verilator outputs on each of
+  ten vectors. The dual Wishbone bridge passed after correcting active-low
+  reset handling.
+- The Apple II testbenches ran seven previously skipped VHDL comparisons.
+  The SPARC64 native runner suite passed all 18 examples using a temporary
+  import, including S1Top detection on all three native IR backends.
+- Five MOS6502 comparisons had skipped because of invalid relative imports.
+  Compiler and Verilator now each check the first million opcodes and both
+  HiRes pages through 20 million ISA cycles. The default JIT test checks
+  4,000 instructions. The current JIT evaluates expression trees at runtime,
+  so its multi-hour 20-million-cycle comparison runs separately with
+  `--tag slow`. The complete opt-in stress suite was not run.
+
+### Default suite result
+
+The final local run at `a215650` completed in 15 minutes 38 seconds with
+exit status 0. The four RSpec processes ran 6,413 examples in total.
+6,316 passed, 97 were pending and none failed.
+
+```sh
+bundle exec rake native:build native:check
+PARALLEL_TEST_PROCESSORS=4 RSPEC_QUIET_OUTPUT=1 bundle exec rake pspec
+```
+
+This Linux run used Ruby 3.3.11, the pinned CIRCT release, Verilator 5.032,
+GHDL, the reference submodules and all seven native simulators. An additional
+RSpec formatter recorded individual results as workers ran. The four
+random seeds were 31911, 856, 26186 and 54753.
+
+| Pending examples | Reason |
+| ---: | --- |
+| 89 | Game Boy CPU, graphics, audio, timer, speed control and RTC behavior tracked as pending in the specs |
+| 5 | Three Apple II dead-test ROM checks and two Game Boy checks requiring `tobu.gb` |
+| 2 | Opt-in GPU comparisons |
+| 1 | Unimplemented MOS6502 netlist mode |
