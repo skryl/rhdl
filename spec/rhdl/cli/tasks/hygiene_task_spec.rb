@@ -119,6 +119,8 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
             IR = RHDL::Codegen::IR
             SYNTH = RHDL::HDL::SynthExpr
             require 'rhdl/simulation'
+            require_relative '../ir/ir'
+            require 'rhdl/codegen/verilog/verilog'
             RHDL::Export.run!
             RHDL::Codegen.gate_level([], backend: :gpu)
           end
@@ -128,6 +130,8 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
         failures = task.send(:check_legacy_namespace_patterns)
 
         expect(failures).to include(a_string_matching(/RHDL::Export/))
+        expect(failures).to include(a_string_matching(/removed codegen IR paths/))
+        expect(failures).to include(a_string_matching(/removed Verilog generator/))
         expect(failures).to include(a_string_matching(/Codegen::Structure/))
         expect(failures).to include(a_string_matching(/RHDL::Codegen::IR/))
         expect(failures).to include(a_string_matching(/rhdl\/simulation/))

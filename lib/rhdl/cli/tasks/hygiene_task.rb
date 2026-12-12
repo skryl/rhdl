@@ -78,7 +78,8 @@ module RHDL
 
         LEGACY_NAMESPACE_PATTERNS = {
           'removed IR export methods' => /\b(?:to_flat_ir|to_legacy_ir)\b/,
-          'removed codegen IR paths' => %r{\brequire(?:_relative)?\s+['"][^'"]*codegen/ir(?:/|['"])},
+          'removed codegen IR paths' => %r{\brequire(?:_relative)?\s+['"][^'"]*(?:codegen/ir(?:/|['"])|/ir/ir['"])},
+          'removed Verilog generator' => %r{\brequire(?:_relative)?\s+['"][^'"]*codegen/verilog/verilog['"]},
           'RHDL::Export' => /\bRHDL::Export\b/,
           'Codegen::Structure' => /\b(?:RHDL::)?Codegen::Structure\b/,
           'RHDL::Codegen::IR' => /\bRHDL::Codegen::IR\b/,

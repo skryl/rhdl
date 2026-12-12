@@ -443,7 +443,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect { task.run }.to raise_error(ArgumentError, /Unknown import mode/)
   end
 
-  it 'postprocesses generated VHDL Verilog for known positional-parameter modules' do
+  it 'leaves specialized GHDL interfaces intact without adding dummy parameters' do
     out_path = File.join(tmp_dir, 'eReg_SavestateV.v')
     File.write(out_path, "module eReg_SavestateV (\n  input clk\n);\nendmodule\n")
     task = described_class.new(mode: :mixed, out: tmp_dir)
@@ -452,7 +452,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
 
     text = File.read(out_path)
     expect(text).to include('module eReg_SavestateV')
-    expect(text).to include('parameter P4 = 0')
+    expect(text).not_to include('parameter P4 = 0')
   end
 
   it 'postprocesses generated VHDL Verilog by renaming reserved do token for GBse' do
@@ -467,7 +467,23 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect(text).not_to match(/\bdo\b/)
   end
 
-  it 'restores the missing DI_Reg alias in generated T80 Verilog' do
+  it 'avoids reserved SystemVerilog words without merging ports or changing quoted text' do
+    path = File.join(tmp_dir, 'device.v')
+    File.write(path, <<~VERILOG)
+      module device(input do, output do_o);
+        // do not edit
+        assign do_o = do;
+        initial $display("do");
+      endmodule
+    VERILOG
+    described_class.new(mode: :mixed, out: tmp_dir).send(
+      :postprocess_generated_vhdl_verilog!, entity: 'device', out_path: path
+    )
+    text = File.read(path)
+    expect(text).to include('assign do_o = do_o_1;', 'input do_o_1, output do_o', '// do not edit', '$display("do")')
+  end
+
+  it 'does not invent a DI_Reg driver in a generated module named T80' do
     out_path = File.join(tmp_dir, 'T80.v')
     File.write(out_path, <<~VERILOG)
       module T80(
@@ -483,10 +499,10 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     task.send(:postprocess_generated_vhdl_verilog!, entity: 'T80', out_path: out_path)
 
     text = File.read(out_path)
-    expect(text).to include('assign di_reg = DI;')
+    expect(text).not_to include('assign di_reg = DI;')
   end
 
-  it 'restores the missing DI_Reg alias inside GBse embedded T80 modules' do
+  it 'does not wire an undriven net in a generated helper by name' do
     out_path = File.join(tmp_dir, 'GBse.v')
     File.write(out_path, <<~VERILOG)
       module t80_specialized(
@@ -509,7 +525,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     task.send(:postprocess_generated_vhdl_verilog!, entity: 'GBse', out_path: out_path)
 
     text = File.read(out_path)
-    expect(text).to include('assign di_reg = di;')
+    expect(text).not_to include('assign di_reg = di;')
   end
 
   it 'renames synthesized VHDL modules when a specialized module name is requested' do

@@ -1162,28 +1162,7 @@ module RHDL
             primary_module_name: resolved_module_name
           )
 
-          case name.downcase
-          when 'ereg_savestatev'
-            ensure_positional_parameters_for_generated_module!(
-              out_path: out_path,
-              module_name: name,
-              parameter_count: 5
-            )
-          when 'gb_statemanager'
-            ensure_positional_parameters_for_generated_module!(
-              out_path: out_path,
-              module_name: name,
-              parameter_count: 2
-            )
-          when 'gbse', 'gbc_snd'
-            rename_generated_identifier_token!(
-              out_path: out_path,
-              from: 'do',
-              to: 'do_o'
-            )
-          end
-
-          restore_generated_t80_di_reg_alias!(out_path: out_path) if %w[t80 gbse].include?(name.downcase)
+          escape_generated_do_identifier!(out_path)
         end
 
         def rename_generated_module!(out_path:, from:, to:)
@@ -1213,48 +1192,26 @@ module RHDL
           File.write(out_path, updated)
         end
 
-        def ensure_positional_parameters_for_generated_module!(out_path:, module_name:, parameter_count:)
-          source = File.read(out_path)
-          return if source.match?(/\bmodule\s+#{Regexp.escape(module_name)}\b\s*#\s*\(/im)
+        # GHDL can emit a Verilog identifier named "do". The SystemVerilog
+        # frontend treats it as a keyword. Keep references and definitions in
+        # sync without clobbering another signal, string or comment.
+        def escape_generated_do_identifier!(path)
+          source = File.read(path)
+          return unless source.match?(/\bdo\b/)
 
-          params = (0...parameter_count).map { |idx| "    parameter P#{idx} = 0" }.join(",\n")
-          replacement = "module #{module_name}\n  #(\n#{params}\n  )\n  ("
-          updated = source.sub(/\bmodule\s+#{Regexp.escape(module_name)}\b\s*\(/im, replacement)
-          return if updated == source
+          code = verilog_code_mask(source)
+          return unless code.match?(/\bdo\b/)
 
-          File.write(out_path, updated)
-        end
-
-        def rename_generated_identifier_token!(out_path:, from:, to:)
-          source = File.read(out_path)
-          updated = source.gsub(/\b#{Regexp.escape(from)}\b/, to)
-          return if updated == source
-
-          File.write(out_path, updated)
-        end
-
-        def restore_generated_t80_di_reg_alias!(out_path:)
-          source = File.read(out_path)
-          updated = source.gsub(/module\b.*?endmodule/m) do |module_block|
-            next module_block unless module_block.match?(/\bwire\s+\[7:0\]\s+di_reg\s*;/)
-            next module_block if module_block.match?(/\bassign\s+di_reg\s*=/)
-
-            port_name =
-              if module_block.match?(/\binput\s+(?:\[[^\]]+\]\s*)?DI\b/)
-                'DI'
-              elsif module_block.match?(/\binput\s+(?:\[[^\]]+\]\s*)?di\b/)
-                'di'
-              end
-            next module_block if port_name.nil?
-
-            module_block.sub(
-              /^(\s*)wire\s+\[7:0\]\s+di_reg\s*;\s*$/m,
-              "\\0\n\\1assign di_reg = #{port_name}; // restored T80 DI_Reg <= DI alias"
-            )
+          replacement = 'do_o'
+          count = 0
+          while code.match?(/\b#{replacement}\b/)
+            count += 1
+            replacement = "do_o_#{count}"
           end
-          return if updated == source
-
-          File.write(out_path, updated)
+          updated = source.gsub(/\bdo\b/) do |identifier|
+            code[Regexp.last_match.begin(0), 2] == 'do' ? replacement : identifier
+          end
+          File.write(path, updated)
         end
 
         def expand_vhdl_synth_targets_for_specializations(synth_targets:, verilog_files:, vhdl_files:)
