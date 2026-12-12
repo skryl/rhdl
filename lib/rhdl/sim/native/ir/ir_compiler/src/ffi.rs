@@ -1882,48 +1882,8 @@ pub unsafe extern "C" fn ir_sim_mem_write_bytes(
     if ctx.is_null() || data.is_null() {
         return;
     }
-    let ctx = &mut *ctx;
-
-    // If compiled, mirror writes into the active compiled backend memories.
-    // Do not early-return on symbol lookup failure: we still maintain
-    // CoreSimulator memory_arrays below as a best-effort fallback.
-    #[cfg(feature = "aot")]
-    if ctx.core.compiled {
-        crate::aot_generated::mem_write_bytes(mem_idx as u32, offset as u32, data, data_len);
-    }
-
-    // Non-AOT compiled mode: write into the generated dylib memory arrays.
-    #[cfg(not(feature = "aot"))]
-    if ctx.core.compiled {
-        if let Some(ref lib) = ctx.core.compiled_lib {
-            unsafe {
-                type MemWriteFn = unsafe extern "C" fn(u32, u32, *const u8, usize);
-                if let Ok(func) = lib.get::<MemWriteFn>(b"mem_write_bytes") {
-                    func(mem_idx as u32, offset as u32, data, data_len);
-                }
-            }
-        }
-    }
-
-    // Fallback: update CoreSimulator's memory_arrays (used in non-compiled mode)
-    let mem_idx = mem_idx as usize;
-    if mem_idx >= ctx.core.memory_arrays.len() {
-        return;
-    }
-
-    let mem = &mut ctx.core.memory_arrays[mem_idx];
-    if mem.is_empty() {
-        return;
-    }
-
-    let start = offset as usize;
-    let depth = mem.len();
-    let data = slice::from_raw_parts(data, data_len);
-
-    for (i, &b) in data.iter().enumerate() {
-        let addr = (start + i) % depth;
-        mem[addr] = b as SignalValue;
-    }
+    let bytes = slice::from_raw_parts(data, data_len);
+    (*ctx).core.write_memory_bytes(mem_idx as usize, offset as usize, bytes);
 }
 /// Evaluate combinational logic
 unsafe fn ir_sim_evaluate(ctx: *mut IrSimContext) {
@@ -2110,7 +2070,7 @@ unsafe fn ir_sim_trace_enabled(ctx: *const IrSimContext) -> c_int {
 unsafe fn ir_sim_trace_capture(ctx: *mut IrSimContext) {
     if !ctx.is_null() {
         let ctx = &mut *ctx;
-        ctx.tracer.capture(&ctx.core.signals);
+        ctx.tracer.capture(&ctx.core.signals[..ctx.core.signal_count()]);
     }
 }
 

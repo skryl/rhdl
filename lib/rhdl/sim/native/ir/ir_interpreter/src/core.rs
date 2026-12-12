@@ -184,6 +184,7 @@ pub struct CoreSimulator {
     wide_signal_words: Vec<Vec<u64>>,
     /// Memory arrays
     pub memory_arrays: Vec<Vec<SignalValue>>,
+    initial_memory: Vec<Vec<SignalValue>>,
     memory_widths: Vec<usize>,
     /// High words for memory entries wider than 128 bits
     wide_memory_words: Vec<Vec<Vec<u64>>>,
@@ -407,6 +408,7 @@ impl CoreSimulator {
             reset_values,
             wide_signal_words,
             memory_arrays,
+            initial_memory: ir.memories.into_iter().map(|mem| mem.initial_data).collect(),
             memory_widths: mem_widths,
             wide_memory_words,
             memory_name_to_idx: mem_name_to_idx,
@@ -492,8 +494,8 @@ impl CoreSimulator {
         &self.exprs
     }
 
-    fn memory_layout(&self, index: usize) -> (usize, usize) {
-        (self.memory_arrays[index].len(), self.memory_widths[index])
+    fn memory_layout(&self, index: usize) -> Option<(usize, usize)> {
+        self.memory_arrays.get(index).map(|mem| (mem.len(), self.memory_widths[index]))
     }
 
     fn apply_write_ports_on_edge(&mut self) {
@@ -1296,6 +1298,14 @@ impl CoreSimulator {
     }
 
     pub fn reset(&mut self) {
+        for (words, image) in self.memory_arrays.iter_mut().zip(&self.initial_memory) {
+            let len = image.len().min(words.len());
+            words[..len].copy_from_slice(&image[..len]);
+            words[len..].fill(0);
+        }
+        for words in self.wide_memory_words.iter_mut().flatten() {
+            words.fill(0);
+        }
         for val in self.signals.iter_mut() {
             *val = 0;
         }

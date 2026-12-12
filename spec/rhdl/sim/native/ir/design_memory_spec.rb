@@ -22,6 +22,26 @@ RSpec.describe 'Native CIRCT payload validation and design memory' do
       sim&.close
     end
 
+    it "isolates RAM and reset state when reusing the same compiled design on #{backend}" do
+      payload = RHDL::HDL::ROM.to_circt_runtime_json
+      first = simulator.new(payload, backend: backend)
+      first.write_memory('mem', [0x59])
+      second = simulator.new(payload, backend: backend)
+      second.write_memory('mem', [0x26])
+      read = lambda do |sim|
+        sim.poke('en', 1)
+        sim.poke('addr', 0)
+        sim.evaluate
+        sim.peek('dout')
+      end
+      expect([read.call(first), read.call(second)]).to eq([0x59, 0x26])
+      first.reset
+      expect([read.call(first), read.call(second)]).to eq([0, 0x26])
+    ensure
+      first&.close
+      second&.close
+    end
+
     it "rejects unsupported and corrupt runtime payloads on #{backend}" do
       payload = JSON.parse(RHDL::HDL::BitwiseNot.to_circt_runtime_json)
       invalid = payload.merge('circt_json_version' => 2)

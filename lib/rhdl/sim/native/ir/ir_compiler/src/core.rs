@@ -166,8 +166,9 @@ pub struct CoreSimulator {
     /// Pre-grouped: for each clock domain, list of (seq_assign_idx, target_idx)
     pub clock_domain_assigns: Vec<Vec<(usize, usize)>>,
     tick_rising_clocks: Vec<bool>,
-    /// Memory arrays
-    pub memory_arrays: Vec<Vec<SignalValue>>,
+    /// A simulator owns one buffer. The signal prefix is followed by one
+    /// range per memory, shared by compiled expressions and runtime fallback.
+    memory_ranges: Vec<std::ops::Range<usize>>,
     /// Overwide memory words above bit 127, little-endian 64-bit limbs.
     pub wide_memory_words: Vec<Vec<Vec<u64>>>,
     /// Memory name to index
@@ -391,23 +392,21 @@ impl CoreSimulator {
         }
 
         // Initialize memory arrays
-        let mut memory_arrays = Vec::new();
+        let mut memory_ranges = Vec::new();
         let mut wide_memory_words = Vec::new();
         let mut memory_name_to_idx = HashMap::new();
         for (idx, mem) in ir.memories.iter().enumerate() {
-            let mut arr = vec![0u128; mem.depth];
-            let high_word_template = RuntimeValue::zero(mem.width).high_words(mem.width);
-            let mut high_arr = vec![high_word_template.clone(); mem.depth];
-            for (i, &val) in mem.initial_data.iter().enumerate() {
-                if i < arr.len() {
-                    arr[i] = val;
-                    if mem.width > 128 {
-                        high_arr[i] = RuntimeValue::from_u128(val, mem.width).high_words(mem.width);
-                    }
-                }
-            }
-            memory_arrays.push(arr);
-            wide_memory_words.push(high_arr);
+            let start = signals.len();
+            let end = start.checked_add(mem.depth).ok_or("Memory size overflow")?;
+            signals.resize(end, 0);
+            let len = mem.initial_data.len().min(mem.depth);
+            signals[start..start + len].copy_from_slice(&mem.initial_data[..len]);
+            memory_ranges.push(start..end);
+            wide_memory_words.push(if mem.width > 128 {
+                vec![RuntimeValue::zero(mem.width).high_words(mem.width); mem.depth]
+            } else {
+                Vec::new()
+            });
             memory_name_to_idx.insert(mem.name.clone(), idx);
         }
 
@@ -479,7 +478,7 @@ impl CoreSimulator {
             prev_clock_values,
             clock_domain_assigns,
             tick_rising_clocks: vec![false; clock_domain_count],
-            memory_arrays,
+            memory_ranges,
             wide_memory_words,
             memory_name_to_idx,
             compiled_lib: None,
@@ -778,21 +777,13 @@ impl CoreSimulator {
     }
 
     fn memory_runtime_value(&self, memory_idx: usize, width: usize, addr: usize) -> RuntimeValue {
-        if width <= 128 {
-            let low = self
-                .memory_arrays
-                .get(memory_idx)
-                .and_then(|mem| mem.get(addr))
-                .copied()
-                .unwrap_or(0);
-            return RuntimeValue::Narrow(low & Self::compute_mask(width));
-        }
-        let low = self
-            .memory_arrays
-            .get(memory_idx)
-            .and_then(|mem| mem.get(addr))
+        let low = self.memory_ranges.get(memory_idx)
+            .and_then(|range| self.signals[range.clone()].get(addr))
             .copied()
             .unwrap_or(0);
+        if width <= 128 {
+            return RuntimeValue::Narrow(low & Self::compute_mask(width));
+        }
         let high_words = self
             .wide_memory_words
             .get(memory_idx)
@@ -806,15 +797,13 @@ impl CoreSimulator {
         let masked = value.mask(width);
         let low = masked.low_u128() & Self::compute_mask(width.min(128));
 
-        {
-            let Some(mem) = self.memory_arrays.get_mut(memory_idx) else {
-                return;
-            };
-            if addr >= mem.len() {
-                return;
-            }
-            mem[addr] = low;
-        }
+        let Some(range) = self.memory_ranges.get(memory_idx) else {
+            return;
+        };
+        let Some(cell) = self.signals[range.clone()].get_mut(addr) else {
+            return;
+        };
+        *cell = low;
 
         if width > 128 {
             if let Some(words) = self
@@ -824,10 +813,6 @@ impl CoreSimulator {
             {
                 *words = masked.high_words(width);
             }
-        }
-
-        if width <= 128 {
-            self.write_compiled_memory_word(memory_idx, addr, low);
         }
     }
 
@@ -1148,8 +1133,6 @@ impl CoreSimulator {
             memory.initial_data.shrink_to_fit();
         }
 
-        self.memory_arrays.clear();
-        self.memory_arrays.shrink_to_fit();
         self.wide_memory_words.clear();
         self.wide_memory_words.shrink_to_fit();
     }
@@ -1208,9 +1191,8 @@ impl CoreSimulator {
         &self.ir.exprs
     }
 
-    fn memory_layout(&self, index: usize) -> (usize, usize) {
-        let memory = &self.ir.memories[index];
-        (memory.depth, memory.width)
+    fn memory_layout(&self, index: usize) -> Option<(usize, usize)> {
+        self.ir.memories.get(index).map(|mem| (mem.depth, mem.width))
     }
 
     fn sample_next_regs(&mut self) {
@@ -1229,27 +1211,6 @@ impl CoreSimulator {
                 let target_width = self.widths.get(target_idx).copied().unwrap_or(0);
                 let value = self.eval_expr_runtime_with_cache(&stmt.expr, &mut *cache);
                 self.store_next_reg_runtime_value(idx, target_width, value);
-            }
-        }
-    }
-
-    fn write_compiled_memory_word(&self, memory_idx: usize, addr: usize, value: SignalValue) {
-        if !self.compiled {
-            return;
-        }
-
-        #[cfg(feature = "aot")]
-        unsafe {
-            crate::aot_generated::mem_write_word(memory_idx as u32, addr as u32, value);
-        }
-
-        #[cfg(not(feature = "aot"))]
-        if let Some(ref lib) = self.compiled_lib {
-            unsafe {
-                type MemWriteWordFn = unsafe extern "C" fn(u32, u32, SignalValue);
-                if let Ok(func) = lib.get::<MemWriteWordFn>(b"mem_write_word") {
-                    func(memory_idx as u32, addr as u32, value);
-                }
             }
         }
     }
@@ -1359,7 +1320,7 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn poke_wide_by_idx(&mut self, idx: usize, value: SignalValue) {
-        if idx < self.signals.len() {
+        if idx < self.signal_count() {
             let width = self.widths.get(idx).copied().unwrap_or(64);
             self.store_signal_runtime_value(idx, width, RuntimeValue::from_u128(value, width));
         }
@@ -1367,7 +1328,7 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn poke_word_by_idx(&mut self, idx: usize, word_idx: usize, value: u64) {
-        if idx >= self.signals.len() {
+        if idx >= self.signal_count() {
             return;
         }
         let width = self.widths.get(idx).copied().unwrap_or(0);
@@ -1383,7 +1344,7 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn peek_wide_by_idx(&self, idx: usize) -> SignalValue {
-        if idx < self.signals.len() {
+        if idx < self.signal_count() {
             let width = self.widths.get(idx).copied().unwrap_or(64);
             self.signal_runtime_value(idx, width).low_u128()
         } else {
@@ -1393,7 +1354,7 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn peek_word_by_idx(&self, idx: usize, word_idx: usize) -> u64 {
-        if idx < self.signals.len() {
+        if idx < self.signal_count() {
             let width = self.widths.get(idx).copied().unwrap_or(0);
             self.signal_runtime_value(idx, width).word(width, word_idx)
         } else {
@@ -1462,46 +1423,18 @@ impl CoreSimulator {
             *val = 0;
         }
 
-        // Reset IR memory arrays to their declared initial contents.
-        // This mirrors interpreter/JIT reset behavior so compiled runs
-        // do not leak register/memory state across resets.
-        for (mem_idx, mem_def) in self.ir.memories.iter().enumerate() {
-            let Some(mem_len) = self.memory_arrays.get(mem_idx).map(|mem| mem.len()) else {
-                continue;
-            };
-            if let Some(mem) = self.memory_arrays.get_mut(mem_idx) {
-                mem.fill(0);
-            }
-            if let Some(high_words) = self.wide_memory_words.get_mut(mem_idx) {
-                for words in high_words.iter_mut() {
-                    words.fill(0);
-                }
-            }
-            for (i, &val) in mem_def.initial_data.iter().enumerate() {
-                if i < mem_len {
-                    if let Some(mem) = self.memory_arrays.get_mut(mem_idx) {
-                        mem[i] = val;
-                    }
-                    if mem_def.width > 128 {
-                        if let Some(words) = self
-                            .wide_memory_words
-                            .get_mut(mem_idx)
-                            .and_then(|high_words| high_words.get_mut(i))
-                        {
-                            *words = RuntimeValue::from_u128(val, mem_def.width).high_words(mem_def.width);
-                        }
-                    }
-                }
-            }
+        // The buffer was cleared above. Restore this instance's ROM and RAM.
+        for (range, mem) in self.memory_ranges.iter().zip(&self.ir.memories) {
+            let len = range.len().min(mem.initial_data.len());
+            self.signals[range.start..range.start + len].copy_from_slice(&mem.initial_data[..len]);
         }
-
-        // For compiled cores, memory state lives in generated `static mut`
-        // arrays, so we must also run the compiled memory initializer.
-        let _ = self.init_compiled_memories();
+        for words in self.wide_memory_words.iter_mut().flatten() {
+            words.fill(0);
+        }
     }
 
     pub fn signal_count(&self) -> usize {
-        self.signals.len()
+        self.widths.len()
     }
 
     pub fn reg_count(&self) -> usize {
@@ -1610,70 +1543,6 @@ impl CoreSimulator {
 
         code.push_str("//! Auto-generated circuit simulation code\n");
         code.push_str("//! Generated by RHDL IR Compiler (Core)\n\n");
-
-        // Generate mutable memory arrays.
-        //
-        // The compiled backend needs to support runtime memory loading (e.g. Disk II ROM/track data),
-        // so we generate `static mut` arrays and expose a C ABI to write them.
-        for (idx, mem) in self.ir.memories.iter().enumerate() {
-            code.push_str(&format!("const MEM_{}_DEPTH: usize = {};\n", idx, mem.depth));
-            code.push_str(&format!(
-                "static mut MEM_{}: [u128; MEM_{}_DEPTH] = [0u128; MEM_{}_DEPTH];\n\n",
-                idx, idx, idx
-            ));
-        }
-
-        // Initialize memories with non-zero initial data (ROMs).
-        code.push_str("#[no_mangle]\n");
-        code.push_str("pub unsafe extern \"C\" fn init_memories() {\n");
-        for (idx, _mem) in self.ir.memories.iter().enumerate() {
-            code.push_str(&format!(
-                "    for i in 0..MEM_{}_DEPTH {{ MEM_{}[i] = 0u128; }}\n",
-                idx, idx
-            ));
-        }
-        for (idx, mem) in self.ir.memories.iter().enumerate() {
-            for (i, &val) in mem.initial_data.iter().enumerate() {
-                if val != 0 {
-                    code.push_str(&format!(
-                        "    MEM_{}[{}] = {};\n",
-                        idx,
-                        i,
-                        Self::value_const(val)
-                    ));
-                }
-            }
-        }
-        code.push_str("}\n\n");
-
-        // Bulk memory write (byte-wise) for runtime loading.
-        code.push_str("#[no_mangle]\n");
-        code.push_str("pub unsafe extern \"C\" fn mem_write_bytes(mem_idx: u32, offset: u32, data: *const u8, data_len: usize) {\n");
-        code.push_str("    if data.is_null() { return; }\n");
-        code.push_str("    let data = std::slice::from_raw_parts(data, data_len);\n");
-        code.push_str("    match mem_idx {\n");
-        for (idx, _mem) in self.ir.memories.iter().enumerate() {
-            code.push_str(&format!(
-                "        {} => {{ let depth = MEM_{}_DEPTH; for (i, &b) in data.iter().enumerate() {{ MEM_{}[(offset as usize + i) % depth] = b as u128; }} }},\n",
-                idx, idx, idx
-            ));
-        }
-        code.push_str("        _ => {}\n");
-        code.push_str("    }\n");
-        code.push_str("}\n\n");
-
-        code.push_str("#[no_mangle]\n");
-        code.push_str("pub unsafe extern \"C\" fn mem_write_word(mem_idx: u32, offset: u32, value: u128) {\n");
-        code.push_str("    match mem_idx {\n");
-        for (idx, _mem) in self.ir.memories.iter().enumerate() {
-            code.push_str(&format!(
-                "        {} => {{ let depth = MEM_{}_DEPTH; if depth != 0 {{ MEM_{}[(offset as usize) % depth] = value; }} }},\n",
-                idx, idx, idx
-            ));
-        }
-        code.push_str("        _ => {}\n");
-        code.push_str("    }\n");
-        code.push_str("}\n\n");
 
         code.push_str("#[derive(Clone, Copy)]\n");
         code.push_str("struct WideValue256 { words: [u64; 4] }\n\n");
@@ -2553,10 +2422,16 @@ impl CoreSimulator {
                 format!("({} & {})", expr_code, Self::mask_const(*width))
             }
             ExprDef::MemRead { memory, addr, width } => {
-                let mem_idx = self.memory_name_to_idx.get(memory).copied().unwrap_or(0);
+                let Some(&mem_idx) = self.memory_name_to_idx.get(memory) else {
+                    return "0u128".into();
+                };
+                let range = &self.memory_ranges[mem_idx];
+                if range.is_empty() {
+                    return "0u128".into();
+                }
                 let addr_code = self.expr_to_rust_ptr_cached_emitting(addr, signals_ptr, wide_words_ptr, overwide_ptrs, cache, state, emitted_lines);
-                format!("(MEM_{}.get({} as usize).copied().unwrap_or(0) & {})",
-                        mem_idx, addr_code, Self::mask_const(*width))
+                format!("(*{signals_ptr}.add({} + (({addr_code}) as usize) % {}) & {})",
+                        range.start, range.len(), Self::mask_const(*width))
             }
         }
     }
@@ -2986,7 +2861,8 @@ impl CoreSimulator {
                 "            pending_{wp_idx} = Some((wp_addr_{wp_idx}, wp_data_{wp_idx}));\n"
             ));
             commit_write_code.push_str(&format!(
-                "    if let Some((addr, data)) = pending_{wp_idx} {{ MEM_{memory_idx}[addr] = data; }}\n"
+                "    if let Some((addr, data)) = pending_{wp_idx} {{ *s.add({} + addr) = data; }}\n",
+                self.memory_ranges[memory_idx].start
             ));
             write_port_code.push_str("        }\n");
             write_port_code.push_str("    }\n");
@@ -3203,7 +3079,6 @@ impl CoreSimulator {
                 self.bind_compiled_library(lib)?;
             }
             self.compiled = true;
-            self.init_compiled_memories()?;
             self.shed_compiled_ir_state();
             return Ok(true);
         }
@@ -3261,29 +3136,9 @@ impl CoreSimulator {
             self.bind_compiled_library(lib)?;
         }
         self.compiled = true;
-        self.init_compiled_memories()?;
         self.shed_compiled_ir_state();
         Ok(false)
         }
-    }
-
-    #[cfg(not(feature = "aot"))]
-    fn init_compiled_memories(&mut self) -> Result<(), String> {
-        if !self.compiled {
-            return Ok(());
-        }
-        let lib = self.compiled_lib.as_ref().ok_or_else(|| "Compiled library not loaded".to_string())?;
-        unsafe {
-            type InitFn = unsafe extern "C" fn();
-            let func: libloading::Symbol<InitFn> = lib.get(b"init_memories").map_err(|e| e.to_string())?;
-            func();
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "aot")]
-    fn init_compiled_memories(&mut self) -> Result<(), String> {
-        Ok(())
     }
 
     #[cfg(not(feature = "aot"))]

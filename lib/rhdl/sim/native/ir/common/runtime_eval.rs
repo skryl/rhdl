@@ -1,6 +1,26 @@
 // Evaluate wide values and operations outside the word-sized instruction set
 // identically in the interpreter, JIT and native compiler fallback.
 impl CoreSimulator {
+    /// One byte replaces one cell. Use the same masking and high-word handling
+    /// as a synchronous write and wrap at the memory's declared depth.
+    pub(crate) fn write_memory_bytes(&mut self, memory_idx: usize, offset: usize, bytes: &[u8]) {
+        let Some((depth, width)) = self.memory_layout(memory_idx) else {
+            return;
+        };
+        if depth == 0 {
+            return;
+        }
+        for (i, &byte) in bytes.iter().enumerate() {
+            let addr = offset.wrapping_add(i) % depth;
+            self.store_memory_runtime_value(
+                memory_idx,
+                width,
+                addr,
+                RuntimeValue::from_u128(byte as u128, width),
+            );
+        }
+    }
+
     fn runtime_shift_amount(value: &RuntimeValue, width: usize) -> usize {
         if width > 128 && !value.high_words(width).iter().all(|word| *word == 0) {
             return usize::MAX;
@@ -156,7 +176,9 @@ impl CoreSimulator {
                 let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
                     return RuntimeValue::zero(*width);
                 };
-                let (depth, word_width) = self.memory_layout(memory_idx);
+                let Some((depth, word_width)) = self.memory_layout(memory_idx) else {
+                    return RuntimeValue::zero(*width);
+                };
                 if depth == 0 {
                     return RuntimeValue::zero(*width);
                 }

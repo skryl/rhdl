@@ -1631,25 +1631,8 @@ pub unsafe extern "C" fn ir_sim_mem_write_bytes(
     if ctx.is_null() || data.is_null() {
         return;
     }
-    let ctx = &mut *ctx;
-    let mem_idx = mem_idx as usize;
-    if mem_idx >= ctx.core.memory_arrays.len() {
-        return;
-    }
-
-    let mem = &mut ctx.core.memory_arrays[mem_idx];
-    if mem.is_empty() {
-        return;
-    }
-
-    let start = offset as usize;
-    let depth = mem.len();
-    let data = slice::from_raw_parts(data, data_len);
-
-    for (i, &b) in data.iter().enumerate() {
-        let addr = (start + i) % depth;
-        mem[addr] = b as SignalValue;
-    }
+    let bytes = slice::from_raw_parts(data, data_len);
+    (*ctx).core.write_memory_bytes(mem_idx as usize, offset as usize, bytes);
 }
 
 /// Evaluate combinational logic

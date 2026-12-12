@@ -322,20 +322,6 @@ impl CoreSimulator {
         }
     }
 
-    pub(crate) fn write_memory_bytes(&mut self, memory_idx: usize, offset: usize, bytes: &[u8]) {
-        let Some(mem) = self.memory_reset_arrays.get(memory_idx) else {
-            return;
-        };
-        let depth = mem.len();
-        if depth == 0 {
-            return;
-        }
-        let width = self.memory_widths[memory_idx];
-        for (i, &byte) in bytes.iter().enumerate() {
-            self.store_memory_runtime_value(memory_idx, width, (offset + i) % depth, RuntimeValue::from_u128(byte as SimValue, width));
-        }
-    }
-
     #[inline(always)]
     pub fn peek_word_by_idx(&self, idx: usize, word_idx: usize) -> u64 {
         if idx >= self.wide_signals.len() {
@@ -375,8 +361,8 @@ impl CoreSimulator {
         &self.exprs
     }
 
-    fn memory_layout(&self, index: usize) -> (usize, usize) {
-        (self.memory_reset_arrays[index].len(), self.memory_widths[index])
+    fn memory_layout(&self, index: usize) -> Option<(usize, usize)> {
+        self.memory_reset_arrays.get(index).map(|mem| (mem.len(), self.memory_widths[index]))
     }
 
     fn apply_write_ports_on_edge(&mut self) {
