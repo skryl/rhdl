@@ -4,7 +4,6 @@ require 'spec_helper'
 require 'rhdl'
 require 'rhdl/codegen'
 
-require_relative '../../../../../examples/sparc64/utilities/integration/import_loader'
 
 module RHDL
   module SpecFixtures
@@ -256,6 +255,8 @@ module RHDL
 end
 
 RSpec.describe 'IR native SPARC64 runner extension' do
+  include Sparc64UnitSupport::RuntimeImportRequirements
+
   FLASH_ADDR = RHDL::SpecFixtures::Sparc64WishboneProbe::FLASH_ADDR
   DRAM_ADDR = RHDL::SpecFixtures::Sparc64WishboneProbe::DRAM_ADDR
   FLASH_WORD = 0xDEAD_BEEF_FEED_FACE
@@ -287,10 +288,6 @@ RSpec.describe 'IR native SPARC64 runner extension' do
 
   def flash_bytes
     [0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED, 0xFA, 0xCE]
-  end
-
-  def sparc64_import_tree_available?
-    Dir.exist?(RHDL::Examples::SPARC64::Integration::ImportLoader::DEFAULT_IMPORT_DIR)
   end
 
   def imported_runner_signature_json(component_class)
@@ -329,10 +326,8 @@ RSpec.describe 'IR native SPARC64 runner extension' do
       skip "IR #{backend} not available" unless backend_available?(backend)
     end
 
-    it 'detects imported S1Top as a native :sparc64 runner' do
-      skip 'SPARC64 import tree not available' unless sparc64_import_tree_available?
-
-      component_class = RHDL::Examples::SPARC64::Integration::ImportLoader.load_component_class(top: 'S1Top')
+    it 'detects imported S1Top as a native :sparc64 runner', timeout: 480 do
+      component_class = imported_component('s1_top')
       sim = create_simulator(
         imported_runner_signature_json(component_class),
         backend: backend,
