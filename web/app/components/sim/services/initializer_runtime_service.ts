@@ -175,7 +175,9 @@ function supportsRunnerApiForRuntime(runtime: Unsafe = {}) {
       return false;
     }
   }
-  return false;
+  return typeof sim.runner_load_memory === 'function'
+    && typeof sim.runner_read_memory === 'function'
+    && typeof sim.runner_write_memory === 'function';
 }
 
 function normalizeDefaultBinSpace(value: Unsafe) {
@@ -399,6 +401,7 @@ async function loadDefaultBinAsset({
     let bytes = null;
     let loadOffset = defaultBin.offset;
     let startPc = defaultBin.startPc;
+    const runnerKind = runtime.sim.runner_kind?.();
 
     if (isSnapshotFileName(defaultBin.path)) {
       const snapshot = parseApple2SnapshotText(await binResp.text());
@@ -412,9 +415,6 @@ async function loadDefaultBinAsset({
       }
       if (snapshot.startPc != null) {
         const parsedStart = Number(snapshot.startPc) >>> 0;
-        const runnerKind = typeof runtime?.sim?.runner_kind === 'function'
-          ? runtime.sim.runner_kind()
-          : null;
         startPc = (runnerKind === 'mos6502' || runnerKind === 'apple2')
           ? (parsedStart & U16_MASK)
           : parsedStart;
@@ -424,9 +424,6 @@ async function loadDefaultBinAsset({
     }
 
     if (defaultBin.fastBootMode && defaultBin.space === 'main') {
-      const runnerKind = typeof runtime?.sim?.runner_kind === 'function'
-        ? runtime.sim.runner_kind()
-        : null;
       if (runnerKind === 'riscv') {
         const phystopImm20 = riscvFastBootPhystopImm20(defaultBin.fastBootMode);
         const patches = applyRiscvFastBootPhystopPatch(bytes, phystopImm20);
@@ -488,6 +485,9 @@ async function loadDefaultBinAsset({
 
     if (defaultBin.resetAfterLoad && typeof runtime.sim.reset === 'function') {
       runtime.sim.reset();
+      if (runnerKind === 'riscv') {
+        restoreRiscvStartPc(runtime, startPc);
+      }
       await bootstrapMos6502Runner(runtime, log);
     }
 
@@ -642,6 +642,21 @@ async function loadDefaultAssets({
   }
 
   return anyLoaded;
+}
+
+// Some runners acknowledge the reset vector but still reset the CPU to
+// its low boot address. Check the actual register before starting the image.
+function restoreRiscvStartPc(runtime: Unsafe, startPc: number | null) {
+  const sim = runtime.sim;
+  if (startPc == null || !sim.has_signal?.('debug_pc') || typeof sim.peek !== 'function') {
+    return;
+  }
+  if ((sim.peek('debug_pc') >>> 0) === startPc) {
+    return;
+  }
+  pokeSignalIfPresent(runtime, 'pc_reg__pc', startPc);
+  pokeSignalIfPresent(runtime, 'debug_pc', startPc);
+  sim.evaluate?.();
 }
 
 function readMos6502ResetVector(runtime: Unsafe) {

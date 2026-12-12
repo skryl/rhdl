@@ -71,6 +71,23 @@ jobs:
           set -euo pipefail
           bundle exec rake native:build
 
+      - name: Test native CIRCT runtimes
+        run: |
+          set -euo pipefail
+          for crate in ir_interpreter ir_jit ir_compiler; do
+            cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$crate/Cargo.toml"
+          done
+
+      - name: Check the web simulator
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+
+      - name: Verify checked-in simulators against fresh CIRCT designs
+        run: bundle exec rake hygiene:check web:verify
+
       - name: Run test suite (parallel)
         env:
           RSPEC_QUIET_OUTPUT: "1"

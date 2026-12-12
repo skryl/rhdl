@@ -114,12 +114,12 @@ export function shouldRefreshUiAfterRun({
   isComponentTabActive,
   traceFollowEnabled = true
 }: Unsafe = {}) {
-  if (traceFollowEnabled) {
+  if (!state.running || hit) {
     return true;
   }
-  return !state.running
-    || !!hit
-    || state.uiCyclesPending >= uiEvery
+  return traceFollowEnabled && (
+    state.uiCyclesPending >= uiEvery
     || state.activeTab === 'memoryTab'
-    || isComponentTabActive();
+    || isComponentTabActive()
+  );
 }

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'digest/sha2'
 require 'time'
 require 'base64'
 require 'etc'
@@ -22,7 +23,17 @@ module RHDL
         MOS6502_AOT_IR_PATH = File.join(SCRIPT_DIR, 'mos6502', 'ir', 'mos6502.json')
         GAMEBOY_AOT_IR_PATH = File.join(SCRIPT_DIR, 'gameboy', 'ir', 'gameboy.json')
         RISCV_AOT_IR_PATH = File.join(SCRIPT_DIR, 'riscv', 'ir', 'riscv.json')
-        AOT_GEN_PATH = File.join(SIM_DIR, 'ir_compiler/src/aot_generated.rs')
+        AOT_INPUTS = {
+          'apple2' => [APPLE2_AOT_IR_PATH, 'ir_compiler.wasm'],
+          'cpu' => [CPU8BIT_AOT_IR_PATH, 'ir_compiler_cpu.wasm'],
+          'mos6502' => [MOS6502_AOT_IR_PATH, 'ir_compiler_mos6502.wasm'],
+          'gameboy' => [GAMEBOY_AOT_IR_PATH, 'ir_compiler_gameboy.wasm'],
+          'riscv' => [RISCV_AOT_IR_PATH, 'ir_compiler_riscv.wasm']
+        }.freeze
+        AUXILIARY_TOPS = { 'apple2' => 'apple2_apple2', 'riscv' => 'riscv_cpu' }.freeze
+        AUXILIARY_WASM = AUXILIARY_TOPS.keys.product(%w[arcilator verilator]).map do |runner, backend|
+          "#{runner}_#{backend}.wasm"
+        end.freeze
         APPLE2_ROM_SOURCE = File.join(PROJECT_ROOT, 'examples/apple2/software/roms/appleiigo.rom')
         KARATEKA_MEM_SOURCE = File.join(PROJECT_ROOT, 'examples/apple2/software/disks/karateka_mem.bin')
         KARATEKA_META_SOURCE = File.join(PROJECT_ROOT, 'examples/apple2/software/disks/karateka_mem_meta.txt')
@@ -72,13 +83,13 @@ module RHDL
         require 'rhdl'
 
         def run
-          ensure_wasm_backends_built
           ensure_dir(SCRIPT_DIR)
 
           runner_exports.each do |runner|
             generate_runner_assets(runner)
           end
 
+          ensure_wasm_backends_built
           write_runner_preset_module(runner_configs)
           generate_apple2_memory_assets
           generate_runner_default_bin_assets
@@ -87,7 +98,25 @@ module RHDL
           puts 'Web artifact generation complete.'
         end
 
-        def run_build
+        def run_mruby
+          ensure_dir(PKG_DIR)
+          build_mruby_wasm
+          build_mirb_worker_asset
+        end
+
+        def run_verify
+          ensure_aot_ir_inputs
+          unless wasm_backends_built?
+            raise 'Checked-in CIRCT WASM binaries are missing or stale. Run bundle exec rake web:build and commit the binaries and stamp.'
+          end
+
+          script = File.join(WEB_ROOT, 'tools', 'verify_simulators.ts')
+          args = AOT_INPUTS.values.flat_map { |path, binary| [path, File.join(PKG_DIR, binary)] }
+          raise 'CIRCT WASM verification failed' unless run_command('bun', script, *args)
+        end
+
+        def run_build(regenerate: true)
+          ensure_aot_ir_inputs if regenerate
           build_wasm_backends
           mark_wasm_build_complete!
           puts 'Web WASM build complete.'
@@ -107,81 +136,67 @@ module RHDL
           if wasm_backends_built?
             puts 'Web WASM build already completed; skipping build.'
           else
-            puts 'Web WASM build not found; building first...'
-            run_build
+            puts 'Web WASM binaries are missing or out of date. Rebuilding...'
+            run_build(regenerate: false)
           end
         end
 
         def wasm_backends_built?
-          return false unless File.file?(WASM_BUILD_STAMP_PATH)
-
-          stamp_mtime = File.mtime(WASM_BUILD_STAMP_PATH)
-          return false if wasm_build_inputs_newer_than?(stamp_mtime)
-
-          outputs_present = REQUIRED_WASM_OUTPUTS.all? do |artifact|
-            File.file?(File.join(PKG_DIR, artifact))
-          end
-          outputs_present
+          stamp = JSON.parse(File.read(WASM_BUILD_STAMP_PATH))
+          stamp.is_a?(Hash) && stamp['inputs'] == wasm_inputs && stamp['outputs'] == wasm_outputs
+        rescue Errno::ENOENT, JSON::ParserError
+          false
         end
 
-        def wasm_build_inputs_newer_than?(stamp_mtime)
-          inputs = []
+        # Use content, including shared Rust sources and regenerated payloads.
+        # Checkout timestamps have no relationship to the binary's provenance.
+        def wasm_inputs
+          paths = Dir.glob(['common/**/*.rs', '{ir_interpreter,ir_compiler}/{src/**/*.rs,build.rs,Cargo.toml,Cargo.lock}'],
+                           base: SIM_DIR).sort
+          inputs = paths.to_h { |path| [path, Digest::SHA256.file(File.join(SIM_DIR, path)).hexdigest] }
+          AOT_INPUTS.each { |id, (path, _)| inputs["design/#{id}"] = Digest::SHA256.file(path).hexdigest }
+          # Auxiliary simulators consume the hierarchy and their own wrapper
+          # sources. A change there need not change the flat runtime JSON.
+          runner_exports.each do |runner|
+            id = runner[:id]
+            next unless AUXILIARY_TOPS.key?(id)
 
-          inputs.concat(Dir.glob(File.join(SIM_DIR, 'ir_interpreter', 'src', '**', '*.rs')))
-          inputs.concat(Dir.glob(File.join(SIM_DIR, 'ir_jit', 'src', '**', '*.rs')))
-          inputs.concat(Dir.glob(File.join(SIM_DIR, 'ir_compiler', 'src', '**', '*.rs')))
-
-          inputs.concat([
-                          File.join(SIM_DIR, 'ir_interpreter', 'Cargo.toml'),
-                          File.join(SIM_DIR, 'ir_jit', 'Cargo.toml'),
-                          File.join(SIM_DIR, 'ir_compiler', 'Cargo.toml'),
-                          APPLE2_AOT_IR_PATH,
-                          CPU8BIT_AOT_IR_PATH,
-                          MOS6502_AOT_IR_PATH,
-                          GAMEBOY_AOT_IR_PATH,
-                          RISCV_AOT_IR_PATH
-                        ])
-
-          inputs.uniq.any? do |path|
-            File.file?(path) && File.mtime(path) > stamp_mtime
+            mlir = load_runner_top_class(runner).to_mlir_hierarchy(top_name: AUXILIARY_TOPS.fetch(id))
+            inputs["hierarchy/#{id}"] = Digest::SHA256.hexdigest(mlir)
           end
+          wrappers = ['lib/rhdl/cli/tasks/utilities/web_*_build.rb',
+                      'examples/riscv/utilities/runners/hdl_*.h']
+          Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|
+            inputs[path] = Digest::SHA256.file(File.join(PROJECT_ROOT, path)).hexdigest
+          end
+          inputs['circt'] = RHDL::Codegen::CIRCT::Verifier::RELEASE
+          inputs
+        end
+
+        def wasm_outputs
+          names = ['ir_interpreter.wasm', *AOT_INPUTS.values.map(&:last), *AUXILIARY_WASM]
+          names.to_h { |name| [name, Digest::SHA256.file(File.join(PKG_DIR, name)).hexdigest] }
         end
 
         def mark_wasm_build_complete!
           ensure_dir(PKG_DIR)
-          File.write(WASM_BUILD_STAMP_PATH, "#{Time.now.utc.iso8601}\n")
+          stamp = { 'rustc' => IO.popen(%w[rustc --version], &:read).strip,
+                    'inputs' => wasm_inputs, 'outputs' => wasm_outputs }
+          File.write(WASM_BUILD_STAMP_PATH, JSON.pretty_generate(stamp) + "\n")
         end
 
         def build_wasm_backends
           puts 'Building web WASM artifacts...'
           ensure_dir(PKG_DIR)
-          File.write(File.join(PKG_DIR, '.gitignore'), "*\n!.gitignore\n")
-
           copy_ghostty_web_assets
           copy_vim_wasm_assets
-          ensure_aot_ir_inputs
+          raise 'Failed to install wasm32-unknown-unknown' unless run_rustup_target_add!
 
-          unless run_rustup_target_add!
-            warn 'WARNING: failed to add rustup target wasm32-unknown-unknown; skipping WASM backend builds'
-            return
-          end
-
-          restore_aot_placeholder = <<~RUST
-            compile_error!(
-                "ir_compiler feature `aot` requires generated source at src/aot_generated.rs; run aot_codegen first"
-            );
-          RUST
-
-          begin
-            build_wasm_backend(crate_dir: File.join(SIM_DIR, 'ir_interpreter'), artifact: 'ir_interpreter.wasm')
-            build_wasm_backend(crate_dir: File.join(SIM_DIR, 'ir_jit'), artifact: 'ir_jit.wasm')
-            build_compiler_aot_wasm(ir_path: APPLE2_AOT_IR_PATH, artifact: 'ir_compiler.wasm')
-            build_compiler_aot_wasm(ir_path: CPU8BIT_AOT_IR_PATH, artifact: 'ir_compiler_cpu.wasm')
-            build_compiler_aot_wasm(ir_path: MOS6502_AOT_IR_PATH, artifact: 'ir_compiler_mos6502.wasm')
-            build_compiler_aot_wasm(ir_path: GAMEBOY_AOT_IR_PATH, artifact: 'ir_compiler_gameboy.wasm')
-            build_compiler_aot_wasm(ir_path: RISCV_AOT_IR_PATH, artifact: 'ir_compiler_riscv.wasm')
-          ensure
-            File.write(AOT_GEN_PATH, restore_aot_placeholder)
+          # The browser supports the interpreter and design-specific AOT builds.
+          # The native Cranelift JIT does not support wasm32-unknown-unknown.
+          build_wasm_backend(crate_dir: File.join(SIM_DIR, 'ir_interpreter'), artifact: 'ir_interpreter.wasm')
+          AOT_INPUTS.each_value do |path, artifact|
+            build_compiler_aot_wasm(ir_path: path, artifact: artifact)
           end
 
           build_arcilator_wasm
@@ -189,50 +204,37 @@ module RHDL
         end
 
         def build_arcilator_wasm
-          build_apple2_arcilator_wasm
-          build_riscv_arcilator_wasm
-        rescue StandardError => e
-          warn "WARNING: arcilator WASM build failed: #{e.message}"
+          raise 'Failed to build apple2_arcilator.wasm' unless build_apple2_arcilator_wasm
+          raise 'Failed to build riscv_arcilator.wasm' unless build_riscv_arcilator_wasm
         end
 
         def build_apple2_arcilator_wasm
           require_relative 'utilities/web_apple2_arcilator_build'
           WebApple2ArcilatorBuild.build(dest_dir: PKG_DIR)
-        rescue StandardError => e
-          warn "WARNING: Apple II arcilator WASM build failed: #{e.message}"
         end
 
         def build_riscv_arcilator_wasm
           require_relative 'utilities/web_riscv_arcilator_build'
           WebRiscvArcilatorBuild.build(dest_dir: PKG_DIR)
-        rescue StandardError => e
-          warn "WARNING: RISC-V arcilator WASM build failed: #{e.message}"
         end
 
         def build_verilator_wasm
-          build_apple2_verilator_wasm
-          build_riscv_verilator_wasm
+          raise 'Failed to build apple2_verilator.wasm' unless build_apple2_verilator_wasm
+          raise 'Failed to build riscv_verilator.wasm' unless build_riscv_verilator_wasm
         end
 
         def build_apple2_verilator_wasm
           require_relative 'utilities/web_apple2_verilator_build'
           WebApple2VerilatorBuild.build(dest_dir: PKG_DIR)
-        rescue StandardError => e
-          warn "WARNING: Apple II verilator WASM build failed: #{e.message}"
         end
 
         def build_riscv_verilator_wasm
           require_relative 'utilities/web_riscv_verilator_build'
           WebRiscvVerilatorBuild.build(dest_dir: PKG_DIR)
-        rescue StandardError => e
-          warn "WARNING: RISC-V verilator WASM build failed: #{e.message}"
         end
 
         def build_mruby_wasm
-          unless command_available?('emcc')
-            warn 'WARNING: emcc not found; install emscripten to build mruby wasm artifacts'
-            return
-          end
+          raise 'emcc not found. Install Emscripten to build mruby.' unless command_available?('emcc')
 
           ensure_dir(File.join(PROJECT_ROOT, 'tmp'))
           source_dir = File.join(PROJECT_ROOT, 'tmp', "mruby-#{MRUBY_VERSION}")
@@ -245,33 +247,30 @@ module RHDL
               'git', 'clone', '--depth', '1', '--branch', MRUBY_VERSION, MRUBY_REPO, source_dir,
               chdir: PROJECT_ROOT
             )
-            unless cloned
-              warn "WARNING: failed to clone mruby #{MRUBY_VERSION}; mruby artifacts not updated"
-              return
-            end
+            raise "Failed to clone mruby #{MRUBY_VERSION}" unless cloned
           end
 
           config_path = write_mruby_emscripten_config(source_dir)
           config_relative_path = config_path.sub(%r{\A#{Regexp.escape(source_dir)}/?}, '')
 
+          # The mruby linker embeds Ruby source files, which are not listed
+          # as build dependencies by its upstream Rake tasks. Always relink.
+          bin_dir = File.join(source_dir, 'build', 'emscripten', 'bin')
+          FileUtils.rm_f(%w[mirb mruby].map { |name| File.join(bin_dir, name) })
           puts 'Building mruby -> mruby.js/mruby.wasm + mirb.js/mirb.wasm'
           jobs = Etc.respond_to?(:nprocessors) ? Etc.nprocessors : 4
           ok = run_command(
             'rake', "MRUBY_CONFIG=#{config_relative_path}", "-j#{jobs}",
             chdir: source_dir
           )
-          unless ok
-            warn 'WARNING: mruby wasm build failed; mruby artifacts not updated'
-            return
-          end
+          raise 'mruby WASM build failed' unless ok
 
           js_src = File.join(source_dir, 'build', 'emscripten', 'bin', 'mruby')
           wasm_src = File.join(source_dir, 'build', 'emscripten', 'bin', 'mruby.wasm')
           mirb_js_src = File.join(source_dir, 'build', 'emscripten', 'bin', 'mirb')
           mirb_wasm_src = File.join(source_dir, 'build', 'emscripten', 'bin', 'mirb.wasm')
           unless File.file?(js_src) && File.file?(wasm_src) && File.file?(mirb_js_src) && File.file?(mirb_wasm_src)
-            warn "WARNING: expected mruby wasm outputs not found in #{File.join(source_dir, 'build', 'emscripten', 'bin')}"
-            return
+            raise "Expected mruby WASM outputs not found in #{bin_dir}"
           end
 
           js_out = File.join(PKG_DIR, 'mruby.js')
@@ -310,10 +309,7 @@ module RHDL
         end
 
         def build_mirb_worker_asset
-          unless command_available?('bun')
-            warn 'WARNING: bun not found; mirb worker asset not updated'
-            return
-          end
+          raise 'Bun is required to build the mirb worker' unless command_available?('bun')
 
           source = File.join(WEB_ROOT, 'app', 'components', 'terminal', 'workers', 'mirb_worker.ts')
           out = File.join(PKG_DIR, 'mirb_worker.js')
@@ -322,10 +318,7 @@ module RHDL
             'bun', 'build', source, '--target=browser', '--format=esm', '--outfile', out,
             chdir: PROJECT_ROOT
           )
-          unless ok
-            warn 'WARNING: mirb worker asset build failed'
-            return
-          end
+          raise 'mirb worker asset build failed' unless ok
 
           File.chmod(0o644, out) if File.file?(out)
           puts "Wrote #{out}"
@@ -344,10 +337,12 @@ module RHDL
 
         def write_mruby_emscripten_config(source_dir)
           config_path = File.join(source_dir, MRUBY_EMSCRIPTEN_CONFIG_RELATIVE_PATH)
-          embed_file_specs = [
-            "#{File.join(PROJECT_ROOT, 'lib', 'rhdl.rb')}@/rhdl.rb",
-            "#{File.join(PROJECT_ROOT, 'lib', 'rhdl')}@/rhdl"
-          ]
+          # Embedding the directory would include the local Cargo targets
+          # and native libraries when a simulator has already been built.
+          lib_dir = File.join(PROJECT_ROOT, 'lib')
+          embed_file_specs = Dir.glob('{rhdl.rb,rhdl/**/*.rb}', base: lib_dir).sort.map do |path|
+            "#{File.join(lib_dir, path)}@/#{path}"
+          end
 
           content_lines = [
             '# Auto-generated by RHDL web build. Do not edit manually.',
@@ -445,29 +440,13 @@ module RHDL
         end
 
         def ensure_aot_ir_inputs
-          aot_inputs = {
-            'apple2' => APPLE2_AOT_IR_PATH,
-            'cpu' => CPU8BIT_AOT_IR_PATH,
-            'mos6502' => MOS6502_AOT_IR_PATH,
-            'gameboy' => GAMEBOY_AOT_IR_PATH,
-            'riscv' => RISCV_AOT_IR_PATH
-          }
-          missing = aot_inputs.select { |_runner_id, path| !File.file?(path) }
-          return if missing.empty?
+          exports = runner_exports.to_h { |runner| [runner[:id], runner] }
+          AOT_INPUTS.each do |id, (path, _)|
+            runner = exports.fetch(id)
+            raise "Inconsistent AOT fixture path for #{id}" unless path == runner.fetch(:sim_ir)
 
-          puts 'Generating missing AOT IR inputs for WASM build...'
-          ensure_dir(SCRIPT_DIR)
-
-          exports_by_id = runner_exports.each_with_object({}) { |runner, acc| acc[runner[:id]] = runner }
-          missing.each do |runner_id, path|
-            runner = exports_by_id[runner_id]
-            unless runner
-              warn "WARNING: no runner export found for #{runner_id}; cannot generate #{path}"
-              next
-            end
-
-            generate_runner_assets(runner)
-            warn "WARNING: failed to generate AOT IR source #{path}" unless File.file?(path)
+            ensure_dir(File.dirname(path))
+            write_ir_json(load_runner_top_class(runner).to_flat_circt_nodes, path)
           end
         end
 
@@ -482,67 +461,23 @@ module RHDL
           run_command('rustup', 'target', 'add', 'wasm32-unknown-unknown')
         end
 
-        def build_wasm_backend(crate_dir:, artifact:, extra_args: [])
+        def build_wasm_backend(crate_dir:, artifact:)
           crate_name = File.basename(crate_dir)
           puts "Building #{crate_name} -> #{artifact}"
+          built = run_command('cargo', 'build', '--locked', '--release', '--lib', '--target', 'wasm32-unknown-unknown',
+                              '--target-dir', File.join(crate_dir, 'target'), chdir: crate_dir)
+          raise "Failed to build #{crate_name} for #{artifact}" unless built
 
-          ok = run_command(
-            'cargo', 'build', '--release', '--target', 'wasm32-unknown-unknown',
-            *extra_args,
-            chdir: crate_dir
-          )
-
-          unless ok
-            warn "WARNING: #{crate_name} failed for wasm32-unknown-unknown; #{artifact} not updated"
-            return
-          end
-
-          src_wasm = File.join(crate_dir, 'target', 'wasm32-unknown-unknown', 'release', "#{crate_name}.wasm")
-          unless File.file?(src_wasm)
-            warn "WARNING: missing wasm output #{src_wasm}; #{artifact} not updated"
-            return
-          end
-
-          out_file = File.join(PKG_DIR, artifact)
-          FileUtils.cp(src_wasm, out_file)
-          puts "Wrote #{out_file}"
+          src = File.join(crate_dir, 'target', 'wasm32-unknown-unknown', 'release', "#{crate_name}.wasm")
+          FileUtils.cp(src, File.join(PKG_DIR, artifact))
         end
 
         def build_compiler_aot_wasm(ir_path:, artifact:)
-          puts "Building ir_compiler -> #{artifact} (AOT from #{ir_path})"
-          unless File.file?(ir_path)
-            warn "WARNING: AOT IR source not found: #{ir_path}; #{artifact} not updated"
-            return
-          end
+          require_relative 'utilities/web_compiler_build'
 
-          compiler_dir = File.join(SIM_DIR, 'ir_compiler')
-          generated = run_command(
-            'cargo', 'run', '--quiet', '--bin', 'aot_codegen', '--', ir_path, AOT_GEN_PATH,
-            chdir: compiler_dir
-          )
-          unless generated
-            warn "WARNING: ir_compiler AOT code generation failed; #{artifact} not updated"
-            return
-          end
-
-          built = run_command(
-            'cargo', 'build', '--release', '--target', 'wasm32-unknown-unknown', '--features', 'aot',
-            chdir: compiler_dir
-          )
-          unless built
-            warn "WARNING: ir_compiler AOT build failed; #{artifact} not updated"
-            return
-          end
-
-          src_wasm = File.join(compiler_dir, 'target', 'wasm32-unknown-unknown', 'release', 'ir_compiler.wasm')
-          unless File.file?(src_wasm)
-            warn "WARNING: missing wasm output #{src_wasm}; #{artifact} not updated"
-            return
-          end
-
-          out_file = File.join(PKG_DIR, artifact)
-          FileUtils.cp(src_wasm, out_file)
-          puts "Wrote #{out_file}"
+          puts "Building ir_compiler -> #{artifact}"
+          WebCompilerBuild.build(compiler_dir: File.join(SIM_DIR, 'ir_compiler'), ir_path: ir_path,
+                                 destination: File.join(PKG_DIR, artifact))
         end
 
         def generate_apple2_memory_assets
@@ -683,15 +618,11 @@ module RHDL
           ensure_dir(File.dirname(runner[:sim_ir]))
           top_class = load_runner_top_class(runner)
 
-          flat_ir = top_class.to_flat_circt_nodes
+          design = top_class.to_circt_design
+          flat_ir = design.flat
           write_ir_json(flat_ir, runner[:sim_ir])
 
-          hier_ir_hash = RHDL::Codegen::Schematic.hierarchical_ir_hash(
-            top_class: top_class,
-            instance_name: 'top',
-            parameters: {},
-            stack: []
-          )
+          hier_ir_hash = RHDL::Codegen::Schematic.hierarchical_ir_hash(top_class: top_class, design: design)
           File.write(runner[:hier_ir], JSON.generate(hier_ir_hash, max_nesting: false))
           puts "Wrote #{runner[:hier_ir]}"
 
@@ -700,7 +631,9 @@ module RHDL
           puts "Wrote #{runner[:source_output]} (#{Array(source_bundle[:components]).length} components)"
           write_component_source_files(runner: runner, bundle: source_bundle)
 
-          schematic_bundle = top_class.to_schematic(sim_ir: flat_ir, runner: runner[:id])
+          schematic_bundle = RHDL::Codegen::Schematic.bundle(
+            top_class: top_class, sim_ir: flat_ir, hierarchy: hier_ir_hash, runner: runner[:id]
+          )
           File.write(runner[:schematic_output], JSON.pretty_generate(schematic_bundle, { max_nesting: false }))
           puts "Wrote #{runner[:schematic_output]} (#{Array(schematic_bundle[:components]).length} component scopes)"
           puts
@@ -767,9 +700,9 @@ module RHDL
         end
 
         def write_ir_json(ir_obj, output_path)
-          json = RHDL::Sim::Native::IR.sim_json(ir_obj, backend: :compiler)
-          parsed = JSON.parse(json, max_nesting: false)
-          File.write(output_path, JSON.generate(parsed, max_nesting: false))
+          File.open(output_path, 'wb') do |io|
+            RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(ir_obj, io, compact_exprs: true)
+          end
           puts "Wrote #{output_path}"
         end
 
@@ -949,16 +882,6 @@ module RHDL
         MRUBY_REPO = 'https://github.com/mruby/mruby.git'
         MRUBY_REQUIRE_SHIM_GEM_PATH = File.join(PROJECT_ROOT, 'web', 'mruby', 'mruby-require-shim')
         MRUBY_EMSCRIPTEN_CONFIG_RELATIVE_PATH = File.join('build_config', 'emscripten_rhdl.rb')
-        REQUIRED_WASM_OUTPUTS = %w[
-          ghostty-web.js
-          ghostty-vt.wasm
-          vim.js
-          vim.wasm
-          vim.data
-          vimwasm.js
-          ir_compiler_gameboy.wasm
-          ir_compiler_riscv.wasm
-        ].freeze
         ASSET_ROOT = File.join(WEB_ROOT, 'assets')
         WASM_BUILD_STAMP_PATH = File.join(PKG_DIR, '.web_build_stamp')
         DUMP_ASSET_EXTENSIONS = %w[.bin .mem .dat .rhdlsnap .snapshot].freeze

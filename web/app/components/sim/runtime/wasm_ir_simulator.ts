@@ -15,6 +15,7 @@ const SIM_SIGNAL_PEEK = 2;
 const SIM_SIGNAL_POKE = 3;
 const SIM_SIGNAL_PEEK_INDEX = 4;
 const SIM_SIGNAL_POKE_INDEX = 5;
+const SIM_SIGNAL_WIDTH = 6;
 
 const SIM_EXEC_EVALUATE = 0;
 const SIM_EXEC_TICK = 1;
@@ -435,6 +436,11 @@ export class WasmIrSimulator {
   get_signal_idx(name: Unsafe) {
     const result = this.simSignal(SIM_SIGNAL_GET_INDEX, { name });
     return result.ok ? (result.value | 0) : -1;
+  }
+
+  signal_width(name: string) {
+    const result = this.simSignal(SIM_SIGNAL_WIDTH, { name });
+    return result.ok ? result.value : null;
   }
 
   has_signal(name: Unsafe) {

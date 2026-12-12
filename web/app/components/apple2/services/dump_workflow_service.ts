@@ -290,7 +290,7 @@ export function createApple2DumpWorkflowService({
       return false;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: file.name });
+    return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: file.name, rawProgram: /\.bin$/i.test(file.name) });
   }
 
   async function loadApple2DumpOrSnapshotAssetPath(assetPath: string, offsetRaw: unknown) {
@@ -324,7 +324,7 @@ export function createApple2DumpWorkflowService({
         throw new Error('asset response missing arrayBuffer()');
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: basenameFromPath(pathToken) });
+      return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: basenameFromPath(pathToken), rawProgram: /\.bin$/i.test(pathToken) });
     } catch (err: unknown) {
       const msg = `Asset load failed (${pathToken}): ${formatError(err)}`;
       setMemoryDumpStatus(msg);

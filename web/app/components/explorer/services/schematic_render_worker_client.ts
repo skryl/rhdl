@@ -20,7 +20,10 @@ interface CreateSchematicRenderWorkerClientOptions {
   onBackend?: (backend: string) => void;
 }
 
-function resolveScriptUrl(scriptUrl: unknown, { documentRef, globalRef }: unknown = {}) {
+function resolveScriptUrl(
+  scriptUrl: unknown,
+  { documentRef, globalRef }: Pick<CreateSchematicRenderWorkerClientOptions, 'documentRef' | 'globalRef'> = {}
+) {
   const base = documentRef?.baseURI
     || globalRef?.location?.href
     || 'http://localhost/';

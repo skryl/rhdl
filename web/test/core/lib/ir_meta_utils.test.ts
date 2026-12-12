@@ -31,3 +31,17 @@ test('currentIrSourceKey is stable for same text and changes with content', () =
   assert.notEqual(keyA1, keyB);
   assert.equal(currentIrSourceKey(''), '');
 });
+
+test('parseIrMeta reads compact CIRCT runtime modules and rejects unknown versions', () => {
+  const module = {
+    ports: [{ name: 'clk', width: 1, direction: 'in' }],
+    regs: [{ name: 'state', width: 145 }],
+    processes: [{ clocked: true, clock: 'clk' }]
+  };
+  const runtime = { circt_json_version: 1, modules: [module] };
+  const meta = parseIrMeta(JSON.stringify(runtime));
+  assert.equal(meta.widths.get('state'), 145);
+  assert.deepEqual(meta.clocks, ['clk']);
+  assert.throws(() => parseIrMeta(JSON.stringify({ ...runtime, circt_json_version: 2 })), /version/);
+  assert.throws(() => parseIrMeta(JSON.stringify({ ...runtime, modules: [] })), /module/);
+});

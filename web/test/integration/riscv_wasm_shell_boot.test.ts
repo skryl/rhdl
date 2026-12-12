@@ -130,8 +130,9 @@ async function stepUntilShellPrompt(page: Page, { stepTicks = 3_000_000, maxStep
         return false;
       }
       const nextCycle = Number.parseInt(match[1].replace(/,/g, ''), 10);
-      return Number.isFinite(nextCycle) && nextCycle > startCycle;
-    }, before, { timeout: 120000 });
+      const step = document.querySelector('#stepBtn');
+      return step instanceof HTMLButtonElement && !step.disabled && nextCycle > startCycle;
+    }, before, { timeout: 240000 });
 
     const displayText = await getDisplayText(page);
     lastDisplay = displayText;
@@ -144,7 +145,8 @@ async function stepUntilShellPrompt(page: Page, { stepTicks = 3_000_000, maxStep
   throw new Error(`Timed out waiting for xv6 shell prompt. Last UART text:\n${lastDisplay}`);
 }
 
-test('riscv wasm compiler boots xv6 to init and shell prompt', { timeout: 260000 }, async (t) => {
+// A full hardware boot takes over 20 million simulated cycles.
+test('riscv wasm compiler boots xv6 to init and shell prompt', { timeout: 1_200_000 }, async (t) => {
   let chromium;
   try {
     ({ chromium } = await import('playwright'));

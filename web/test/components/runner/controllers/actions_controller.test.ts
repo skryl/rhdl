@@ -123,6 +123,8 @@ test('loadRunnerPreset applies preset preferred backend before simulator initial
   assert.notEqual(initializeIndex, -1);
   assert.equal(setBackendIndex < initializeIndex, true);
   assert.equal(ensureBackendIndex < initializeIndex, true);
+  const tabIndex = calls.findIndex(([k]) => k === 'setActiveTab');
+  assert.ok(tabIndex >= 0 && tabIndex < initializeIndex);
   assert.equal(dom.backendSelect.value, 'compiler');
 });
 

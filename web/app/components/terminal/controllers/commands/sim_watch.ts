@@ -14,7 +14,7 @@ export async function handleSimWatchCommand({ cmd, tokens, context }: unknown) {
     if (tokens[0]) {
       helpers.setUiInputValueById('stepTicks', tokens[0]);
     }
-    actions.stepSimulation();
+    await actions.stepSimulation();
     return `stepped ${dom.stepTicks?.value || '1'} tick(s)`;
   }
   if (cmd === 'run') {

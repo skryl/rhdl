@@ -16,9 +16,6 @@ module RHDL
         PROJECT_ROOT = File.expand_path('../../../../..', __dir__)
         BUILD_DIR = File.join(PROJECT_ROOT, 'web', 'build', 'arcilator', 'riscv_build')
 
-        FIRRTL_FILE = File.join(BUILD_DIR, 'riscv_cpu.fir')
-        PARSED_MLIR_FILE = File.join(BUILD_DIR, 'riscv_cpu_parsed.mlir')
-        LOWERED_MLIR_FILE = File.join(BUILD_DIR, 'riscv_cpu_lowered.mlir')
         MLIR_FILE = File.join(BUILD_DIR, 'riscv_cpu_hw.mlir')
         LL_FILE = File.join(BUILD_DIR, 'riscv_cpu_arc.ll')
         WASM_LL_FILE = File.join(BUILD_DIR, 'riscv_cpu_arc_wasm.ll')
@@ -65,8 +62,7 @@ module RHDL
 
           puts 'Building arcilator RISC-V WASM module...'
 
-          export_firrtl
-          compile_firrtl_to_mlir
+          export_mlir
           compile_mlir_to_llvm_ir
           state = parse_state_json
           generate_c_wrapper(state)
@@ -87,18 +83,13 @@ module RHDL
           missing_tools.empty?
         end
 
-        def export_firrtl
+        def export_mlir
           puts '  Exporting RISC-V CPU to CIRCT MLIR...'
           require File.join(PROJECT_ROOT, 'examples/riscv/hdl/cpu')
           require 'rhdl/codegen'
 
-          flat_nodes = RHDL::Examples::RISCV::CPU.to_flat_circt_nodes(top_name: 'riscv_cpu')
-          mlir = RHDL::Codegen::CIRCT::MLIR.generate(flat_nodes)
+          mlir = RHDL::Examples::RISCV::CPU.to_mlir_hierarchy(top_name: 'riscv_cpu')
           File.write(MLIR_FILE, mlir)
-        end
-
-        def compile_firrtl_to_mlir
-          puts '  CIRCT MLIR already emitted; skipping FIRRTL lowering step.'
         end
 
         def compile_mlir_to_llvm_ir
@@ -112,18 +103,19 @@ module RHDL
           raise "ARC preparation failed:\n#{prepared.dig(:arc, :stderr)}" unless prepared[:success]
 
           puts '  Compiling MLIR -> LLVM IR (arcilator)...'
-          run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: STATE_FILE,
             out_path: LL_FILE,
-            extra_args: ['--observe-registers']
+            extra_args: %w[--observe-registers --async-resets-as-sync]
           ))
         end
 
         def parse_state_json
           puts '  Parsing arcilator state layout...'
           raw = JSON.parse(File.read(STATE_FILE))
-          mod = raw[0] || {}
+          mod = raw.find { |entry| entry['name'] == 'riscv_cpu' }
+          raise 'Arcilator did not emit riscv_cpu' unless mod
           states = mod['states'] || []
           offsets = {}
           states.each { |s| offsets[s['name']] = { offset: s['offset'], num_bits: s['numBits'] || 1 } }
@@ -209,17 +201,13 @@ module RHDL
           defines = REQUIRED_SIGNALS.map do |name|
             "#define OFF_#{name.upcase} #{offsets.fetch(name)[:offset]}"
           end
-          if offsets.key?('pc_reg__pc')
-            defines << "#define OFF_PC_REG__PC #{offsets.fetch('pc_reg__pc')[:offset]}"
-          end
+          defines << "#define OFF_PC_REG__PC #{offsets.fetch('pc_reg/pc_q')[:offset]}"
           defines.join("\n")
         end
 
         def load_runner_cycle_sources
-          require File.join(PROJECT_ROOT, 'examples/riscv/utilities/runners/arcilator_runner')
-
-          runner = RHDL::Examples::RISCV::ArcilatorRunner.allocate
-          [runner.send(:riscv_sim_common_types), runner.send(:riscv_sim_run_cycles_impl)]
+          dir = File.join(PROJECT_ROOT, 'examples/riscv/utilities/runners')
+          %w[hdl_memory.h hdl_cycles.h].map { |name| File.read(File.join(dir, name)) }
         end
 
         def build_wrapper_source(offsets:, state_size:)
@@ -392,6 +380,7 @@ module RHDL
                 uint8_t state[STATE_SIZE];
                 MemState mem;
                 uint8_t trace_enabled;
+                uint32_t reset_vector;
             } SimContext;
 
             static inline void set_u8(uint8_t *s, int o, uint8_t v) { s[o] = v; }
@@ -617,6 +606,7 @@ module RHDL
                 set_u32(ctx->state, OFF_DATA_PTW_PTE0, 0);
                 set_u32(ctx->state, OFF_DATA_PTW_PTE1, 0);
                 ctx->trace_enabled = 0;
+                ctx->reset_vector = 0;
                 riscv_cpu_eval(ctx->state);
                 return ctx;
             }
@@ -640,6 +630,7 @@ module RHDL
                 riscv_cpu_eval(ctx->state);
                 set_bit(ctx->state, OFF_CLK, 0);
                 set_bit(ctx->state, OFF_RST, 0);
+                set_u32(ctx->state, OFF_PC_REG__PC, ctx->reset_vector);
                 riscv_cpu_eval(ctx->state);
             }
 
@@ -696,9 +687,7 @@ module RHDL
             void sim_write_pc(void *sim, uint32_t value) {
                 SimContext *ctx = (SimContext *)sim;
                 if (!ctx) return;
-                #ifdef OFF_PC_REG__PC
                 set_u32(ctx->state, OFF_PC_REG__PC, value);
-                #endif
                 riscv_cpu_eval(ctx->state);
             }
 
@@ -1020,6 +1009,7 @@ module RHDL
                 (void)arg1;
                 if (!sim) return 0;
                 if (op == RUNNER_CONTROL_SET_RESET_VECTOR) {
+                    ((SimContext *)sim)->reset_vector = arg0;
                     sim_write_pc(sim, arg0);
                     return 1;
                 }
@@ -1045,38 +1035,6 @@ module RHDL
                 return 0;
             }
           C
-        end
-
-        # Replicates the standard firtool FIRRTL pass pipeline, omitting comb loop checks.
-        def firrtl_pipeline_without_comb_check
-          'builtin.module(firrtl.circuit(' \
-            'firrtl-check-recursive-instantiation,' \
-            'firrtl-check-layers,' \
-            'firrtl-lower-open-aggs,' \
-            'firrtl-resolve-paths,' \
-            'firrtl-lower-annotations{disable-annotation-classless=false disable-annotation-unknown=false no-ref-type-ports=false},' \
-            'firrtl-lower-intmodules{fixup-eicg-wrapper=false},' \
-            'firrtl.module(firrtl-lower-intrinsics),' \
-            'firrtl-specialize-option{select-default-for-unspecified-instance-choice=false},' \
-            'firrtl-lower-signatures,' \
-            'firrtl-inject-dut-hier,' \
-            'any(cse),' \
-            'firrtl.module(firrtl-passive-wires,firrtl-drop-names{preserve-values=none},firrtl-lower-chirrtl,firrtl-lower-matches),' \
-            'firrtl-infer-widths,' \
-            'firrtl-mem-to-reg-of-vec{ignore-read-enable-mem=false repl-seq-mem=false},' \
-            'firrtl-infer-resets,' \
-            'firrtl-drop-const,' \
-            'firrtl-dedup{dedup-classes=true},' \
-            'firrtl.module(firrtl-flatten-memory),' \
-            'firrtl-lower-types{preserve-aggregate=none preserve-memories=none},' \
-            'firrtl.module(firrtl-expand-whens,firrtl-sfc-compat),' \
-            'firrtl-specialize-layers,' \
-            'firrtl-inliner,' \
-            'firrtl.module(firrtl-layer-merge,firrtl-randomize-register-init,' \
-            'canonicalize{max-iterations=10 max-num-rewrites=-1 region-simplify=disabled test-convergence=false top-down=true},' \
-            'firrtl-infer-rw),' \
-            'firrtl-imconstprop,' \
-            'firrtl-add-seqmem-ports))'
         end
 
         def tool_available?(tool)

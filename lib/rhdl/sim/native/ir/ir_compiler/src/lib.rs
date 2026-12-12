@@ -14,7 +14,7 @@
 
 mod core;
 #[cfg(feature = "aot")]
-mod aot_generated;
+include!(concat!(env!("OUT_DIR"), "/aot_module.rs"));
 mod extensions;
 mod ffi;
 #[path = "../../common/runtime_value.rs"]

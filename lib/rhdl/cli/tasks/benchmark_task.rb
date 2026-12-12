@@ -1397,25 +1397,9 @@ module RHDL
           end
 
           # AOT codegen + cargo build
-          sim_dir = File.join(project_root, 'lib/rhdl/sim/native/ir')
-          compiler_dir = File.join(sim_dir, 'ir_compiler')
-          aot_gen_path = File.join(compiler_dir, 'src/aot_generated.rs')
-
-          unless system('cargo', 'run', '--quiet', '--bin', 'aot_codegen', '--',
-                        ir_json_path, aot_gen_path, chdir: compiler_dir)
-            raise 'AOT code generation failed'
-          end
-
-          unless system('cargo', 'build', '--release', '--target', 'wasm32-unknown-unknown',
-                        '--features', 'aot', chdir: compiler_dir)
-            raise 'Compiler WASM build failed'
-          end
-
-          src_wasm = File.join(compiler_dir, 'target', 'wasm32-unknown-unknown', 'release', 'ir_compiler.wasm')
-          raise "Compiler WASM not found at #{src_wasm}" unless File.exist?(src_wasm)
-
-          FileUtils.mkdir_p(pkg_dir)
-          FileUtils.cp(src_wasm, File.join(pkg_dir, 'ir_compiler.wasm'))
+          require_relative 'utilities/web_compiler_build'
+          WebCompilerBuild.build(compiler_dir: File.join(project_root, 'lib/rhdl/sim/native/ir/ir_compiler'),
+                                 ir_path: ir_json_path, destination: File.join(pkg_dir, 'ir_compiler.wasm'))
         end
 
         # Build the Rust AOT compiler WASM and generate the RISC-V IR JSON.
@@ -1432,25 +1416,9 @@ module RHDL
             File.write(ir_json_path, ir_data)
           end
 
-          sim_dir = File.join(project_root, 'lib/rhdl/sim/native/ir')
-          compiler_dir = File.join(sim_dir, 'ir_compiler')
-          aot_gen_path = File.join(compiler_dir, 'src/aot_generated.rs')
-
-          unless system('cargo', 'run', '--quiet', '--bin', 'aot_codegen', '--',
-                        ir_json_path, aot_gen_path, chdir: compiler_dir)
-            raise 'AOT code generation failed'
-          end
-
-          unless system('cargo', 'build', '--release', '--target', 'wasm32-unknown-unknown',
-                        '--features', 'aot', chdir: compiler_dir)
-            raise 'Compiler WASM build failed'
-          end
-
-          src_wasm = File.join(compiler_dir, 'target', 'wasm32-unknown-unknown', 'release', 'ir_compiler.wasm')
-          raise "Compiler WASM not found at #{src_wasm}" unless File.exist?(src_wasm)
-
-          FileUtils.mkdir_p(pkg_dir)
-          FileUtils.cp(src_wasm, File.join(pkg_dir, 'ir_compiler_riscv.wasm'))
+          require_relative 'utilities/web_compiler_build'
+          WebCompilerBuild.build(compiler_dir: File.join(project_root, 'lib/rhdl/sim/native/ir/ir_compiler'),
+                                 ir_path: ir_json_path, destination: File.join(pkg_dir, 'ir_compiler_riscv.wasm'))
         end
       end
     end

@@ -186,6 +186,22 @@ export function createStartupInitializationService({
   }
 
   async function initialize() {
+    // Backend discovery and preset autoload both replace the active simulator.
+    // Do not let a manual selection race the final startup reset.
+    const controls = [resolvedDom.backendSelect, resolvedDom.runnerSelect, resolvedDom.loadRunnerBtn];
+    for (const control of controls) {
+      control?.setAttribute?.('disabled', '');
+    }
+    try {
+      await initializePreset();
+    } finally {
+      for (const control of controls) {
+        control?.removeAttribute?.('disabled');
+      }
+    }
+  }
+
+  async function initializePreset() {
     const preferredBackend = getBackendDef(resolvedDom.backendSelect?.value || resolvedState.backend).id;
     await resolveAvailableBackends(preferredBackend);
 

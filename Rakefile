@@ -545,6 +545,12 @@ end
 
 # Dependency Management
 namespace :deps do
+  desc "Install and verify the pinned CIRCT distribution"
+  task :circt do
+    load_cli_tasks
+    RHDL::CLI::Tasks::DepsTask.new.install_circt
+  end
+
   desc "Check and install test dependencies (iverilog, verilator, firtool, arcilator, circt-verilog, llc)"
   task :install do
     load_cli_tasks
@@ -845,6 +851,18 @@ namespace :web do
   task :build do
     load_cli_tasks
     RHDL::CLI::Tasks::WebGenerateTask.new.run_build
+  end
+
+  desc "Build optional mruby and mirb terminal assets with Emscripten"
+  task :mruby do
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_mruby
+  end
+
+  desc "Verify checked-in WASM binaries against freshly compiled CIRCT designs"
+  task :verify do
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_verify
   end
 
   desc "Generate web simulator artifacts (IR, schematics, Ruby/Verilog source bundles)"

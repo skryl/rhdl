@@ -41,6 +41,7 @@ function queueTerminalUartText(text: unknown, apple2: unknown) {
 export function bindCoreBindings({
   dom,
   state,
+  runtime,
   shell,
   runner,
   sim,
@@ -58,6 +59,7 @@ export function bindCoreBindings({
     startHeight: 0
   };
   let runnerLoadInProgress = false;
+  let backendSelectedByUser = false;
 
   async function yieldToUi() {
     if (globalWindow && typeof globalWindow.requestAnimationFrame === 'function') {
@@ -271,8 +273,9 @@ export function bindCoreBindings({
   });
 
   listeners.on(dom.backendSelect, 'change', async () => {
+    backendSelectedByUser = true;
     const next = util.getBackendDef(dom.backendSelect.value).id;
-    if (state.backend === next && runtime.instance) {
+    if (state.backend === next && runtime?.instance) {
       sim.refreshStatus();
       return;
     }
@@ -318,6 +321,13 @@ export function bindCoreBindings({
   listeners.on(dom.runnerSelect, 'change', () => {
     const preset = runner.getPreset(dom.runnerSelect.value);
     store.setRunnerPresetState(preset.id);
+    const preferred = preset.preferredBackend;
+    if (!backendSelectedByUser && preferred && dom.backendSelect) {
+      dom.backendSelect.value = preferred;
+      if (dom.backendSelect.value === preferred) {
+        store.setBackendState(preferred);
+      }
+    }
     runner.updateIrSourceVisibility();
     sim.refreshStatus();
   });

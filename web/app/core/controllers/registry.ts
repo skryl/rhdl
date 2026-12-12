@@ -118,7 +118,7 @@ interface Apple2MemoryControllerLike {
 interface SimLoopControllerLike {
   queueApple2Key(value: unknown): void;
   runApple2Cycles(cycles: number): void;
-  stepSimulation(): void;
+  stepSimulation(): Promise<void>;
   runFrame(): void;
   resetThroughputSampling?: () => void;
 }
@@ -714,7 +714,7 @@ export function createControllerRegistry(
   }
 
   function stepSimulation() {
-    lazy.getSimLoopController().stepSimulation();
+    return lazy.getSimLoopController().stepSimulation();
   }
 
   function runFrame() {

@@ -19,7 +19,6 @@ module RHDL
         PROJECT_ROOT = File.expand_path('../../../../..', __dir__)
         BUILD_DIR = File.join(PROJECT_ROOT, 'web', 'build', 'arcilator', 'build')
         WRAPPER_SOURCE = File.join(BUILD_DIR, 'arc_wasm_wrapper.c')
-        FIRRTL_FILE = File.join(BUILD_DIR, 'apple2.fir')
         MLIR_FILE = File.join(BUILD_DIR, 'apple2_hw.mlir')
         LL_FILE = File.join(BUILD_DIR, 'apple2_arc.ll')
         STATE_FILE = File.join(BUILD_DIR, 'apple2_state.json')
@@ -56,8 +55,7 @@ module RHDL
 
           puts 'Building arcilator Apple II WASM module...'
 
-          export_firrtl
-          compile_firrtl_to_mlir
+          export_mlir
           compile_mlir_to_llvm_ir
           state = parse_state_json
           generate_c_wrapper(state)
@@ -81,7 +79,7 @@ module RHDL
         end
 
         # Export Apple II HDL to CIRCT MLIR.
-        def export_firrtl
+        def export_mlir
           puts '  Exporting Apple2 to CIRCT MLIR...'
           require File.join(PROJECT_ROOT, 'examples/apple2/hdl/apple2')
           require 'rhdl/codegen'
@@ -90,12 +88,6 @@ module RHDL
           File.write(MLIR_FILE, mlir)
         end
 
-        # MLIR export step is now direct from DSL lowering.
-        def compile_firrtl_to_mlir
-          puts '  CIRCT MLIR already emitted; skipping FIRRTL lowering step.'
-        end
-
-        # MLIR → LLVM IR via arcilator.
         def compile_mlir_to_llvm_ir
           puts '  Preparing ARC MLIR...'
           prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
@@ -108,7 +100,7 @@ module RHDL
 
           puts '  Compiling MLIR → LLVM IR (arcilator)...'
           # SIM_EXEC_RESET holds reset for 14 full clock cycles.
-          run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command(
+          run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: STATE_FILE,
             out_path: LL_FILE,

@@ -143,8 +143,10 @@ module RHDL
         end
       end
 
-      SequentialAssign = Struct.new(:target, :expr, keyword_init: true)
-      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, keyword_init: true)
+      # These internal values are also loaded by the browser's minimal mruby
+      # runtime, which has positional Struct constructors.
+      SequentialAssign = Struct.new(:target, :expr)
+      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments)
 
       # Context for sequential evaluation
       class SequentialContext < Behavior::BehaviorContext
@@ -195,17 +197,10 @@ module RHDL
           evaluator.evaluate(&block)
           ir_cache = {}
 
-          SequentialIR.new(
-            clock: @clock,
-            reset: @reset,
-            reset_values: @reset_values,
-            assignments: @assignments.map do |a|
-              SequentialAssign.new(
-                target: a.target.name,
-                expr: a.expr.to_ir(ir_cache)
-              )
-            end
-          )
+          assignments = @assignments.map do |a|
+            SequentialAssign.new(a.target.name, a.expr.to_ir(ir_cache))
+          end
+          SequentialIR.new(@clock, @reset, @reset_values, assignments)
         end
       end
 

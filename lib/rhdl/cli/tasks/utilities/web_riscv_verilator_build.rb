@@ -97,10 +97,8 @@ module RHDL
         end
 
         def load_runner_cycle_sources
-          require File.join(PROJECT_ROOT, 'examples/riscv/utilities/runners/verilator_runner')
-
-          runner = RHDL::Examples::RISCV::VerilogRunner.allocate
-          [runner.send(:riscv_sim_common_types), runner.send(:riscv_sim_run_cycles_impl)]
+          dir = File.join(PROJECT_ROOT, 'examples/riscv/utilities/runners')
+          %w[hdl_memory.h hdl_cycles.h].map { |name| File.read(File.join(dir, name)) }
         end
 
         def build_wrapper_source
@@ -123,6 +121,7 @@ module RHDL
               Vriscv* dut;
               MemState mem;
               uint8_t trace_enabled;
+              uint32_t reset_vector = 0;
             };
 
             #define CTX(c) (static_cast<SimContext*>(c))
@@ -150,7 +149,7 @@ module RHDL
             #define DUT_DATA_PTW_ADDR1(c)     (CTX(c)->dut->data_ptw_addr1)
             #define DUT_DEBUG_PC(c)           (CTX(c)->dut->debug_pc)
             #define DUT_EVAL(c)               (CTX(c)->dut->eval())
-            #define DUT_PC_REG(c)             (CTX(c)->dut->rootp->riscv_cpu__DOT__pc_reg___05Fpc)
+            #define DUT_PC_REG(c)             (CTX(c)->dut->rootp->riscv_cpu__DOT__pc_reg__DOT__pc_q)
 
             #{run_cycles_impl}
 
@@ -372,6 +371,7 @@ module RHDL
               ctx->dut->eval();
               ctx->dut->clk = 0;
               ctx->dut->rst = 0;
+              DUT_PC_REG(ctx) = ctx->reset_vector;
               ctx->dut->eval();
             }
 
@@ -751,6 +751,7 @@ module RHDL
               (void)arg1;
               if (!sim) return 0;
               if (op == RUNNER_CONTROL_SET_RESET_VECTOR) {
+                CTX(sim)->reset_vector = arg0;
                 sim_write_pc(sim, arg0);
                 return 1;
               }
@@ -821,6 +822,7 @@ module RHDL
             '--x-assign', '0',
             '--x-initial', '0',
             '--noassert',
+            '--public-flat-rw',
             '-O3',
             '-Wno-fatal'
           )
@@ -849,6 +851,7 @@ module RHDL
           run_tool!(
             'em++',
             *include_flags,
+            '-include', 'cstdint',
             '-O2',
             '-frtti',
             '-DVL_IGNORE_UNKNOWN_ARCH',

@@ -690,27 +690,7 @@ module RHDL
           puts '  Exporting Apple2 to Verilog...'
           require File.join(PROJECT_ROOT, 'examples/apple2/hdl/apple2')
 
-          main_verilog = RHDL::Examples::Apple2::Apple2.to_verilog
-          subcomponents = []
-          [
-            RHDL::Examples::Apple2::TimingGenerator,
-            RHDL::Examples::Apple2::VideoGenerator,
-            RHDL::Examples::Apple2::CharacterROM,
-            RHDL::Examples::Apple2::SpeakerToggle,
-            RHDL::Examples::Apple2::CPU6502,
-            RHDL::Examples::Apple2::DiskII,
-            RHDL::Examples::Apple2::DiskIIROM,
-            RHDL::Examples::Apple2::Keyboard,
-            RHDL::Examples::Apple2::PS2Controller
-          ].each do |component_class|
-            begin
-              subcomponents << component_class.to_verilog
-            rescue StandardError => e
-              warn "  Warning: could not export #{component_class}: #{e.message}"
-            end
-          end
-
-          File.write(VERILOG_FILE, ([main_verilog] + subcomponents).join("\n\n"))
+          File.write(VERILOG_FILE, RHDL::Examples::Apple2::Apple2.to_verilog_hierarchy)
         end
 
         def generate_verilator_cpp
