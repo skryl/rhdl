@@ -163,6 +163,22 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     expect(ruby.get_output(:y)).to eq(0x153)
   end
 
+  it 'binds omitted inputs without an explicit default to zero in the hierarchy and flat design' do
+    parent = stub_const('UnwiredInput', Class.new(RHDL::Sim::Component))
+    parent.input :unrelated, width: 8
+    parent.output :y, width: 8
+    parent.instance :inv, RHDL::HDL::BitwiseNot, width: 8
+    parent.port [:inv, :y] => :y
+
+    design = parent.to_circt_design
+    connection = design.top.instances.first.connections.find { |c| c.port_name.to_s == 'a' }
+    expect(connection&.signal).to be_a(RHDL::Codegen::CIRCT::IR::Literal)
+    expect(connection.signal.value).to eq(0)
+    binding = design.flat.assigns.find { |a| a.target.to_s == 'inv__a' }
+    expect(binding.expr.value).to eq(0)
+    expect(binding.expr.width).to eq(8)
+  end
+
   [[4, 8], [8, 4]].each do |widths|
     it "specializes BitwiseNot for #{widths.inspect} in declaration order" do
       top = stub_const('ParityTop', Class.new(RHDL::Sim::Component))

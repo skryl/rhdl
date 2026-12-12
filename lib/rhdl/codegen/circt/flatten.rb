@@ -140,7 +140,6 @@ module RHDL
             Array(child_mod.ports).each do |port|
               next if connected_ports.include?(port.name.to_s)
               next unless port.direction.to_s == 'in'
-              next if port.default.nil?
 
               child_signal = "#{inst_prefix}__#{port.name}"
               append_assign!(state, IR::Assign.new(

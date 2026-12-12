@@ -320,7 +320,7 @@ module RHDL
                           raw = connection_value(conn, source_width)
                           resize_value(raw, source_width, port.width)
                         else
-                          emit_zero(port.width)
+                          emit_const(port.default || 0, port.width)
                         end
                 "#{sanitize(port.name)}: #{value}: #{iwidth(port.width)}"
               end

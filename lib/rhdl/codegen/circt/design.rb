@@ -245,9 +245,9 @@ module RHDL
               connected = connections.map { |conn| conn.port_name.to_s }.to_set
               target.ports.each do |port|
                 next if port.direction.to_s != 'in' || connected.include?(port.name.to_s)
-                next if port.default.nil?
-
-                value = IR::Literal.new(value: port.default, width: port.width)
+                # The MLIR instance requires one operand per input. Keep its
+                # zero tie-off visible to the runtime and netlist as well.
+                value = IR::Literal.new(value: port.default || 0, width: port.width)
                 connections << IR::PortConnection.new(port_name: port.name, signal: value, direction: :in)
               end
               IR::Instance.new(name: instance.name, module_name: target.name, connections: connections,
