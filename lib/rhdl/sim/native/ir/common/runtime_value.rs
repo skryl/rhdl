@@ -405,6 +405,55 @@ impl RuntimeValue {
         Self::from_limbs(words, width)
     }
 
+    /// Unsigned long division. CIRCT signed operations have already been
+    /// lowered to magnitudes and sign corrections by the shared frontend.
+    pub fn div_rem(&self, divisor: &Self, width: usize) -> (Self, Self) {
+        if divisor.is_zero() {
+            return (Self::zero(width), Self::zero(width));
+        }
+        if width <= 128 {
+            let lhs = self.low_u128();
+            let rhs = divisor.low_u128();
+            return (Self::Narrow(lhs / rhs), Self::Narrow(lhs % rhs));
+        }
+
+        let mut remainder = self.to_words(width);
+        let denominator = divisor.to_words(width);
+        let mut quotient = vec![0u64; remainder.len()];
+        let bit_length = |words: &[u64]| {
+            words.iter().rposition(|&word| word != 0)
+                .map_or(0, |i| (i + 1) * 64 - words[i].leading_zeros() as usize)
+        };
+        let divisor_bits = bit_length(&denominator);
+        let dividend_bits = bit_length(&remainder);
+        if dividend_bits < divisor_bits {
+            return (Self::zero(width), self.resize(width));
+        }
+        // Shift the divisor down one bit per quotient digit. Subtraction
+        // uses the full limb vector so carries cross 64/128-bit boundaries.
+        let shift = dividend_bits - divisor_bits;
+        let mut trial = divisor.shl(shift, width).to_words(width);
+        for bit in (0..=shift).rev() {
+            if remainder.iter().rev().cmp(trial.iter().rev()).is_ge() {
+                quotient[bit / 64] |= 1u64 << (bit % 64);
+                let mut borrow = false;
+                for (word, value) in remainder.iter_mut().zip(&trial) {
+                    let (partial, first) = word.overflowing_sub(*value);
+                    let (next, second) = partial.overflowing_sub(borrow as u64);
+                    *word = next;
+                    borrow = first || second;
+                }
+            }
+            let mut carry = 0;
+            for word in trial.iter_mut().rev() {
+                let next = *word << 63;
+                *word = (*word >> 1) | carry;
+                carry = next;
+            }
+        }
+        (Self::from_limbs(quotient, width), Self::from_limbs(remainder, width))
+    }
+
     pub fn shl(&self, shift: usize, width: usize) -> Self {
         if shift >= width {
             return Self::zero(width);

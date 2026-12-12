@@ -42,6 +42,18 @@ RSpec.describe 'Native CIRCT payload validation and design memory' do
       second&.close
     end
 
+    it "rejects unresolved inputs and unknown operations on #{backend}" do
+      payload = JSON.parse(RHDL::HDL::BitwiseNot.to_circt_runtime_json)
+      assign = payload.fetch('modules').first.fetch('assigns').first
+      assign['expr'] = { 'kind' => 'signal', 'name' => 'missing', 'width' => 8 }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/unknown signal.*missing/i)
+      assign['expr'] = { 'kind' => 'unary', 'op' => 'mystery', 'width' => 8,
+                         'operand' => { 'kind' => 'literal', 'value' => 0, 'width' => 8 } }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/unsupported unary.*mystery/i)
+      assign['expr'] = { 'kind' => 'literal', 'value' => 'invalid', 'width' => 8 }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/invalid.*integer/i)
+    end
+
     it "rejects unsupported and corrupt runtime payloads on #{backend}" do
       payload = JSON.parse(RHDL::HDL::BitwiseNot.to_circt_runtime_json)
       invalid = payload.merge('circt_json_version' => 2)

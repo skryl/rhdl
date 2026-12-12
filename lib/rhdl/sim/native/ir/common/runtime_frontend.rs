@@ -132,7 +132,7 @@ pub fn parse_module(payload: &str) -> Result<model::ModuleIR, String> {
     lower_clocked_reads(&mut normalized)?;
     let mut module: model::ModuleIR = serde_json::from_value(normalized)
         .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))?;
-    module.prepare();
+    module.prepare()?;
     Ok(module)
 }
 

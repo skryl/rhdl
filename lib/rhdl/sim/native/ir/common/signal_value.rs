@@ -40,11 +40,6 @@ pub fn compute_mask(width: usize) -> SignalValue {
     }
 }
 
-#[inline]
-pub fn mask_signed_value(value: SignedSignalValue, width: usize) -> SignalValue {
-    (value as SignalValue) & compute_mask(width)
-}
-
 pub fn deserialize_optional_signal_value<'de, D>(
     deserializer: D,
 ) -> Result<Option<SignalValue>, D::Error>
@@ -74,7 +69,12 @@ where
     D: Deserializer<'de>,
 {
     let value = Value::deserialize(deserializer)?;
-    integer_text(&value).map_err(D::Error::custom)
+    let text = integer_text(&value).map_err(D::Error::custom)?;
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return Err(D::Error::custom(format!("Invalid integer literal {text:?}")));
+    }
+    Ok(text)
 }
 
 pub fn parse_signal_value(value: &Value) -> Result<SignalValue, String> {

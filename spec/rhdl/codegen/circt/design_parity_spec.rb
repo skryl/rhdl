@@ -229,6 +229,30 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       end
     end
 
+    [145, 271].each do |width|
+      it "divides and reduces all #{width} bits on #{backend}" do
+        text = <<~MLIR
+          hw.module @division(in %a: i#{width}, in %b: i#{width}, out q: i#{width}, out r: i#{width}) {
+            %q = comb.divu %a, %b : i#{width}
+            %r = comb.modu %a, %b : i#{width}
+            hw.output %q, %r : i#{width}, i#{width}
+          }
+        MLIR
+        payload = RHDL::Sim::Native::IR.sim_json(strict_import(text).first, backend: backend)
+        [text, payload].each do |source|
+          with_sim(backend, source) do |sim|
+            top = 1 << (width - 1)
+            [[top + 41, 3], [top + 991, (1 << 130) + 1], [top, top + 1], [top * 2 - 1, top]].each do |a, b|
+              sim.poke('a', a)
+              sim.poke('b', b)
+              sim.evaluate
+              expect([sim.peek('q'), sim.peek('r')]).to eq(a.divmod(b))
+            end
+          end
+        end
+      end
+    end
+
     it "inverts the full width of a wide bus on #{backend}" do
       top = RHDL::HDL::BitwiseNot.to_circt_design(parameters: { width: 145 })
       [top.mlir, top.runtime_json].each do |text|
@@ -240,7 +264,7 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       end
     end
 
-    [64, 145].each do |width|
+    [64, 128, 145].each do |width|
       it "retains the high bits of an i#{width} constant on #{backend}" do
         value = (1 << (width - 1)) + 17
         mlir = <<~MLIR

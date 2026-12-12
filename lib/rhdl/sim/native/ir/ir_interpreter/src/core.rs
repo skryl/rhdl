@@ -14,8 +14,6 @@ use crate::signal_value::{
 };
 use crate::runtime_value::RuntimeValue;
 
-const EXTENDED_RUNTIME_MAX_SIGNAL_WIDTH: usize = 256;
-
 // ============================================================================
 // Flat Operation Model - Direct Indexing, No Dispatch
 // ============================================================================
@@ -249,14 +247,6 @@ impl CoreSimulator {
         let (memory_arrays, mem_name_to_idx) = Self::build_memory_arrays(&ir.memories);
         let mem_depths: Vec<usize> = ir.memories.iter().map(|m| m.depth).collect();
         let mem_widths: Vec<usize> = ir.memories.iter().map(|m| m.width).collect();
-
-        if widths.iter().any(|&width| width > EXTENDED_RUNTIME_MAX_SIGNAL_WIDTH) ||
-           mem_widths.iter().any(|&width| width > EXTENDED_RUNTIME_MAX_SIGNAL_WIDTH) {
-            return Err(format!(
-                "IR native runtime supports signal and memory widths up to {} bits",
-                EXTENDED_RUNTIME_MAX_SIGNAL_WIDTH
-            ));
-        }
 
         let use_flat_ops = ir.supports_word_ops(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
         let mut runtime_comb_assigns = Vec::new();

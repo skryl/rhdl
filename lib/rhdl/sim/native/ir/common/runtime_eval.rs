@@ -96,15 +96,10 @@ impl CoreSimulator {
                     "+" => l.add(&r, *width),
                     "-" => l.sub(&r, *width),
                     "*" => l.mul(&r, *width),
-                    "/" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs / rhs }, *width)
-                    }
-                    "%" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs % rhs }, *width)
+                    "/" | "%" => {
+                        let (quotient, remainder) = l.div_rem(&r, left.width().max(right.width()));
+                        let value = if op == "/" { quotient } else { remainder };
+                        value.mask(*width)
                     }
                     "<<" => {
                         let shift = Self::runtime_shift_amount(&r, right.width());

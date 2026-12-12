@@ -204,46 +204,75 @@ impl RuntimeExprEvalCache {
     }
 }
 
-impl ModuleIR {
-    pub(super) fn prepare(&mut self) {
-        Self::prime_literal_runtime_values_in_ir(self);
-        self.schedule_assignments();
-    }
+// Resolve all references before selecting an execution engine. A missing
+// signal must never become signal zero or an operation become a pass-through.
+struct Symbols<'a> {
+    signals: HashSet<&'a str>,
+    memories: HashSet<&'a str>,
+}
 
-    fn prime_literal_runtime_values_in_ir(ir: &mut ModuleIR) {
-        for expr in &mut ir.exprs {
-            Self::prime_literal_runtime_values_in_expr(expr);
-        }
-        for assign in &mut ir.assigns {
-            Self::prime_literal_runtime_values_in_expr(&mut assign.expr);
-        }
-        for process in &mut ir.processes {
-            for stmt in &mut process.statements {
-                Self::prime_literal_runtime_values_in_expr(&mut stmt.expr);
-            }
-        }
-        for port in &mut ir.write_ports {
-            Self::prime_literal_runtime_values_in_expr(&mut port.addr);
-            Self::prime_literal_runtime_values_in_expr(&mut port.data);
-            Self::prime_literal_runtime_values_in_expr(&mut port.enable);
+impl Symbols<'_> {
+    fn signal(&self, name: &str) -> Result<(), String> {
+        if self.signals.contains(name) {
+            Ok(())
+        } else {
+            Err(format!("Unknown signal {name}"))
         }
     }
 
-    fn prime_literal_runtime_values_in_expr(expr: &mut ExprDef) {
+    fn memory(&self, name: &str) -> Result<(), String> {
+        if self.memories.contains(name) {
+            Ok(())
+        } else {
+            Err(format!("Unknown memory {name}"))
+        }
+    }
+
+    fn prepare_expr(&self, expr: &mut ExprDef) -> Result<(), String> {
         match expr {
+            ExprDef::Signal { name, .. } => self.signal(name)?,
             ExprDef::Literal {
                 value,
                 width,
                 parsed,
             } => {
-                if parsed.is_none() {
-                    *parsed = Some(RuntimeValue::from_signed_text(value, *width));
-                }
+                *parsed = Some(RuntimeValue::from_signed_text(value, *width));
             }
-            ExprDef::UnaryOp { operand, .. } => Self::prime_literal_runtime_values_in_expr(operand),
-            ExprDef::BinaryOp { left, right, .. } => {
-                Self::prime_literal_runtime_values_in_expr(left);
-                Self::prime_literal_runtime_values_in_expr(right);
+            ExprDef::UnaryOp { op, operand, .. } => {
+                if !matches!(
+                    op.as_str(),
+                    "~" | "not" | "&" | "reduce_and" | "|" | "reduce_or" | "^" | "reduce_xor"
+                ) {
+                    return Err(format!("Unsupported unary operator {op}"));
+                }
+                self.prepare_expr(operand)?;
+            }
+            ExprDef::BinaryOp {
+                op, left, right, ..
+            } => {
+                if !matches!(
+                    op.as_str(),
+                    "+" | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | ">"
+                        | "<="
+                        | "le"
+                        | ">="
+                ) {
+                    return Err(format!("Unsupported binary operator {op}"));
+                }
+                self.prepare_expr(left)?;
+                self.prepare_expr(right)?;
             }
             ExprDef::Mux {
                 condition,
@@ -251,20 +280,66 @@ impl ModuleIR {
                 when_false,
                 ..
             } => {
-                Self::prime_literal_runtime_values_in_expr(condition);
-                Self::prime_literal_runtime_values_in_expr(when_true);
-                Self::prime_literal_runtime_values_in_expr(when_false);
+                self.prepare_expr(condition)?;
+                self.prepare_expr(when_true)?;
+                self.prepare_expr(when_false)?;
             }
-            ExprDef::Slice { base, .. } => Self::prime_literal_runtime_values_in_expr(base),
+            ExprDef::Slice { base, .. } => self.prepare_expr(base)?,
             ExprDef::Concat { parts, .. } => {
                 for part in parts {
-                    Self::prime_literal_runtime_values_in_expr(part);
+                    self.prepare_expr(part)?;
                 }
             }
-            ExprDef::Resize { expr, .. } => Self::prime_literal_runtime_values_in_expr(expr),
-            ExprDef::MemRead { addr, .. } => Self::prime_literal_runtime_values_in_expr(addr),
-            ExprDef::Signal { .. } | ExprDef::SignalIndex { .. } | ExprDef::ExprRef { .. } => {}
+            ExprDef::Resize { expr, .. } => self.prepare_expr(expr)?,
+            ExprDef::MemRead { memory, addr, .. } => {
+                self.memory(memory)?;
+                self.prepare_expr(addr)?;
+            }
+            ExprDef::SignalIndex { .. } | ExprDef::ExprRef { .. } => {}
         }
+        Ok(())
+    }
+}
+
+impl ModuleIR {
+    pub(super) fn prepare(&mut self) -> Result<(), String> {
+        let symbols = Symbols {
+            signals: self
+                .ports
+                .iter()
+                .map(|port| port.name.as_str())
+                .chain(self.nets.iter().map(|net| net.name.as_str()))
+                .chain(self.regs.iter().map(|reg| reg.name.as_str()))
+                .collect(),
+            memories: self.memories.iter().map(|mem| mem.name.as_str()).collect(),
+        };
+        for expr in &mut self.exprs {
+            symbols.prepare_expr(expr)?;
+        }
+        for assign in &mut self.assigns {
+            symbols.signal(&assign.target)?;
+            symbols.prepare_expr(&mut assign.expr)?;
+        }
+        for process in &mut self.processes {
+            if process.clocked {
+                if let Some(clock) = &process.clock {
+                    symbols.signal(clock)?;
+                }
+            }
+            for stmt in &mut process.statements {
+                symbols.signal(&stmt.target)?;
+                symbols.prepare_expr(&mut stmt.expr)?;
+            }
+        }
+        for port in &mut self.write_ports {
+            symbols.memory(&port.memory)?;
+            symbols.signal(&port.clock)?;
+            symbols.prepare_expr(&mut port.addr)?;
+            symbols.prepare_expr(&mut port.data)?;
+            symbols.prepare_expr(&mut port.enable)?;
+        }
+        self.schedule_assignments();
+        Ok(())
     }
 
     pub(crate) fn expr_ref_use_counts(&self) -> Vec<usize> {

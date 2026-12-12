@@ -18,7 +18,6 @@ pub use crate::runtime_frontend::model::*;
 use crate::runtime_value::RuntimeValue;
 use crate::signal_value::{
     compute_mask as wide_mask,
-    mask_signed_value,
     SignalValue,
 };
 
@@ -2162,10 +2161,10 @@ impl CoreSimulator {
                 }
                 format!("(*{}.add({}))", signals_ptr, idx)
             }
-            ExprDef::Literal { value, width, .. } => {
-                let parsed = value.parse::<i128>().unwrap_or(0);
-                let masked = mask_signed_value(parsed, *width);
-                Self::value_const(masked)
+            ExprDef::Literal { value, width, parsed } => {
+                let word = parsed.as_ref().map(RuntimeValue::low_u128)
+                    .unwrap_or_else(|| RuntimeValue::from_signed_text(value, *width).low_u128());
+                Self::value_const(word & Self::compute_mask(*width))
             }
             ExprDef::ExprRef { id, .. } => {
                 self.emit_expr_ref_value(*id, signals_ptr, wide_words_ptr, overwide_ptrs, cache, state, emitted_lines)
