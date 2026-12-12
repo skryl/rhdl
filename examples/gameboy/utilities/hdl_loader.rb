@@ -59,7 +59,7 @@ module RHDL
             if resolved == DEFAULT_HDL_DIR
               require_ordered_components(resolved)
             else
-              require_directory_tree_with_retries(resolved)
+              require_component_files(resolved)
               install_import_compat_aliases
             end
 
@@ -78,38 +78,25 @@ module RHDL
             end
           end
 
-          def require_directory_tree_with_retries(root)
+          def require_component_files(root)
             files = Dir.glob(File.join(root, '**', '*.rb')).sort
             raise ArgumentError, "No Ruby HDL files found in #{root}" if files.empty?
 
-            pending = files
-            last_errors = {}
+            # Each generated file declares a top-level class. Register the
+            # names before loading bodies so Ruby can resolve dependencies
+            # without replaying half-evaluated DSL declarations.
+            registered = {}
+            files.each do |path|
+              name = File.foreach(path).filter_map { |line| line[/^class\s+([A-Z]\w*)\b(?!:)/, 1] }.first
+              next unless name && !Object.const_defined?(name, false)
 
-            while pending.any?
-              progressed = false
-              still_pending = []
-
-              pending.each do |path|
-                begin
-                  require path
-                  progressed = true
-                rescue NameError => e
-                  still_pending << path
-                  last_errors[path] = e
-                end
-              end
-
-              break if still_pending.empty?
-              unless progressed
-                details = still_pending.first(8).map do |path|
-                  "#{path}: #{last_errors[path].message}"
-                end.join("\n")
-
-                raise RuntimeError,
-                      "Unable to resolve dependencies while loading HDL directory #{root}.\n#{details}"
-              end
-
-              pending = still_pending
+              Object.autoload(name, path)
+              registered[name] = path
+            end
+            files.each { |path| require path }
+          ensure
+            registered&.each do |name, path|
+              Object.send(:remove_const, name) if Object.autoload?(name, false) == path
             end
           end
 

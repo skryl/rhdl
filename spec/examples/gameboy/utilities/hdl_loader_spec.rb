@@ -23,7 +23,24 @@ RSpec.describe RHDL::Examples::GameBoy::HdlLoader do
     expect(described_class.resolve_hdl_dir).to eq(described_class::DEFAULT_HDL_DIR)
   end
 
-  it 'loads custom HDL directories with dependency retries' do
+  it 'executes each raised class body once when a later dependency is required' do
+    Dir.mktmpdir('rhdl_gameboy_hdl_loader') do |dir|
+      File.write(File.join(dir, 'parent.rb'), <<~RUBY)
+        class LoaderParent < RHDL::Sim::Component
+          instance :first, RHDL::HDL::BitwiseNot
+          instance :last, LoaderChild
+        end
+      RUBY
+      File.write(File.join(dir, 'z_child.rb'), "class LoaderChild < RHDL::Sim::Component\nend\n")
+
+      described_class.load_component_tree!(hdl_dir: dir)
+      expect(LoaderParent._instance_defs.map { |inst| inst[:name].to_s }).to eq(%w[first last])
+    end
+  ensure
+    %i[LoaderParent LoaderChild].each { |name| Object.send(:remove_const, name) if Object.const_defined?(name, false) }
+  end
+
+  it 'resolves dependencies in custom HDL directories' do
     Dir.mktmpdir('rhdl_gameboy_hdl_loader') do |dir|
       file_a = File.join(dir, 'a.rb')
       file_b = File.join(dir, 'b.rb')
