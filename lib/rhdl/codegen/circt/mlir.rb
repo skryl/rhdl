@@ -132,7 +132,15 @@ module RHDL
               memory = @memory_by_name[name]
               next unless memory
 
-              if memory.depth > IR::MAX_REGISTER_ARRAY_DEPTH || ports.map { |port| port.clock.to_s }.uniq.length > 1
+              multiple_clocks = ports.map { |port| port.clock.to_s }.uniq.length > 1
+              initialized = Array(memory.initial_data).any? { |word| !word.to_i.zero? }
+              if multiple_clocks && initialized
+                raise ArgumentError, "CIRCT cannot inline initial data for multi-clock memory #{name}"
+              end
+
+              # A firmem initializer references an external file. Retain the
+              # full image inline for a self-contained compiled design.
+              if multiple_clocks || (memory.depth > IR::MAX_REGISTER_ARRAY_DEPTH && !initialized)
                 @async_memory_names.delete(name)
               end
             end
@@ -299,7 +307,8 @@ module RHDL
 
               clock_name = default_memory_clock(memory.name.to_s)
               clock_value = resolve_clock(clock_name)
-              @lines << "  #{mem_token} = seq.firreg #{current_value} clock #{clock_value} : #{array_type}"
+              preset = memory_preset(memory)
+              @lines << "  #{mem_token} = seq.firreg #{current_value} clock #{clock_value}#{preset} : #{array_type}"
             end
           end
 
@@ -692,19 +701,30 @@ module RHDL
             "!hw.array<#{depth.to_i}x#{iwidth(width)}>"
           end
 
+          def memory_preset(memory)
+            words = Array(memory.initial_data).first(memory.depth)
+            return '' if words.all? { |word| word.to_i.zero? }
+
+            # The least significant bits hold element zero, including for
+            # non-byte-aligned words. Use hex to avoid huge decimal literals.
+            mask = (1 << memory.width) - 1
+            bits = words.reverse_each.map { |word| (word.to_i & mask).to_s(2).rjust(memory.width, '0') }.join
+            " preset 0x#{bits.to_i(2).to_s(16)}"
+          end
+
           def emit_async_memory_initial_value(memory)
             initial_data = Array(memory.initial_data)
             if initial_data.empty? || initial_data.all? { |value| value.to_i.zero? }
               total_width = [memory.depth.to_i * memory.width.to_i, 1].max
               zero_bits = emit_const(0, total_width)
-              array_value = fresh_token('mem_init')
+              array_value = memory_token(memory.name)
               @lines << "  #{array_value} = hw.bitcast #{zero_bits} : (#{iwidth(total_width)}) -> #{hw_array_type(memory.depth, memory.width)}"
               return array_value
             end
 
             values = initial_data.first(memory.depth.to_i)
             values += Array.new(memory.depth.to_i - values.length, 0)
-            array_value = fresh_token('mem_init')
+            array_value = memory_token(memory.name)
             # Packed HW arrays are printed most significant word first.
             elements = values.reverse_each.map { |value| "#{normalize_const(value.to_i, memory.width)} : #{iwidth(memory.width)}" }.join(', ')
             @lines << "  #{array_value} = hw.aggregate_constant [#{elements}] : #{hw_array_type(memory.depth, memory.width)}"

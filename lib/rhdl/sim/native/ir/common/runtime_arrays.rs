@@ -5,7 +5,53 @@ use super::{
     parse_hw_array_type, parse_memory_access_target, resolve_clock_name, split_top_level,
     FrontendMemory, FrontendModule, FrontendWritePort,
 };
+use crate::runtime_value::RuntimeValue;
+use serde_json::Value;
 use std::collections::HashMap;
+
+/// A firreg preset and a constant bitcast both store word zero in the low
+/// bits. Keep empty images sparse and avoid a giant integer for hex images.
+pub(super) fn unpack_image(text: &str, depth: usize, width: usize) -> Result<Vec<Value>, String> {
+    if text == "0" || text == "false" {
+        return Ok(Vec::new());
+    }
+    let bits = depth.checked_mul(width).ok_or("Invalid memory size")?;
+    if width == 0 || width > 128 || depth == 0 {
+        return Err(format!("Unsupported memory image type: {depth} x {width}"));
+    }
+    if let Some(hex) = text.strip_prefix("0x") {
+        if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("Invalid hexadecimal memory image: {text}"));
+        }
+        let mut packed = hex.chars().rev().flat_map(|ch| {
+            let digit = ch.to_digit(16).unwrap();
+            (0..4).map(move |i| (digit >> i) & 1)
+        });
+        let mut image = Vec::new();
+        for _ in 0..depth {
+            let mut word = 0u128;
+            for i in 0..width {
+                if let Some(bit) = packed.next() {
+                    word |= (bit as u128) << i;
+                } else {
+                    image.push(Value::String(word.to_string()));
+                    return Ok(image);
+                }
+            }
+            image.push(Value::String(word.to_string()));
+        }
+        return Ok(image);
+    }
+
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("Invalid memory image: {text}"));
+    }
+    let packed = RuntimeValue::from_signed_text(text, bits);
+    Ok((0..depth)
+        .map(|i| Value::String(packed.slice(i * width, width).low_u128().to_string()))
+        .collect())
+}
 
 #[derive(Default)]
 pub(super) struct ArrayRegisters {
@@ -26,14 +72,18 @@ impl ArrayRegisters {
             if !rhs.trim().starts_with("seq.firreg ") {
                 continue;
             }
-            let (_, ty) = rhs.split_once(':').ok_or("Missing array register type")?;
+            let (op, ty) = rhs.split_once(':').ok_or("Missing array register type")?;
             let (depth, width) = parse_hw_array_type(ty)?;
+            let initial_data = match op.split_once(" preset ") {
+                Some((_, image)) => unpack_image(image.trim(), depth, width)?,
+                None => Vec::new(),
+            };
             module.memories.push(FrontendMemory {
                 name: normalize_value_name(lhs),
                 depth,
                 width,
                 read_latency: 0,
-                initial_data: Vec::new(),
+                initial_data,
             });
         }
         Ok(Self::default())
@@ -68,6 +118,7 @@ impl ArrayRegisters {
             );
         } else if let Some(args) = op.strip_prefix("seq.firreg ") {
             let (input, clock) = args.split_once(" clock ").ok_or("Missing array clock")?;
+            let clock = clock.split_once(" preset ").map_or(clock, |(clk, _)| clk);
             if clock.split_whitespace().count() != 1 {
                 return Err(format!("Unsupported array register control: {clock}"));
             }

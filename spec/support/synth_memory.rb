@@ -27,6 +27,28 @@ module RHDL::SpecFixtures
     async_read :q, from: :words, addr: :addr
   end
 
+  class EmptyRom < RHDL::Sim::Component
+    include RHDL::DSL::Memory
+
+    input :addr, width: 2
+    output :q, width: 8
+    memory :words, depth: 4, width: 8, readonly: true
+    async_read :q, from: :words, addr: :addr
+  end
+
+  class InitializedRam < RHDL::Sim::Component
+    include RHDL::DSL::Memory
+
+    input :clk
+    input :we
+    input :addr, width: 4
+    input :d, width: 11
+    output :q, width: 11
+    memory :mem, depth: 16, width: 11, initial: Array.new(16) { |i| 0x7ff - i }
+    sync_write :mem, clock: :clk, enable: :we, addr: :addr, data: :d
+    async_read :q, from: :mem, addr: :addr
+  end
+
   class DerivedMemory < RHDL::Sim::Component
     include RHDL::DSL::Memory
     include RHDL::DSL::Sequential

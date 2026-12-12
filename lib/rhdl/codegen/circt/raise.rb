@@ -484,7 +484,9 @@ module RHDL
         def build_memory_plan(mod, _diagnostics)
           memory_by_name = Array(mod.memories).each_with_object({}) { |memory, acc| acc[memory.name.to_s] = memory }
           declaration_lines = Array(mod.memories).map do |memory|
-            "  memory :#{sanitize_name(memory.name)}, depth: #{memory.depth.to_i}, width: #{memory.width.to_i}"
+            initial = Array(memory.initial_data)
+            image = initial.empty? ? '' : ", initial: #{initial.inspect}"
+            "  memory :#{sanitize_name(memory.name)}, depth: #{memory.depth.to_i}, width: #{memory.width.to_i}#{image}"
           end
 
           bridge_assignments = []

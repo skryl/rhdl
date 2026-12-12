@@ -343,6 +343,26 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             continue;
         }
 
+        if rhs.starts_with("hw.bitcast ") && rhs.contains("-> !hw.array<") {
+            let lhs = expect_single_lhs(&lhs_values, "hw.bitcast")?;
+            let (input, types) = split_once_required(rhs.trim_start_matches("hw.bitcast "), ':', "hw.bitcast")?;
+            let name = normalize_value_name(input);
+            let (_, ty) = types.split_once("->").ok_or("Missing hw.bitcast result")?;
+            let (depth, width) = parse_hw_array_type(ty)?;
+            if depth.checked_mul(width) != widths.get(&name).copied() {
+                return Err(format!("Mismatched bitcast input width for {name}"));
+            }
+            let value = constant_values.get(&name)
+                .ok_or_else(|| format!("Expected constant array bitcast input {name}"))?;
+            let text = if value == false { "0" } else if value == true { "1" }
+                else { value.as_str().ok_or("Invalid bitcast value")? };
+            module.memories.push(FrontendMemory {
+                name: lhs, depth, width, read_latency: 0,
+                initial_data: runtime_arrays::unpack_image(text, depth, width)?,
+            });
+            continue;
+        }
+
         if rhs.contains("!hw.array<") && (rhs.starts_with("hw.array_inject ")
             || rhs.starts_with("comb.mux ") || rhs.starts_with("seq.firreg ")) {
             let lhs = expect_single_lhs(&lhs_values, "array update")?;

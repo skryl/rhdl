@@ -4607,6 +4607,15 @@ module RHDL
           width = mlir_type_width(type)
           return false unless width
 
+          initial_data = []
+          if array_type && (preset = args.match(/\s+preset\s+(0x[0-9a-fA-F]+|-?\d+)\z/))
+            packed = Integer(preset[1])
+            bits = array_type.fetch(:element_width)
+            mask = (1 << bits) - 1
+            initial_data = Array.new(array_type.fetch(:len)) { |i| (packed >> (i * bits)) & mask }
+            args = preset.pre_match
+          end
+
           parsed = if (plain = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s*\z/))
                      {
                        data: plain[1],
@@ -4643,7 +4652,7 @@ module RHDL
                 name: memory_name,
                 depth: array_type[:len],
                 width: array_type[:element_width],
-                initial_data: []
+                initial_data: initial_data
               ) unless Array(memories).any? { |memory| memory.name.to_s == memory_name }
               write_ports << IR::MemoryWritePort.new(
                 memory: memory_name,
