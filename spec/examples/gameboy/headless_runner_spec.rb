@@ -155,7 +155,8 @@ RSpec.describe RHDL::Examples::GameBoy::HeadlessRunner, :slow do
         top: 'Gameboy',
         use_staged_verilog: true,
         use_normalized_verilog: false,
-        use_rhdl_source: false
+        use_rhdl_source: false,
+        threads: 1
       )
       expect(runner.verilog_dir).to eq('/tmp/gameboy_import')
       expect(runner.top).to eq('Gameboy')
