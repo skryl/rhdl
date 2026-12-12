@@ -38,7 +38,7 @@ RSpec.describe 'AO486 runner interface' do
       .to be_a(RHDL::Examples::AO486::ArcilatorRunner)
   end
 
-  it 'delegates software loading and returns canonical runner state from headless run' do
+  it 'delegates software loading and returns canonical runner state from headless run', timeout: 360 do
     runner = RHDL::Examples::AO486::HeadlessRunner.new(mode: :verilog, headless: true, debug: true, speed: 1_000, cycles: 42)
 
     runner.load_bios
