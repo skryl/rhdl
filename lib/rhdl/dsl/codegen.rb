@@ -45,7 +45,7 @@ module RHDL
         def to_schematic(sim_ir: nil, runner: nil)
           RHDL::Codegen::Schematic.bundle(
             top_class: self,
-            sim_ir: (sim_ir || to_flat_circt_nodes),
+            sim_ir: sim_ir,
             runner: runner
           )
         end

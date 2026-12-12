@@ -9,20 +9,24 @@ module RHDL
     module Schematic
       module_function
 
-      def bundle(top_class:, sim_ir:, runner: nil)
-        sim_ir_hash = ir_to_hash(sim_ir)
-        hier_ir = hierarchical_ir_hash(top_class: top_class, instance_name: 'top', parameters: {}, stack: [])
-
-        live_names = Set.new
-        %w[ports nets regs].each do |kind|
-          Array(sim_ir_hash[kind]).each do |entry|
-            name = entry['name'].to_s.strip
-            live_names.add(name) unless name.empty?
-          end
+      def bundle(top_class:, sim_ir: nil, runner: nil, hierarchy: nil)
+        unless hierarchy
+          design = top_class.to_circt_design
+          hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
+          sim_ir ||= design.flat
         end
 
+        live_names = if sim_ir.is_a?(CIRCT::IR::ModuleOp)
+                       (sim_ir.ports + sim_ir.nets + sim_ir.regs).map { |entry| entry.name.to_s }.to_set
+                     else
+                       payload = ir_to_hash(sim_ir)
+                       %w[ports nets regs].flat_map do |kind|
+                         Array(payload[kind]).map { |entry| entry['name'].to_s }
+                       end.to_set
+                     end
+
         components = []
-        walk_hierarchy(hier_ir, live_names: live_names, components: components, path_tokens: [], parent_path: nil)
+        walk_hierarchy(hierarchy, live_names: live_names, components: components, path_tokens: [], parent_path: nil)
         components.sort_by! { |entry| entry[:path].to_s }
 
         {
@@ -34,30 +38,25 @@ module RHDL
         }.compact
       end
 
-      def hierarchical_ir_hash(top_class:, instance_name:, parameters:, stack:)
-        node = ir_to_hash(top_class.to_circt_nodes(parameters: parameters || {}))
+      # Render the operations and specializations of the verified hierarchy.
+      # A module with child instances cannot be compiled in isolation.
+      def hierarchical_ir_hash(top_class:, design: top_class.to_circt_design, instance_name: 'top')
+        modules = design.modules.to_h { |mod| [mod.name.to_s, mod] }
+        render_scope(design.top, modules, top_class, instance_name)
+      end
+
+      def render_scope(mod, modules, component, instance_name)
+        view = CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true)
+        node = deep_stringify_keys(view)
         node['instance_name'] = instance_name.to_s
-        node['component_class'] = top_class.name.to_s
+        node['component_class'] = component.name.to_s if component
+        return node if mod.instances.empty?
 
-        class_key = "#{top_class.name}|#{parameters.to_a.sort_by(&:first).inspect}"
-        return node if stack.include?(class_key)
-
-        children = []
-        instance_defs = top_class.respond_to?(:_instance_defs) ? Array(top_class._instance_defs) : []
-        instance_defs.each do |inst|
-          child_class = inst[:component_class]
-          next unless child_class.respond_to?(:to_circt_nodes)
-
-          child_name = inst[:name].to_s
-          child_params = inst[:parameters] || {}
-          children << hierarchical_ir_hash(
-            top_class: child_class,
-            instance_name: child_name,
-            parameters: child_params,
-            stack: stack + [class_key]
-          )
+        definitions = component ? component._instance_defs.to_h { |i| [i[:name].to_s, i[:component_class]] } : {}
+        node['children'] = mod.instances.map do |inst|
+          child = modules.fetch(inst.module_name.to_s)
+          render_scope(child, modules, definitions[inst.name.to_s], inst.name)
         end
-        node['children'] = children unless children.empty?
         node
       end
 
@@ -800,8 +799,8 @@ module RHDL
         raw = signal_name.to_s.strip
         return nil if raw.empty?
 
-        normalized = raw.tr('.', '__')
-        candidates = [raw, normalized]
+        normalized = raw.gsub('.', '__')
+        candidates = []
         if path_tokens && !path_tokens.empty?
           joined = path_tokens.join('__')
           tail = path_tokens[-1]
@@ -810,7 +809,7 @@ module RHDL
           candidates << "#{tail}__#{raw}"
           candidates << "#{tail}__#{normalized}"
         end
-        candidates.find { |candidate| signal_set.include?(candidate) }
+        candidates.concat([raw, normalized]).find { |candidate| signal_set.include?(candidate) }
       end
 
       def derive_component_name(obj, fallback)
@@ -858,24 +857,14 @@ module RHDL
       end
 
       def ir_to_hash(ir_obj)
-        payload = if ir_obj.is_a?(Hash)
-                    deep_stringify_keys(ir_obj)
-                  elsif ir_obj.is_a?(String)
-                    deep_stringify_keys(JSON.parse(ir_obj, max_nesting: false))
+        payload = case ir_obj
+                  when Hash then deep_stringify_keys(ir_obj)
+                  when String then JSON.parse(ir_obj, max_nesting: false)
                   else
-                    json = RHDL::Sim::Native::IR.sim_json(ir_obj, format: :circt)
-                    deep_stringify_keys(JSON.parse(json, max_nesting: false))
+                    mod = CIRCT::Design.runtime_module(ir_obj)
+                    deep_stringify_keys(CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true))
                   end
-
         normalize_ir_payload(payload)
-      end
-
-      def circt_ir_object?(ir_obj)
-        class_name = ir_obj.class.name.to_s
-        return true if class_name.include?('::CIRCT::IR::')
-
-        ir_obj.respond_to?(:modules) &&
-          Array(ir_obj.modules).all? { |mod| mod.class.name.to_s.include?('::CIRCT::IR::') }
       end
 
       def normalize_ir_payload(payload)
@@ -894,7 +883,7 @@ module RHDL
 
       def valid_circt_runtime_payload?(payload)
         return false unless payload.is_a?(Hash)
-        return false unless payload.key?('circt_json_version')
+        return false unless payload['circt_json_version'] == 1
 
         modules = payload['modules']
         modules.is_a?(Array) && !modules.empty? && modules.first.is_a?(Hash)

@@ -32,11 +32,32 @@ RSpec.describe 'RHDL source/schematic exports' do
   end
 
   describe RHDL::Codegen::Schematic do
-    it 'uses flattened CIRCT nodes for class-level schematic default IR' do
-      expect(RHDL::HDL::AndGate).to receive(:to_flat_circt_nodes).and_call_original
-
+    it 'derives live signals and child scopes from one verified design' do
+      expect(RHDL::HDL::AndGate).to receive(:to_circt_design).once.and_call_original
       bundle = RHDL::HDL::AndGate.to_schematic(runner: 'and-gate')
       expect(bundle[:format]).to eq('rhdl.web.schematic.v1')
+    end
+
+    it 'uses the elaborated child definitions, including distinct parameter specializations' do
+      top = stub_const('SchematicTop', Class.new(RHDL::Sim::Component))
+      [4, 8].each do |width|
+        top.input :"in#{width}", width: width
+        top.output :"out#{width}", width: width
+        top.instance :"invert#{width}", RHDL::HDL::BitwiseNot, width: width
+        top.port :"in#{width}" => [:"invert#{width}", :a]
+        top.port [:"invert#{width}", :y] => :"out#{width}"
+      end
+
+      expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+      expect(RHDL::HDL::BitwiseNot).not_to receive(:to_circt_design)
+      expect(top).to receive(:to_circt_design).once.and_call_original
+      components = top.to_schematic.fetch(:components).to_h { |node| [node[:path], node] }
+      [4, 8].each do |width|
+        child = components.fetch("invert#{width}")
+        expect(child[:component_class]).to eq('RHDL::HDL::BitwiseNot')
+        ports = child.dig(:schematic, :nets).to_h { |net| [net[:name], net[:width]] }
+        expect(ports).to include('a' => width, 'y' => width)
+      end
     end
 
     it 'exports a schematic bundle for a component hierarchy' do
