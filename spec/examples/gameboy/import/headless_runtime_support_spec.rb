@@ -11,6 +11,13 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
     end
   end
 
+  it 'explicitly selects normalized firtool output for the normalized comparison' do
+    expect(RHDL::Examples::GameBoy::HeadlessRunner).to receive(:new).with(hash_including(
+      mode: :verilog, use_normalized_verilog: true
+    ))
+    helper.build_headless_runner_for_leg(leg: :normalized, out_dir: 'imported')
+  end
+
   describe '#sampled_state' do
     it 'falls back to cpu_state pc when imported debug pc is zero' do
       headless = instance_double(

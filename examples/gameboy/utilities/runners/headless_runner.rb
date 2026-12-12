@@ -6,6 +6,7 @@
 # This provides the same runner creation logic as GameBoyTerminal
 # but without any terminal/display dependencies.
 
+require 'rhdl'
 require_relative 'ruby_runner'
 require 'rhdl/sim/native/headless_trace'
 

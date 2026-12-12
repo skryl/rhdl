@@ -134,6 +134,7 @@ module GameboyImportHeadlessRuntimeSupport
     when :normalized
       RHDL::Examples::GameBoy::HeadlessRunner.new(
         mode: :verilog,
+        use_normalized_verilog: true,
         verilog_dir: out_dir,
         top: top
       )

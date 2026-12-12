@@ -526,23 +526,19 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         allow(runner).to receive(:llvm_object_path).and_return(File.join(build_dir, 'gameboy_arc.o'))
         allow(runner).to receive(:linked_bitcode_path).and_return(File.join(build_dir, 'gameboy_arc_jit.bc'))
         allow(runner).to receive(:jit_mode?).and_return(false)
-        allow(runner).to receive(:run_arcilator!)
+        expect(runner).to receive(:run_arcilator!).with(hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')))
         allow(runner).to receive(:parse_state_file!).and_return(module_name: 'gb', state_size: 1, signals: {})
         allow(runner).to receive(:write_arcilator_wrapper)
         allow(runner).to receive(:build_runtime_library!)
 
-        expect(RHDL::Codegen::CIRCT::Tooling).to receive(:prepare_arc_mlir_from_circt_mlir).with(
+        expect(RHDL::Codegen::CIRCT::Tooling).to receive(:prepare_arcilator_input_from_circt_mlir).with(
           hash_including(
             mlir_path: core_mlir,
             top: 'gb'
           )
         ).and_return(
           success: true,
-          arc_mlir_path: File.join(build_dir, 'arc', 'gb.arc.mlir'),
-          flatten_cleanup: { success: true }
-        )
-        expect(RHDL::Codegen::CIRCT::Tooling).to receive(:finalize_arc_mlir_for_arcilator!).with(
-          hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.arc.mlir'))
+          arcilator_input_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')
         )
 
         runner.send(:build_simulation)

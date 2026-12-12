@@ -350,7 +350,7 @@ module RHDL
 
           if rebuild_required?(lib_path: lib_path, state_path: state_path)
             source_mlir_path = resolve_source_mlir_input!
-            prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
+            prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: source_mlir_path,
               work_dir: arc_work_dir,
               base_name: @top_module_name,
@@ -358,18 +358,7 @@ module RHDL
               cleanup_mode: @cleanup_mode,
               stage_index_offset: arc_stage_index_offset
             )
-            raise "ARC preparation failed:\n#{prepared.dig(:arc, :stderr)}" unless prepared[:success]
-
-            arcilator_mlir = RHDL::Codegen::CIRCT::Tooling.finalize_arc_mlir_for_arcilator!(
-              arc_mlir_path: prepared.fetch(:arc_mlir_path),
-              check_paths: [
-                prepared[:normalized_core_mlir_path],
-                prepared[:hwseq_mlir_path],
-                prepared[:flattened_hwseq_mlir_path],
-                prepared[:flattened_cleaned_hwseq_mlir_path],
-                prepared[:arc_mlir_path]
-              ]
-            )
+            arcilator_mlir = RHDL::Codegen::CIRCT::Tooling.arcilator_input_path!(prepared)
 
             cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
               mlir_path: arcilator_mlir,
