@@ -366,7 +366,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
         if rhs.contains("!hw.array<") && (rhs.starts_with("hw.array_inject ")
             || rhs.starts_with("comb.mux ") || rhs.starts_with("seq.firreg ")) {
             let lhs = expect_single_lhs(&lhs_values, "array update")?;
-            if array_regs.parse_update(&lhs, rhs, &mut module, &widths, &clock_aliases)? {
+            if array_regs.parse_update(&lhs, rhs, &mut module, &widths, &clock_aliases, &aggregate_arrays)? {
                 continue;
             }
         }

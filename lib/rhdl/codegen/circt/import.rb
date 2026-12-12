@@ -6480,6 +6480,12 @@ module RHDL
                 )
               end
 
+            # Only a reference to the old register can serve as a hold.
+            # A literal or another unrecognized branch can replace every
+            # word (e.g. reset), which one conditional write cannot model.
+            return nil unless true_update || target_hold_expr?(expr.when_true, target_name)
+            return nil unless false_update || target_hold_expr?(expr.when_false, target_name)
+
             if true_update && false_update
               return nil unless fast_memory_expr_match?(true_update[0], false_update[0])
 

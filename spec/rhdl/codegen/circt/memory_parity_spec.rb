@@ -7,6 +7,60 @@ require_relative '../../../support/hdl_toolchain'
 require_relative '../../../support/synth_memory'
 
 RSpec.describe 'CIRCT memory parity', timeout: 90 do
+  # The write address and data both depend on the old state. A mux
+  # selecting a whole replacement array must not be reduced to a hold.
+  let(:feedback) do
+    <<~MLIR
+      hw.module @feedback(in %clk : i1, in %reset : i1, in %en : i1, in %data : i8, in %rd : i2, out y : i8) {
+        %clock = seq.to_clock %clk
+        %zero = hw.constant 0 : i2
+        %clear = hw.aggregate_constant [0 : i8, 0 : i8, 0 : i8, 0 : i8] : !hw.array<4xi8>
+        %old = hw.array_get %words[%zero] : !hw.array<4xi8>, i2
+        %next = comb.extract %old from 0 : (i8) -> i2
+        %d = comb.add %old, %data : i8
+        %updated = hw.array_inject %words[%next], %d : !hw.array<4xi8>, i2
+        %active = comb.mux %reset, %clear, %updated : !hw.array<4xi8>
+        %latched = comb.mux %en, %active, %words : !hw.array<4xi8>
+        %words = seq.firreg %latched clock %clock : !hw.array<4xi8>
+        %q = hw.array_get %words[%rd] : !hw.array<4xi8>, i2
+        hw.output %q : i8
+      }
+    MLIR
+  end
+
+  def feedback_trace(payload, backend)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+    [[0, 1, 2, 0], [0, 1, 7, 2], [1, 0, 12, 0], [1, 1, 0, 2], [0, 1, 5, 0]].map do |reset, en, data, rd|
+      sim.poke('reset', reset)
+      sim.poke('en', en)
+      sim.poke('data', data)
+      sim.poke('rd', rd)
+      sim.poke('clk', 0)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      sim.peek('y')
+    end
+  ensure
+    sim&.close
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "keeps conditional full-array clears and feedback on #{backend} from direct MLIR" do
+      expect(feedback_trace(feedback, backend)).to eq([2, 9, 2, 0, 5])
+    end
+
+    it "keeps conditional full-array clears and feedback on #{backend} from the imported model and raised DSL" do
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(feedback)
+      expect(design.top_mlir.strip).to eq(feedback.strip)
+      expect(feedback_trace(design.runtime_json, backend)).to eq([2, 9, 2, 0, 5])
+      raised = RHDL::Codegen.raise_circt_components(feedback, namespace: Module.new, top: 'feedback')
+      expect(raised.success?).to be(true)
+      fresh = raised.components.fetch('feedback').to_circt_design(fresh: true)
+      expect(feedback_trace(fresh.mlir, backend)).to eq([2, 9, 2, 0, 5])
+    end
+  end
+
   it 'preserves initialized words through strict import and DSL regeneration' do
     design = RHDL::SpecFixtures::InitializedRam
     mlir = design.to_mlir_hierarchy

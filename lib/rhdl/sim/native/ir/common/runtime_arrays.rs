@@ -1,9 +1,9 @@
 //! Recognize the array register + guarded insert chains emitted for small
 //! single-clock memories. Reads may occur before the register definition.
 use super::{
-    code_for, comb_operands, memory_addr_width, normalize_value_name, operand_expr,
-    parse_hw_array_type, parse_memory_access_target, resolve_clock_name, split_top_level,
-    FrontendMemory, FrontendModule, FrontendWritePort,
+    binary_expr, code_for, comb_operands, literal_expr, memory_addr_width, normalize_value_name,
+    operand_expr, parse_hw_array_type, parse_memory_access_target, resolve_clock_name,
+    split_top_level, unary_expr, FrontendMemory, FrontendModule, FrontendWritePort,
 };
 use crate::runtime_value::RuntimeValue;
 use serde_json::Value;
@@ -96,6 +96,7 @@ impl ArrayRegisters {
         module: &mut FrontendModule,
         widths: &HashMap<String, usize>,
         clocks: &HashMap<String, String>,
+        aggregates: &HashMap<String, Vec<Value>>,
     ) -> Result<bool, String> {
         let (op, ty) = rhs.split_once(':').ok_or("Missing array type")?;
         if let Some(args) = op.strip_prefix("hw.array_inject ") {
@@ -124,27 +125,83 @@ impl ArrayRegisters {
             }
             let clock = resolve_clock_name(&normalize_value_name(clock), clocks);
             let (depth, width) = parse_hw_array_type(ty)?;
-            let mut next = normalize_value_name(input);
+            let addr_width = memory_addr_width(depth);
             let start = module.write_ports.len();
-            while next != lhs {
-                let (enable, yes, no) = self.guards.remove(&next).ok_or_else(|| {
-                    format!("Unsupported update for array register {lhs}: {next}")
-                })?;
-                let (base, addr, data) = self
-                    .inserts
-                    .remove(&yes)
-                    .ok_or_else(|| format!("Unknown guarded insert {yes}"))?;
-                if base != no {
-                    return Err(format!("Array mux {next} has inconsistent bases"));
-                }
+            let mut updates = vec![(normalize_value_name(input), None::<Value>)];
+            let mut write = |addr: Value, data: Value, guard: Option<Value>| {
                 module.write_ports.push(FrontendWritePort {
                     memory: lhs.into(),
                     clock: clock.clone(),
-                    addr: operand_expr(&addr, widths, Some(memory_addr_width(depth)), clocks)?,
-                    data: operand_expr(&data, widths, Some(width), clocks)?,
-                    enable: operand_expr(&enable, widths, Some(1), clocks)?,
+                    addr,
+                    data,
+                    enable: guard.unwrap_or_else(|| literal_expr("1", 1)),
                 });
-                next = no;
+            };
+
+            // Traverse both branches of a conditional update. Only the old
+            // array itself is a hold. A whole-array value replaces every row.
+            while let Some((next, guard)) = updates.pop() {
+                if next == lhs {
+                    continue;
+                }
+                let gated = |condition: Value| match &guard {
+                    Some(outer) => Some(binary_expr("&", outer.clone(), condition, 1)),
+                    None => Some(condition),
+                };
+                if let Some((enable, yes, no)) = self.guards.remove(&next) {
+                    let test = operand_expr(&enable, widths, Some(1), clocks)?;
+                    // In a multi-port write chain, both branches share the
+                    // previous update. Visit that common base only once.
+                    let branch = if self
+                        .inserts
+                        .get(&yes)
+                        .is_some_and(|(base, _, _)| base == &no)
+                    {
+                        Some((yes.clone(), no.clone(), test.clone()))
+                    } else if self
+                        .inserts
+                        .get(&no)
+                        .is_some_and(|(base, _, _)| base == &yes)
+                    {
+                        Some((no.clone(), yes.clone(), unary_expr("~", test.clone(), 1)))
+                    } else {
+                        None
+                    };
+                    if let Some((insert, base, condition)) = branch {
+                        let (_, addr, data) = self.inserts.remove(&insert).unwrap();
+                        write(
+                            operand_expr(&addr, widths, Some(addr_width), clocks)?,
+                            operand_expr(&data, widths, Some(width), clocks)?,
+                            gated(condition),
+                        );
+                        updates.push((base, guard));
+                    } else {
+                        updates.push((yes, gated(test.clone())));
+                        updates.push((no, gated(unary_expr("~", test, 1))));
+                    }
+                } else if let Some((base, addr, data)) = self.inserts.remove(&next) {
+                    write(
+                        operand_expr(&addr, widths, Some(addr_width), clocks)?,
+                        operand_expr(&data, widths, Some(width), clocks)?,
+                        guard.clone(),
+                    );
+                    updates.push((base, guard));
+                } else if let Some(values) = aggregates.get(&next) {
+                    if values.len() != depth {
+                        return Err(format!("Array {next} has the wrong length for {lhs}"));
+                    }
+                    for (i, value) in values.iter().enumerate() {
+                        write(
+                            literal_expr(&i.to_string(), addr_width),
+                            value.clone(),
+                            guard.clone(),
+                        );
+                    }
+                } else {
+                    return Err(format!(
+                        "Unsupported update for array register {lhs}: {next}"
+                    ));
+                }
             }
             // Traverse from the register input, then restore last-write priority.
             module.write_ports[start..].reverse();
