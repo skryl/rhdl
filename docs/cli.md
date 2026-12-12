@@ -231,7 +231,7 @@ rhdl export [options] [ComponentRef]
 | `--scope SCOPE` | Batch scope: `all`, `lib`, or `examples` |
 | `--clean` | Clean all generated HDL files |
 | `--lang LANG` | Target language: `verilog` |
-| `--tool CMD` | External tool command (default: `circt-translate`; `firtool` also supported for MLIR->Verilog export) |
+| `--tool CMD` | Verilog exporter, defaults to the pinned `firtool` |
 | `--tool-arg ARG` | Extra tool arg (repeatable) |
 | `--out DIR` | Output directory |
 | `--top NAME` | Override top module/entity name |
@@ -290,6 +290,13 @@ export/verilog/
 ## Import Command
 
 Import Verilog, mixed Verilog+VHDL, or CIRCT MLIR and raise to RHDL DSL source files.
+
+The [pinned CIRCT distribution](circt.md) provides `circt-verilog` for
+Verilog input and `firtool` for normalized Verilog output. Mixed imports use
+GHDL to synthesize VHDL entities before Verilog elaboration. For a mixed
+design the report identifies the staged Verilog tree, core MLIR, firtool
+output and normalized Verilog. Ruby raising and normalized Verilog share the
+same core MLIR. Use `--top` to select the root of a multi-module design.
 
 ### Usage
 

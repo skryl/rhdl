@@ -487,7 +487,10 @@ IR-level simulation operates on word-level bytecode, providing faster simulation
 
 ### IR Structure
 
-IR simulation consumes CIRCT-lowered runtime JSON from components:
+Use the [pinned CIRCT tools](circt.md) to compile a component. The resulting
+versioned JSON can be saved and passed directly to any compatible native
+engine. Loading this JSON requires only that engine. Passing MLIR text to
+the native Ruby API starts a new compile and requires CIRCT.
 
 ```ruby
 ir_json = MyComponent.to_circt_runtime_json

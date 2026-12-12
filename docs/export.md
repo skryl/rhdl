@@ -2,6 +2,10 @@
 
 This document covers exporting RHDL components to Verilog and gate-level netlists.
 
+Install the [CIRCT toolchain](circt.md) before generating Verilog or netlists.
+Both paths elaborate a verified design. Verilog export uses `firtool`. Gate
+synthesis projects the specialized, flattened operations to primitive gates.
+
 ## Verilog Export
 
 ### Supported Subset
@@ -44,10 +48,9 @@ RHDL::Codegen.export_all_to_files('export/verilog/')
 
 ### Signal Naming Rules
 
-- Identifiers are sanitized for HDL output:
-  - Invalid characters are replaced with `_`
-  - Verilog keywords are suffixed with `_rhdl`
-  - Identifiers starting with a digit are prefixed with `_`
+RHDL escapes identifiers for MLIR and lets firtool choose legal Verilog
+names. Preserve the names in the emitted module interface when writing a
+test harness. Suffixes such as `_fir` can be part of a user-defined name.
 
 ### Vector Conventions
 

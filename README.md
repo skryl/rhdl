@@ -37,6 +37,7 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 | [DSL Guide](docs/dsl.md) | DSL reference for synthesizable components |
 | [Components](docs/components.md) | Complete reference for all HDL components |
 | [Simulation](docs/simulation.md) | Core simulation engine infrastructure |
+| [CIRCT migration](docs/circt.md) | Toolchain, changed APIs and compiled designs |
 | [Export](docs/export.md) | Verilog and gate-level export |
 | [Gate-Level Backend](docs/gate_level_backend.md) | Gate-level synthesis and simulation |
 | [Diagrams](docs/diagrams.md) | Multi-level circuit diagrams |
@@ -63,6 +64,21 @@ RHDL includes a browser-based simulator with WASM backends, live VCD tracing, Ap
 gem install bundler -v '~> 2.5'
 bundle install
 ```
+
+Pure Ruby simulation works after `bundle install`. Compiling a new design for
+Verilog, native simulation, schematics or gate-level synthesis requires CIRCT
+`firtool-1.143.0`. From a source checkout, install the pinned tools and build
+the native engines with the following commands.
+
+```bash
+bundle exec rake deps:circt
+export PATH="$HOME/.local/bin:$PATH"
+bundle exec rake native:build native:check
+```
+
+A compatible runtime JSON payload can run with the matching native backend
+without CIRCT. See the [CIRCT migration guide](docs/circt.md) for examples,
+including how to move from the earlier Ruby IR APIs.
 
 ### Defining Components with the DSL
 

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Design compilation now requires CIRCT `firtool-1.143.0`, including native simulator payloads and netlists. Pure Ruby simulation and execution of previously compiled runtime JSON remain independent of the toolchain.
+- `to_ir` and `to_circt` now return HW/Comb/Seq MLIR. Use `to_circt_nodes` for the typed module, `to_flat_circt_nodes` for a flattened module and `to_firrtl` for FIRRTL. The native simulator is `RHDL::Sim::Native::IR::Simulator`. See the [migration guide](docs/circt.md) before upgrading.
+- Verilog import uses `circt-verilog`. Export uses `firtool` by default. A failed batch export now exits with an error.
+- The checked-in web simulator binaries are paired with regenerated designs. CI verifies the pairings and runs the binaries before deployment.
+
+These changes target the next major release. The current gem version remains unchanged until release.
+
+### CIRCT API migration
+
+| Earlier call or type | Use now |
+| --- | --- |
+| `component.to_ir` as a Ruby object | `component.to_circt_nodes` returns the typed top module. `to_ir` and `to_mlir` return MLIR text. |
+| `component.to_flat_ir` | `component.to_flat_circt_nodes` returns the flattened typed module. |
+| `component.to_circt` as FIRRTL | `component.to_firrtl` or `to_firrtl_hierarchy`. `to_circt` now returns MLIR. |
+| Ruby IR package or hand-encoded simulation hashes | `component.to_circt_runtime_json` returns versioned JSON with `circt_json_version`, `dialects` and `modules`. |
+| `RHDL::Codegen::IR::IrSimulator` | `RHDL::Sim::Native::IR::Simulator` with `backend: :interpreter`, `:jit` or `:compiler`. |
+| Direct Verilog emission | `component.to_verilog` exports the hierarchy with `firtool`. |
+
 ### Added
 
 - Added a dedicated xv6 workflow section to `docs/riscv.md` for RISC-V:

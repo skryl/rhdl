@@ -1155,21 +1155,13 @@ end
 
 ### Verilog Export
 
+Install the [pinned CIRCT tools](circt.md) before compiling a design.
+`to_verilog` exports the complete dependency hierarchy with `firtool`.
+
 ```ruby
-# Single module
 verilog = MyComponent.to_verilog
-
-# Optional: export via CIRCT tooling path (requires circt-translate/firtool stack)
-verilog = MyComponent.to_verilog_via_circt
-
-# Optional: use firtool explicitly for MLIR -> Verilog export
-verilog = MyComponent.to_verilog_via_circt(tool: "firtool")
-
-# With custom module name
 verilog = MyComponent.to_verilog(top_name: 'custom_name')
-
-# Complete hierarchy (all sub-modules)
-verilog = MyComponent.to_verilog_hierarchy
+verilog = MyComponent.to_verilog_via_circt(tool: 'firtool')
 ```
 
 ### Module Naming
@@ -1239,11 +1231,11 @@ component_result = RHDL::Codegen.raise_circt_components(
 )
 top_component_class = component_result.components["top_module"]
 
-# Optional: CIRCT MLIR -> Verilog via external CIRCT tooling
+# Export MLIR with firtool
 verilog = RHDL::Codegen.verilog_from_mlir(File.read("design.mlir"))
 verilog = RHDL::Codegen.verilog_from_mlir(File.read("design.mlir"), tool: "firtool")
 
-# Optional: RHDL DSL -> CIRCT MLIR -> Verilog via external CIRCT tooling
+# Export a complete Ruby design through CIRCT
 verilog = RHDL::Codegen.verilog_via_circt(MyComponent)
 ```
 

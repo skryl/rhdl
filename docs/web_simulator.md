@@ -35,54 +35,40 @@ Architecture details are included at the bottom of this page.
 
 ## Build pipeline
 
-The web simulator uses a two-stage build:
-
-1. Ruby-side artifact generation (WASM + IR/fixture metadata)
-2. Bun bundle (JS + runtime assets) into `web/dist/`
-
-```bash
-bundle exec rake web:build
-```
-
-Generates core web runtime artifacts under `web/assets/pkg/*.wasm`.
-
-If artifacts are missing, run:
+The repository ships ten simulator binaries under `web/assets/pkg`.
+To use them locally, install [CIRCT](circt.md), then run the following from
+the checkout.
 
 ```bash
-bundle exec rake web:generate
+(cd web && bun install --frozen-lockfile)
+bundle exec rake web:verify web:generate web:bundle:prod
 ```
 
-`ir_compiler` is built as AOT for web:
-- `web:build` runs `ir_compiler`'s `aot_codegen` over `assets/fixtures/apple2/ir/apple2.json` by default.
-- Then it builds `ir_compiler.wasm` with `--features aot`.
+`web:verify` compiles all five designs and compares the inputs and binaries
+to `web/assets/pkg/.web_build_stamp`. It loads the interpreter and the matching
+ahead-of-time compiler for each design through the web runtime. It also
+exercises the Apple II and RISC-V Verilator and Arcilator backends. The
+verification task fails on missing or stale binaries. `web:generate` writes
+the runner inputs, source bundles, memory assets and schematics.
+`web:bundle:prod` packages them into `web/dist`.
 
-Bundle simulator output into `web/dist` with Bun:
+### Refreshing binaries
+
+To rebuild, install Rust with `wasm32-unknown-unknown`, the pinned CIRCT tools,
+Verilator, the LLVM tools and Emscripten. Activate Emscripten in the shell.
 
 ```bash
-cd web
-bun run build
+bundle exec rake web:build web:verify
+git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,riscv_*}.wasm
 ```
 
-or via rake:
+Commit the stamp and binaries with the inputs that changed. CI checks
+source hashes, regenerated runtime JSON, both auxiliary HDL hierarchies and
+each binary. The Pages workflow also checks the packaged file hashes.
 
-```bash
-bundle exec rake web:bundle
-```
-
-For production bundle:
-
-```bash
-cd web
-bun run build:prod
-```
-
-or:
-
-```bash
-bundle exec rake web:bundle:prod
-```
-
-`web:bundle` copies required third-party runtime files (`vim-wasm`, `ghostty-web`) into `web/dist/assets/pkg` so editor and terminal WASM integrations are packaged together.
+For the optional Ruby terminal run `bundle exec rake web:mruby` before
+bundling. This builds mruby, mirb and the worker. Only Ruby source files
+are embedded. The terminal assets are local build products.
 
 ## Run Web UI
 
@@ -247,7 +233,7 @@ bun test web/test/state/store.test.ts
 - `assets/fixtures/apple2/memory/appleiigo.rom` (12KB system ROM)
 - `assets/fixtures/apple2/memory/karateka_mem.bin` + `assets/fixtures/apple2/memory/karateka_mem_meta.txt` for quick dump load
 - Build/update wasm backends only:
-  - `bundle exec rake web:build`
+  - `bundle exec rake web:build web:verify`
   - `bundle exec rake web:bundle`
 - Regenerate web artifacts (IR + source + schematic):
   - `bundle exec rake web:generate`
