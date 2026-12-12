@@ -232,22 +232,35 @@ module RHDL
         end
 
         def allocate_memories(mod)
+          # Unconnected child inputs are explicit constant assignments after
+          # flattening. A tied-low write port leaves only the initial image.
+          literals = mod.assigns.each_with_object({}) do |assign, map|
+            map[assign.target.to_s] = assign.expr if assign.expr.is_a?(Ops::Literal)
+          end
+          @writes = mod.write_ports.reject do |port|
+            enable = port.enable
+            enable = literals[enable.name.to_s] if enable.is_a?(Ops::Signal)
+            enable.is_a?(Ops::Literal) && enable.value.zero?
+          end.group_by { |port| port.memory.to_s }
+
           @memories = {}
-          writes = mod.write_ports.group_by { |port| port.memory.to_s }
           mod.memories.each do |memory|
             name = memory.name.to_s
-            ports = writes[name] || []
             data = memory.initial_data || []
-            @memories[name] = Array.new(memory.depth) do |i|
-              ports.empty? ? literal(data[i].to_i, memory.width) : Array.new(memory.width) { @ir.new_net }
-            end
+            @memories[name] = if @writes.key?(name)
+                                Array.new(memory.depth) { Array.new(memory.width) { @ir.new_net } }
+                              elsif data.all? { |word| word.to_i.zero? }
+                                # Out-of-range reads also return zero.
+                                [literal(0, memory.width)]
+                              else
+                                Array.new(memory.depth) { |i| literal(data[i].to_i, memory.width) }
+                              end
           end
         end
 
         def lower_memory_ports(mod)
-          writes = mod.write_ports.group_by { |port| port.memory.to_s }
           mod.memories.each do |memory|
-            ports = writes[memory.name.to_s]
+            ports = @writes[memory.name.to_s]
             next unless ports
 
             controls = ports.map do |port|

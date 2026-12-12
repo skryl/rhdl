@@ -9,6 +9,14 @@ module RHDL::SpecFixtures
     behavior { y <= a0 ^ a1 }
   end
 
+  class ReadOnlyChild < RHDL::Sim::Component
+    input :addr, width: 4
+    output :q, width: 11
+    instance :child, InitializedRam
+    port :addr => [:child, :addr]
+    port [:child, :q] => :q
+  end
+
   class SynthOps < RHDL::Sim::Component
     parameter :bits, default: 4
     input :a, width: :bits
@@ -64,6 +72,18 @@ RSpec.describe 'Verified CIRCT netlist lowering' do
       expect(%i[left right arithmetic product quotient rest signed_quotient signed_rest].map { |s| value(sim, s) })
         .to eq([a << b, a >> b, sa >> b, a * b, b.zero? ? 0 : a / b, b.zero? ? 0 : a % b,
                 q, sb.zero? ? 0 : sa - q * sb].map { |v| v & 255 })
+    end
+  end
+
+  it 'preserves a child memory image without storage gates when writes are tied off' do
+    dut = RHDL::SpecFixtures::ReadOnlyChild.new('dut')
+    ir = RHDL::Codegen::Netlist::Lower.from_components([dut])
+    expect(ir.dffs.size).to eq(0)
+    sim = simulator(dut)
+    16.times do |addr|
+      sim.poke('dut.addr', [addr])
+      sim.tick
+      expect(value(sim, :q)).to eq(0x7ff - addr)
     end
   end
 
