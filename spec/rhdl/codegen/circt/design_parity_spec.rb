@@ -1,0 +1,217 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rhdl'
+require 'open3'
+
+module RHDL::SpecFixtures
+  class DefaultEnable < RHDL::Sim::Component
+    input :enable, default: 1
+    output :y
+    behavior { y <= enable }
+  end
+
+  class DefaultParent < RHDL::Sim::Component
+    output :result
+    instance :child, DefaultEnable
+    port [:child, :y] => :result
+  end
+
+  class DistinctPorts < RHDL::Sim::Component
+    input :sig
+    input :sig_fir
+    output :res
+    behavior { res <= sig ^ sig_fir }
+  end
+end
+
+RSpec.describe 'CIRCT design parity', timeout: 90 do
+  let(:signed) do
+    <<~MLIR
+      hw.module @signed_ops(in %a: i8, in %b: i8, out shift: i8, out lt: i1, out quot: i8, out rem: i8) {
+        %s = comb.shrs %a, %b : i8
+        %c = comb.icmp slt %a, %b : i8
+        %q = comb.divs %a, %b : i8
+        %r = comb.mods %a, %b : i8
+        hw.output %s, %c, %q, %r : i8, i1, i8, i8
+      }
+    MLIR
+  end
+
+  def equality(predicate)
+    <<~MLIR
+      hw.module @cmp(in %a: i8, in %b: i8, out same: i1) {
+        %e = comb.icmp #{predicate} %a, %b : i8
+        hw.output %e : i1
+      }
+    MLIR
+  end
+
+  def strict_import(text)
+    result = RHDL::Codegen.import_circt_mlir(text, strict: true)
+    expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+    result.modules
+  end
+
+  def with_sim(backend, payload, **kwargs)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend, **kwargs)
+    yield sim
+  ensure
+    sim&.close
+  end
+
+  it 'round-trips signed operators through strict import' do
+    mlir = RHDL::Codegen::CIRCT::MLIR.generate(strict_import(signed))
+    expect(mlir).to include('comb.shrs', 'comb.icmp slt', 'comb.divs', 'comb.mods')
+  end
+
+  it 'regenerates signed operations from the raised DSL and simulates them in Ruby' do
+    result = RHDL::Codegen.raise_circt_components(signed, namespace: Module.new, top: 'signed_ops', strict: true)
+    expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+    component = result.components.fetch('signed_ops')
+    mlir = component.to_mlir_hierarchy(fresh: true)
+    expect(mlir).to include('comb.shrs', 'comb.icmp slt', 'comb.divs', 'comb.mods')
+    dut = component.new('dut')
+    dut.set_input(:a, 129)
+    dut.set_input(:b, 2)
+    dut.propagate
+    expect(%i[shift lt quot rem].map { |port| dut.get_output(port) }).to eq([224, 1, 193, 255])
+  end
+
+  it 'preserves unsigned comparisons against negative-looking signless constants' do
+    text = <<~MLIR
+      hw.module @threshold(in %n: i4, out small: i1) {
+        %nine = hw.constant -7 : i4
+        %smaller = comb.icmp ult %n, %nine : i4
+        hw.output %smaller : i1
+      }
+    MLIR
+    component = RHDL::Codegen.raise_circt_components(text, namespace: Module.new, top: 'threshold', strict: true)
+                             .components.fetch('threshold')
+    [component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true), component.to_circt_runtime_json].each do |payload|
+      with_sim(:interpreter, payload) do |sim|
+        [0, 7, 8, 9, 15].each do |value|
+          sim.poke('n', value)
+          sim.evaluate
+          expect(sim.peek('small')).to eq(value < 9 ? 1 : 0)
+        end
+      end
+    end
+  end
+
+  it 'preserves both operands of a two-state comparison' do
+    mlir = RHDL::Codegen::CIRCT::MLIR.generate(strict_import(equality('bin eq')))
+    expect(mlir).to include('eq %a, %b')
+  end
+
+  it 'fails strict import instead of substituting equality for an unknown predicate' do
+    result = RHDL::Codegen.import_circt_mlir(equality('mystery'), strict: true)
+    expect(result.success?).to be(false)
+    expect(result.diagnostics.map(&:message).join).to include('mystery')
+  end
+
+  it 'keeps a real _fir port distinct from the unsuffixed port' do
+    text = RHDL::SpecFixtures::DistinctPorts.to_verilog
+    expect(text).to match(/sig\s*\^\s*sig_fir|sig_fir\s*\^\s*sig\b/)
+  end
+
+  it 'connects sibling instances through an internal output with the parent width' do
+    top = stub_const('SiblingTop', Class.new(RHDL::Sim::Component))
+    top.parameter :width, default: 4
+    top.input :a, width: :width
+    top.output :y, width: :width
+    top.instance :first, RHDL::HDL::BitwiseNot, width: :width
+    top.instance :second, RHDL::HDL::BitwiseNot, width: :width
+    top.port :a => [:first, :a]
+    top.port [:first, :y] => [:second, :a]
+    top.port [:second, :y] => :y
+    design = top.to_circt_design(parameters: { width: 9 })
+    [design.mlir, design.runtime_json].each do |payload|
+      with_sim(:interpreter, payload) do |sim|
+        sim.poke('a', 0x153)
+        sim.evaluate
+        expect(sim.peek('y')).to eq(0x153)
+      end
+    end
+    ruby = top.new(width: 9)
+    ruby.set_input(:a, 0x153)
+    ruby.propagate
+    expect(ruby.get_output(:y)).to eq(0x153)
+  end
+
+  [[4, 8], [8, 4]].each do |widths|
+    it "specializes BitwiseNot for #{widths.inspect} in declaration order" do
+      top = stub_const('ParityTop', Class.new(RHDL::Sim::Component))
+      widths.each_with_index do |width, i|
+        top.input :"a#{i}", width: width
+        top.output :"y#{i}", width: width
+        top.instance :"n#{i}", RHDL::HDL::BitwiseNot, width: width
+        top.port :"a#{i}" => [:"n#{i}", :a]
+        top.port [:"n#{i}", :y] => :"y#{i}"
+      end
+      expect(top.to_mlir_hierarchy.scan(/hw\.module @/).size).to eq(3)
+      expect(top.to_verilog).to include('module parity_top')
+      [top.to_mlir_hierarchy, top.to_circt_runtime_json].each do |text|
+        with_sim(:interpreter, text) do |sim|
+          sim.poke('a0', 1)
+          sim.poke('a1', 2)
+          sim.evaluate
+          expect([sim.peek('y0'), sim.peek('y1')]).to eq([(1 << widths[0]) - 2, (1 << widths[1]) - 3])
+        end
+      end
+    end
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "honors default operands in both formats on #{backend}" do
+      top = RHDL::SpecFixtures::DefaultParent
+      [top.to_circt_runtime_json, top.to_mlir_hierarchy].each do |text|
+        with_sim(backend, text) do |sim|
+          sim.evaluate
+          expect(sim.peek('result')).to eq(1)
+        end
+      end
+    end
+
+    it "agrees with signed arithmetic on #{backend}" do
+      json = RHDL::Sim::Native::IR.sim_json(strict_import(signed).first, backend: backend)
+      [signed, json].each do |text|
+        with_sim(backend, text) do |sim|
+          [[-127, 2], [-3, -2], [127, -2], [-128, -1], [42, 3], [-1, 8], [0, -128]].each do |a, b|
+            sim.poke('a', a & 255)
+            sim.poke('b', b & 255)
+            sim.evaluate
+            q = (a.abs / b.abs) * (a * b < 0 ? -1 : 1)
+            expected = [(a >> (b & 255)) & 255, a < b ? 1 : 0, q & 255, (a - b * q) & 255]
+            expect(%w[shift lt quot rem].map { |s| sim.peek(s) }).to eq(expected)
+          end
+        end
+      end
+    end
+
+    it "preserves wide named and indexed MLIR I/O on #{backend}" do
+      top = stub_const('DesignWide', Class.new(RHDL::Sim::Component))
+      widths = [64, 65, 80, 128, 145]
+      widths.each do |w|
+        top.input :"a#{w}", width: w
+        top.output :"y#{w}", width: w
+      end
+      top.behavior do
+        widths.each { |w| send(:"y#{w}") <= send(:"a#{w}") }
+      end
+      [top.to_mlir_hierarchy, top.to_circt_runtime_json].each do |text|
+        with_sim(backend, text) do |sim|
+          widths.each do |w|
+            value = (1 << (w - 1)) + 17
+            sim.poke("a#{w}", value)
+            sim.evaluate
+            expect(sim.peek_by_idx(sim.get_signal_idx("y#{w}"))).to eq(value)
+            sim.poke_by_idx(sim.get_signal_idx("a#{w}"), value + 1)
+            sim.evaluate
+            expect(sim.peek("y#{w}")).to eq(value + 1)
+          end
+        end
+      end
+    end
+  end
+end

@@ -8,7 +8,7 @@ module RHDL
       module Flatten
         module_function
 
-        def to_flat_module(nodes_or_package, top:)
+        def to_flat_module(nodes_or_package, top:, prefix: '')
           modules = case nodes_or_package
                     when IR::Package
                       nodes_or_package.modules
@@ -27,7 +27,7 @@ module RHDL
           raise KeyError, "Top module '#{top_name}' not found in CIRCT package" unless top_module
 
           state = {
-            ports: Array(top_module.ports).map { |port| copy_port(port) },
+            ports: prefix.empty? ? Array(top_module.ports).map { |port| copy_port(port) } : [],
             nets: [],
             net_names: Set.new,
             regs: [],
@@ -44,7 +44,7 @@ module RHDL
             mod: top_module,
             module_index: module_index,
             port_index: port_index,
-            prefix: '',
+            prefix: prefix,
             state: state
           )
 
@@ -193,7 +193,7 @@ module RHDL
             sensitivity_list: Array(process.sensitivity_list).map { |entry| "#{prefix}__#{entry}" },
             reset: process.reset ? "#{prefix}__#{process.reset}" : nil,
             reset_active_low: process.reset_active_low,
-            reset_values: process.reset_values
+            reset_values: process.reset_values.transform_keys { |name| :"#{prefix}__#{name}" }
           )
         end
 

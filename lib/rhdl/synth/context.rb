@@ -50,8 +50,8 @@ module RHDL
 
         # Create accessor methods for Vecs
         component_class._vec_defs.each do |vd|
-          count = component_class.resolve_class_width(vd[:count])
-          width = component_class.resolve_class_width(vd[:width])
+          count = resolve_width.call(vd[:count])
+          width = resolve_width.call(vd[:width])
           @vec_defs[vd[:name]] = { count: count, width: width, direction: vd[:direction] }
 
           vec_name = vd[:name]
@@ -136,13 +136,9 @@ module RHDL
         mux(condition, then_expr, else_expr)
       end
 
-      # Access component class-level parameters (for synthesis, uses defaults)
-      # In synthesis, this returns the default value from parameter definitions
+      # Use the same elaborated binding for proxies and explicit param() reads.
       def param(name)
-        # First check explicit parameter definitions
-        if @component_class._parameter_defs.key?(name)
-          return @component_class._parameter_defs[name]
-        end
+        return @resolved_params[name] if @resolved_params.key?(name)
 
         # Fall back to inferred common parameter defaults.
         case name

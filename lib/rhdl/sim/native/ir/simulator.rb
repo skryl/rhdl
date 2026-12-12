@@ -112,6 +112,7 @@ module RHDL
         RUNNER_MEM_SPACE_DISK = 7
         RUNNER_MEM_SPACE_UART_TX = 8
         RUNNER_MEM_SPACE_UART_RX = 9
+        RUNNER_MEM_SPACE_DESIGN = 10
 
         RUNNER_MEM_FLAG_MAPPED = 1
 
@@ -164,6 +165,8 @@ module RHDL
         SIM_SIGNAL_POKE = 3
         SIM_SIGNAL_PEEK_INDEX = 4
         SIM_SIGNAL_POKE_INDEX = 5
+        SIM_SIGNAL_WIDTH = 6
+        SIM_SIGNAL_MEMORY_INDEX = 7
 
         SIM_EXEC_EVALUATE = 0
         SIM_EXEC_TICK = 1
@@ -324,8 +327,8 @@ module RHDL
         # @param backend [Symbol] :interpreter, :jit, :compiler, or :auto
         # @param input_format [Symbol, nil] :circt (nil => backend default/env)
         # @param sub_cycles [Integer] Number of sub-cycles per CPU cycle (default: 14)
-        # @param skip_signal_widths [Boolean] Skip Ruby-side width extraction when callers
-        #   only use narrow signal accessors and want to avoid parsing huge CIRCT payloads.
+        # @param skip_signal_widths [Boolean] Compatibility keyword. Widths are now
+        #   queried lazily from the native design, without parsing the input again.
         # @param retain_ir_json [Boolean] Keep the full input JSON string available via
         #   `ir_json` after native simulator creation. Disable for large one-shot inputs.
         # @param trim_batched_gameboy_state [Boolean] Drop compiler-side runtime/IR
@@ -342,12 +345,11 @@ module RHDL
           prepared = prepare_ir_json(ir_json, @input_format)
           @ir_json = prepared[:json]
           @effective_input_format = prepared[:effective_format]
-          @signal_widths_by_name, @signal_widths_by_idx =
-            if skip_signal_widths
-              [{}, []]
-            else
-              extract_signal_widths(@ir_json)
-            end
+          @signal_widths_by_name = Hash.new do |widths, name|
+            result = core_signal(SIM_SIGNAL_WIDTH, name: name)
+            widths[name] = result[:value] if result[:ok]
+          end
+          @signal_widths_by_idx = []
 
           if selected
             configure_backend(selected)
@@ -611,6 +613,21 @@ module RHDL
 
         def runner_mode?
           runner_probe(RUNNER_PROBE_IS_MODE) != 0
+        end
+
+        # Initialize named byte-addressed cells in the elaborated design.
+        # This works with or without a machine-specific runner extension.
+        def write_memory(name, data, offset: 0)
+          raise ArgumentError, 'memory offset must fit an unsigned 32-bit index' unless (0..0xffff_ffff).cover?(offset)
+
+          index = core_signal(SIM_SIGNAL_MEMORY_INDEX, name: name.to_s)
+          raise KeyError, "Unknown CIRCT memory #{name.inspect}" unless index[:ok]
+
+          bytes = data.is_a?(String) ? data : data.pack('C*')
+          written = runner_mem(RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_DESIGN, offset, bytes, index[:value])
+          raise RuntimeError, "Incomplete write to CIRCT memory #{name.inspect}" unless written == bytes.bytesize
+
+          written
         end
 
         def runner_load_memory(data, offset = 0, is_rom = false)
@@ -1268,32 +1285,12 @@ module RHDL
           when :mlir
             raise ArgumentError, 'MLIR input must be provided as text' unless ir_json.is_a?(String)
 
+            require_relative '../../../codegen/circt/verifier'
+            RHDL::Codegen::CIRCT::Verifier.verify!(ir_json)
             { json: ir_json, effective_format: :mlir }
           else
             raise ArgumentError, "Unsupported IR input format: #{input_format.inspect}. Valid: #{self.class::INPUT_FORMATS.map { |item| ":#{item}" }.join(', ')}"
           end
-        end
-
-        def extract_signal_widths(ir_json)
-          payload = JSON.parse(ir_json, max_nesting: false)
-          mod = payload.is_a?(Hash) ? (payload['modules']&.first || payload) : {}
-          entries = Array(mod['ports']) + Array(mod['nets']) + Array(mod['regs'])
-
-          by_name = {}
-          by_idx = []
-
-          entries.each do |entry|
-            width = entry['width']&.to_i
-            name = entry['name']&.to_s
-            next unless width && name
-
-            by_name[name] = width
-            by_idx << width
-          end
-
-          [by_name, by_idx]
-        rescue JSON::ParserError, TypeError
-          [{}, []]
         end
 
         def signal_width_by_name(name)
@@ -1301,7 +1298,12 @@ module RHDL
         end
 
         def signal_width_by_idx(idx)
-          @signal_widths_by_idx[idx.to_i]
+          index = idx.to_i
+          return if index.negative?
+          return @signal_widths_by_idx[index] if @signal_widths_by_idx[index]
+
+          result = core_signal(SIM_SIGNAL_WIDTH, idx: index)
+          @signal_widths_by_idx[index] = result[:value] if result[:ok]
         end
 
         def normalize_signal_value(value, width)

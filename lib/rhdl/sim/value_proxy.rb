@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+
 module RHDL
   module Sim
     # Proxy for intermediate computed values in simulation behavior blocks
     # Allows operator chaining while tracking width
     class ValueProxy
+      include Signed
+
       attr_reader :width
 
       def initialize(value, width, context)

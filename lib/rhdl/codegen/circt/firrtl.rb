@@ -505,6 +505,13 @@ module RHDL
 
         def binary_op_str(op, left, right, right_stripped: nil)
           case op
+          when :slt, :sle, :sgt, :sge
+            pred = { slt: 'lt', sle: 'leq', sgt: 'gt', sge: 'geq' }.fetch(op)
+            "#{pred}(asSInt(#{left}), asSInt(#{right}))"
+          when :divs, :mods
+            name = op == :divs ? 'div' : 'rem'
+            "asUInt(#{name}(asSInt(#{left}), asSInt(#{right})))"
+          when :'>>>' then "asUInt(dshr(asSInt(#{left}), #{right_stripped || right}))"
           when :& then "and(#{left}, #{right})"
           when :| then "or(#{left}, #{right})"
           when :^ then "xor(#{left}, #{right})"
@@ -713,44 +720,8 @@ module RHDL
           left = expr(node.left, output_regs: output_regs)
           right = expr(node.right, output_regs: output_regs)
 
-          case node.op
-          when :&
-            "and(#{left}, #{right})"
-          when :|
-            "or(#{left}, #{right})"
-          when :^
-            "xor(#{left}, #{right})"
-          when :+
-            "add(#{left}, #{right})"
-          when :-
-            "sub(#{left}, #{right})"
-          when :*
-            "mul(#{left}, #{right})"
-          when :/
-            "div(#{left}, #{right})"
-          when :%
-            "rem(#{left}, #{right})"
-          when :<<
-            shift_amt = strip_shift_resize(right, node.right, output_regs: output_regs)
-            "dshl(#{left}, #{shift_amt})"
-          when :>>
-            shift_amt = strip_shift_resize(right, node.right, output_regs: output_regs)
-            "dshr(#{left}, #{shift_amt})"
-          when :==
-            "eq(#{left}, #{right})"
-          when :!=
-            "neq(#{left}, #{right})"
-          when :<
-            "lt(#{left}, #{right})"
-          when :>
-            "gt(#{left}, #{right})"
-          when :<=
-            "leq(#{left}, #{right})"
-          when :>=
-            "geq(#{left}, #{right})"
-          else
-            raise ArgumentError, "Unsupported binary op: #{node.op}"
-          end
+          shift = strip_shift_resize(right, node.right, output_regs: output_regs) if [:<<, :>>, :'>>>'].include?(node.op)
+          binary_op_str(node.op, left, right, right_stripped: shift)
         end
 
         # FIRRTL dshl/dshr: the shift amount width determines the max result width

@@ -110,15 +110,14 @@ RSpec.describe 'CIRCT core IR pipeline' do
       expect(parsed['modules'].first['name']).to eq('spec_fixtures_circt_adder')
     end
 
-    it 'reuses the same child flatten template for repeated identical instances' do
-      allow(RHDL::SpecFixtures::CIRCTWireChild).to receive(:build_flat_circt_module).and_call_original
+    it 'elaborates the same child definition once for repeated identical instances' do
+      allow(RHDL::SpecFixtures::CIRCTWireChild).to receive(:build_circt_module).and_call_original
 
       flat = RHDL::SpecFixtures::CIRCTSharedChildTop.to_flat_circt_nodes
       assign_targets = flat.assigns.map { |assign| assign.target.to_s }
       net_names = flat.nets.map { |net| net.name.to_s }
 
-      expect(RHDL::SpecFixtures::CIRCTWireChild).to have_received(:build_flat_circt_module)
-        .with(parameters: {})
+      expect(RHDL::SpecFixtures::CIRCTWireChild).to have_received(:build_circt_module)
         .once
       expect(assign_targets).to include('u0__a', 'u1__a', 'y0', 'y1')
       expect(net_names).to include('u0__y', 'u1__y')

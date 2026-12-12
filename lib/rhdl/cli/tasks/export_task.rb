@@ -27,7 +27,7 @@ module RHDL
 
           ensure_dir(Config.verilog_dir)
           exported_count = 0
-          failed_count = 0
+          failures = []
 
           # Export lib components
           if %w[all lib].include?(options[:scope] || 'all')
@@ -48,8 +48,8 @@ module RHDL
                 puts_ok(component.name)
                 exported_count += 1
               rescue StandardError, LoadError => e
-                failed_count += 1
-                puts_error("#{component.name}: #{e.message}")
+                failures << "#{component.name}: #{e.message}"
+                puts_error(failures.last)
               end
             end
           end
@@ -68,14 +68,16 @@ module RHDL
                 puts_ok(class_name)
                 exported_count += 1
               rescue StandardError, LoadError => e
-                failed_count += 1
-                puts_error("#{class_name}: #{e.message}")
+                failures << "#{class_name}: #{e.message}"
+                puts_error(failures.last)
               end
             end
           end
 
           puts "\nExported #{exported_count} components to: #{Config.verilog_dir}"
-          raise "Verilog export failed for #{failed_count} components" if failed_count.positive?
+          unless failures.empty?
+            raise "Verilog export failed for #{failures.size} component(s)\n#{failures.join("\n")}"
+          end
           raise "No components selected for export" if exported_count.zero?
         end
 

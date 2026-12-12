@@ -201,6 +201,9 @@ module RHDL
           end
 
           relink_instance_component_classes!(components)
+          components.each_value do |component|
+            component.instance_variable_set(:@_circt_import_signature, component.circt_declaration_signature)
+          end
 
           ComponentResult.new(components: components, namespace: namespace, diagnostics: diagnostics)
         end
@@ -209,13 +212,8 @@ module RHDL
           return unless component_class && mod
 
           component_class.instance_variable_set(:@_imported_circt_module, mod)
-          component_class.instance_variable_set(:@_imported_circt_module_by_name, { mod.name.to_s => mod })
           component_class.instance_variable_set(:@_imported_circt_module_text, module_text&.strip)
           component_class.instance_variable_set(:@_raised_from_imported_circt, true)
-          component_class.instance_variable_set(
-            :@_imported_circt_module_text_by_name,
-            module_text ? { mod.name.to_s => module_text.strip } : {}
-          )
         end
 
         def relink_instance_component_classes!(components)
@@ -1658,7 +1656,7 @@ module RHDL
         end
 
         def pretty_breakable_expr?(expr)
-          return false if expr.is_a?(IR::BinaryOp) && comparison_op_conflicts_with_assignment?(expr.op)
+          return false if expr.is_a?(IR::BinaryOp) && (expr.signed? || comparison_op_conflicts_with_assignment?(expr.op))
 
           expr.is_a?(IR::BinaryOp) || expr.is_a?(IR::Mux) || expr.is_a?(IR::Concat)
         end
@@ -1713,7 +1711,10 @@ module RHDL
             right = expr_to_ruby_cached(expr.right, diagnostics, strict: strict, cache: cache)
             return nil if left.nil? || right.nil?
 
-            if comparison_op_conflicts_with_assignment?(expr.op)
+            if expr.signed?
+              method = RHDL::DSL::Signed::METHODS.key(expr.op.to_sym)
+              "(#{left}).#{method}(#{right})"
+            elsif comparison_op_conflicts_with_assignment?(expr.op)
               case expr.op.to_sym
               when :<=
                 "((#{left} < #{right}) | (#{left} == #{right}))"

@@ -45,6 +45,8 @@
 require 'rhdl/support/concern'
 require 'set'
 
+require_relative 'signed'
+
 module RHDL
   module DSL
     module Behavior
@@ -56,6 +58,8 @@ module RHDL
 
       # Base class for behavior expressions in synthesis mode
       class BehaviorExpr
+        include Signed
+
         attr_reader :width
 
         def initialize(width: 1)
@@ -74,6 +78,11 @@ module RHDL
         def ir_cache_key
           [self.class, object_id]
         end
+
+        def signed_binary(op, other, result_bits)
+          BehaviorBinaryOp.new(op, self, wrap(other), width: result_bits)
+        end
+        private :signed_binary
 
         # Bitwise operators
         def &(other)
@@ -777,7 +786,8 @@ module RHDL
         attr_reader :mode, :input_values, :output_values, :assignments, :component_class, :locals, :proxies
         attr_accessor :component  # Reference to component instance for memory access
 
-        def initialize(component_class)
+        def initialize(component_class, parameters: {})
+          @parameters = parameters
           @component_class = component_class
           @component = nil
           @mode = SIM_MODE
@@ -822,7 +832,7 @@ module RHDL
         def create_proxies
           @proxies = {}
 
-          @component_class._ports.each do |port|
+          @component_class._ports(@parameters).each do |port|
             if port.direction == :out
               @proxies[port.name] = BehaviorOutputProxy.new(port.name, width: port.width, context: self)
             else
@@ -830,7 +840,7 @@ module RHDL
             end
           end
 
-          @component_class._signals.each do |sig|
+          @component_class._signals(@parameters).each do |sig|
             @proxies[sig.name] = BehaviorOutputProxy.new(sig.name, width: sig.width, context: self)
           end
 
@@ -903,7 +913,7 @@ module RHDL
             # behavior block execution are visible to later assignments
             mask_value(@output_values[expr.name] || @input_values[expr.name] || 0, expr.width)
           when BehaviorBinaryOp
-            compute_binary(expr.op, compute_value(expr.left), compute_value(expr.right), expr.width)
+            compute_binary(expr.op, compute_value(expr.left), compute_value(expr.right), expr.width, expr.left.width)
           when BehaviorUnaryOp
             compute_unary(expr.op, compute_value(expr.operand), expr.width)
           when BehaviorBitSelect
@@ -986,7 +996,7 @@ module RHDL
           when RHDL::Codegen::CIRCT::IR::BinaryOp
             left = compute_value_from_ir(ir.left)
             right = compute_value_from_ir(ir.right)
-            compute_binary(ir.op, left, right, ir.width)
+            compute_binary(ir.op, left, right, ir.width, ir.left.width)
           when RHDL::Codegen::CIRCT::IR::UnaryOp
             operand = compute_value_from_ir(ir.operand)
             compute_unary(ir.op, operand, ir.width)
@@ -1010,9 +1020,10 @@ module RHDL
           end
         end
 
-        def compute_binary(op, left, right, width)
+        def compute_binary(op, left, right, width, operand_width = width)
           mask = (1 << width) - 1
           result = case op
+          when *Signed::OPS then Signed.evaluate(op, left, right, operand_width) || 0
           when :& then left & right
           when :| then left | right
           when :^ then left ^ right

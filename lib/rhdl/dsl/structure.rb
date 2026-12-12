@@ -33,7 +33,8 @@ module RHDL
         def inherited(subclass)
           super
           # Copy definitions to subclass
-          subclass.instance_variable_set(:@_instance_defs, (@_instance_defs || []).dup)
+          instances = _instance_defs.map { |inst| inst.merge(connections: inst[:connections].dup) }
+          subclass.instance_variable_set(:@_instance_defs, instances)
           subclass.instance_variable_set(:@_connection_defs, (@_connection_defs || []).dup)
         end
 
@@ -103,10 +104,11 @@ module RHDL
             elsif dest.is_a?(Array) && dest.length == 2
               # Single destination: port :clk => [:pc, :clk]
               add_port_connection(source, dest)
-            elsif source.is_a?(Array) && source.length == 2
-              # Instance output to signal: port [:alu, :result] => :result
-              add_output_connection(source, dest)
             end
+
+            # A sibling input also needs the source instance's output wire,
+            # even when it has no connection to a named parent signal.
+            add_output_connection(source, dest) if source.is_a?(Array) && source.length == 2
           end
         end
 
@@ -135,11 +137,12 @@ module RHDL
       def setup_structure_instances
         return if self.class._instance_defs.empty?
 
+        parent_params = self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
         # Instantiate all sub-components
         self.class._instance_defs.each do |inst_def|
           component_class = inst_def[:component_class]
           inst_name = inst_def[:name]
-          params = inst_def[:parameters] || {}
+          params = self.class.resolve_child_parameters(inst_def, parent_params)
 
           # Create the sub-component instance
           component = component_class.new("#{@name}.#{inst_name}", **params)

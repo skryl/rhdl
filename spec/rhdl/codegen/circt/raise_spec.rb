@@ -978,7 +978,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(result.success?).to be(true)
       component = result.components.fetch('cached_text')
 
-      expect(RHDL::Codegen::CIRCT::MLIR).to receive(:generate).and_call_original
+      expect(component).to receive(:build_circt_module).and_call_original
 
       emitted_mlir = component.to_ir(top_name: 'cached_text')
       expect(emitted_mlir).to include('hw.module @cached_text')
@@ -1024,7 +1024,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(result.success?).to be(true)
       component = result.components.fetch('rename_text')
 
-      expect(RHDL::Codegen::CIRCT::MLIR).to receive(:generate).and_call_original
+      expect(component).to receive(:build_circt_module).and_call_original
       emitted_mlir = component.to_ir(top_name: 'renamed_text_copy')
       expect(emitted_mlir).to include('hw.module @renamed_text_copy')
       expect(emitted_mlir).not_to include('hw.module @rename_text(')

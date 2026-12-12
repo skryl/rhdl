@@ -86,6 +86,7 @@ module RHDL
           previous_simplify_expr_active = Thread.current[:rhdl_circt_import_simplify_expr_active]
           previous_expr_equivalent_cache = Thread.current[:rhdl_circt_import_expr_equivalent_cache]
           previous_llhd_block_state_tokens = Thread.current[:rhdl_circt_import_llhd_block_state_tokens]
+          previous_unresolved = Thread.current[:rhdl_circt_unresolved]
           previous_forward_refs_seen = Thread.current[:rhdl_circt_import_forward_refs_seen]
           previous_llhd_only = Thread.current[:rhdl_circt_import_llhd_only]
           Thread.current[:rhdl_circt_import_array_elements_cache] = {}
@@ -145,6 +146,9 @@ module RHDL
             idx = header[:next_idx]
             body_depth = 1
             Thread.current[:rhdl_circt_import_forward_refs_seen] = false
+            process_results = {}
+            unresolved = strict ? {} : nil
+            Thread.current[:rhdl_circt_unresolved] = unresolved
             while idx < lines.length && body_depth.positive?
               body_raw = lines[idx]
               body = body_raw.strip
@@ -174,6 +178,7 @@ module RHDL
               end
 
               if (resultful_process = parse_resultful_llhd_process_header(body))
+                process_results[resultful_process[:token]] = resultful_process[:count]
                 process_lines, consumed = collect_braced_block(lines, idx)
                 drive_lines, drive_consumed = collect_resultful_llhd_drive_lines(
                   lines,
@@ -440,6 +445,22 @@ module RHDL
               )
             end
 
+            # A reference can legally precede its definition in an HW graph.
+            # Resolve the whole module before reporting absent SSA operands.
+            unresolved&.each_key do |token|
+              next if value_map.key?(token)
+              # Resultful LLHD blocks can lower directly into assignments.
+              # Their SSA tuple is declared even when it leaves no scalar entry.
+              base, index = token.split('#', 2)
+              count = process_results[base]
+              next if count && (index ? index.match?(/\A\d+\z/) && index.to_i < count : count == 1)
+
+              diagnostics << Diagnostic.new(
+                severity: :error, message: "Unresolved operand #{token.inspect} in @#{mod_name}",
+                line: module_start_line, column: 1, op: 'hw.module'
+              )
+            end
+
             modules << IR::ModuleOp.new(
               name: mod_name,
               ports: input_ports + output_ports,
@@ -492,6 +513,7 @@ module RHDL
           Thread.current[:rhdl_circt_import_expr_equivalent_cache] = previous_expr_equivalent_cache
           Thread.current[:rhdl_circt_import_llhd_block_state_tokens] = previous_llhd_block_state_tokens
           Thread.current[:rhdl_circt_import_forward_refs_seen] = previous_forward_refs_seen
+          Thread.current[:rhdl_circt_unresolved] = previous_unresolved
           Thread.current[:rhdl_circt_import_llhd_only] = previous_llhd_only
         end
 
@@ -782,10 +804,10 @@ module RHDL
         end
 
         def parse_resultful_llhd_process_header(line)
-          match = line.to_s.strip.match(/\A(#{SSA_TOKEN_PATTERN})(?::\d+)?\s*=\s*llhd\.process\s*->\s*.+\{\z/)
+          match = line.to_s.strip.match(/\A(#{SSA_TOKEN_PATTERN})(?::(\d+))?\s*=\s*llhd\.process\s*->\s*.+\{\z/)
           return nil unless match
 
-          { token: match[1] }
+          { token: match[1], count: (match[2] || 1).to_i }
         end
 
         def collect_resultful_llhd_drive_lines(lines, start_idx:, process_token:)
@@ -1466,9 +1488,14 @@ module RHDL
         def fold_literal_binary_expr(left:, right:, op:, width:)
           return nil unless left.is_a?(IR::Literal) && right.is_a?(IR::Literal)
 
-          lhs = left.value.to_i
-          rhs = right.value.to_i
+          lhs = left.value.to_i & ((1 << left.width) - 1)
+          rhs = right.value.to_i & ((1 << right.width) - 1)
           value = case op
+                  when *IR::BinaryOp::SIGNED_OPS
+                    signed = RHDL::DSL::Signed.evaluate(op, lhs, rhs, left.width)
+                    return nil if signed.nil?
+
+                    signed
                   when :+ then lhs + rhs
                   when :- then lhs - rhs
                   when :* then lhs * rhs
@@ -1479,8 +1506,8 @@ module RHDL
                   when :& then lhs & rhs
                   when :| then lhs | rhs
                   when :^ then lhs ^ rhs
-                  when :'<<' then lhs << rhs
-                  when :'>>' then lhs >> rhs
+                  when :'<<' then rhs >= width ? 0 : lhs << rhs
+                  when :'>>' then lhs >> [rhs, left.width].min
                   when :== then lhs == rhs ? 1 : 0
                   when :'!=' then lhs != rhs ? 1 : 0
                   when :< then lhs < rhs ? 1 : 0
@@ -1491,7 +1518,7 @@ module RHDL
                     return nil
                   end
 
-          IR::Literal.new(value: value, width: width)
+          IR::Literal.new(value: value & ((1 << width) - 1), width: width)
         end
 
         def build_resultful_llhd_drive_statements(process_token:, drive_lines:, stop_block:, stop_env:, yield_tokens:,
@@ -3116,39 +3143,14 @@ module RHDL
               return if fast_parse_comb_icmp_line(body, value_map: value_map, diagnostics: diagnostics, line_no: line_no, strict: strict)
             when 'comb.mux'
               return if fast_parse_comb_mux_line(body, value_map: value_map)
-            when 'comb.and', 'comb.or', 'comb.xor', 'comb.add', 'comb.sub', 'comb.mul', 'comb.shru', 'comb.shl'
+            when 'comb.and', 'comb.or', 'comb.xor', 'comb.add', 'comb.sub', 'comb.mul', 'comb.shru', 'comb.shl',
+                 'comb.shrs', 'comb.shr_s', 'comb.shr_u', 'comb.divs', 'comb.divu', 'comb.mods', 'comb.modu'
               return if fast_parse_comb_binary_line(body, value_map: value_map, diagnostics: diagnostics, line_no: line_no, strict: strict)
             when 'comb.concat'
               return if fast_parse_comb_concat_line(body, value_map: value_map, diagnostics: diagnostics, line_no: line_no, strict: strict)
             when 'hw.output'
               return if fast_parse_hw_output_line(body, value_map: value_map, assigns: assigns, output_ports: output_ports)
             end
-          end
-
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.constant\s+(-?\d+|true|false)(?:\s*:\s*i(\d+))?\z/))
-            literal_value = case m[2]
-                            when 'true' then 1
-                            when 'false' then 0
-                            else m[2].to_i
-                            end
-
-            width = if m[3]
-                      m[3].to_i
-                    elsif %w[true false].include?(m[2])
-                      1
-                    else
-                      diagnostics << Diagnostic.new(
-                        severity: strict ? :error : :warning,
-                        message: "Unsupported hw.constant without explicit width, skipped: #{body}",
-                        line: line_no,
-                        column: 1,
-                        op: 'hw.constant'
-                      )
-                      return
-                    end
-
-            value_map[m[1]] = IR::Literal.new(value: literal_value, width: width)
-            return
           end
 
           if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.constant\s+(-?\d+|true|false)(?:\s*:\s*(.+))?\z/))
@@ -3457,116 +3459,6 @@ module RHDL
             expr = lookup_expr_value(value_map, m[2].strip, width: width)
             return if expr.is_a?(IR::Signal) && expr.name.to_s == target_name
             assigns << IR::Assign.new(target: target_name, expr: expr)
-            return
-          end
-
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.icmp\s+(\w+)\s+(.+)\s*:\s*i(\d+)\z/))
-            pred_map = {
-              'eq' => :==,
-              'ne' => :'!=',
-              'ceq' => :==,
-              'cne' => :'!=',
-              'ult' => :<,
-              'ule' => :<=,
-              'ugt' => :>,
-              'uge' => :>=,
-              'slt' => :<,
-              'sle' => :<=,
-              'sgt' => :>,
-              'sge' => :>=
-            }
-
-            pred = m[2]
-            unless pred_map.key?(pred)
-              diagnostics << Diagnostic.new(
-                severity: :warning,
-                message: "Unsupported comb.icmp predicate '#{pred}', defaulting to eq",
-                line: line_no,
-                column: 1,
-                op: 'comb.icmp'
-              )
-            end
-
-            operands = split_top_level_csv(m[3])
-            if operands.length != 2
-              diagnostics << Diagnostic.new(
-                severity: strict ? :error : :warning,
-                message: "Invalid comb.icmp operand arity, skipped: #{body}",
-                line: line_no,
-                column: 1,
-                op: 'comb.icmp'
-              )
-              return
-            end
-
-            in_width = m[4].to_i
-            left = lookup_value(value_map, operands[0], width: in_width)
-            right = lookup_value(value_map, operands[1], width: in_width)
-            op = pred_map.fetch(pred, :==)
-            value_map[m[1]] =
-              fold_literal_binary_expr(left: left, right: right, op: op, width: 1) ||
-              IR::BinaryOp.new(
-                op: op,
-                left: left,
-                right: right,
-                width: 1
-              )
-            return
-          end
-
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.(add|sub|mul|divu|divs|modu|mods|and|or|xor|shl|shr_u|shr_s|shru|shrs)\s+(?:bin\s+)?(.+)\s*:\s*i(\d+)\z/))
-            op_map = {
-              'add' => :+,
-              'sub' => :-,
-              'mul' => :*,
-              'divu' => :/,
-              'divs' => :/,
-              'modu' => :%,
-              'mods' => :%,
-              'and' => :&,
-              'or' => :|,
-              'xor' => :^,
-              'shl' => :'<<',
-              'shr_u' => :'>>',
-              'shr_s' => :'>>',
-              'shru' => :'>>',
-              'shrs' => :'>>'
-            }
-
-            op_name = m[2]
-            width = m[4].to_i
-            operands = split_top_level_csv(m[3]).map { |token| normalize_value_token(token) }.reject(&:empty?)
-            if operands.length < 2
-              diagnostics << Diagnostic.new(
-                severity: strict ? :error : :warning,
-                message: "Invalid comb.#{op_name} operand arity, skipped: #{body}",
-                line: line_no,
-                column: 1,
-                op: "comb.#{op_name}"
-              )
-              return
-            end
-
-            variadic_ok = %w[and or xor add].include?(op_name)
-            if operands.length > 2 && !variadic_ok
-              diagnostics << Diagnostic.new(
-                severity: strict ? :error : :warning,
-                message: "Unsupported variadic comb.#{op_name}, skipped: #{body}",
-                line: line_no,
-                column: 1,
-                op: "comb.#{op_name}"
-              )
-              return
-            end
-
-            op_symbol = op_map[op_name] || op_name.to_sym
-            exprs = operands.map { |token| lookup_value(value_map, token, width: width) }
-            folded = exprs.drop(1).reduce(exprs.first) do |lhs, rhs|
-              fold_literal_binary_expr(left: lhs, right: rhs, op: op_symbol, width: width) ||
-                IR::BinaryOp.new(op: op_symbol, left: lhs, right: rhs, width: width)
-            end
-
-            value_map[m[1]] = folded
             return
           end
 
@@ -3961,6 +3853,9 @@ module RHDL
                     return true
                   end
 
+          # CIRCT prints signless iN constants with the high bit set using
+          # negative decimal syntax. Signedness belongs to the consuming op.
+          literal_value &= (1 << width) - 1 if literal_value.negative?
           value_map[m[1]] = import_literal(value: literal_value, width: width)
           true
         end
@@ -3981,7 +3876,7 @@ module RHDL
         end
 
         def fast_parse_comb_icmp_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.icmp\s+(\w+)\s+(.+)\s*:\s*i(\d+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.icmp\s+(?:bin\s+)?(\w+)\s+(.+)\s*:\s*i(\d+)\z/)
           return false unless m
 
           pred_map = {
@@ -3993,21 +3888,22 @@ module RHDL
             'ule' => :<=,
             'ugt' => :>,
             'uge' => :>=,
-            'slt' => :<,
-            'sle' => :<=,
-            'sgt' => :>,
-            'sge' => :>=
+            'slt' => :slt,
+            'sle' => :sle,
+            'sgt' => :sgt,
+            'sge' => :sge
           }
 
           pred = m[2]
           unless pred_map.key?(pred)
             diagnostics << Diagnostic.new(
-              severity: :warning,
-              message: "Unsupported comb.icmp predicate '#{pred}', defaulting to eq",
+              severity: strict ? :error : :warning,
+              message: "Unsupported comb.icmp predicate '#{pred}'#{strict ? '' : ', defaulting to eq'}",
               line: line_no,
               column: 1,
               op: 'comb.icmp'
             )
+            return true if strict
           end
 
           operands = split_top_level_csv(m[3])
@@ -4058,17 +3954,17 @@ module RHDL
             'sub' => :-,
             'mul' => :*,
             'divu' => :/,
-            'divs' => :/,
+            'divs' => :divs,
             'modu' => :%,
-            'mods' => :%,
+            'mods' => :mods,
             'and' => :&,
             'or' => :|,
             'xor' => :^,
             'shl' => :'<<',
             'shr_u' => :'>>',
-            'shr_s' => :'>>',
+            'shr_s' => :'>>>',
             'shru' => :'>>',
-            'shrs' => :'>>'
+            'shrs' => :'>>>'
           }
 
           op_name = m[2]
@@ -4085,7 +3981,7 @@ module RHDL
             return true
           end
 
-          variadic_ok = %w[and or xor add].include?(op_name)
+          variadic_ok = %w[and or xor add mul].include?(op_name)
           if operands.length > 2 && !variadic_ok
             diagnostics << Diagnostic.new(
               severity: strict ? :error : :warning,
@@ -4830,6 +4726,9 @@ module RHDL
           return value_map[token] if value_map.key?(token)
           return import_literal(value: 1, width: width) if token == 'true'
           return import_literal(value: 0, width: width) if token == 'false'
+
+          unresolved = Thread.current[:rhdl_circt_unresolved]
+          unresolved[token] = true if unresolved && !token.match?(/\A[+-]?\d+(?:\s*:\s*i\d+)?\z/)
           if token.start_with?('%')
             Thread.current[:rhdl_circt_import_forward_refs_seen] = true
             return import_signal(name: token.sub('%', ''), width: width)

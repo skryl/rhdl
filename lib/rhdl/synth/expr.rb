@@ -1,9 +1,18 @@
 # frozen_string_literal: true
 
+require_relative '../dsl/signed'
+
 module RHDL
   module Synth
     # Base class for synthesis expressions
     class Expr
+      include RHDL::DSL::Signed
+
+      def signed_binary(op, other, result_bits)
+        BinaryOp.new(op, self, wrap(other), result_bits)
+      end
+      private :signed_binary
+
       attr_reader :width
 
       def initialize(width)

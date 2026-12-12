@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+
 module RHDL
   module Sim
     # Context for evaluating behavior blocks in simulation mode
@@ -299,6 +301,8 @@ module RHDL
 
     # Proxy for local variables in simulation
     class LocalProxy
+      include Signed
+
       attr_reader :name, :value, :width
 
       def initialize(name, value, width, context)

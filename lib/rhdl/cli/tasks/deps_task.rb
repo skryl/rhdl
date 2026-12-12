@@ -2,6 +2,7 @@
 
 require_relative '../task'
 require_relative '../config'
+require_relative '../../codegen/circt/verifier'
 require 'digest/sha2'
 require 'open3'
 require 'timeout'
@@ -13,7 +14,7 @@ module RHDL
       # Task for managing test dependencies
       class DepsTask < Task
         # LLHD syntax and Arcilator's runtime ABI vary across CIRCT releases.
-        CIRCT_RELEASE = 'firtool-1.143.0'
+        CIRCT_RELEASE = RHDL::Codegen::CIRCT::Verifier::RELEASE
         CIRCT_SHA256 = {
           'circt-full-shared-linux-x64.tar.gz' => '09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6',
           'circt-full-shared-macos-x64.tar.gz' => '05c035e4738f838dcc8a12b2ee0b4deba403143610590888dc04786c410e1a72'
@@ -219,7 +220,7 @@ module RHDL
             'firtool' => { cmd: 'firtool --version', optional: true, desc: 'CIRCT firtool (for Arcilator HDL simulation)' },
             'arcilator' => { cmd: 'arcilator --version', optional: true, desc: 'CIRCT Arcilator (cycle-based HDL simulator)' },
             'circt-verilog' => { cmd: 'circt-verilog --version', optional: false, desc: 'CIRCT Verilog frontend (core-dialect import)' },
-            'circt-opt' => { cmd: 'circt-opt --version', optional: true, desc: 'CIRCT optimizer (for Arcilator HDL simulation)' },
+            'circt-opt' => { cmd: 'circt-opt --version', optional: false, desc: 'CIRCT verifier (required for compilation)' },
             'llc' => { cmd: 'llc --version', optional: true, desc: 'LLVM static compiler (for Arcilator HDL simulation)' },
             'mlir-opt' => { cmd: 'mlir-opt --version', optional: true, desc: 'MLIR optimizer (GPU/SPIR-V lowering passes)' },
             'spirv-cross' => { cmd: 'spirv-cross --version', optional: true, desc: 'SPIR-V to Metal shader cross-compiler' },

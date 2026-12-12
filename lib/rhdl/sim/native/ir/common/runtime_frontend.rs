@@ -112,39 +112,27 @@ struct FlatState {
     sync_read_ports: Vec<FrontendSyncReadPort>,
 }
 
-pub fn parse_normalized_module(payload: &str) -> Result<Value, String> {
-    if let Ok(value) = deserialize_unbounded::<Value>(payload) {
-        if is_circt_runtime_payload(&value) {
-            return normalize_circt_runtime_payload(value)
-                .map_err(|e| format!("Failed to parse IR input: CIRCT normalization failed: {}", e));
-        }
+#[path = "runtime_json.rs"]
+mod runtime_json;
+use runtime_json::{array_field, value_to_string, value_to_usize};
+pub use runtime_json::ExpressionStorage;
 
-        if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
-            return Err("Failed to parse IR input: expected CIRCT runtime JSON payload or supported hw/comb/seq MLIR".to_string());
-        }
-    }
-
-    normalize_mlir_payload(payload)
-        .map_err(|e| format!("Failed to parse IR input: MLIR normalization failed: {}", e))
-}
-
-pub fn looks_like_mlir_payload(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    trimmed.starts_with("hw.module ")
-      || trimmed.starts_with("module {")
-      || trimmed.contains("hw.instance ")
-      || trimmed.contains("seq.firreg ")
-      || trimmed.contains("seq.compreg ")
-      || trimmed.contains("comb.")
-}
-
-fn deserialize_unbounded<T>(json: &str) -> Result<T, serde_json::Error>
-where
-    T: for<'de> serde::Deserialize<'de>,
-{
-    let mut deserializer = serde_json::Deserializer::from_str(json);
-    deserializer.disable_recursion_limit();
-    T::deserialize(&mut deserializer)
+/// Both entry points resolve to the same type before backend selection.
+/// The compiler keeps DAG references. Bytecode and JIT compilation need
+/// inline operands for their narrow fast paths.
+pub fn parse_module<T: serde::de::DeserializeOwned>(
+    payload: &str,
+    storage: ExpressionStorage,
+) -> Result<T, String> {
+    let normalized = if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
+        runtime_json::normalize(payload, storage)
+            .map_err(|e| format!("Failed to parse IR JSON: {e}"))?
+    } else {
+        normalize_mlir_payload(payload)
+            .map_err(|e| format!("Failed to parse IR MLIR: {e}"))?
+    };
+    serde_json::from_value(normalized)
+        .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))
 }
 
 pub fn normalize_mlir_payload(text: &str) -> Result<Value, String> {
@@ -527,6 +515,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             let rest = comb_operands(rhs.trim_start_matches("comb.icmp "));
             let (pred_and_args, ty_text) = split_once_required(rest, ':', "comb.icmp")?;
             reject_aggregate_type(ty_text.trim(), "comb.icmp")?;
+            let operand_width = parse_scalar_width(ty_text.trim())?;
             let mut pred_split = pred_and_args.splitn(2, char::is_whitespace);
             let pred = pred_split.next().unwrap_or("").trim();
             let args_text = pred_split.next().unwrap_or("").trim();
@@ -542,8 +531,8 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
                     target: lhs,
                     expr: binary_expr(
                         icmp_predicate_to_op(pred)?,
-                        operand_expr(&args[0], &widths, None, &clock_aliases)?,
-                        operand_expr(&args[1], &widths, None, &clock_aliases)?,
+                        operand_expr(&args[0], &widths, Some(operand_width), &clock_aliases)?,
+                        operand_expr(&args[1], &widths, Some(operand_width), &clock_aliases)?,
                         1,
                     ),
                 },
@@ -1729,13 +1718,16 @@ fn comb_binary_op_to_runtime_op(mlir_op: &str) -> Result<&'static str, String> {
         "add" => Ok("+"),
         "sub" => Ok("-"),
         "mul" => Ok("*"),
-        "divu" | "divs" => Ok("/"),
-        "modu" | "mods" => Ok("%"),
+        "divs" => Ok("divs"),
+        "divu" => Ok("/"),
+        "mods" => Ok("mods"),
+        "modu" => Ok("%"),
         "and" => Ok("&"),
         "or" => Ok("|"),
         "xor" => Ok("^"),
         "shl" => Ok("<<"),
-        "shru" | "shrs" => Ok(">>"),
+        "shrs" => Ok(">>>"),
+        "shru" => Ok(">>"),
         _ => Err(format!("Unsupported comb op {}", mlir_op)),
     }
 }
@@ -1748,10 +1740,14 @@ fn icmp_predicate_to_op(pred: &str) -> Result<&'static str, String> {
     match pred {
         "eq" | "ceq" => Ok("=="),
         "ne" | "cne" => Ok("!="),
-        "ult" | "slt" => Ok("<"),
-        "ugt" | "sgt" => Ok(">"),
-        "ule" | "sle" => Ok("<="),
-        "uge" | "sge" => Ok(">="),
+        "slt" => Ok("slt"),
+        "ult" => Ok("<"),
+        "sgt" => Ok("sgt"),
+        "ugt" => Ok(">"),
+        "sle" => Ok("sle"),
+        "ule" => Ok("<="),
+        "sge" => Ok("sge"),
+        "uge" => Ok(">="),
         _ => Err(format!("Unsupported comb.icmp predicate {}", pred)),
     }
 }
@@ -2154,6 +2150,39 @@ fn unary_expr(op: &str, operand: Value, width: usize) -> Value {
 }
 
 fn binary_expr(op: &str, left: Value, right: Value, width: usize) -> Value {
+    // Reduce signed CIRCT operations to the same fixed-width primitives for
+    // every engine. No host-width cast or signed host overflow is involved.
+    let sign = |v: &Value| slice_expr(v.clone(), value_to_usize(v.get("width")).saturating_sub(1), 1);
+    let change_sign = |v: Value, negative: Value| {
+        let minus = binary_expr("-", literal_expr("0", width), v.clone(), width);
+        mux_expr(negative, minus, v, width)
+    };
+    match op {
+        "slt" | "sle" | "sgt" | "sge" => {
+            let lhs_sign = sign(&left);
+            let rhs_sign = sign(&right);
+            let different = binary_expr("^", lhs_sign.clone(), rhs_sign.clone(), 1);
+            let result_if_different = if op.starts_with("sl") { lhs_sign } else { rhs_sign };
+            let pred = match op { "slt" => "<", "sle" => "<=", "sgt" => ">", _ => ">=" };
+            return mux_expr(different, result_if_different, binary_expr(pred, left, right, 1), 1);
+        }
+        ">>>" => {
+            let negative = sign(&left);
+            let invert = |x| unary_expr("~", x, width);
+            let shifted = binary_expr(">>", invert(left.clone()), right.clone(), width);
+            return mux_expr(negative, invert(shifted), binary_expr(">>", left, right, width), width);
+        }
+        "divs" | "mods" => {
+            let lhs_sign = sign(&left);
+            let rhs_sign = sign(&right);
+            let lhs = change_sign(left, lhs_sign.clone());
+            let rhs = change_sign(right, rhs_sign.clone());
+            let negative = if op == "mods" { lhs_sign } else { binary_expr("^", lhs_sign, rhs_sign, 1) };
+            let magnitude = binary_expr(if op == "mods" { "%" } else { "/" }, lhs, rhs, width);
+            return change_sign(magnitude, negative);
+        }
+        _ => {}
+    }
     let mut out = Map::new();
     out.insert("kind".to_string(), Value::String("binary".to_string()));
     out.insert("op".to_string(), Value::String(op.to_string()));
@@ -2206,503 +2235,4 @@ fn memory_read_expr(memory: &str, addr: Value, width: usize) -> Value {
     out.insert("addr".to_string(), addr);
     out.insert("width".to_string(), Value::from(width as u64));
     Value::Object(out)
-}
-
-fn is_circt_runtime_payload(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-
-    obj.contains_key("circt_json_version") && obj.contains_key("modules")
-}
-
-fn normalize_circt_runtime_payload(payload: Value) -> Result<Value, String> {
-    let module_obj = extract_runtime_module(payload)?;
-    module_to_normalized_value(module_obj)
-}
-
-fn extract_runtime_module(payload: Value) -> Result<Map<String, Value>, String> {
-    let obj = payload
-        .as_object()
-        .ok_or_else(|| "Expected top-level JSON object".to_string())?;
-
-    if !(obj.contains_key("circt_json_version") && obj.contains_key("modules")) {
-        return Err("CIRCT payload missing wrapper metadata".to_string());
-    }
-
-    let modules = obj
-        .get("modules")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "CIRCT payload is missing modules array".to_string())?;
-    let first = modules
-        .first()
-        .ok_or_else(|| "CIRCT payload has no modules".to_string())?;
-    first
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "First CIRCT module is not an object".to_string())
-}
-
-fn module_to_normalized_value(module_obj: Map<String, Value>) -> Result<Value, String> {
-    let expr_pool = array_field(&module_obj, "exprs");
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(module_obj.get("name"))));
-    out.insert(
-        "ports".to_string(),
-        Value::Array(
-            array_field(&module_obj, "ports")
-                .into_iter()
-                .map(|value| port_to_normalized_value(&value))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "nets".to_string(),
-        Value::Array(
-            array_field(&module_obj, "nets")
-                .into_iter()
-                .map(|value| net_to_normalized_value(&value))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "regs".to_string(),
-        Value::Array(
-            array_field(&module_obj, "regs")
-                .into_iter()
-                .map(|value| reg_to_normalized_value(&value))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "assigns".to_string(),
-        Value::Array(
-            array_field(&module_obj, "assigns")
-                .into_iter()
-                .map(|value| assign_to_normalized_value(&value, &expr_pool))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "processes".to_string(),
-        Value::Array(
-            array_field(&module_obj, "processes")
-                .into_iter()
-                .map(|value| process_to_normalized_value(&value, &expr_pool))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "memories".to_string(),
-        Value::Array(
-            array_field(&module_obj, "memories")
-                .into_iter()
-                .map(|value| memory_to_normalized_value(&value))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "write_ports".to_string(),
-        Value::Array(
-            array_field(&module_obj, "write_ports")
-                .into_iter()
-                .map(|value| write_port_to_normalized_value(&value, &expr_pool))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    out.insert(
-        "sync_read_ports".to_string(),
-        Value::Array(
-            array_field(&module_obj, "sync_read_ports")
-                .into_iter()
-                .map(|value| sync_read_port_to_normalized_value(&value, &expr_pool))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    );
-    Ok(Value::Object(out))
-}
-
-fn port_to_normalized_value(value: &Value) -> Result<Value, String> {
-    let obj = as_object(value, "port")?;
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(obj.get("name"))));
-    out.insert(
-        "direction".to_string(),
-        Value::String(value_to_string(obj.get("direction"))),
-    );
-    out.insert("width".to_string(), Value::from(value_to_u64(obj.get("width"))));
-    Ok(Value::Object(out))
-}
-
-fn net_to_normalized_value(value: &Value) -> Result<Value, String> {
-    let obj = as_object(value, "net")?;
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(obj.get("name"))));
-    out.insert("width".to_string(), Value::from(value_to_u64(obj.get("width"))));
-    Ok(Value::Object(out))
-}
-
-fn reg_to_normalized_value(value: &Value) -> Result<Value, String> {
-    let obj = as_object(value, "reg")?;
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(obj.get("name"))));
-    out.insert("width".to_string(), Value::from(value_to_u64(obj.get("width"))));
-    if let Some(reset_value) = obj.get("reset_value") {
-        if !reset_value.is_null() {
-            out.insert("reset_value".to_string(), reset_value.clone());
-        }
-    }
-    Ok(Value::Object(out))
-}
-
-fn assign_to_normalized_value(value: &Value, expr_pool: &[Value]) -> Result<Value, String> {
-    let obj = as_object(value, "assign")?;
-    let mut out = Map::new();
-    out.insert("target".to_string(), Value::String(value_to_string(obj.get("target"))));
-    out.insert("expr".to_string(), expr_to_normalized_value(obj.get("expr"), expr_pool)?);
-    Ok(Value::Object(out))
-}
-
-fn process_to_normalized_value(value: &Value, expr_pool: &[Value]) -> Result<Value, String> {
-    let obj = as_object(value, "process")?;
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(obj.get("name"))));
-    out.insert(
-        "clock".to_string(),
-        obj.get("clock")
-            .map(|value| {
-                if value.is_null() {
-                    Value::Null
-                } else {
-                    Value::String(value_to_string(Some(value)))
-                }
-            })
-            .unwrap_or(Value::Null),
-    );
-    out.insert("clocked".to_string(), Value::Bool(value_to_bool(obj.get("clocked"))));
-    out.insert(
-        "statements".to_string(),
-        Value::Array(flatten_statements(array_field(obj, "statements"), expr_pool)?),
-    );
-    Ok(Value::Object(out))
-}
-
-fn flatten_statements(statements: Vec<Value>, expr_pool: &[Value]) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
-    let mut effective_targets = HashMap::new();
-    flatten_statements_with_guard(statements, None, &mut out, expr_pool, &mut effective_targets)?;
-    Ok(out)
-}
-
-fn flatten_statements_with_guard(
-    statements: Vec<Value>,
-    guard: Option<Value>,
-    out: &mut Vec<Value>,
-    expr_pool: &[Value],
-    effective_targets: &mut HashMap<String, Value>,
-) -> Result<(), String> {
-    for stmt in statements {
-        let stmt_obj = as_object(&stmt, "statement")?;
-        match stmt_obj.get("kind").and_then(Value::as_str).unwrap_or("") {
-            "seq_assign" => {
-                let target = value_to_string(stmt_obj.get("target"));
-                let assigned_expr = expr_to_normalized_value(stmt_obj.get("expr"), expr_pool)?;
-                let width = expr_width(Some(&assigned_expr)).unwrap_or(8);
-                let prior_expr = effective_targets
-                    .get(&target)
-                    .cloned()
-                    .unwrap_or_else(|| signal_expr(&target, width));
-                let expr = match &guard {
-                    Some(path_guard) => mux_expr(
-                        path_guard.clone(),
-                        assigned_expr,
-                        prior_expr,
-                        width,
-                    ),
-                    None => assigned_expr,
-                };
-                effective_targets.insert(target.clone(), expr.clone());
-                let mut seq = Map::new();
-                seq.insert("target".to_string(), Value::String(target));
-                seq.insert("expr".to_string(), expr);
-                out.push(Value::Object(seq));
-            }
-            "if" => flatten_if(stmt_obj, guard.clone(), out, expr_pool, effective_targets)?,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn combine_path_guard(guard: Option<Value>, cond: Value) -> Value {
-    match guard {
-        Some(path_guard) => binary_expr("&", path_guard, cond, 1),
-        None => cond,
-    }
-}
-
-fn flatten_if(
-    if_obj: &Map<String, Value>,
-    guard: Option<Value>,
-    out: &mut Vec<Value>,
-    expr_pool: &[Value],
-    effective_targets: &mut HashMap<String, Value>,
-) -> Result<(), String> {
-    let cond = expr_to_normalized_value(if_obj.get("condition"), expr_pool)?;
-    let then_guard = combine_path_guard(guard.clone(), cond.clone());
-    flatten_statements_with_guard(
-        array_field(if_obj, "then_statements"),
-        Some(then_guard),
-        out,
-        expr_pool,
-        effective_targets,
-    )?;
-
-    let else_guard = combine_path_guard(guard, binary_expr("^", cond, literal_expr("1", 1), 1));
-    flatten_statements_with_guard(
-        array_field(if_obj, "else_statements"),
-        Some(else_guard),
-        out,
-        expr_pool,
-        effective_targets,
-    )?;
-
-    Ok(())
-}
-
-fn memory_to_normalized_value(value: &Value) -> Result<Value, String> {
-    let obj = as_object(value, "memory")?;
-    let mut out = Map::new();
-    out.insert("name".to_string(), Value::String(value_to_string(obj.get("name"))));
-    out.insert("depth".to_string(), Value::from(value_to_u64(obj.get("depth"))));
-    out.insert("width".to_string(), Value::from(value_to_u64(obj.get("width"))));
-    if let Some(initial_data) = obj.get("initial_data") {
-        if !initial_data.is_null() {
-            out.insert("initial_data".to_string(), initial_data.clone());
-        }
-    }
-    Ok(Value::Object(out))
-}
-
-fn write_port_to_normalized_value(value: &Value, expr_pool: &[Value]) -> Result<Value, String> {
-    let obj = as_object(value, "write_port")?;
-    let mut out = Map::new();
-    out.insert("memory".to_string(), Value::String(value_to_string(obj.get("memory"))));
-    out.insert("clock".to_string(), Value::String(value_to_string(obj.get("clock"))));
-    out.insert("addr".to_string(), expr_to_normalized_value(obj.get("addr"), expr_pool)?);
-    out.insert("data".to_string(), expr_to_normalized_value(obj.get("data"), expr_pool)?);
-    out.insert("enable".to_string(), expr_to_normalized_value(obj.get("enable"), expr_pool)?);
-    Ok(Value::Object(out))
-}
-
-fn sync_read_port_to_normalized_value(value: &Value, expr_pool: &[Value]) -> Result<Value, String> {
-    let obj = as_object(value, "sync_read_port")?;
-    let mut out = Map::new();
-    out.insert("memory".to_string(), Value::String(value_to_string(obj.get("memory"))));
-    out.insert("clock".to_string(), Value::String(value_to_string(obj.get("clock"))));
-    out.insert("addr".to_string(), expr_to_normalized_value(obj.get("addr"), expr_pool)?);
-    out.insert("data".to_string(), Value::String(value_to_string(obj.get("data"))));
-    if let Some(enable) = obj.get("enable") {
-        if !enable.is_null() {
-            out.insert("enable".to_string(), expr_to_normalized_value(Some(enable), expr_pool)?);
-        }
-    }
-    Ok(Value::Object(out))
-}
-
-fn expr_to_normalized_value(expr: Option<&Value>, expr_pool: &[Value]) -> Result<Value, String> {
-    let Some(value) = expr else {
-        return Ok(literal_expr("0", 1));
-    };
-    let obj = as_object(value, "expression")?;
-
-    let expr_kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
-
-    match expr_kind {
-        "signal" => Ok(signal_expr(
-            &value_to_string(obj.get("name")),
-            value_to_usize(obj.get("width")),
-        )),
-        "literal" => Ok(literal_expr_from_json(obj.get("value"), value_to_usize(obj.get("width")))),
-        "expr_ref" => {
-            let id = value_to_usize(obj.get("id"));
-            let referenced = expr_pool
-                .get(id)
-                .ok_or_else(|| format!("Expression ref id {} out of range", id))?;
-            expr_to_normalized_value(Some(referenced), expr_pool)
-        }
-        "unary" => Ok(unary_expr(
-            &value_to_string(obj.get("op")),
-            expr_to_normalized_value(obj.get("operand"), expr_pool)?,
-            value_to_usize(obj.get("width")),
-        )),
-        "binary" => Ok(binary_expr(
-            &value_to_string(obj.get("op")),
-            expr_to_normalized_value(obj.get("left"), expr_pool)?,
-            expr_to_normalized_value(obj.get("right"), expr_pool)?,
-            value_to_usize(obj.get("width")),
-        )),
-        "mux" => Ok(mux_expr(
-            expr_to_normalized_value(obj.get("condition"), expr_pool)?,
-            expr_to_normalized_value(obj.get("when_true"), expr_pool)?,
-            expr_to_normalized_value(obj.get("when_false"), expr_pool)?,
-            value_to_usize(obj.get("width")),
-        )),
-        "slice" => Ok(slice_expr(
-            expr_to_normalized_value(obj.get("base"), expr_pool)?,
-            value_to_usize(obj.get("range_begin")),
-            value_to_usize(obj.get("width")),
-        )),
-        "concat" => Ok(concat_expr(
-            array_field(obj, "parts")
-                .into_iter()
-                .map(|part| expr_to_normalized_value(Some(&part), expr_pool))
-                .collect::<Result<Vec<_>, _>>()?,
-            value_to_usize(obj.get("width")),
-        )),
-        "resize" => Ok(resize_expr(
-            expr_to_normalized_value(obj.get("expr"), expr_pool)?,
-            value_to_usize(obj.get("width")),
-        )),
-        "memory_read" => Ok(memory_read_expr(
-            &value_to_string(obj.get("memory")),
-            expr_to_normalized_value(obj.get("addr"), expr_pool)?,
-            value_to_usize(obj.get("width")),
-        )),
-        "case" => lower_case_expr(obj, expr_pool),
-        _ => Ok(literal_expr("0", 1)),
-    }
-}
-
-fn lower_case_expr(case_obj: &Map<String, Value>, expr_pool: &[Value]) -> Result<Value, String> {
-    let selector = expr_to_normalized_value(case_obj.get("selector"), expr_pool)?;
-    let width = value_to_usize(case_obj.get("width"));
-    let default_expr = if let Some(default_value) = case_obj.get("default") {
-        if !default_value.is_null() {
-            expr_to_normalized_value(Some(default_value), expr_pool)?
-        } else {
-            literal_expr("0", width.max(1))
-        }
-    } else {
-        literal_expr("0", width.max(1))
-    };
-
-    let mut result = default_expr;
-
-    if let Some(cases_obj) = case_obj.get("cases").and_then(Value::as_object) {
-        for (raw_values, raw_expr) in cases_obj {
-            let values = parse_case_values(raw_values);
-            if values.is_empty() {
-                continue;
-            }
-            for value in values {
-                let cond = binary_expr(
-                    "==",
-                    selector.clone(),
-                    literal_expr(&value.to_string(), expr_width(Some(&selector)).unwrap_or(1)),
-                    1,
-                );
-                result = mux_expr(
-                    cond,
-                    expr_to_normalized_value(Some(raw_expr), expr_pool)?,
-                    result,
-                    width.max(1),
-                );
-            }
-        }
-    }
-
-    Ok(result)
-}
-
-fn parse_case_values(raw: &str) -> Vec<i64> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    if text.starts_with('[') && text.ends_with(']') {
-        let inner = &text[1..text.len() - 1];
-        return inner
-            .split(',')
-            .filter_map(|value| value.trim().parse::<i64>().ok())
-            .collect();
-    }
-
-    text.parse::<i64>().ok().into_iter().collect()
-}
-
-fn as_object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("Expected {} object", what))
-}
-
-fn array_field(obj: &Map<String, Value>, key: &str) -> Vec<Value> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn value_to_string(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => {
-            if *flag {
-                "true".to_string()
-            } else {
-                "false".to_string()
-            }
-        }
-        _ => String::new(),
-    }
-}
-
-fn value_to_bool(value: Option<&Value>) -> bool {
-    match value {
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_u64().unwrap_or(0) != 0,
-        Some(Value::String(text)) => text == "true" || text == "1",
-        _ => false,
-    }
-}
-
-fn value_to_u64(value: Option<&Value>) -> u64 {
-    value_to_i64(value).max(0) as u64
-}
-
-fn value_to_usize(value: Option<&Value>) -> usize {
-    value_to_u64(value) as usize
-}
-
-fn value_to_i64(value: Option<&Value>) -> i64 {
-    match value {
-        Some(Value::Number(number)) => number
-            .as_i64()
-            .unwrap_or_else(|| number.as_u64().unwrap_or(0) as i64),
-        Some(Value::String(text)) => text.parse::<i64>().unwrap_or(0),
-        Some(Value::Bool(flag)) => {
-            if *flag {
-                1
-            } else {
-                0
-            }
-        }
-        _ => 0,
-    }
-}
-
-fn literal_expr_from_json(value: Option<&Value>, width: usize) -> Value {
-    let mut out = Map::new();
-    out.insert("kind".to_string(), Value::String("literal".to_string()));
-    out.insert("value".to_string(), value.cloned().unwrap_or_else(|| Value::String("0".to_string())));
-    out.insert("width".to_string(), Value::from(width as u64));
-    Value::Object(out)
-}
-
-fn expr_width(expr: Option<&Value>) -> Option<usize> {
-    let obj = expr?.as_object()?;
-    obj.get("width").map(|width| value_to_usize(Some(width)))
 }

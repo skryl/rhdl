@@ -1199,7 +1199,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       by_target = mod.assigns.each_with_object({}) { |a, h| h[a.target] = a.expr }
       expect(by_target['q'].op).to eq(:/)
       expect(by_target['r'].op).to eq(:%)
-      expect(by_target['s'].op).to eq(:'>>')
+      expect(by_target['s'].op).to eq(:'>>>')
     end
 
     it 'imports lines with trailing loc annotations' do

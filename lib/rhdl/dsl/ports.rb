@@ -77,7 +77,9 @@ module RHDL
 
         # Resolve a width value at class level using default parameter values
         # For computed (Proc) defaults, evaluates them using other defaults
-        def resolve_class_width(width)
+        def resolve_class_width(width, parameters = {})
+          return parameters.fetch(width) if width.is_a?(Symbol) && parameters.key?(width)
+
           case width
           when Integer
             width
@@ -103,16 +105,16 @@ module RHDL
         end
 
         # DSL-compatible _ports accessor for behavior module
-        def _ports
+        def _ports(parameters = {})
           _port_defs.map do |pd|
-            PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width]), pd[:default])
+            PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width], parameters), pd[:default])
           end
         end
 
         # DSL-compatible _signals accessor for behavior module
-        def _signals
+        def _signals(parameters = {})
           _signal_defs.map do |sd|
-            SignalDef.new(sd[:name], resolve_class_width(sd[:width]))
+            SignalDef.new(sd[:name], resolve_class_width(sd[:width], parameters))
           end
         end
 

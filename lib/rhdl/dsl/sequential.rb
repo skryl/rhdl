@@ -150,8 +150,8 @@ module RHDL
       class SequentialContext < Behavior::BehaviorContext
         attr_reader :registers
 
-        def initialize(component_class, clock:, reset: nil, reset_values: {})
-          super(component_class)
+        def initialize(component_class, clock:, reset: nil, reset_values: {}, parameters: {})
+          super(component_class, parameters: parameters)
           @clock = clock
           @reset = reset
           @reset_values = reset_values
@@ -556,7 +556,7 @@ module RHDL
         end
 
         # Execute sequential block for synthesis - returns IR
-        def execute_sequential_for_synthesis
+        def execute_sequential_for_synthesis(parameters: {})
           return nil unless sequential_defined?
 
           _sequential_blocks.map do |sequential_block|
@@ -564,7 +564,8 @@ module RHDL
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
-              reset_values: sequential_block.reset_values
+              reset_values: sequential_block.reset_values,
+              parameters: parameters
             )
             context.to_sequential_ir(&sequential_block.block)
           end

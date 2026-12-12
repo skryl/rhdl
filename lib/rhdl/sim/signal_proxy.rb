@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+
 module RHDL
   module Sim
     # Proxy for input signals in simulation behavior blocks
     # Returns ValueProxy objects for chained operations
     class SignalProxy
+      include Signed
+
       attr_reader :name, :wire, :width
 
       def initialize(name, wire, direction, context)

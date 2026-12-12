@@ -40,7 +40,8 @@ RSpec.describe RHDL::CLI::Tasks::GenerateTask do
 
   describe '#run' do
     context 'with action: :generate (default)' do
-      it 'starts generation without error' do
+      # A full batch invokes both circt-opt and firtool for each component.
+      it 'starts generation without error', timeout: 180 do
         task = described_class.new(action: :generate, root: temp_dir)
 
         expect { task.run }.to output(/Generating all output files/).to_stdout
@@ -70,7 +71,7 @@ RSpec.describe RHDL::CLI::Tasks::GenerateTask do
     end
 
     context 'with action: :regenerate' do
-      it 'cleans and then generates' do
+      it 'cleans and then generates', timeout: 180 do
         allow_any_instance_of(RHDL::CLI::Tasks::NativeTask).to receive(:run)
         task = described_class.new(action: :regenerate, root: temp_dir)
 
@@ -85,8 +86,10 @@ RSpec.describe RHDL::CLI::Tasks::GenerateTask do
   describe '#generate_all' do
     let(:task) { described_class.new(action: :generate, root: temp_dir) }
 
-    it 'displays completion message' do
+    it 'reports completion after writing both library and example Verilog', timeout: 180 do
       expect { task.generate_all }.to output(/All output files generated/).to_stdout
+      expect(File.read(File.join(verilog_dir, 'not_gate.v'))).to include('module not_gate')
+      expect(File.read(File.join(verilog_dir, 'cpu/cpu.v'))).to include('module cpu_cpu')
     end
   end
 

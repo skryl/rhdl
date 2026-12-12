@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../../dsl/signed'
+
 module RHDL
   module Codegen
     module CIRCT
@@ -33,6 +35,12 @@ module RHDL
             @write_ports = write_ports
             @sync_read_ports = sync_read_ports
             @parameters = parameters
+          end
+
+          def with(name: @name, instances: @instances)
+            self.class.new(name: name, ports: ports, nets: nets, regs: regs, assigns: assigns,
+                           processes: processes, instances: instances, memories: memories,
+                           write_ports: write_ports, sync_read_ports: sync_read_ports, parameters: parameters)
           end
         end
 
@@ -151,10 +159,60 @@ module RHDL
           attr_reader :op, :left, :right
 
           def initialize(op:, left:, right:, width:)
+            # A negative DSL literal requests a signed comparison. Resolve
+            # that convention once for all serializers and execution targets.
+            if (left.is_a?(Literal) && left.value.to_i.negative?) ||
+               (right.is_a?(Literal) && right.value.to_i.negative?)
+              op = SIGNED_PREDICATES.key(op.to_sym) || op
+            end
             @op = op
             @left = left
             @right = right
             super(width: width)
+          end
+
+          SIGNED_PREDICATES = RHDL::DSL::Signed::PREDICATES
+          SIGNED_OPS = RHDL::DSL::Signed::OPS
+
+          def signed?
+            SIGNED_OPS.include?(op.to_sym)
+          end
+
+          # Lower to width-bounded unsigned operations for targets such as
+          # gate synthesis which do not have a signed type.
+          def lower_signed
+            return self unless signed?
+
+            bits = left.width
+            operation = op.to_sym
+            if (predicate = SIGNED_PREDICATES[operation])
+              # Flipping the sign bit converts two's complement ordering to
+              # unsigned ordering without changing either operand's width.
+              sign_bit = Literal.new(value: 1 << (bits - 1), width: bits)
+              biased = [left, right].map { |x| BinaryOp.new(op: :^, left: x, right: sign_bit, width: bits) }
+              return BinaryOp.new(op: predicate, left: biased.first, right: biased.last, width: 1)
+            end
+
+            sign = ->(x) { Slice.new(base: x, range: (bits - 1)..(bits - 1), width: 1) }
+            lhs_sign = sign.call(left)
+            if operation == :'>>>'
+              invert = ->(x) { UnaryOp.new(op: :~, operand: x, width: bits) }
+              shift = ->(x) { BinaryOp.new(op: :>>, left: x, right: right, width: bits) }
+              return Mux.new(condition: lhs_sign, when_true: invert.call(shift.call(invert.call(left))),
+                             when_false: shift.call(left), width: bits)
+            end
+
+            # Signed division truncates toward zero. The remainder follows
+            # the dividend's sign, including when the divisor is negative.
+            change_sign = lambda do |x, negative|
+              minus = BinaryOp.new(op: :-, left: Literal.new(value: 0, width: bits), right: x, width: bits)
+              Mux.new(condition: negative, when_true: minus, when_false: x, width: bits)
+            end
+            rhs_sign = sign.call(right)
+            magnitude = BinaryOp.new(op: operation == :divs ? :/ : :%, width: bits,
+                                     left: change_sign.call(left, lhs_sign), right: change_sign.call(right, rhs_sign))
+            negative = operation == :mods ? lhs_sign : BinaryOp.new(op: :^, left: lhs_sign, right: rhs_sign, width: 1)
+            change_sign.call(magnitude, negative)
           end
         end
 

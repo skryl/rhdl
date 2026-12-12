@@ -17,6 +17,7 @@ require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/arc_prepare"
 require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
+require_relative "codegen/circt/design"
 
 # Netlist codegen (gate-level synthesis)
 require_relative "codegen/netlist/ir"
@@ -102,20 +103,14 @@ module RHDL
 
       # Export component via CIRCT path (RHDL DSL -> CIRCT MLIR -> external Verilog).
       def verilog_via_circt(component, top_name: nil, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
-        tool_name = CIRCT::Tooling.tool_basename(tool)
-        input_text, input_format = [mlir_for_verilog(component, top_name: top_name), 'mlir']
-
-        verilog = verilog_from_mlir(
-          input_text,
+        # Preserve the symbol table chosen by firtool. A name ending in
+        # _fir can be a real port in this module or any of its children.
+        verilog_from_mlir(
+          mlir_for_verilog(component, top_name: top_name),
           tool: tool,
           extra_args: extra_args,
-          input_format: input_format
+          input_format: 'mlir'
         )
-        if tool_name == 'firtool'
-          restore_firtool_port_names(verilog, component)
-        else
-          verilog
-        end
       end
       alias_method :to_verilog_via_circt, :verilog_via_circt
 
@@ -140,22 +135,6 @@ module RHDL
           CIRCT::FIRRTL.generate(component.to_circt_nodes(top_name: top_name))
         else
           raise ArgumentError, "Component #{component.inspect} does not support FIRRTL generation"
-        end
-      end
-
-      def restore_firtool_port_names(verilog_text, component)
-        port_names = if component.respond_to?(:_port_defs)
-                       component._port_defs.map { |p| p[:name].to_s }
-                     elsif component.respond_to?(:_ports)
-                       component._ports.map { |p| p.name.to_s }
-                     else
-                       []
-                     end
-
-        return verilog_text if port_names.empty?
-
-        port_names.uniq.reduce(verilog_text) do |text, name|
-          text.gsub(/\b#{Regexp.escape(name)}_fir\b/, name)
         end
       end
 

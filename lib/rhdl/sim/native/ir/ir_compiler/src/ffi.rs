@@ -250,6 +250,7 @@ pub const RUNNER_MEM_SPACE_FRAMEBUFFER: c_uint = 6;
 pub const RUNNER_MEM_SPACE_DISK: c_uint = 7;
 pub const RUNNER_MEM_SPACE_UART_TX: c_uint = 8;
 pub const RUNNER_MEM_SPACE_UART_RX: c_uint = 9;
+pub const RUNNER_MEM_SPACE_DESIGN: c_uint = 10;
 
 pub const RUNNER_MEM_FLAG_MAPPED: c_uint = 1;
 
@@ -1178,6 +1179,16 @@ pub unsafe extern "C" fn runner_mem(
     }
 
     match (op, space) {
+        // For named design memories the flags slot carries the index
+        // returned by SIM_SIGNAL_MEMORY_INDEX, independent of runner kind.
+        (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_DESIGN) => {
+            if ctx.is_null() || offset > c_uint::MAX as usize ||
+               flags as usize >= (*ctx).core.memory_name_to_idx.len() {
+                return 0;
+            }
+            ir_sim_mem_write_bytes(ctx, flags, offset as c_uint, data, len);
+            len
+        }
         (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_MAIN) => {
             runner_load_main_impl(ctx, data as *const u8, len, offset, false)
         }
@@ -2302,6 +2313,8 @@ pub const SIM_SIGNAL_PEEK: c_uint = 2;
 pub const SIM_SIGNAL_POKE: c_uint = 3;
 pub const SIM_SIGNAL_PEEK_INDEX: c_uint = 4;
 pub const SIM_SIGNAL_POKE_INDEX: c_uint = 5;
+pub const SIM_SIGNAL_WIDTH: c_uint = 6;
+pub const SIM_SIGNAL_MEMORY_INDEX: c_uint = 7;
 
 pub const SIM_EXEC_EVALUATE: c_uint = 0;
 pub const SIM_EXEC_TICK: c_uint = 1;
@@ -2438,6 +2451,24 @@ pub unsafe extern "C" fn sim_signal(
     match op {
         SIM_SIGNAL_HAS => {
             write_out_ulong(out_value, if ir_sim_has_signal(ctx as *const IrSimContext, name) != 0 { 1 } else { 0 });
+            1
+        }
+        SIM_SIGNAL_MEMORY_INDEX => {
+            let index = ir_sim_get_memory_idx(ctx as *const _, name);
+            if index < 0 { return 0; }
+            write_out_ulong(out_value, index as c_ulong);
+            1
+        }
+        SIM_SIGNAL_WIDTH => {
+            // Indexes and widths belong to the elaborated design, including
+            // hierarchical MLIR signals which do not occur in the input JSON.
+            let index = if name.is_null() {
+                idx as usize
+            } else {
+                ir_sim_get_signal_idx(ctx as *const _, name) as usize
+            };
+            let Some(&width) = (&(*ctx).core.widths).get(index) else { return 0 };
+            write_out_ulong(out_value, width as c_ulong);
             1
         }
         SIM_SIGNAL_GET_INDEX => {

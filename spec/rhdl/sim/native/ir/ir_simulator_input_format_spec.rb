@@ -145,7 +145,8 @@ RSpec.describe 'IR simulator input formats' do
       hw.module @import_child(in %clk: i1, in %rst: i1, out y: i8) {
         %c0_i8 = hw.constant 0 : i8
         %c9_i8 = hw.constant 9 : i8
-        %q = seq.firreg %c0_i8 clock %clk reset async %rst, %c9_i8 : i8
+        %clock = seq.to_clock %clk
+        %q = seq.firreg %c0_i8 clock %clock reset async %rst, %c9_i8 : i8
         hw.output %q : i8
       }
 

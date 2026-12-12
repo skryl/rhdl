@@ -838,7 +838,13 @@ module RHDL
               return @values[key]
             end
 
-            # If we do not know this symbol yet, materialize a typed zero.
+            unless @mod.ports.any? { |port| port.name.to_s == key } ||
+                   @mod.nets.any? { |net| net.name.to_s == key } ||
+                   @mod.regs.any? { |reg| reg.name.to_s == key }
+              raise ArgumentError, "Unresolved signal #{key.inspect} in #{@mod.name}"
+            end
+
+            # Undriven declared storage starts at zero in the two-state model.
             @values[key] = emit_zero(width)
           end
 
@@ -948,6 +954,11 @@ module RHDL
               emit_comb('sub', resize_value(left, left_width, result_width), resize_value(right, right_width, result_width), result_width)
             when '*', :*
               emit_comb('mul', resize_value(left, left_width, result_width), resize_value(right, right_width, result_width), result_width)
+            when 'slt', 'sle', 'sgt', 'sge'
+              cmp_width = [left_width, right_width].max
+              emit_icmp(op, resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
+            when 'divs', 'mods'
+              emit_comb(op, resize_value(left, left_width, result_width), resize_value(right, right_width, result_width), result_width)
             when '/', :/
               emit_comb('divu', resize_value(left, left_width, result_width), resize_value(right, right_width, result_width), result_width)
             when '%', :%
@@ -985,23 +996,18 @@ module RHDL
               emit_icmp('ne', resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
             when '<', :<
               cmp_width = [left_width.to_i, right_width.to_i, 1].max
-              pred = signed_comparison?(expr.left, expr.right) ? 'slt' : 'ult'
-              emit_icmp(pred, resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
+              emit_icmp('ult', resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
             when '<=', :<=
               cmp_width = [left_width.to_i, right_width.to_i, 1].max
-              pred = signed_comparison?(expr.left, expr.right) ? 'sle' : 'ule'
-              emit_icmp(pred, resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
+              emit_icmp('ule', resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
             when '>', :>
               cmp_width = [left_width.to_i, right_width.to_i, 1].max
-              pred = signed_comparison?(expr.left, expr.right) ? 'sgt' : 'ugt'
-              emit_icmp(pred, resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
+              emit_icmp('ugt', resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
             when '>=', :>=
               cmp_width = [left_width.to_i, right_width.to_i, 1].max
-              pred = signed_comparison?(expr.left, expr.right) ? 'sge' : 'uge'
-              emit_icmp(pred, resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
+              emit_icmp('uge', resize_value(left, left_width, cmp_width), resize_value(right, right_width, cmp_width), cmp_width)
             else
-              @lines << "  // Unsupported binary op #{op.inspect}; emitting zero"
-              emit_zero(result_width)
+              raise ArgumentError, "Unsupported binary operator #{op.inspect} in #{@mod.name}"
             end
           end
 
@@ -1029,8 +1035,7 @@ module RHDL
               zero = emit_const(0, expr.width)
               emit_comb('sub', zero, operand, expr.width)
             else
-              @lines << "  // Unsupported unary op #{op.inspect}; emitting passthrough"
-              operand_raw
+              raise ArgumentError, "Unsupported unary operator #{op.inspect} in #{@mod.name}"
             end
           end
 
@@ -1123,14 +1128,6 @@ module RHDL
             out = fresh(width)
             @lines << "  #{out} = comb.#{op} #{left}, #{right} : #{iwidth(width)}"
             out
-          end
-
-          def signed_comparison?(left_expr, right_expr)
-            negative_literal?(left_expr) || negative_literal?(right_expr)
-          end
-
-          def negative_literal?(expr)
-            expr.is_a?(IR::Literal) && expr.value.to_i.negative?
           end
 
           def resize_value(value, current_width, target_width)
