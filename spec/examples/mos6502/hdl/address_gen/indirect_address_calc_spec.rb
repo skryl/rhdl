@@ -164,23 +164,19 @@ RSpec.describe RHDL::Examples::MOS6502::IndirectAddressCalc do
           expected: { ptr_addr_lo: behavior.get_output(:ptr_addr_lo), ptr_addr_hi: behavior.get_output(:ptr_addr_hi) }
         }
 
+        # The indirect JMP wraps within its page on the 6502. Check both
+        # bytes of both addresses, including a nonzero high byte.
+        vectors << {
+          inputs: { mode: described_class::MODE_INDIRECT, operand_lo: 0xff, operand_hi: 0x12, x_reg: 0 },
+          expected: { ptr_addr_lo: 0x12ff, ptr_addr_hi: 0x1200 }
+        }
+
         result = NetlistHelper.run_structure_simulation(ir, vectors, base_dir: 'tmp/netlist_test/mos6502_indirect_addr_calc')
         expect(result[:success]).to be(true), result[:error]
 
         vectors.each_with_index do |vec, idx|
           actual = result[:results][idx]
-          # Netlist helper emits 16-bit buses with high-byte alignment for this block.
-          comparable = {
-            ptr_addr_lo: (actual[:ptr_addr_lo] >> 8) & 0xFF,
-            ptr_addr_hi: (actual[:ptr_addr_hi] >> 8) & 0xFF
-          }
-          expected = {
-            ptr_addr_lo: vec[:expected][:ptr_addr_lo] & 0xFF,
-            ptr_addr_hi: vec[:expected][:ptr_addr_hi] & 0xFF
-          }
-
-          expect(comparable).to eq(expected),
-            "Vector #{idx}: expected #{expected}, got #{actual}"
+          expect(actual).to eq(vec[:expected]), "Vector #{idx}: expected #{vec[:expected]}, got #{actual}"
         end
       end
     end
