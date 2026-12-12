@@ -198,13 +198,15 @@ module RHDL
             return
           end
 
+          clock = signal(process.clock).first if process.clock
           reset = signal(process.reset).first if process.reset
           reset = gate(:not, reset) if reset && process.reset_active_low
           state.each do |name, bits|
             reset_value = process.reset_values[name.to_sym] || process.reset_values[name]
             preset = presets[name.to_s]
             signal(name).each_with_index do |out, i|
-              @ir.add_dff(d: bits[i], q: out, rst: reset_value.nil? ? nil : reset,
+              @ir.add_dff(d: bits[i], q: out, clock: clock, rst: reset_value.nil? ? nil : reset,
+                          async_reset: !reset.nil? && !reset_value.nil?,
                           reset_value: reset_value.to_i[i], initial_value: preset&.[](i))
             end
           end
@@ -266,19 +268,20 @@ module RHDL
             next unless ports
 
             controls = ports.map do |port|
-              [expression(port.enable).first, expression(port.addr), resize(expression(port.data), memory.width)]
+              [signal(port.clock).first, expression(port.enable).first,
+               expression(port.addr), resize(expression(port.data), memory.width)]
             end
             @memories.fetch(memory.name.to_s).each_with_index do |outputs, address|
-              write_enable = nil
-              data = nil
-              controls.each do |enable, addr, bits|
-                write = gate(:and, enable, match_integer(addr, address))
-                data = data ? select_bits(write, bits, data) : bits
-                write_enable = write_enable ? gate(:or, write_enable, write) : write
+              # A word is one state element. Multiple write ports compete
+              # only on a rising edge of their respective clocks.
+              writes = controls.map do |clock, enable, addr, bits|
+                [clock, gate(:and, enable, match_integer(addr, address)), bits]
               end
+              clock, enable, data = writes.first
               value = memory.initial_data&.[](address).to_i
               outputs.each_with_index do |net, i|
-                @ir.add_dff(d: data[i], q: net, en: write_enable, reset_value: value[i])
+                others = writes.drop(1).map { |clk, en, bits| { clock: clk, en: en, d: bits[i] } } if writes.size > 1
+                @ir.add_dff(d: data[i], q: net, clock: clock, en: enable, reset_value: value[i], other_writes: others)
               end
             end
           end
@@ -286,7 +289,8 @@ module RHDL
             outputs = signal(port.data)
             inputs = resize(read_memory(port.memory, expression(port.addr)), outputs.size)
             enable = expression(port.enable).first if port.enable
-            outputs.each_with_index { |out, i| @ir.add_dff(d: inputs[i], q: out, en: enable) }
+            clock = signal(port.clock).first
+            outputs.each_with_index { |out, i| @ir.add_dff(d: inputs[i], q: out, clock: clock, en: enable) }
           end
         end
 

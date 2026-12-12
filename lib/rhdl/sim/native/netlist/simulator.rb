@@ -388,6 +388,12 @@ module RHDL
           @inputs = ir_get(:inputs)
           @outputs = ir_get(:outputs)
           @schedule = ir_get(:schedule)
+          @clock_inputs = ir_get(:clock_inputs) || []
+          @clocks = @dffs.flat_map do |dff|
+            [dff[:clock], *dff[:other_writes]&.map { |port| port[:clock] }]
+          end.compact.uniq
+          @async_resets = @dffs.select { |dff| dff[:rst] && dff[:async_reset] }
+          @unclocked = @dffs.any? { |dff| dff[:clock].nil? }
         end
 
         private
@@ -406,6 +412,7 @@ module RHDL
           nets = @inputs[name.to_s] || @inputs[name.to_sym]
           raise "Unknown input: #{name}" unless nets
 
+          @explicit_clock ||= nets.intersect?(@clock_inputs)
           if value.is_a?(Array)
             lanes = value.first(@lanes)
             nets.each_with_index do |net, bit|
@@ -424,48 +431,23 @@ module RHDL
         end
 
         def evaluate
-          # A changed latch must propagate through its combinational fan-out.
-          (@sr_latches.length + 1).times do
-            @schedule.each { |gate_idx| eval_gate(@gates[gate_idx]) }
-            changed = false
-            @sr_latches.each do |latch|
-              s = @nets[latch[:s]]
-              r = @nets[latch[:r]]
-              en = @nets[latch[:en]]
-              q_old = @nets[latch[:q]]
-              q_next = ((~en) & q_old) | (en & (~r) & (s | q_old)) & @lane_mask
-              next if q_next == q_old
-
-              @nets[latch[:q]] = q_next
-              @nets[latch[:qn]] = (~q_next) & @lane_mask
-              changed = true
-            end
-            break unless changed
-          end
+          settle
+          capture_clocks
         end
 
         def tick
-          evaluate
-          next_q = @dffs.map do |dff|
-            q = @nets[dff[:q]]
-            d = @nets[dff[:d]]
-            q_next = d
-            if dff[:en]
-              en = @nets[dff[:en]]
-              q_next = (q & ~en) | (d & en)
-            end
-            if dff[:rst]
-              rst = @nets[dff[:rst]]
-              reset_val = dff[:reset_value] || 0
-              q_next = (q_next & ~rst) | (rst & (reset_val.zero? ? 0 : @lane_mask))
-            end
-            q_next
-          end
-          @dffs.each_with_index { |dff, idx| @nets[dff[:q]] = next_q[idx] }
-          evaluate
+          pulse = !@explicit_clock && !@clock_inputs.empty?
+          @clock_inputs.each { |clock| @nets[clock] = @lane_mask } if pulse
+          step_edges(@unclocked)
+          return unless pulse
+
+          @clock_inputs.each { |clock| @nets[clock] = 0 }
+          step_edges(false)
         end
 
         def reset
+          @explicit_clock = false
+          @previous = Hash.new(0)
           @nets.fill(0)
           @dffs.each do |dff|
             initial = dff[:initial_value] || dff[:reset_value] || 0
@@ -515,6 +497,78 @@ module RHDL
         end
 
         private
+
+        def settle
+          # A changed latch must propagate through its combinational fan-out.
+          (@sr_latches.length + @async_resets.length + 1).times do
+            @schedule.each { |gate_idx| eval_gate(@gates[gate_idx]) }
+            changed = false
+            @sr_latches.each do |latch|
+              s = @nets[latch[:s]]
+              r = @nets[latch[:r]]
+              en = @nets[latch[:en]]
+              q_old = @nets[latch[:q]]
+              q_next = ((~en) & q_old) | (en & (~r) & (s | q_old)) & @lane_mask
+              next if q_next == q_old
+
+              @nets[latch[:q]] = q_next
+              @nets[latch[:qn]] = (~q_next) & @lane_mask
+              changed = true
+            end
+            @async_resets.each do |dff|
+              reset = @nets[dff[:rst]]
+              next if reset.zero?
+
+              q = @nets[dff[:q]]
+              updated = apply_reset(q, reset, dff)
+              changed ||= updated != q
+              @nets[dff[:q]] = updated
+            end
+            break unless changed
+          end
+        end
+
+        def capture_clocks
+          @clocks.each { |net| @previous[net] = @nets[net] }
+        end
+
+        def apply_reset(value, reset, dff)
+          (value & ~reset) | (dff[:reset_value].to_i.zero? ? 0 : reset)
+        end
+
+        # Sample every active domain before committing any output. A
+        # register transition may itself clock another domain after settle.
+        def step_edges(unclocked)
+          settle
+          rising = {}
+          (@clocks.size + 1).times do
+            @clocks.each do |net|
+              rising[net] = @nets[net] & ~@previous[net]
+              @previous[net] |= @nets[net]
+            end
+            break unless unclocked || @clocks.any? { |net| rising[net] != 0 }
+
+            rising[nil] = unclocked ? @lane_mask : 0
+            unclocked = false
+            sampled = @dffs.map do |dff|
+              edge = rising.fetch(dff[:clock])
+              enable = dff[:en] ? edge & @nets[dff[:en]] : edge
+              value = (@nets[dff[:q]] & ~enable) | (@nets[dff[:d]] & enable)
+              dff[:other_writes]&.each do |port|
+                write = rising.fetch(port[:clock]) & @nets[port[:en]]
+                value = (value & ~write) | (@nets[port[:d]] & write)
+              end
+              if dff[:rst]
+                reset = @nets[dff[:rst]] & (dff[:async_reset] ? @lane_mask : edge)
+                value = apply_reset(value, reset, dff)
+              end
+              value
+            end
+            @dffs.each_with_index { |dff, i| @nets[dff[:q]] = sampled[i] }
+            settle
+          end
+          capture_clocks
+        end
 
         def eval_gate(gate)
           type = gate[:type]&.to_sym || gate.type

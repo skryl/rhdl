@@ -29,6 +29,13 @@ pub(crate) struct GateDef {
 }
 
 #[derive(Deserialize)]
+struct WritePort {
+    clock: usize,
+    en: usize,
+    d: usize,
+}
+
+#[derive(Deserialize)]
 struct Dff {
     d: usize,
     q: usize,
@@ -37,6 +44,11 @@ struct Dff {
     #[serde(default)]
     reset_value: i64,
     initial_value: Option<i64>,
+    #[serde(default)]
+    async_reset: bool,
+    clock: Option<usize>,
+    #[serde(default)]
+    other_writes: Vec<WritePort>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +65,8 @@ pub(crate) struct NetlistIR {
     net_count: usize,
     pub gates: Vec<GateDef>,
     dffs: Vec<Dff>,
+    #[serde(default)]
+    clock_inputs: Vec<usize>,
     #[serde(default)]
     sr_latches: Vec<SrLatch>,
     inputs: HashMap<String, Vec<usize>>,
@@ -92,11 +106,16 @@ impl NetlistIR {
                 return Err(format!("Unknown net on port {name}"));
             }
         }
+        if self.clock_inputs.iter().any(|&i| i >= self.net_count) {
+            return Err("Unknown net on clock input".into());
+        }
         for d in &self.dffs {
             if [d.d, d.q]
                 .into_iter()
                 .chain(d.rst)
                 .chain(d.en)
+                .chain(d.clock)
+                .chain(d.other_writes.iter().flat_map(|p| [p.clock, p.en, p.d]))
                 .any(|i| i >= self.net_count)
             {
                 return Err("Unknown net on flip-flop".into());
@@ -145,12 +164,19 @@ struct Simulator {
     outputs: HashMap<String, Vec<usize>>,
     dffs: Vec<Dff>,
     next_q: Vec<u64>,
+    clock_inputs: Vec<usize>,
+    explicit_clock: bool,
+    unclocked: bool,
+    clocks: Vec<usize>,
+    previous: Vec<u64>,
+    rising: Vec<u64>,
+    async_resets: Vec<usize>,
     latches: Vec<SrLatch>,
 }
 
 impl Simulator {
     fn new(json: &str, config: &str) -> Result<Self, String> {
-        let ir: NetlistIR =
+        let mut ir: NetlistIR =
             serde_json::from_str(json).map_err(|e| format!("Failed to parse netlist JSON: {e}"))?;
         ir.validate()?;
         let (mode, lanes) = config.split_once(':').unwrap_or((config, config));
@@ -169,6 +195,25 @@ impl Simulator {
                 n => (1u64 << n) - 1,
             })
             .collect();
+        // Intern clock nets once, before the per-lane evaluation loop.
+        let mut clocks = Vec::new();
+        let mut clock_slots = HashMap::new();
+        let mut slot = |net| {
+            *clock_slots.entry(net).or_insert_with(|| {
+                clocks.push(net);
+                clocks.len() - 1
+            })
+        };
+        let mut async_resets = Vec::new();
+        for (idx, dff) in ir.dffs.iter_mut().enumerate() {
+            dff.clock = dff.clock.map(&mut slot);
+            for port in &mut dff.other_writes {
+                port.clock = slot(port.clock);
+            }
+            if dff.async_reset && dff.rst.is_some() {
+                async_resets.push(idx);
+            }
+        }
         let mut sim = Self {
             backend,
             lanes,
@@ -179,6 +224,13 @@ impl Simulator {
             inputs: ir.inputs,
             outputs: ir.outputs,
             next_q: vec![0; ir.dffs.len() * words],
+            clock_inputs: ir.clock_inputs,
+            explicit_clock: false,
+            unclocked: ir.dffs.iter().any(|dff| dff.clock.is_none()),
+            previous: vec![0; clocks.len() * words],
+            rising: vec![0; clocks.len() * words],
+            clocks,
+            async_resets,
             dffs: ir.dffs,
             latches: ir.sr_latches,
         };
@@ -188,6 +240,8 @@ impl Simulator {
 
     fn reset(&mut self) {
         self.nets.fill(0);
+        self.explicit_clock = false;
+        self.previous.fill(0);
         let width = self.masks.len();
         for dff in &self.dffs {
             if dff.initial_value.unwrap_or(dff.reset_value) != 0 {
@@ -206,6 +260,7 @@ impl Simulator {
             .inputs
             .get(name)
             .ok_or_else(|| format!("Unknown input: {name}"))?;
+        self.explicit_clock |= nets.iter().any(|net| self.clock_inputs.contains(net));
         let width = self.masks.len();
         for &net in nets {
             for (word, &mask) in self.masks.iter().enumerate() {
@@ -220,6 +275,7 @@ impl Simulator {
             .inputs
             .get(name)
             .ok_or_else(|| format!("Unknown input: {name}"))?;
+        self.explicit_clock |= nets.iter().any(|net| self.clock_inputs.contains(net));
         let words = self.masks.len();
         for (bit, &net) in nets.iter().enumerate() {
             self.nets[net * words..(net + 1) * words].fill(0);
@@ -249,11 +305,11 @@ impl Simulator {
         Ok(values)
     }
 
-    fn evaluate(&mut self) {
+    fn settle(&mut self) {
         let width = self.masks.len();
         // A latch change must also propagate through its combinational fan-out.
         // Bound feedback by the number of storage elements in the path.
-        for _ in 0..=self.latches.len() {
+        for _ in 0..=self.latches.len() + self.async_resets.len() {
             self.backend.evaluate(&mut self.nets, self.masks[0]);
             let mut changed = false;
             for l in &self.latches {
@@ -266,36 +322,108 @@ impl Simulator {
                     self.nets[l.qn * width + word] = !q & mask;
                 }
             }
+            for &idx in &self.async_resets {
+                let dff = &self.dffs[idx];
+                for word in 0..width {
+                    let reset = self.nets[dff.rst.unwrap() * width + word];
+                    if reset == 0 {
+                        continue;
+                    }
+                    let old = &mut self.nets[dff.q * width + word];
+                    let next = (*old & !reset) | if dff.reset_value != 0 { reset } else { 0 };
+                    changed |= next != *old;
+                    *old = next;
+                }
+            }
             if !changed {
                 break;
             }
         }
     }
 
-    fn tick(&mut self) {
-        self.evaluate();
+    fn capture_clocks(&mut self) {
         let words = self.masks.len();
-        // Sample all D inputs before committing any Q. Reset wins over enable.
+        for (&net, last) in self
+            .clocks
+            .iter()
+            .zip(self.previous.chunks_exact_mut(words))
+        {
+            last.copy_from_slice(&self.nets[net * words..(net + 1) * words]);
+        }
+    }
+
+    fn evaluate(&mut self) {
+        self.settle();
+        self.capture_clocks();
+    }
+
+    fn tick(&mut self) {
+        if self.explicit_clock || self.clock_inputs.is_empty() {
+            self.step_edges(self.unclocked);
+            return;
+        }
+        // Preserve the public implicit pulse when no clock is driven.
+        let words = self.masks.len();
+        for &net in &self.clock_inputs {
+            self.nets[net * words..(net + 1) * words].copy_from_slice(&self.masks);
+        }
+        self.step_edges(self.unclocked);
+        for &net in &self.clock_inputs {
+            self.nets[net * words..(net + 1) * words].fill(0);
+        }
+        self.step_edges(false);
+    }
+
+    fn step_edges(&mut self, mut unclocked: bool) {
+        let words = self.masks.len();
+        self.settle();
+        // Sample simultaneous edges together. A derived clock sees the
+        // state committed by the preceding domain, once per lane per step.
+        for _ in 0..=self.clocks.len() {
+            let mut any = unclocked;
+            for (slot, &net) in self.clocks.iter().enumerate() {
+                for word in 0..words {
+                    let value = self.nets[net * words + word];
+                    let index = slot * words + word;
+                    self.rising[index] = value & !self.previous[index];
+                    self.previous[index] |= value;
+                    any |= self.rising[index] != 0;
+                }
+            }
+            if !any {
+                break;
+            }
+            self.sample_dffs(unclocked);
+            unclocked = false;
+            for (dff, next) in self.dffs.iter().zip(self.next_q.chunks_exact(words)) {
+                let base = dff.q * words;
+                self.nets[base..base + words].copy_from_slice(next);
+            }
+            self.settle();
+        }
+        self.capture_clocks();
+    }
+
+    fn sample_dffs(&mut self, unclocked: bool) {
+        let words = self.masks.len();
         for (idx, dff) in self.dffs.iter().enumerate() {
             for (word, &mask) in self.masks.iter().enumerate() {
                 let read = |net: usize| self.nets[net * words + word];
-                let mut next = read(dff.d);
-                if let Some(en) = dff.en {
-                    let enable = read(en);
-                    next = (next & enable) | (read(dff.q) & !enable);
+                let rising = |slot: usize| self.rising[slot * words + word];
+                let edge = dff.clock.map_or(if unclocked { mask } else { 0 }, rising);
+                let enable = edge & dff.en.map_or(mask, read);
+                let mut next = (read(dff.q) & !enable) | (read(dff.d) & enable);
+                for port in &dff.other_writes {
+                    let write = rising(port.clock) & read(port.en);
+                    next = (next & !write) | (read(port.d) & write);
                 }
                 if let Some(rst) = dff.rst {
-                    let reset = read(rst);
+                    let reset = read(rst) & if dff.async_reset { mask } else { edge };
                     next = (next & !reset) | if dff.reset_value != 0 { reset } else { 0 };
                 }
                 self.next_q[idx * words + word] = next & mask;
             }
         }
-        for (dff, next) in self.dffs.iter().zip(self.next_q.chunks_exact(words)) {
-            let base = dff.q * words;
-            self.nets[base..base + words].copy_from_slice(next);
-        }
-        self.evaluate();
     }
 
     fn run_ticks(&mut self, n: usize) {
