@@ -174,7 +174,49 @@ RSpec.describe RHDL::Examples::GameBoy::Import::SystemImporter do
     end
   end
 
+  describe '#normalize_vhdl_for_ghdl' do
+    it 'keeps the T80 ALU output distinct from the generated instance output wire' do
+      source = "signal ALU_Q : std_logic_vector(7 downto 0);\nalu : T80_ALU port map (Q => ALU_Q);"
+      normalized = described_class.new.send(:normalize_vhdl_for_ghdl, source, source_path: 'T80.vhd')
+
+      expect(normalized).to include('alu_inst : T80_ALU port map (Q => ALU_Q)')
+    end
+  end
+
   describe '#normalize_verilog_for_import' do
+    let(:importer) { described_class.new }
+
+    it 'preserves variable initializers and splits only continuous net assignments' do
+      source = <<~VERILOG
+        module link(input clk, input d);
+          reg q = 0;
+          logic valid = 1;
+          wire y = q;
+          always @(posedge clk) q <= d;
+        endmodule
+      VERILOG
+      normalized = importer.send(:normalize_verilog_for_import, source, source_path: 'link.v')
+      expect(normalized).to include('reg q = 0;', 'logic valid = 1;', 'wire y;', 'assign y = q;')
+    end
+
+    it 'keeps the tri-state sprite store outputs as nets so all stores can drive them' do
+      source = 'module sprites_extra(output [7:0] spr_tile0, output spr_pal); endmodule'
+      normalized = importer.send(:normalize_verilog_for_import, source, source_path: 'sprites_extra.v')
+      expect(normalized).to include('output wire [7:0] spr_tile0', 'output wire spr_pal')
+    end
+
+    it 'connects the VHDL save-state ports by name despite GHDL grouping inputs first' do
+      source = 'eReg_SavestateV #(0, 1, 2, 3, 0) u(clk, din, addr, we, rst, bus_out, state, restored);'
+      normalized = importer.send(:normalize_verilog_for_import, source, source_path: 'video.v')
+      expect(normalized).to include('.BUS_Dout(bus_out)', '.Din(state)', '.Dout(restored)')
+    end
+
+    it 'gives the combinational boot ROM mux a sensitivity list' do
+      source = 'always begin case (boot_addr) default: boot_do = boot_q; endcase end'
+      normalized = importer.send(:normalize_verilog_for_import, source, source_path: 'gb.v')
+      expect(normalized).to start_with('always @* begin')
+    end
+
     it 'relaxes gb boot rom disable to trigger on any FF50 write' do
       require_reference_tree!
 

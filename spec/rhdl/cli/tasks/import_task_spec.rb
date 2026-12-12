@@ -138,7 +138,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
 
     expect { task.run }.to output(/Cleanup imported CIRCT core MLIR/).to_stdout
     expect(File.read(core_mlir)).not_to include('llhd.')
-    expect(File.read(core_mlir)).to include('seq.compreg')
+    expect(File.read(core_mlir)).to match(/seq\.firreg .* clock .* : i61/)
   end
 
   it 'skips imported core cleanup when circt-verilog already emitted pure core MLIR' do

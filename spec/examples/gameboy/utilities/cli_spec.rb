@@ -149,6 +149,26 @@ RSpec.describe 'Game Boy CLI' do
         expect(runner).to be_a(RHDL::Examples::GameBoy::IrRunner)
       end
 
+      it 'advances one CPU clock per batched DMG cycle' do
+        # The bundled boot ROM starts with LD SP,$FFFE (12 CPU clocks).
+        runner.run_steps(12)
+        expect(runner.cpu_state).to include(pc: 3, sp: 0xFFFE, cycles: 12)
+      end
+
+      it 'samples CPU writes to high RAM before the batched clock edge' do
+        # LD A,$55, LDH ($80),A, HALT
+        runner.load_boot_rom([0x3E, 0x55, 0xE0, 0x80, 0x76])
+        runner.run_steps(24)
+        expect(runner.sim.read_zpram(0)).to eq(0x55)
+      end
+
+      it 'captures LCD pixels while the batched clock enable is high' do
+        # Set every background palette entry to black before the first scanline.
+        runner.load_boot_rom([0x3E, 0xFF, 0xE0, 0x47, 0x76])
+        runner.run_steps(128)
+        expect(runner.read_framebuffer.first.first).to eq(3)
+      end
+
       it 'runs cycles without a terminal connected' do
         initial = runner.cycle_count
         runner.run_steps(100)

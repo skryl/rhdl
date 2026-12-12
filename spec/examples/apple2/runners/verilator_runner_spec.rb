@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'rhdl'
+require 'tmpdir'
 require_relative '../../../../examples/apple2/hdl/apple2'
 require_relative '../../../../examples/apple2/utilities/renderers/braille_renderer'
 
@@ -56,6 +57,20 @@ RSpec.describe 'VerilogRunner' do
     when 0xC000..0xCFFF then :io
     when 0xD000..0xFFFF then :rom
     else :unknown
+    end
+  end
+
+  it 'exports the hierarchy once without appending duplicate child modules' do
+    require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
+
+    runner = RHDL::Examples::Apple2::VerilogRunner.allocate
+    verilog = "module apple2_disk_ii; endmodule\nmodule apple2_apple2; endmodule"
+    expect(RHDL::Examples::Apple2::Apple2).to receive(:to_verilog_hierarchy).once.and_return(verilog)
+    expect(RHDL::Examples::Apple2::Apple2).not_to receive(:to_verilog)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'apple2.v')
+      runner.send(:export_verilog, path)
+      expect(File.read(path)).to eq(verilog)
     end
   end
 

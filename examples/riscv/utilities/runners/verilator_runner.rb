@@ -60,7 +60,13 @@ module RHDL
           puts "Initializing RISC-V #{@backend.to_s.capitalize} simulation..."
           start_time = Time.now
 
-          build_simulation
+          # Lock the export and cache check as well as compilation so a
+          # second worker cannot remove a library the first just built.
+          FileUtils.mkdir_p(build_dir)
+          File.open(File.join(build_dir, '.build.lock'), 'w') do |lock|
+            lock.flock(File::LOCK_EX)
+            build_simulation
+          end
           load_shared_library
 
           elapsed = Time.now - start_time
@@ -1596,8 +1602,6 @@ module RHDL
         end
 
         def build_simulation
-          FileUtils.mkdir_p(build_dir)
-
           verilog_dir = File.join(build_dir, 'verilog')
           obj_dir = File.join(build_dir, 'obj_dir')
           FileUtils.mkdir_p(verilog_dir)
@@ -1993,7 +1997,7 @@ module RHDL
                 Verilated::commandArgs(1, empty_args);
                 SimContext* ctx = new SimContext();
                 ctx->dut = new Vriscv();
-                mem_init(&ctx->mem, parse_mem_size_config(json, json_len, #{@mem_size}));
+                mem_init(&ctx->mem, parse_mem_size_config(json, json_len, #{Memory::DEFAULT_SIZE}));
                 ctx->dut->clk = 0;
                 ctx->dut->rst = 1;
                 ctx->dut->irq_software = 0;

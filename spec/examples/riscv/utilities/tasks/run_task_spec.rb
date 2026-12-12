@@ -104,7 +104,9 @@ RSpec.describe RHDL::Examples::RISCV::Tasks::RunTask do
     ].freeze
 
     run_cases.each do |test_case|
-      it "runs headless with #{test_case}" do
+      # HDL runners compile the complete core on their first use.
+      metadata = %i[verilog circt].include?(test_case[:mode]) ? { timeout: 180 } : {}
+      it "runs headless with #{test_case}", **metadata do
         task = build_task(test_case.merge(cycles: 1))
         task.load_program(program_file.path, base_addr: 0x0)
         task.set_pc(0x0)
@@ -274,7 +276,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       skip "Backend unavailable for netlist fallback: #{e.message}"
     end
 
-    it 'accepts verilog mode without fallback' do
+    it 'accepts verilog mode without fallback', timeout: 180 do
       runner = described_class.new(mode: :verilog)
       expect(runner.mode).to eq(:verilog)
       expect(runner.effective_mode).to eq(:verilog)
@@ -282,7 +284,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       skip "Verilator backend unavailable: #{e.message}"
     end
 
-    it 'accepts circt mode without fallback' do
+    it 'accepts circt mode without fallback', timeout: 120 do
       runner = described_class.new(mode: :circt)
       expect(runner.mode).to eq(:circt)
       expect(runner.effective_mode).to eq(:circt)
@@ -564,7 +566,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       expect(find_li_values(words, 11)).to include(0)
     end
 
-    it 'hands off to supervisor mode and services SBI base get_spec_version ecall' do
+    it 'hands off to supervisor mode and services SBI base get_spec_version ecall', timeout: 30 do
       runner = described_class.new(mode: :ruby, sim: :ruby)
       bootstrap_addr = 0x100
       entry_pc = 0x1000

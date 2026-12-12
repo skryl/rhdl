@@ -505,7 +505,7 @@ module RHDL
         end
 
         def load_library
-          @lib = Fiddle.dlopen(shared_lib_path)
+          @lib = Fiddle::Handle.new(shared_lib_path, Fiddle::RTLD_LAZY)
           @fn_sim_create = Fiddle::Function.new(@lib['sim_create'], [], Fiddle::TYPE_VOIDP)
           @fn_sim_destroy = Fiddle::Function.new(@lib['sim_destroy'], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOID)
           @fn_sim_eval = Fiddle::Function.new(@lib['sim_eval'], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOID)

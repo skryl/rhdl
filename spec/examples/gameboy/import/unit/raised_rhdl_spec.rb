@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'json'
 
 require_relative 'support'
 
@@ -28,7 +27,7 @@ RSpec.describe 'GameBoy imported per-component raised RHDL', slow: true do
 
   let(:fixture) { @fixture }
   let(:provenance_by_module) { component_provenance_by_module(fixture[:report]) }
-  let(:expected_module_names) { fixture[:modules_by_name].keys.sort }
+  let(:expected_module_names) { fixture[:report].fetch('modules').map { |entry| entry.fetch('name') }.sort }
 
   def raised_component_signature(module_name)
     @raised_signature_cache[module_name] ||= begin
@@ -38,11 +37,14 @@ RSpec.describe 'GameBoy imported per-component raised RHDL', slow: true do
   end
 
   it 'matches the expected imported module inventory on a fresh strict import' do
+    expect(expected_module_names).to include(fixture[:report].fetch('top'))
     expect(fixture[:modules_by_name].keys.sort).to eq(expected_module_names)
+    expect(fixture[:raise_source_result].sources.keys.sort).to eq(expected_module_names)
+    expect(fixture[:raise_component_result].components.keys.sort).to eq(expected_module_names)
   end
 
-  it 'emits deterministic per-component provenance for the full imported module set' do
-    expect(provenance_by_module.keys.sort).to eq(expected_module_names)
+  it 'emits deterministic per-component provenance for the full imported component set' do
+    expect(provenance_by_module.keys.sort).to eq(imported_component_names(fixture))
   end
 
   it 'raises the imported package without degrade diagnostics' do
@@ -51,12 +53,8 @@ RSpec.describe 'GameBoy imported per-component raised RHDL', slow: true do
     expect(degrade_diags).to be_empty, degrade_diags.map(&:message).join("\n")
   end
 
-  expected_names_for_examples = JSON.parse(
-    File.read(File.expand_path('../../../../../examples/gameboy/import/import_report.json', __dir__))
-  ).fetch('modules').map { |entry| entry.fetch('name') }.sort.freeze
-
-  expected_names_for_examples.each do |module_name|
-    it "raises #{module_name} with stable naming, highest-available DSL markers, and semantic parity", timeout: 240 do
+  it 'raises each source component with stable naming, highest-available DSL markers, and semantic parity', timeout: 240 do
+    each_imported_component(fixture) do |module_name|
       mod = fixture[:modules_by_name].fetch(module_name)
       provenance = provenance_by_module.fetch(module_name)
       raised_path = provenance.fetch('raised_rhdl_path')

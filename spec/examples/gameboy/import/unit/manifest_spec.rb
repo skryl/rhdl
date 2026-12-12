@@ -26,8 +26,16 @@ RSpec.describe 'GameBoy import component manifest', slow: true do
   it 'records a manifest entry for every raised imported component' do
     expect(component_manifest).not_to be_empty
 
-    raised_files = Dir.glob(File.join(fixture[:result].output_dir, '**', '*.rb')).sort
-    expect(component_manifest.length).to eq(raised_files.length)
+    report = fixture[:report]
+    component_paths = component_manifest.map { |entry| entry.fetch('raised_rhdl_path') }
+    helper_paths = report.fetch('modules').filter_map do |entry|
+      entry.fetch('raised_rhdl_path') if fixture[:importer].send(:runtime_helper_module?, entry.fetch('name'))
+    end
+    expect(component_paths + helper_paths).to match_array(report.fetch('raised_files'))
+
+    wrapper = report.fetch('import_wrapper').fetch('path')
+    files = Dir.glob(File.join(fixture[:result].output_dir, '**', '*.rb'))
+    expect(files).to match_array(component_paths + helper_paths + [wrapper])
   end
 
   it 'includes the required per-component metadata' do

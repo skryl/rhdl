@@ -103,7 +103,7 @@ RSpec.describe 'RISC-V HDL Runners' do
   end
 
   describe 'HeadlessRunner integration' do
-    it 'creates verilator-backed runner' do
+    it 'creates verilator-backed runner', timeout: 180 do
       skip 'Verilator not available' unless @verilator_available
 
       runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :verilog)
@@ -136,7 +136,7 @@ RSpec.describe 'RISC-V HDL Runners' do
       )
     end
 
-    it 'creates arcilator-backed runner' do
+    it 'creates arcilator-backed runner', timeout: 120 do
       skip 'Arcilator not available' unless @arcilator_available
 
       runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :circt)

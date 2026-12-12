@@ -523,23 +523,21 @@ RSpec.describe RHDL::Examples::Apple2::PS2Controller do
     end
 
     it 'matches reference PS/2 controller behavior for reset' do
-      # The PS/2 controller receives 11-bit frames and outputs 8-bit scan codes
-      # Test basic behavior of receiving scan codes
       ports = {
-        Clk: { direction: 'in', width: 1 },
-        Reset: { direction: 'in', width: 1 },
-        PS2_Clk: { direction: 'in', width: 1 },
-        PS2_Data: { direction: 'in', width: 1 },
-        Scan_Code: { direction: 'out', width: 8 },
-        Scan_DAV: { direction: 'out', width: 1 }
+        clk: { direction: 'in', width: 1 },
+        reset: { direction: 'in', width: 1 },
+        ps2_clk: { direction: 'in', width: 1 },
+        ps2_data: { direction: 'in', width: 1 },
+        # Reference-only handshake and error pins.
+        doread: { binding: "'0'" },
+        scan_err: { binding: 'open' },
+        scan_code: { direction: 'out', width: 8 },
+        scan_dav: { direction: 'out', width: 1 }
       }
 
-      # Test reset behavior
-      test_vectors = [
-        { inputs: { Reset: 1, PS2_Clk: 1, PS2_Data: 1 } },
-        { inputs: { Reset: 0, PS2_Clk: 1, PS2_Data: 1 } },
-        { inputs: { Reset: 0, PS2_Clk: 1, PS2_Data: 1 } }
-      ]
+      test_vectors = [1, 0, 0].map do |reset|
+        { inputs: { reset: reset, ps2_clk: 1, ps2_data: 1 } }
+      end
 
       result = run_comparison_test(
         ps2_ctrl,
@@ -547,13 +545,10 @@ RSpec.describe RHDL::Examples::Apple2::PS2Controller do
         ports: ports,
         test_vectors: test_vectors,
         base_dir: work_dir,
-        clock_name: 'Clk'
+        clock_name: 'clk'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
     end

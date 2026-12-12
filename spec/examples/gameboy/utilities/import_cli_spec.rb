@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'stringio'
+require 'tmpdir'
 
 require_relative '../../../../examples/gameboy/utilities/cli'
 
@@ -222,154 +223,109 @@ RSpec.describe RHDL::Examples::GameBoy::CLI do
       expect(stderr.string).to include('missing circt-verilog')
     end
 
-    it 'passes imported runner options through for emulator runs' do
-      fake_run_task_class = Class.new do
-        class << self
-          attr_accessor :last_options
-        end
-
-        def initialize(options)
-          self.class.last_options = options
-        end
-
-        def run
-          { pc: 0x1234, a: 0x56, cycles: 7 }
+    context 'with an imported source directory' do
+      around do |example|
+        Dir.mktmpdir('gameboy_import') do |dir|
+          @source_dir = dir
+          example.run
         end
       end
 
-      status = described_class.run(
-        %w[--mode verilog --source examples/gameboy/import --top Gameboy --use-staged-source --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      let(:fake_run_task_class) do
+        Class.new do
+          class << self
+            attr_accessor :last_options
+          end
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:source_dir]).to eq(File.expand_path('examples/gameboy/import', Dir.pwd))
-      expect(fake_run_task_class.last_options[:top]).to eq('Gameboy')
-      expect(fake_run_task_class.last_options[:use_staged_source]).to eq(true)
-    end
+          def initialize(options)
+            self.class.last_options = options
+          end
 
-    it 'defaults emulator runs to the Gameboy wrapper top' do
-      fake_run_task_class = Class.new do
-        class << self
-          attr_accessor :last_options
-        end
-
-        def initialize(options)
-          self.class.last_options = options
-        end
-
-        def run
-          { pc: 0x1234, a: 0x56, cycles: 7 }
+          def run
+            { pc: 0x1234, a: 0x56, cycles: 7 }
+          end
         end
       end
 
-      status = described_class.run(
-        %w[--mode circt --sim jit --source examples/gameboy/import --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      it 'passes imported runner options through for emulator runs' do
+        status = described_class.run(
+          %W[--mode verilog --source #{@source_dir} --top Gameboy --use-staged-source --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:top]).to eq('Gameboy')
-      expect(fake_run_task_class.last_options[:sim]).to eq(:jit)
-      expect(fake_run_task_class.last_options[:use_staged_source]).to eq(true)
-      expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(false)
-      expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(false)
-    end
-
-    it 'passes normalized imported-source selection through for runtime backends' do
-      fake_run_task_class = Class.new do
-        class << self
-          attr_accessor :last_options
-        end
-
-        def initialize(options)
-          self.class.last_options = options
-        end
-
-        def run
-          { pc: 0x1234, a: 0x56, cycles: 7 }
-        end
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:source_dir]).to eq(@source_dir)
+        expect(fake_run_task_class.last_options[:top]).to eq('Gameboy')
+        expect(fake_run_task_class.last_options[:use_staged_source]).to eq(true)
       end
 
-      status = described_class.run(
-        %w[--mode circt --sim jit --source examples/gameboy/import --use-normalized-source --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      it 'defaults emulator runs to the Gameboy wrapper top' do
+        status = described_class.run(
+          %W[--mode circt --sim jit --source #{@source_dir} --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:use_staged_source]).to eq(false)
-      expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(true)
-      expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(false)
-    end
-
-    it 'passes rhdl source selection through for runtime backends' do
-      fake_run_task_class = Class.new do
-        class << self
-          attr_accessor :last_options
-        end
-
-        def initialize(options)
-          self.class.last_options = options
-        end
-
-        def run
-          { pc: 0x1234, a: 0x56, cycles: 7 }
-        end
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:top]).to eq('Gameboy')
+        expect(fake_run_task_class.last_options[:sim]).to eq(:jit)
+        expect(fake_run_task_class.last_options[:use_staged_source]).to eq(true)
+        expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(false)
+        expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(false)
       end
 
-      status = described_class.run(
-        %w[--mode circt --sim jit --source examples/gameboy/import --use-rhdl-source --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      it 'passes normalized imported-source selection through for runtime backends' do
+        status = described_class.run(
+          %W[--mode circt --sim jit --source #{@source_dir} --use-normalized-source --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:use_staged_source]).to eq(false)
-      expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(false)
-      expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(true)
-    end
-
-    it 'defaults debug on and allows --no-debug' do
-      fake_run_task_class = Class.new do
-        class << self
-          attr_accessor :last_options
-        end
-
-        def initialize(options)
-          self.class.last_options = options
-        end
-
-        def run
-          { pc: 0x1234, a: 0x56, cycles: 7 }
-        end
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:use_staged_source]).to eq(false)
+        expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(true)
+        expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(false)
       end
 
-      status = described_class.run(
-        %w[--mode verilog --source examples/gameboy/import --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      it 'passes rhdl source selection through for runtime backends' do
+        status = described_class.run(
+          %W[--mode circt --sim jit --source #{@source_dir} --use-rhdl-source --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:debug]).to eq(true)
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:use_staged_source]).to eq(false)
+        expect(fake_run_task_class.last_options[:use_normalized_source]).to eq(false)
+        expect(fake_run_task_class.last_options[:use_rhdl_source]).to eq(true)
+      end
 
-      status = described_class.run(
-        %w[--mode verilog --source examples/gameboy/import --no-debug --pop --headless --cycles 7],
-        out: stdout,
-        err: stderr,
-        run_task_class: fake_run_task_class
-      )
+      it 'defaults debug on and allows --no-debug' do
+        status = described_class.run(
+          %W[--mode verilog --source #{@source_dir} --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
 
-      expect(status).to eq(0)
-      expect(fake_run_task_class.last_options[:debug]).to eq(false)
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:debug]).to eq(true)
+
+        status = described_class.run(
+          %W[--mode verilog --source #{@source_dir} --no-debug --pop --headless --cycles 7],
+          out: stdout,
+          err: stderr,
+          run_task_class: fake_run_task_class
+        )
+
+        expect(status).to eq(0)
+        expect(fake_run_task_class.last_options[:debug]).to eq(false)
+      end
     end
 
     it 'defaults emulator runs to ir/compile when mode and sim are omitted' do

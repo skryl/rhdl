@@ -394,11 +394,12 @@ module RHDL
           state_file = File.join(BUILD_DIR, 'apple2_state.json')
           obj_file = File.join(BUILD_DIR, 'apple2_arc.o')
 
-          # MLIR -> LLVM IR
+          # sim_reset holds reset for 14 full clock cycles.
           cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command(
             mlir_path: mlir_file,
             state_file: state_file,
-            out_path: ll_file
+            out_path: ll_file,
+            extra_args: ['--async-resets-as-sync']
           )
           system(*cmd) or raise "arcilator failed"
           # LLVM IR -> object file
@@ -452,7 +453,7 @@ module RHDL
             #include <cstring>
             #include <cstdlib>
             extern "C" void apple2_apple2_eval(void* state);
-            #define STATE_SIZE 4096
+            #define STATE_SIZE #{Integer(mod.fetch('numStateBytes'))}
             #{offsets.map { |n, o| "#define OFF_#{n.to_s.upcase.gsub(/[^A-Z0-9]+/, '_')} #{o}" }.join("\n")}
             struct SimContext {
                 uint8_t state[STATE_SIZE];

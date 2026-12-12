@@ -50,7 +50,7 @@ RSpec.describe RHDL::Examples::MOS6502::ProgramCounter do
       verilog = described_class.to_verilog
       expect(verilog).to include('module mos6502_program_counter')
       expect(verilog).to include('output [15:0] pc')
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect(verilog).to match(/\balways(?:_ff)?\s+@\(posedge clk or posedge rst\)\s+begin\s+if \(rst\)/)
       expect(verilog).to include('assign pc =')
     end
 

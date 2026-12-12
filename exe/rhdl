@@ -364,13 +364,13 @@ def handle_disk(args)
     puts parser
     exit 0
   else
-    warn "Unknown disk command: #{command}"
+    $stderr.puts "Unknown disk command: #{command}"
     puts parser
     exit 1
   end
 
   unless options[:disk]
-    warn "Error: No disk file specified"
+    $stderr.puts "Error: No disk file specified"
     puts parser
     exit 1
   end
@@ -617,8 +617,8 @@ def handle_examples(args)
     show_examples_help
     exit 0
   else
-    warn "Unknown examples subcommand: #{subcommand}"
-    warn ""
+    $stderr.puts "Unknown examples subcommand: #{subcommand}"
+    $stderr.puts ""
     show_examples_help
     exit 1
   end
@@ -770,8 +770,8 @@ when 'hygiene'
 when '-h', '--help', 'help', nil
   show_help
 else
-  warn "Unknown command: #{command}"
-  warn ""
+  $stderr.puts "Unknown command: #{command}"
+  $stderr.puts ""
   show_help
   exit 1
 end

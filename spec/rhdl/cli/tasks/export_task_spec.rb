@@ -21,6 +21,11 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
   let(:temp_dir) { Dir.mktmpdir('rhdl_export_test') }
   let(:export_tool) { RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL }
 
+  before do
+    # Keep batch exports independent of the other DSL classes loaded by RSpec.
+    allow(RHDL::Codegen).to receive(:discover_components).and_return([RHDL::HDL::NotGate, RHDL::HDL::AndGate])
+  end
+
   after do
     FileUtils.rm_rf(temp_dir)
   end
@@ -107,6 +112,21 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
   end
 
   describe '#export_all' do
+    it 'excludes loaded examples and imported classes from the library scope' do
+      example_component = stub_const('RHDL::Examples::ExportFixture', Class.new(RHDL::Sim::Component))
+      allow(RHDL::Codegen).to receive(:list_components).and_return([
+        { class: RHDL::HDL::NotGate, relative_path: 'not_gate' },
+        { class: example_component, relative_path: 'examples/export_fixture' },
+        { class: RHDL::SpecFixtures::ExportTaskDummy, relative_path: 'export_task_dummy' }
+      ])
+      allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(temp_dir)
+      allow(RHDL::Codegen).to receive(:verilog_via_circt).and_return("module not_gate; endmodule")
+
+      described_class.new(all: true, scope: 'lib').run
+
+      expect(Dir.glob('**/*.v', base: temp_dir)).to eq(['not_gate.v'])
+    end
+
     it 'exports lib components when scope includes lib' do
       allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(temp_dir)
 
@@ -118,13 +138,13 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
       allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(temp_dir)
 
       task = described_class.new(all: true, scope: 'lib')
-      expect { task.export_all }.to output(/Exported \d+ components/).to_stdout
+      expect { task.export_all }.to output(/Exported 2 components/).to_stdout
     end
 
     it 'exports via circt tooling for batch export' do
       allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(temp_dir)
       allow(RHDL::Codegen).to receive(:list_components).and_return(
-        [{ class: RHDL::SpecFixtures::ExportTaskDummy, relative_path: 'fixtures/export_task_dummy' }]
+        [{ class: RHDL::HDL::NotGate, relative_path: 'gates/not_gate' }]
       )
       allow(RHDL::Codegen).to receive(:verilog_via_circt).and_return("module not_gate;\nendmodule\n")
 
@@ -132,12 +152,12 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
       expect { task.export_all }.to output(/Exported 1 components/).to_stdout
 
       expect(RHDL::Codegen).to have_received(:verilog_via_circt).with(
-        RHDL::SpecFixtures::ExportTaskDummy,
+        RHDL::HDL::NotGate,
         top_name: nil,
         tool: export_tool,
         extra_args: ['--foo']
       )
-      expect(File.exist?(File.join(temp_dir, 'fixtures/export_task_dummy.v'))).to be(true)
+      expect(File.exist?(File.join(temp_dir, 'gates/not_gate.v'))).to be(true)
     end
   end
 

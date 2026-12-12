@@ -27,8 +27,9 @@ RSpec.describe 'GameBoy import staged Verilog mapping', slow: true do
 
   it 'covers the full imported module inventory with deterministic component metadata' do
     manifest_names = component_manifest.map { |entry| entry.fetch('module_name') }.sort
-    imported_names = fixture[:modules_by_name].keys.sort
+    imported_names = imported_component_names(fixture)
 
+    expect(imported_names).to include(fixture[:report].fetch('top'))
     expect(manifest_names).to eq(imported_names)
   end
 
@@ -59,20 +60,7 @@ RSpec.describe 'GameBoy import staged Verilog mapping', slow: true do
   end
 
   it 'preserves staged Verilog semantics for every imported module', timeout: 240 do
-    fixture[:modules_by_name].keys.sort.each do |module_name|
-      aggregate_failures(module_name) do
-        assert_staged_module_matches_source(module_name)
-      end
-    end
-  end
-
-  # Keep one focused per-component example for easier triage on direct reruns.
-  fixture_names_for_examples = JSON.parse(
-    File.read(File.expand_path('../../../../../examples/gameboy/import/import_report.json', __dir__))
-  ).fetch('modules').map { |entry| entry.fetch('name') }.sort.freeze
-
-  fixture_names_for_examples.each do |module_name|
-    it "stages #{module_name} as Verilog semantically close to the original source", timeout: 240 do
+    each_imported_component(fixture) do |module_name|
       assert_staged_module_matches_source(module_name)
     end
   end

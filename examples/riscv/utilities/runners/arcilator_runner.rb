@@ -37,7 +37,12 @@ module RHDL
           puts "Initializing RISC-V #{@backend.to_s.capitalize} simulation..."
           start_time = Time.now
 
-          build_simulation
+          # Parallel test workers can request the same generated library.
+          FileUtils.mkdir_p(build_dir)
+          File.open(File.join(build_dir, '.build.lock'), 'w') do |lock|
+            lock.flock(File::LOCK_EX)
+            build_simulation
+          end
           jit? ? start_jit_process : load_shared_library
 
           elapsed = Time.now - start_time
@@ -1735,8 +1740,6 @@ module RHDL
         end
 
         def build_simulation
-          FileUtils.mkdir_p(build_dir)
-
           mlir_file = File.join(build_dir, 'riscv_cpu_hw.mlir')
           ll_file = File.join(build_dir, 'riscv_cpu_arc.ll')
           state_file = File.join(build_dir, 'riscv_cpu_state.json')
@@ -1763,23 +1766,17 @@ module RHDL
             export_mlir(mlir_file)
 
             puts '  Preparing ARC MLIR...'
+            # The flat DSL export is already HW/Seq. Let arcilator lower its
+            # firregs; converting to arcs first treats feedback as a logic loop.
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
               mlir_path: mlir_file,
               work_dir: arc_dir,
               base_name: 'riscv_cpu',
-              top: 'riscv_cpu'
+              top: 'riscv_cpu',
+              include: %i[flatten canonicalize]
             )
-            raise LoadError, "ARC preparation failed for RISC-V CPU: #{prepared.dig(:arc, :stderr)}" unless prepared[:success]
-            arcilator_mlir_path = RHDL::Codegen::CIRCT::Tooling.finalize_arc_mlir_for_arcilator!(
-              arc_mlir_path: prepared.fetch(:arc_mlir_path),
-              check_paths: [
-                prepared[:normalized_llhd_mlir_path],
-                prepared[:hwseq_mlir_path],
-                prepared[:flattened_hwseq_mlir_path],
-                prepared[:flattened_cleaned_hwseq_mlir_path],
-                prepared[:arc_mlir_path]
-              ]
-            )
+            raise LoadError, "ARC preparation failed for RISC-V CPU: #{prepared.dig(:canonicalize, :stderr)}" unless prepared[:success]
+            arcilator_mlir_path = prepared.fetch(:flattened_cleaned_hwseq_mlir_path)
 
             puts '  Compiling with arcilator...'
             compile_arcilator(arcilator_mlir_path, ll_file, state_file)

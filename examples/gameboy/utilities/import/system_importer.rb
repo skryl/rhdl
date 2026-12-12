@@ -431,6 +431,8 @@ module RHDL
 
             case File.basename(source_path).downcase
             when 'gb.v'
+              # This combinational boot-ROM lookup has no event control upstream.
+              text = text.sub(/always\s+begin(?=\s+case\s*\(boot_addr\))/, 'always @* begin')
               # The bundled MiSTer-compatible DMG boot ROM finishes with `E0 50`,
               # writing A=0 to FF50. Match the handwritten Game Boy model and
               # disable the boot ROM on any FF50 write so imported runs boot.
@@ -440,6 +442,9 @@ module RHDL
               )
             when 'video.v'
               text = rewrite_video_spr_extra_tile_array_text(text)
+            when 'sprites_extra.v'
+              # Each sprite store drives the same tri-state output bus.
+              text = text.gsub(/output logic (?=(?:\[\d+:0\] )?spr_(?:tile0|tile1|pal|prio|index|cgb_pal)\b)/, 'output wire ')
             when 'cheatcodes.sv'
               text = text.sub(
                 /module\s+CODES\s*\((.*?)\);\s*parameter\s+ADDR_WIDTH\s*=\s*16\s*;.*?parameter\s+DATA_WIDTH\s*=\s*8\s*;.*?parameter\s+MAX_CODES\s*=\s*32\s*;/m,
@@ -449,7 +454,17 @@ module RHDL
               text = text.gsub(/\bwire\s+found_dup\s*;/, 'logic found_dup;')
             end
 
-            text
+            # GHDL may emit all inputs before outputs. Keep the VHDL entity's
+            # positional binding even if the generated Verilog changes order.
+            text.gsub(/(\beReg_SavestateV\s*#\s*\([^)]*\)\s*\w+\s*\()([^()]*)\)/) do |instance|
+              prefix, arguments = Regexp.last_match.captures
+              ports = %w[clk BUS_Din BUS_Adr BUS_wren BUS_rst BUS_Dout Din Dout]
+              signals = arguments.split(',').map(&:strip)
+              next instance unless signals.length == ports.length
+
+              bindings = ports.zip(signals).map { |port, signal| ".#{port}(#{signal})" }
+              "#{prefix}#{bindings.join(', ')})"
+            end
           end
 
           def stage_vhdl_source(path:, staged_root:)
@@ -473,6 +488,9 @@ module RHDL
           def normalize_vhdl_for_ghdl(content, source_path:)
             text = content.dup
             case File.basename(source_path).downcase
+            when 't80.vhd'
+              # GHDL names the output wire <instance>_q, which collides with ALU_Q.
+              text = text.sub(/\balu(\s*:\s*T80_ALU)\b/i, 'alu_inst\1')
             when 'bus_savestates.vhd'
               # `default` as a record field name trips older/stricter frontends.
               text = text.gsub(/\bdefault\s*:/, 'default_value :')
@@ -1822,7 +1840,8 @@ module RHDL
             # Preserve multi-signal declarations in place.
             return [line, nil] if code.include?(',')
 
-            match = code.match(/\A((?:wire|reg|logic)\b[^=;]*?)=\s*(.+);\z/)
+            # Only wire initializers represent continuous drivers.
+            match = code.match(/\A(wire\b[^=;]*?)=\s*(.+);\z/)
             return [line, nil] unless match
 
             lhs = match[1].strip

@@ -107,10 +107,12 @@ module RHDL
           raise "ARC preparation failed:\n#{prepared.dig(:arc, :stderr)}" unless prepared[:success]
 
           puts '  Compiling MLIR → LLVM IR (arcilator)...'
+          # SIM_EXEC_RESET holds reset for 14 full clock cycles.
           run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command(
             mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: STATE_FILE,
-            out_path: LL_FILE
+            out_path: LL_FILE,
+            extra_args: ['--async-resets-as-sync']
           ))
         end
 
@@ -118,11 +120,11 @@ module RHDL
         def parse_state_json
           puts '  Parsing arcilator state layout...'
           raw = JSON.parse(File.read(STATE_FILE))
-          mod = raw[0]
+          mod = raw.find { |entry| entry['name'] == 'apple2_apple2' } || raw.fetch(0)
           offsets = {}
           mod['states'].each { |s| offsets[s['name']] = { offset: s['offset'], num_bits: s['numBits'] || 1 } }
 
-          actual_size = mod['states'].map { |s| s['offset'] + ((s['numBits'] || 1) + 7) / 8 }.max || 0
+          actual_size = Integer(mod.fetch('numStateBytes'))
           puts "  State buffer: #{offsets.size} signals, #{actual_size} bytes used"
 
           { offsets: offsets, actual_size: actual_size }

@@ -35,6 +35,10 @@ module RHDL
 
             components.each do |info|
               component = info[:class]
+              # ObjectSpace also contains imported designs and examples
+              # loaded by other commands. Export those only when requested.
+              next unless component.name.to_s.start_with?('RHDL::HDL::')
+
               relative_path = info[:relative_path]
 
               begin

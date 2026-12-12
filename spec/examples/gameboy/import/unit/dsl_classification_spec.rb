@@ -42,14 +42,16 @@ RSpec.describe 'GameBoy imported DSL classification', slow: true do
   end
 
   it 'does not over-promote representative structural combinational wrappers to Sequential' do
-    spram = source_result.sources.fetch('spram')
-    alu = source_result.sources.fetch('t80_alu_3_4_6_0_0_5_0_7_0__5a58f40d')
-
-    expect(spram).to include('include RHDL::DSL::Behavior')
-    expect(spram).not_to include('include RHDL::DSL::Sequential')
-
-    expect(alu).to include('include RHDL::DSL::Behavior')
-    expect(alu).not_to include('include RHDL::DSL::Sequential')
+    # GHDL specializes the RAM wrappers and ALU with parameter-dependent suffixes.
+    %w[dpram__vhdl_ t80_alu_].each do |prefix|
+      names = source_result.sources.keys.select { |name| name.start_with?(prefix) }
+      expect(names).not_to be_empty, "Missing imported module with prefix #{prefix}"
+      names.each do |name|
+        source = source_result.sources.fetch(name)
+        expect(source).to include('include RHDL::DSL::Behavior')
+        expect(source).not_to include('include RHDL::DSL::Sequential')
+      end
+    end
   end
 
   it 'adds Memory to imported memory-backed modules' do

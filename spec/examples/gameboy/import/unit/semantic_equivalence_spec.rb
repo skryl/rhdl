@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'json'
 
 require_relative 'support'
 
@@ -17,7 +16,7 @@ RSpec.describe 'GameBoy import per-component semantic equivalence', slow: true d
 
   let(:fixture) { gameboy_import_fixture }
   let(:provenance_by_module) { gameboy_module_provenance_by_name }
-  let(:expected_module_names) { fixture[:modules_by_name].keys.sort }
+  let(:expected_module_names) { fixture[:report].fetch('modules').map { |entry| entry.fetch('name') }.sort }
 
   def staged_signature_for(module_name)
     @staged_signature_cache[module_name] ||= normalized_module_signature_from_verilog(
@@ -36,16 +35,13 @@ RSpec.describe 'GameBoy import per-component semantic equivalence', slow: true d
   end
 
   it 'matches the expected imported module inventory on a fresh strict import' do
+    expect(expected_module_names).to include(fixture[:report].fetch('top'))
     expect(fixture[:modules_by_name].keys.sort).to eq(expected_module_names)
-    expect(provenance_by_module.keys.sort).to eq(expected_module_names)
+    expect(provenance_by_module.keys.sort).to eq(imported_component_names(fixture))
   end
 
-  expected_names_for_examples = JSON.parse(
-    File.read(File.expand_path('../../../../../examples/gameboy/import/import_report.json', __dir__))
-  ).fetch('modules').map { |entry| entry.fetch('name') }.sort.freeze
-
-  expected_names_for_examples.each do |module_name|
-    it "preserves staged closure semantics for #{module_name} through raised RHDL", timeout: 240 do
+  it 'preserves staged closure semantics through raised RHDL', timeout: 240 do
+    each_imported_component(fixture) do |module_name|
       provenance = provenance_by_module.fetch(module_name)
       expect(provenance.fetch('verilog_module_name')).to eq(module_name)
       expect(File.file?(provenance.fetch('staged_verilog_path'))).to be(true)

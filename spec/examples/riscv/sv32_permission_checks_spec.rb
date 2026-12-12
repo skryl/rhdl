@@ -98,7 +98,7 @@ RSpec.shared_examples 'sv32 permission checks' do |pipeline:|
     expect(cpu.read_reg(12)).to eq(0)
   end
 
-  it 'faults supervisor load from U=1 page when SUM=0 and allows it when SUM=1' do
+  it 'faults supervisor load from U=1 page when SUM=0 and allows it when SUM=1', timeout: 30 do
     root_ppn = 0x001
     l0_ppn = 0x002
     user_data_ppn = 0x003

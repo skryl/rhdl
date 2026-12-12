@@ -28,6 +28,17 @@ RSpec.describe RHDL::Examples::MOS6502::ISASimulatorNative do
     end
   end
 
+  it 'keeps the ISA reset function private to its library when other simulators load' do
+    isa_reset = described_class.lib['sim_reset']
+    global_reset = begin
+      Fiddle::Handle::DEFAULT['sim_reset']
+    rescue Fiddle::DLError
+      nil
+    end
+
+    expect(global_reset).not_to eq(isa_reset)
+  end
+
   it 'executes a basic program and exposes register/state API' do
     cpu = described_class.new(nil)
     cpu.load_bytes([0xA9, 0x42, 0x00], 0x8000)

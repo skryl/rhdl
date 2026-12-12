@@ -17,6 +17,10 @@ require_relative '../../../examples/riscv/hdl/pipeline/hazard_unit'
 require_relative '../../../examples/riscv/hdl/pipeline/forwarding_unit'
 
 RSpec.describe 'RISC-V Verilog Export' do
+  def expect_async_reset_register(verilog)
+    expect(verilog).to match(/\balways(?:_ff)?\s+@\(posedge clk or posedge rst\)\s+begin\s+if \(rst\)/)
+  end
+
   describe 'Basic Components' do
     it 'exports ALU to Verilog' do
       verilog = RHDL::Examples::RISCV::ALU.to_verilog
@@ -58,7 +62,7 @@ RSpec.describe 'RISC-V Verilog Export' do
       expect(verilog).to include('input clk')
       expect(verilog).to include('input rst')
       expect(verilog).to match(/output\s+\[31:0\]\s+pc\b/)
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect_async_reset_register(verilog)
       expect(verilog).to match(/assign\s+pc\s*=/)
       expect(verilog).to include('endmodule')
     end
@@ -94,7 +98,7 @@ RSpec.describe 'RISC-V Verilog Export' do
       expect(verilog).to include('input [31:0] inst_in')
       expect(verilog).to match(/output\s+\[31:0\]\s+pc_out\b/)
       expect(verilog).to match(/output\s+\[31:0\]\s+inst_out\b/)
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect_async_reset_register(verilog)
       expect(verilog).to match(/assign\s+pc_out\s*=/)
       expect(verilog).to match(/assign\s+inst_out\s*=/)
       expect(verilog).to include('endmodule')
@@ -106,7 +110,7 @@ RSpec.describe 'RISC-V Verilog Export' do
       expect(verilog).to include('input clk')
       expect(verilog).to include('input [31:0] rs1_data_in')
       expect(verilog).to match(/output\s+\[31:0\]\s+rs1_data_out\b/)
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect_async_reset_register(verilog)
       expect(verilog).to match(/assign\s+rs1_data_out\s*=/)
       expect(verilog).to include('endmodule')
     end
@@ -117,7 +121,7 @@ RSpec.describe 'RISC-V Verilog Export' do
       expect(verilog).to include('input clk')
       expect(verilog).to include('input [31:0] alu_result_in')
       expect(verilog).to match(/output\s+\[31:0\]\s+alu_result_out\b/)
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect_async_reset_register(verilog)
       expect(verilog).to match(/assign\s+alu_result_out\s*=/)
       expect(verilog).to include('endmodule')
     end
@@ -128,7 +132,7 @@ RSpec.describe 'RISC-V Verilog Export' do
       expect(verilog).to include('input clk')
       expect(verilog).to match(/output\s+\[31:0\]\s+alu_result_out\b/)
       expect(verilog).to match(/output\s+\[31:0\]\s+mem_data_out\b/)
-      expect(verilog).to include('always_ff @(posedge clk)')
+      expect_async_reset_register(verilog)
       expect(verilog).to match(/assign\s+alu_result_out\s*=/)
       expect(verilog).to match(/assign\s+mem_data_out\s*=/)
       expect(verilog).to include('endmodule')

@@ -484,23 +484,7 @@ module RHDL
       end
 
       def export_verilog(output_file)
-        # Use the existing Verilog export infrastructure
-        verilog_code = Apple2.to_verilog
-
-        # Also export all subcomponents (including nested ones)
-        subcomponent_verilog = []
-        # Main components
-        [TimingGenerator, VideoGenerator, CharacterROM, SpeakerToggle,
-         CPU6502, DiskII, DiskIIROM, Keyboard, PS2Controller].each do |component_class|
-          begin
-            subcomponent_verilog << component_class.to_verilog
-          rescue StandardError => e
-            puts "    Warning: Could not export #{component_class}: #{e.message}"
-          end
-        end
-
-        all_verilog = [verilog_code, *subcomponent_verilog].join("\n\n")
-        File.write(output_file, all_verilog)
+        File.write(output_file, Apple2.to_verilog_hierarchy)
       end
 
       def create_cpp_wrapper(cpp_file, header_file)

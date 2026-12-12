@@ -274,7 +274,9 @@ module RHDL
 
       # List all exportable components with their names
       def list_components
-        discover_components.map do |c|
+        discover_components.filter_map do |c|
+          next if c.name.nil?
+
           {
             class: c,
             name: c.name.split('::').last.underscore,
