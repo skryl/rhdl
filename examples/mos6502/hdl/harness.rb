@@ -16,9 +16,9 @@ module RHDL
       class Harness
     attr_reader :memory, :clock_count
 
-    def initialize(memory = nil)
+    def initialize(memory = nil, cpu: nil)
       @memory = memory || Memory.new("mem")
-      @cpu = CPU.new("cpu").cache_combinational_behavior!
+      @cpu = cpu || CPU.new("cpu").cache_combinational_behavior!(static_expressions: true)
       @clock_count = 0
       @halted = false
       @breakpoints = []

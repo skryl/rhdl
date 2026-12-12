@@ -19,7 +19,7 @@ module RHDL
         # @param sim [Symbol, nil]
         #   :isa    -> :native or :ruby
         #   :ruby   -> :ruby
-        #   :ir     -> :interpret, :jit, :compile
+        #   :ir, :netlist -> :interpret, :jit, :compile
         #   :verilog -> ignored (nil)
         def initialize(mode: :isa, sim: nil, threads: 1)
           @mode = mode
@@ -36,7 +36,8 @@ module RHDL
                       require_relative 'ir_runner'
                       RHDL::Examples::MOS6502::IrRunner.new(normalize_ir_backend(@sim_backend))
                     when :netlist
-                      raise "Netlist mode not yet implemented for MOS6502"
+                      require_relative 'netlist_runner'
+                      NetlistRunner.new(@sim_backend)
                     when :verilog
                       require_relative 'verilator_runner'
                       RHDL::Examples::MOS6502::VerilogRunner.new(threads: @threads)
