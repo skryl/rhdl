@@ -28,6 +28,16 @@ RSpec.describe 'Verified CIRCT designs' do
     expect { design.top.ports.clear }.to raise_error(FrozenError)
   end
 
+  it 'uses the instance parameter binding for all documented code generation APIs' do
+    instance = top.new('dut', width: 5)
+    codegen = RHDL::Codegen
+    design = top.to_circt_design(top_name: 'custom', parameters: { width: 5 })
+    expect(codegen.mlir(instance, top_name: 'custom')).to eq(design.top_mlir)
+    expect(codegen.circt(instance, top_name: 'custom')).to eq(design.top_mlir)
+    expect(codegen.firrtl(instance, top_name: 'custom')).to eq(design.firrtl)
+    expect(codegen.verilog(instance, top_name: 'custom')).to match(/module custom\b.*?\[4:0\]/m)
+  end
+
   it 'requires the pinned tool for every compilation path, even when previously verified' do
     mlir = top.to_mlir
     json = top.to_circt_runtime_json

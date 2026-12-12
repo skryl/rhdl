@@ -90,17 +90,17 @@ module RHDL
           raise ArgumentError, errors.empty? ? 'Expected a single, fully bound top module in CIRCT package' : errors.join("\n")
         end
 
-        def self.from_instance(component)
+        def self.from_instance(component, top_name: nil)
           klass = component.class
           unless klass.respond_to?(:to_circt_design)
-            raise ArgumentError, "Unsupported component for gate-level lowering: #{klass}"
+            raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"
           end
 
           parameters = klass._parameter_defs.keys.to_h do |name|
             [name, component.instance_variable_get(:"@#{name}")]
           end
           memory_data = component.instance_variable_get(:@_memory_arrays) || {}
-          compile(klass, parameters: parameters, memory_data: memory_data)
+          compile(klass, top_name: top_name, parameters: parameters, memory_data: memory_data)
         end
 
         def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})

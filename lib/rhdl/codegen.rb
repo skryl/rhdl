@@ -69,6 +69,8 @@ module RHDL
 
       # CIRCT MLIR codegen (HW/Comb/Seq).
       def mlir(component, top_name: nil)
+        return CIRCT::Design.from_instance(component, top_name: top_name).top_mlir if component.is_a?(RHDL::Sim::Component)
+
         component.to_ir(top_name: top_name)
       end
       alias_method :to_mlir, :mlir
@@ -115,6 +117,8 @@ module RHDL
       alias_method :to_verilog_via_circt, :verilog_via_circt
 
       def mlir_for_verilog(component, top_name:)
+        return CIRCT::Design.from_instance(component, top_name: top_name).mlir if component.is_a?(RHDL::Sim::Component)
+
         if component.respond_to?(:to_mlir_hierarchy)
           component.to_mlir_hierarchy(top_name: top_name)
         elsif component.respond_to?(:to_ir)
@@ -127,6 +131,8 @@ module RHDL
       end
 
       def firrtl_for_verilog(component, top_name:)
+        return CIRCT::Design.from_instance(component, top_name: top_name).firrtl if component.is_a?(RHDL::Sim::Component)
+
         if component.respond_to?(:to_firrtl_hierarchy)
           component.to_firrtl_hierarchy(top_name: top_name)
         elsif component.respond_to?(:to_firrtl)
