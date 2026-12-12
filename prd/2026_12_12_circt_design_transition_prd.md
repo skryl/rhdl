@@ -22,11 +22,11 @@ unrelated pending hardware features, publishing a release or merging the PR.
   omitted defaults, conflicting specializations, port collisions, wide I/O
   truncation and zero-file CLI success. Compare independent expected vectors,
   native execution and generated Verilog. All focused checks must pass.
-- [ ] **Consumers.** Reproduce WASM payload rejection, empty web metadata,
+- [x] **Consumers.** Reproduce WASM payload rejection, empty web metadata,
   stale runner APIs and six duplicate assets. Consolidate native normalization,
   migrate consumers, rebuild the checked-in binaries from current fixtures
   and test creation and execution. Require clean hygiene and web checks.
-- [ ] **Canonical compilation.** Demonstrate bypasses with focused regressions.
+- [x] **Canonical compilation.** Demonstrate bypasses with focused regressions.
   Introduce a verified design, unify hierarchy and lowering, preserve typed
   views for existing callers, retire redundant paths and bound cache use.
   Require equivalent traces and fresh regeneration alongside source reuse.
@@ -67,3 +67,19 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 - **HDL consumers** — The native RISC-V runners diverged on instruction 431
   because kernel literals were missing in the data view. Both now match the
   compiler through 5,000 instructions, boot xv6 and execute a UART echo.
+- **Verified design** — All 20 standalone branch review checks now pass.
+  The reproduction verifies and exports 57 library components, compares
+  signed instructions, wide I/O, defaults and mixed-width specializations,
+  and opens the CPU payload in both checked-in WASM engines.
+- **Web** — Rebuilt the interpreter, five AOT compilers and four HDL
+  simulators. The verification task exercises every binary and checks
+  fresh design, wrapper and Rust hashes. The 415 web unit tests, all 18 real
+  browser scenarios, TypeScript, hygiene and the production package checks
+  passed. CI now verifies the checked-in artifacts and deployment hashes.
+- **Import** — Compared all 75 Game Boy source components to independently
+  regenerated mixed sources and a fresh raised hierarchy. All 29 import
+  and roundtrip checks passed. The disk loader now evaluates each file once.
+- **Native** — Built and checked all seven extensions. All 37 native CIRCT
+  unit tests and 83 focused array, memory and execution checks passed. JSON
+  and MLIR use the same native graph and clock schedule. Both the scalar and
+  pipeline RISC-V models reached an xv6 UART shell in all four tested modes.

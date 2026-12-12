@@ -1,14 +1,18 @@
 ## Status
 
-In Progress - March 5, 2026
-Phase 1 completed - March 5, 2026
-Phase 2 in progress - imported-core cleanup and workspace artifact mirroring landed - March 5, 2026
-Phase 2 telemetry update - mixed import now reports timed phase boundaries and fails fast on imported-core cleanup instead of appearing hung - March 5, 2026
-Phase 2 cleanup update - selective LLHD module cleanup and canonical firtool export now work on full GameBoy mixed import artifacts; remaining blocker is strict full-design CIRCT->RHDL import/raise performance on array-heavy cleaned core MLIR - March 5, 2026
-Phase 2 raise stabilization update - shared-subexpression hoisting in behavior and sequential emission eliminated the GameBoy CIRCT->RHDL raise blowups; the real mixed importer path now completes again with 77 raised files and green GameBoy import coverage specs - March 5, 2026
-Phase 2 runtime export update - mixed import now preserves the raw `firtool` Verilog artifact separately and overlays only true generated-VHDL memory modules onto the canonical runtime Verilog artifact so Verilator can compile the imported GameBoy design again without losing the raw exported comparison artifact - March 6, 2026
-Phase 2 runtime artifact update - mixed import now emits and mirrors a cached `runtime_json_path` artifact derived from the imported CIRCT core package so imported GameBoy runtime specs can reuse the flattened CIRCT runtime payload instead of reparsing MLIR every time - March 6, 2026
-Phase 1 import command centralization update - shared import tooling now exposes one canonical `circt-verilog --ir-hw` command helper, import-side specs consume that helper, and remaining `circt-translate` references are now explicitly export-side or historical-only - March 6, 2026
+In Progress, 2026-12-12
+
+The canonical import and cleanup work is complete. Mixed import stages
+GHDL output, binds generic values and declared literal input defaults,
+and uses the pinned `circt-verilog --ir-hw` path. Where required, CIRCT
+lowers control flow before residual signal overlays are normalized and the
+core hierarchy is verified. The same core feeds raising and firtool. The
+normalized file retains the unmodified firtool output.
+
+The old ARC preparation path, synthetic memory and savestate modules,
+driver injection and generated parameter shims have been removed. The
+29 real Game Boy import and roundtrip checks passed. Runtime parity and
+final cross-system checks are tracked in the [design transition](2026_12_12_circt_design_transition_prd.md).
 
 ## Context
 
@@ -171,7 +175,7 @@ This PRD hard-cuts the import flow to that pipeline and removes the Moore/LLHD r
 ## Implementation Checklist
 
 - [x] Phase 1: Frontend And CLI Hard Cut
-- [ ] Phase 2: Canonical Import Artifacts
-- [ ] Phase 3: Remove Rewrite And Compat Layers
+- [x] Phase 2: Canonical Import Artifacts
+- [x] Phase 3: Remove Rewrite And Compat Layers
 - [ ] Phase 4: Runtime Consumer Cutover
 - [ ] Phase 5: Regression Gates And Documentation
