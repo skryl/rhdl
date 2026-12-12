@@ -92,19 +92,15 @@ RSpec.describe RHDL::Components::CPU::CPU do
       verify_cpu_state(acc: 0x00, pc: 3, halted: false, zero_flag: true, sp: 0xFF)
     end
 
-    it 'handles stack overflow correctly', :slow do
-      program = []
-      255.times do |i|
-        # Use explicit two-byte encoding: 0xC0 is CALL opcode, next byte is operand.
-        # This ensures the operand can be > 0x0F without confusing the nibble-based decoder.
-        program << 0xC0
-        program << ((i + 2) & 0xFF)
-      end
-
-      load_program(program)
-      simulate_cycles(512)
-      expect(@cpu.halted).to be true
-      expect(@cpu.sp).to eq(0x00)
+    it 'halts on stack overflow in the compiled CPU', :slow do
+      cpu = RHDL::HDL::CPU::FastHarness.new
+      cpu.reset
+      cpu.memory.load([0xC0, 0x00])
+      cpu.run_cycles(4096)
+      expect(cpu.halted).to be(true)
+      expect(cpu.sp).to eq(0)
+      expect(cpu.memory.read(1)).to eq(2)
+      expect(cpu.memory.read(0)).to eq(0xC0)
     end
 
     describe 'STA instruction' do
@@ -227,19 +223,20 @@ RSpec.describe RHDL::Components::CPU::CPU do
       verify_cpu_state(acc: 0x2, pc: 3, halted: true, zero_flag: false, sp: 0xFF)
     end
 
-    it 'handles stack overflow correctly', :slow do
-      program = []
-      255.times do |i|
-        # Use explicit two-byte encoding: 0xC0 is CALL opcode, next byte is operand.
-        # This ensures the operand can be > 0x0F without confusing the nibble-based decoder.
-        program << 0xC0
-        program << ((i + 2) & 0xFF)
-      end
+    it 'accepts the last free stack slot and halts on the next CALL', :slow, timeout: 180 do
+      # CALL 0 loops at address zero. Each push writes the return address
+      # (2) to the next stack byte, descending from 0xff to 0x01.
+      load_program([0xC0, 0x00])
+      simulate_cycles(255)
+      expect(@cpu.halted).to be(false)
+      expect(@cpu.sp).to eq(0)
+      expect(@cpu.pc).to eq(0)
+      verify_memory(1, 2)
 
-      load_program(program)
-      simulate_cycles(512)
-      expect(@cpu.halted).to be true
-      expect(@cpu.sp).to eq(0x00)
+      @cpu.step
+      expect(@cpu.halted).to be(true)
+      expect(@cpu.sp).to eq(0)
+      verify_memory(0, 0xC0)
     end
 
     it 'handles stack underflow correctly' do
