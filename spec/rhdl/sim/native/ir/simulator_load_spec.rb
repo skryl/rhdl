@@ -68,8 +68,8 @@ RSpec.describe RHDL::Sim::Native::IR do
     end
   end
 
-  describe 'compiler failure reporting' do
-    it 'surfaces the native fast-path blocker details' do
+  describe 'compiler runtime fallback' do
+    it 'evaluates a 257-bit output that exceeds the compiled fast path' do
       skip 'IR compiler backend unavailable' unless described_class::COMPILER_AVAILABLE
 
       json = {
@@ -107,12 +107,13 @@ RSpec.describe RHDL::Sim::Native::IR do
         ]
       }.to_json
 
-      expect do
-        RHDL::Sim::Native::IR::Simulator.new(json, backend: :compiler)
-      end.to raise_error(
-        RuntimeError,
-        /compiled fast path requires runtime fallback.*wide_out/
-      )
+      simulator = described_class::Simulator.new(json, backend: :compiler)
+      a = (1 << 127) | 7
+      b = (1 << 96) | 5
+      simulator.poke('a', a)
+      simulator.poke('b', b)
+      simulator.evaluate
+      expect(simulator.peek('wide_out')).to eq((1 << 256) | (a << 128) | b)
     end
   end
 end

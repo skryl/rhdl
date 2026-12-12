@@ -525,13 +525,39 @@ impl RuntimeValue {
         self.clone().mask(width)
     }
 
-    pub fn concat(parts: &[(&RuntimeValue, usize)], width: usize) -> Self {
-        let mut result = Self::zero(width);
-        for (part, part_width) in parts {
-            result = result.shl(*part_width, width);
-            result = result.bitor(&(*part).clone().mask(*part_width), width);
+    /// Place each operand directly at its final bit offset. In particular, a
+    /// packed RAM update must not shift the entire RAM once per element.
+    pub fn concat(parts: impl DoubleEndedIterator<Item = (Self, usize)>, width: usize) -> Self {
+        if width <= 256 {
+            let mut result = Self::zero(width);
+            for (part, bits) in parts {
+                result = result.shl(bits, width).bitor(&part.mask(bits), width);
+            }
+            return result.mask(width);
         }
-        result.mask(width)
+
+        let mut words = vec![0; limb_count(width)];
+        let mut offset = 0;
+        for (part, bits) in parts.rev() {
+            let bits = bits.min(width - offset);
+            let shift = offset % 64;
+            for index in 0..limb_count(bits) {
+                let dst = offset / 64 + index;
+                let mut word = part.word(bits, index);
+                if index + 1 == limb_count(bits) {
+                    word &= last_word_mask(bits);
+                }
+                words[dst] |= word << shift;
+                if shift != 0 && dst + 1 < words.len() {
+                    words[dst + 1] |= word >> (64 - shift);
+                }
+            }
+            offset += bits;
+            if offset == width {
+                break;
+            }
+        }
+        Self::from_limbs(words, width)
     }
 
     pub fn cmp_unsigned(&self, rhs: &Self, width: usize) -> std::cmp::Ordering {
@@ -620,7 +646,7 @@ impl RuntimeValue {
                     0
                 }
             }
-            Self::Wide256(words) => words[word_idx],
+            Self::Wide256(words) => words.get(word_idx).copied().unwrap_or(0),
             Self::Wide(words) => words.get(word_idx).copied().unwrap_or(0),
         }
     }
@@ -752,6 +778,20 @@ fn uses_wide256(width: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_unaligned_fields_across_limbs_and_truncates_at_output_width() {
+        let fields = [
+            (RuntimeValue::from_u128(0xaf, 8), 8),
+            (RuntimeValue::from_signed_text("-1", 257), 257),
+            (RuntimeValue::from_u128(0x35, 6), 5),
+        ];
+        let packed = RuntimeValue::concat(fields.into_iter(), 266);
+        assert_eq!(packed.slice(0, 5).low_u128(), 0x15);
+        assert_eq!(packed.slice(5, 128).low_u128(), u128::MAX);
+        assert_eq!(packed.slice(133, 128).low_u128(), u128::MAX);
+        assert_eq!(packed.slice(261, 5).low_u128(), 0x1f);
+    }
 
     #[test]
     fn parses_small_unsigned_text_via_fast_path() {

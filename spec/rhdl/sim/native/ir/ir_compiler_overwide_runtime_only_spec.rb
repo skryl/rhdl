@@ -906,9 +906,29 @@ RSpec.describe 'IR compiler overwide runtime-only support' do
     end
   end
 
-  it 'fails loudly for >128-bit memory reads on the compiler backend' do
-    expect { create_compiler(build_overwide_memory_probe_package) }
-      .to raise_error(RuntimeError, /compiled fast path requires runtime fallback.*comb_flag/)
+  it 'preserves all 130 bits on synchronous and combinational memory reads' do
+    sim = create_compiler(build_overwide_memory_probe_package)
+    sim.reset
+    sim.poke('we', 1)
+    sim.poke('write_addr', 2)
+    sim.poke('read_addr', 0)
+    sim.poke('flag', 3)
+    sim.poke('payload_hi', 0x8123_4567_89AB_CDEF)
+    sim.poke('payload_lo', 0xFEDC_BA98_7654_3210)
+    step(sim)
+
+    sim.poke('we', 0)
+    sim.poke('read_addr', 2)
+    sim.evaluate
+    expect(sim.peek('sync_flag')).to eq(0)
+    expect(sim.peek('comb_flag')).to eq(3)
+    step(sim)
+
+    %w[sync comb].each do |port|
+      expect(sim.peek("#{port}_flag")).to eq(3)
+      expect(sim.peek("#{port}_hi")).to eq(0x8123_4567_89AB_CDEF)
+      expect(sim.peek("#{port}_lo")).to eq(0xFEDC_BA98_7654_3210)
+    end
   end
 
   it 'can force the full rustc compiler path for overwide plain-core runtime state' do

@@ -46,6 +46,7 @@ struct FrontendMemory {
     name: String,
     depth: usize,
     width: usize,
+    read_latency: usize,
     initial_data: Vec<Value>,
 }
 
@@ -420,7 +421,8 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
 
         if rhs.starts_with("comb.mux ") {
             let lhs = expect_single_lhs(&lhs_values, "comb.mux")?;
-            let (args_text, ty_text) = split_once_required(rhs.trim_start_matches("comb.mux ").trim(), ':', "comb.mux")?;
+            let rest = comb_operands(rhs.trim_start_matches("comb.mux "));
+            let (args_text, ty_text) = split_once_required(rest, ':', "comb.mux")?;
             reject_aggregate_type(ty_text.trim(), "comb.mux")?;
             let width = parse_scalar_width(ty_text.trim())?;
             let args = split_top_level(args_text, ',');
@@ -522,7 +524,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
 
         if rhs.starts_with("comb.icmp ") {
             let lhs = expect_single_lhs(&lhs_values, "comb.icmp")?;
-            let rest = rhs.trim_start_matches("comb.icmp ").trim();
+            let rest = comb_operands(rhs.trim_start_matches("comb.icmp "));
             let (pred_and_args, ty_text) = split_once_required(rest, ':', "comb.icmp")?;
             reject_aggregate_type(ty_text.trim(), "comb.icmp")?;
             let mut pred_split = pred_and_args.splitn(2, char::is_whitespace);
@@ -554,7 +556,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             let without_prefix = rhs.trim_start_matches("comb.");
             let mut op_split = without_prefix.splitn(2, char::is_whitespace);
             let mlir_op = op_split.next().unwrap_or("").trim();
-            let rest = op_split.next().unwrap_or("").trim();
+            let rest = comb_operands(op_split.next().unwrap_or(""));
             if mlir_op == "replicate" {
                 let (width, expr) = build_comb_replicate_expr(rest, &widths, &clock_aliases, module_name.as_str(), rhs)?;
                 append_net(&mut module.nets, &lhs, width);
@@ -854,12 +856,16 @@ fn parse_seq_compreg(
 
 fn parse_memory_decl(lhs: &str, rhs: &str, module: &mut FrontendModule) -> Result<(), String> {
     let rest = rhs.trim_start_matches("seq.firmem ").trim();
-    let (_, type_text) = split_once_required(rest, ':', "seq.firmem")?;
+    let (params, type_text) = split_once_required(rest, ':', "seq.firmem")?;
+    let (latency, _) = split_once_required(params, ',', "seq.firmem")?;
+    let read_latency = latency.trim().parse::<usize>()
+        .map_err(|_| format!("Invalid seq.firmem read latency: {}", latency))?;
     let (depth, width) = parse_firmem_type(type_text.trim())?;
     module.memories.push(FrontendMemory {
         name: lhs.to_string(),
         depth,
         width,
+        read_latency,
         initial_data: Vec::new(),
     });
     Ok(())
@@ -919,13 +925,21 @@ fn parse_memory_read_port(
 
     append_net(&mut module.nets, lhs, memory.width);
     widths.insert(lhs.to_string(), memory.width);
-    module.sync_read_ports.push(FrontendSyncReadPort {
-        memory: memory_name,
-        clock: resolve_clock_name(&normalize_value_name(clock_text.trim()), clock_aliases),
-        addr: operand_expr(&addr_text, widths, Some(memory_addr_width(memory.depth)), clock_aliases)?,
-        data: lhs.to_string(),
-        enable: None,
-    });
+    let addr = operand_expr(&addr_text, widths, Some(memory_addr_width(memory.depth)), clock_aliases)?;
+    if memory.read_latency == 0 {
+        append_assign(&mut module.assigns, FrontendAssign {
+            target: lhs.to_string(),
+            expr: memory_read_expr(&memory_name, addr, memory.width),
+        });
+    } else {
+        module.sync_read_ports.push(FrontendSyncReadPort {
+            memory: memory_name,
+            clock: resolve_clock_name(&normalize_value_name(clock_text.trim()), clock_aliases),
+            addr,
+            data: lhs.to_string(),
+            enable: None,
+        });
+    }
     Ok(())
 }
 
@@ -1240,6 +1254,7 @@ fn prefix_memory(memory: &FrontendMemory, prefix: &str) -> FrontendMemory {
         name: format!("{}__{}", prefix, memory.name),
         depth: memory.depth,
         width: memory.width,
+        read_latency: memory.read_latency,
         initial_data: memory.initial_data.clone(),
     }
 }
@@ -1697,6 +1712,16 @@ fn operand_expr(
         .or(width_hint)
         .unwrap_or(1);
     Ok(signal_expr(&resolved_name, width))
+}
+
+// CIRCT's optional `bin` marks two-state semantics. The runtime already
+// has two-state values, so the first operand starts after this keyword.
+fn comb_operands(text: &str) -> &str {
+    let text = text.trim();
+    match text.split_once(char::is_whitespace) {
+        Some(("bin", rest)) => rest.trim_start(),
+        _ => text,
+    }
 }
 
 fn comb_binary_op_to_runtime_op(mlir_op: &str) -> Result<&'static str, String> {

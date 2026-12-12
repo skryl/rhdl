@@ -3,10 +3,10 @@
 require 'spec_helper'
 require 'rhdl/codegen'
 
-RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
+RSpec.describe 'IR AO486 runner extension across native backends' do
   let(:ir) { RHDL::Codegen::CIRCT::IR }
 
-  REQUIRED_PORTS = [
+  required_ports = [
     ['clk', 'in', 1],
     ['rst_n', 'in', 1],
     ['a20_enable', 'in', 1],
@@ -49,6 +49,8 @@ RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
       RHDL::Sim::Native::IR::JIT_AVAILABLE
     when :interpreter
       RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+    when :compiler
+      RHDL::Sim::Native::IR::COMPILER_AVAILABLE
     else
       false
     end
@@ -86,7 +88,7 @@ RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
     )
   end
 
-  def build_read_harness_package
+  def build_read_harness_package(beats: 1)
     latched_word = ir::Signal.new(name: :latched_word, width: 32)
     avm_readdatavalid = ir::Signal.new(name: :avm_readdatavalid, width: 1)
     avm_readdata = ir::Signal.new(name: :avm_readdata, width: 32)
@@ -96,14 +98,15 @@ RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
         ir::ModuleOp.new(
           name: 'ao486',
           ports: required_ir_ports + [ir::Port.new(name: :observed_word, direction: :out, width: 32)],
-          nets: [],
+          nets: [ir::Net.new(name: :memory_inst__icache_inst__readcode_address, width: 32)],
           regs: [
             ir::Reg.new(name: :latched_word, width: 32, reset_value: 0)
           ],
           assigns: read_harness_assigns + [
             ir::Assign.new(target: :avm_address, expr: ir::Literal.new(value: 0xF0000 >> 2, width: 30)),
             ir::Assign.new(target: :avm_byteenable, expr: ir::Literal.new(value: 0xF, width: 4)),
-            ir::Assign.new(target: :avm_burstcount, expr: ir::Literal.new(value: 1, width: 4)),
+            ir::Assign.new(target: :avm_burstcount, expr: ir::Literal.new(value: beats, width: 4)),
+            ir::Assign.new(target: :memory_inst__icache_inst__readcode_address, expr: ir::Literal.new(value: 0x1000, width: 32)),
             ir::Assign.new(target: :avm_read, expr: ir::Literal.new(value: 1, width: 1)),
             ir::Assign.new(target: :observed_word, expr: latched_word)
           ],
@@ -197,8 +200,8 @@ RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
     )
   end
 
-  def required_ir_ports
-    REQUIRED_PORTS.map do |name, direction, width|
+  let(:required_ir_ports) do
+    required_ports.map do |name, direction, width|
       ir::Port.new(name: name.to_sym, direction: direction.to_sym, width: width)
     end
   end
@@ -352,4 +355,28 @@ RSpec.describe 'IR AO486 runner extension on JIT/interpreter' do
 
   include_examples 'ao486 runner backend', :jit
   include_examples 'ao486 runner backend', :interpreter
+
+  %i[jit interpreter compiler].each do |backend|
+    it "waits an extra cycle only for eight-beat Avalon reads on #{backend}" do
+      skip "#{backend} backend not available" unless backend_available?(backend)
+
+      [1, 8].each do |beats|
+        payload = RHDL::Sim::Native::IR.sim_json(build_read_harness_package(beats: beats), backend: backend)
+        sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+        words = (1..beats).map { |i| i * 0x0101_0101 }
+        expect(sim.runner_load_rom(words.pack('V*').bytes, 0xF0000)).to be(true)
+
+        sim.runner_run_cycles(2) # Reset, then accept the Avalon address.
+        if beats == 8
+          sim.runner_run_cycles(1)
+          expect(sim.peek('avm_readdatavalid')).to eq(0)
+        end
+        words.each do |word|
+          sim.runner_run_cycles(1)
+          expect(sim.peek('avm_readdatavalid')).to eq(1)
+          expect(sim.peek('observed_word')).to eq(word)
+        end
+      end
+    end
+  end
 end

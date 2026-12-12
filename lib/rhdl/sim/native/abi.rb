@@ -1080,15 +1080,17 @@ module RHDL
             nil
           end
 
+          # Fiddle.dlopen defaults to RTLD_GLOBAL. Simulators share ABI names
+          # but their callbacks must resolve within their own shared library.
           def dlopen_library(lib_path)
             sign_darwin_shared_library(lib_path)
-            Fiddle.dlopen(lib_path)
+            Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
           rescue Fiddle::DLError
             raise unless RbConfig::CONFIG['host_os'] =~ /darwin/
 
             sign_darwin_shared_library(lib_path)
             sleep 0.1
-            Fiddle.dlopen(lib_path)
+            Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
           end
 
           def sign_darwin_shared_library(lib_path)

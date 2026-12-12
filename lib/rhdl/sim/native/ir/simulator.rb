@@ -57,7 +57,7 @@ module RHDL
           return false unless File.exist?(lib_path)
           return true unless ENV['RHDL_NATIVE_EAGER_PROBE'] == '1'
 
-          _test_lib = Fiddle.dlopen(lib_path)
+          _test_lib = Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
           _test_lib['sim_create']
           _test_lib['sim_signal']
           _test_lib['sim_exec']
@@ -1100,7 +1100,7 @@ module RHDL
         end
 
         def load_library
-          @lib = Fiddle.dlopen(@lib_path)
+          @lib = Fiddle::Handle.new(@lib_path, Fiddle::RTLD_LAZY)
 
           # Core functions
           @fn_create = Fiddle::Function.new(

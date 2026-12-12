@@ -9,6 +9,12 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::core::CoreSimulator;
 
+#[path = "../../../../common/ao486_avalon.rs"]
+mod avalon;
+use avalon::ReadBurst;
+#[path = "../../../../common/ao486_int13.rs"]
+mod int13;
+
 const REQUIRED_PORTS: &[&str] = &[
     "clk",
     "rst_n",
@@ -157,14 +163,6 @@ const BIOS_TICK_COUNT_ADDR: u64 = 0x046C;
 const BIOS_MIDNIGHT_FLAG_ADDR: u64 = 0x0470;
 const BIOS_TICKS_PER_DAY: u32 = 0x0018_00B0;
 
-#[derive(Clone, Copy)]
-struct ReadBurst {
-    base: u64,
-    beat_index: usize,
-    beats_total: usize,
-    started: bool,
-}
-
 pub struct Ao486RunResult {
     pub cycles_run: usize,
     pub key_cleared: bool,
@@ -213,6 +211,7 @@ pub struct Ao486Extension {
     dos_int13_cx: u16,
     dos_int13_dx: u16,
     dos_int13_es: u16,
+    dos_int13_frame: int13::InterruptFrame,
     dos_int13_result_ax: u16,
     dos_int13_result_bx: u16,
     dos_int13_result_cx: u16,
@@ -281,7 +280,6 @@ pub struct Ao486Extension {
     io_write_done_idx: usize,
     trace_wr_eip_idx: Option<usize>,
     decode_eip_idx: Option<usize>,
-    code_read_address_idx: Option<usize>,
 }
 
 impl Ao486Extension {
@@ -330,6 +328,7 @@ impl Ao486Extension {
             dos_int13_cx: 0,
             dos_int13_dx: 0,
             dos_int13_es: 0,
+            dos_int13_frame: Default::default(),
             dos_int13_result_ax: 0,
             dos_int13_result_bx: 0,
             dos_int13_result_cx: 0,
@@ -398,7 +397,6 @@ impl Ao486Extension {
             io_write_done_idx: idx(n, "io_write_done"),
             trace_wr_eip_idx: idx_opt(n, "trace_wr_eip"),
             decode_eip_idx: idx_opt(n, "pipeline_inst__decode_inst__eip"),
-            code_read_address_idx: idx_opt(n, "memory_inst__icache_inst__readcode_address"),
         }
     }
 
@@ -444,6 +442,7 @@ impl Ao486Extension {
         self.dos_int13_cx = 0;
         self.dos_int13_dx = 0;
         self.dos_int13_es = 0;
+        self.dos_int13_frame = Default::default();
         self.dos_int13_result_ax = 0;
         self.dos_int13_result_bx = 0;
         self.dos_int13_result_cx = 0;
@@ -654,10 +653,9 @@ impl Ao486Extension {
             let read_response = if reset_active {
                 None
             } else {
-                self.pending_read_burst.filter(|burst| burst.started).map(|burst| {
-                    let addr = burst.base + ((burst.beat_index as u64) * 4);
-                    little_endian_word(self, addr)
-                })
+                self.pending_read_burst
+                    .and_then(ReadBurst::response_address)
+                    .map(|addr| little_endian_word(self, addr))
             };
             let io_read_response = if reset_active {
                 None
@@ -686,12 +684,6 @@ impl Ao486Extension {
             }
 
             core.evaluate();
-            let retargeted_code_burst = self.retarget_code_burst_if_needed(core);
-            if retargeted_code_burst {
-                self.set_signal(core, self.avm_readdatavalid_idx, 0);
-                self.set_signal(core, self.avm_readdata_idx, 0);
-                core.evaluate();
-            }
             let current_io_read_do = !reset_active && self.signal(core, self.io_read_do_idx) != 0;
             let current_io_write_do = !reset_active && self.signal(core, self.io_write_do_idx) != 0;
 
@@ -711,12 +703,8 @@ impl Ao486Extension {
                 self.maybe_seed_post_init_ivt(core);
                 self.handle_interrupt_ack(core);
                 self.advance_timers();
+                self.pending_read_burst = self.pending_read_burst.and_then(ReadBurst::advance);
             }
-            self.advance_read_burst(if retargeted_code_burst {
-                false
-            } else {
-                read_response.is_some()
-            });
             self.reset_cycles_remaining = self.reset_cycles_remaining.saturating_sub(1);
             self.prev_io_read_do = current_io_read_do;
             self.prev_io_write_do = current_io_write_do;
@@ -777,76 +765,10 @@ impl Ao486Extension {
             return;
         }
 
-        let is_code_read = self.current_avm_read_is_code_burst(core);
-        let beats_total = if is_code_read {
-            8
-        } else {
-            (self.signal(core, self.avm_burstcount_idx) as usize).max(1)
-        };
-        let base = if is_code_read {
-            self.code_read_address_idx
-                .map(|idx| self.signal(core, idx) as u64 & !0x3)
-                .unwrap_or_else(|| (self.signal(core, self.avm_address_idx) as u64) << 2)
-        } else {
-            (self.signal(core, self.avm_address_idx) as u64) << 2
-        };
-        self.pending_read_burst = Some(ReadBurst {
-            base,
-            beat_index: 0,
-            beats_total,
-            started: false,
-        });
-    }
-
-    fn retarget_code_burst_if_needed(&mut self, core: &CoreSimulator) -> bool {
-        let Some(code_read_address_idx) = self.code_read_address_idx else {
-            return false;
-        };
-        if !self.current_avm_read_is_code_burst(core) {
-            return false;
-        }
-
-        let target = self.signal(core, code_read_address_idx) as u64 & !0x3;
-        let Some(read_burst) = self.pending_read_burst.as_mut() else {
-            return false;
-        };
-        if read_burst.beats_total != 8 {
-            return false;
-        }
-        if read_burst.started {
-            return false;
-        }
-        if read_burst.base == target {
-            return false;
-        }
-
-        read_burst.base = target;
-        read_burst.beat_index = 0;
-        read_burst.started = false;
-        true
-    }
-
-    fn advance_read_burst(&mut self, delivered: bool) {
-        let Some(mut burst) = self.pending_read_burst else {
-            return;
-        };
-        if !delivered {
-            burst.started = true;
-            self.pending_read_burst = Some(burst);
-            return;
-        }
-
-        burst.beat_index += 1;
-        self.pending_read_burst = if burst.beat_index >= burst.beats_total {
-            None
-        } else {
-            burst.started = true;
-            Some(burst)
-        };
-    }
-
-    fn current_avm_read_is_code_burst(&self, core: &CoreSimulator) -> bool {
-        self.signal(core, self.avm_read_idx) != 0 && (self.signal(core, self.avm_burstcount_idx) as usize) >= 8
+        self.pending_read_burst = Some(ReadBurst::new(
+            self.signal(core, self.avm_address_idx) as u64,
+            self.signal(core, self.avm_burstcount_idx) as usize,
+        ));
     }
 
     fn queue_io_requests_if_needed(
@@ -1125,6 +1047,7 @@ impl Ao486Extension {
                 DOS_INT13_PORT_ES_HI => {
                     self.dos_int13_es = (self.dos_int13_es & 0x00FF) | ((byte as u16) << 8)
                 }
+                int13::SS..=int13::SP_HI => self.dos_int13_frame.write(addr, byte),
                 DOS_INT13_PORT_TRIGGER => self.execute_dos_int13_request(),
                 DOS_INT10_PORT_AX => self.dos_int10_ax = (self.dos_int10_ax & 0xFF00) | (byte as u16),
                 DOS_INT10_PORT_AX_HI => {
@@ -1199,6 +1122,7 @@ impl Ao486Extension {
     }
 
     fn execute_dos_int13_request(&mut self) {
+        let frame = std::mem::take(&mut self.dos_int13_frame);
         let function = ((self.dos_int13_ax >> 8) & 0x00FF) as u8;
         let drive = self.normalize_dos_floppy_drive((self.dos_int13_dx & 0x00FF) as u8);
         self.dos_int13_result_bx = self.dos_int13_bx;
@@ -1226,7 +1150,7 @@ impl Ao486Extension {
                 self.dos_int13_result_ax = self.execute_dos_int13_read_status();
             }
             0x02 => {
-                self.dos_int13_result_ax = self.execute_dos_int13_read();
+                self.dos_int13_result_ax = self.execute_dos_int13_read(frame);
             }
             0x08 => {
                 self.dos_int13_result_ax = self.execute_dos_int13_get_parameters();
@@ -1251,7 +1175,7 @@ impl Ao486Extension {
         status << 8
     }
 
-    fn execute_dos_int13_read(&mut self) -> u16 {
+    fn execute_dos_int13_read(&mut self, frame: int13::InterruptFrame) -> u16 {
         let count = (self.dos_int13_ax & 0x00FF) as usize;
         let buffer = ((self.dos_int13_es as usize) << 4).saturating_add(self.dos_int13_bx as usize);
         let cl = (self.dos_int13_cx & 0x00FF) as u8;
@@ -1285,6 +1209,9 @@ impl Ao486Extension {
         let disk_offset = start_lba.saturating_mul(FLOPPY_BYTES_PER_SECTOR);
 
         for index in 0..byte_count {
+            if frame.contains(buffer + index) {
+                continue;
+            }
             let value = *self.disk.get(&((disk_offset + index) as u64)).unwrap_or(&0);
             self.memory.insert((buffer + index) as u64, value);
         }

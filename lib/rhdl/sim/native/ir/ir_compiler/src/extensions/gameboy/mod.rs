@@ -421,6 +421,7 @@ impl GameBoyExtension {
         let clk_sys_idx = find(&["clk_sys", "gb_core__clk_sys"]);
         let ce_idx = find(&["ce", "gb_core__ce"]);
         let speed_ctrl_ce_idx = find(&["speed_ctrl__ce"]);
+        let speed_ctrl_clkdiv_idx = find(&["speed_ctrl__clkdiv"]);
         let gb_core_ce_idx = find(&["gb_core__ce"]);
         let video_unit_ce_idx = find(&["gb_core__video_unit__ce"]);
         let cpu_clken_idx = find(&["gb_core__cpu_clken", "cpu_clken"]);
@@ -572,6 +573,12 @@ impl GameBoyExtension {
 
         code.push_str("    for _ in 0..n {\n");
 
+        // Each batched DMG cycle represents one CPU clock. Start the wrapper
+        // at phase zero because tick recomputes CE from the divider.
+        if speed_ctrl_clkdiv_idx != INVALID_SIGNAL_IDX {
+            code.push_str(&format!("        signals[{}] = 0; // speed_ctrl__clkdiv\n", speed_ctrl_clkdiv_idx));
+        }
+
         // Force CE and cpu_clken high for DMG mode
         if ce_idx != INVALID_SIGNAL_IDX {
             code.push_str(&format!("        signals[{}] = 1; // ce\n", ce_idx));
@@ -716,15 +723,7 @@ impl GameBoyExtension {
         }
         code.push_str("        }\n\n");
 
-        // Clock rising edge
-        for (i, &clk) in clock_indices.iter().enumerate() {
-            code.push_str(&format!("        old_clocks[{}] = signals[{}];\n", i, clk));
-        }
-        if clk_sys_idx != INVALID_SIGNAL_IDX {
-            code.push_str(&format!("        signals[{}] = 1; // clk_sys high\n", clk_sys_idx));
-        }
-        code.push_str("        tick_inline(signals, &mut old_clocks, &mut next_regs);\n\n");
-
+        // Sample writes and LCD outputs while the clock enable is still high.
         // VRAM write
         if vram_wren_cpu_idx != INVALID_SIGNAL_IDX {
             code.push_str(&format!("        let vram_wren = signals[{}];\n", vram_wren_cpu_idx));
@@ -823,6 +822,14 @@ impl GameBoyExtension {
         code.push_str("        lcd.prev_clkena = lcd_clkena as u32;\n");
         code.push_str("        lcd.prev_vsync = lcd_vsync as u32;\n");
 
+        // Clock rising edge
+        for (i, &clk) in clock_indices.iter().enumerate() {
+            code.push_str(&format!("        old_clocks[{}] = signals[{}];\n", i, clk));
+        }
+        if clk_sys_idx != INVALID_SIGNAL_IDX {
+            code.push_str(&format!("        signals[{}] = 1; // clk_sys high\n", clk_sys_idx));
+        }
+        code.push_str("        tick_inline(signals, &mut old_clocks, &mut next_regs);\n\n");
         code.push_str("    }\n\n");
 
         code.push_str("    GbCycleResult {\n");

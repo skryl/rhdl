@@ -174,7 +174,7 @@ RSpec.describe 'IrCompiler vs IrInterpreter PC Progression' do
       expect(match_rate).to be >= 0.80, "Expected at least 80% transition match rate after alignment, got #{(match_rate * 100).round(1)}%"
     end
 
-    it 'produces identical PC transitions for 500 cycles after boot' do
+    it 'produces identical PC transitions for 500 cycles after boot', timeout: 60 do
       skip 'ROM not available' unless @rom_available
 
       interpreter = create_interpreter

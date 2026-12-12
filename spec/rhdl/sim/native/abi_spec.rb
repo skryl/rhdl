@@ -6,6 +6,12 @@ require 'rhdl/sim/native/ir/simulator'
 require 'rhdl/sim/native/abi'
 
 RSpec.describe RHDL::Sim::Native::ABI do
+  it 'loads the simulation library without publishing its ABI symbols globally' do
+    simulator = described_class::Simulator.allocate
+    expect(Fiddle::Handle).to receive(:new).with('runner.so', Fiddle::RTLD_LAZY)
+    simulator.send(:dlopen_library, 'runner.so')
+  end
+
   it 'keeps the signal opcodes aligned with the IR native ABI' do
     expect(described_class::SIM_SIGNAL_HAS).to eq(RHDL::Sim::Native::IR::Simulator::SIM_SIGNAL_HAS)
     expect(described_class::SIM_SIGNAL_GET_INDEX).to eq(RHDL::Sim::Native::IR::Simulator::SIM_SIGNAL_GET_INDEX)

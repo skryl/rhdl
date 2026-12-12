@@ -2279,16 +2279,14 @@ impl CoreSimulator {
                 let base_val = self.eval_expr_runtime_value_with_cache(base, cache);
                 base_val.slice(*low, *width)
             }
-            ExprDef::Concat { parts, width } => {
-                let mut result = RuntimeValue::zero(*width);
-                for part in parts {
+            ExprDef::Concat { parts, width } => RuntimeValue::concat(
+                parts.iter().map(|part| {
                     let part_width = self.runtime_expr_width(part);
                     let value = self.eval_expr_runtime_value_with_cache(part, cache);
-                    result = result.shl(part_width, *width);
-                    result = result.bitor(&value.mask(part_width), *width);
-                }
-                result.mask(*width)
-            }
+                    (value, part_width)
+                }),
+                *width,
+            ),
             ExprDef::Resize { expr, width } => self
                 .eval_expr_runtime_value_with_cache(expr, cache)
                 .resize(*width),

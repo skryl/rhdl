@@ -43,7 +43,7 @@ module RHDL
             rd, wr = IO.pipe
             pid = Process.spawn(
               RbConfig.ruby, '-e',
-              "require 'fiddle'; lib = Fiddle.dlopen(#{lib_path.inspect}); " \
+              "require 'fiddle'; lib = Fiddle::Handle.new(#{lib_path.inspect}, Fiddle::RTLD_LAZY); " \
               "%w[sim_create sim_destroy sim_poke_bus sim_peek_bus sim_exec sim_query sim_blob].each { |s| lib[s] }; " \
               "print 'ok'",
               out: wr, err: '/dev/null'
@@ -100,7 +100,7 @@ module RHDL
         SIZE_T_PACK = Fiddle::SIZEOF_VOIDP == 8 ? 'Q' : 'L'
 
         def initialize(lib_path, json, config)
-          @lib = Fiddle.dlopen(lib_path)
+          @lib = Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
           bind_functions
 
           error_ptr = alloc_error_ptr

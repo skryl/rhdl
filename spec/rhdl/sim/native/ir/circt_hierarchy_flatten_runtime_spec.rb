@@ -110,6 +110,34 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     )
   end
 
+  it 'preserves shared subexpressions when prefixing each child instance' do
+    mlir = <<~MLIR
+      hw.module @double_square(in %a: i8, out y: i8) {
+        %twice = comb.add %a, %a : i8
+        %square = comb.mul %twice, %twice : i8
+        hw.output %square : i8
+      }
+      hw.module @top(in %a: i8, in %b: i8, out left: i8, out right: i8) {
+        %sum = comb.add %a, %b : i8
+        %first.y = hw.instance "first" @double_square(a: %sum: i8) -> (y: i8)
+        %second.y = hw.instance "second" @double_square(a: %b: i8) -> (y: i8)
+        hw.output %first.y, %second.y : i8, i8
+      }
+    MLIR
+    raised = RHDL::Codegen.raise_circt_components(mlir, top: 'top', strict: true)
+    expect(raised.success?).to be(true), Array(raised.diagnostics).join("\n")
+    flat = raised.components.fetch('top').to_flat_circt_nodes(top_name: 'top')
+
+    assignments = flat.assigns.to_h { |assign| [assign.target.to_s, assign.expr] }
+    expect(assignments.fetch('first__a')).to be_a(ir::BinaryOp)
+    %w[first second].each do |instance|
+      expect(assignments.fetch("#{instance}.y").name.to_s).to eq("#{instance}__y")
+      expr = assignments.fetch("#{instance}__y")
+      expect(expr.left).to equal(expr.right)
+      expect(expr.left.left.name.to_s).to eq("#{instance}__a")
+    end
+  end
+
   it 'evaluates hierarchical package outputs correctly when flattened for JIT runtime' do
     skip 'IR JIT backend unavailable' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
 

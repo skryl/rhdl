@@ -1495,16 +1495,11 @@ pub struct CoreSimulator {
     /// JIT-compiled sequential sample function
     seq_sample_fn: TickFn,
 
-    /// Memory arrays (for mem_read operations)
-    pub memory_arrays: Vec<Vec<u64>>,
-    /// Declared memory widths
+    /// Runtime and host writes share full-width cells. Mirroring all cells on
+    /// each evaluation would make every clock edge scale with memory depth.
+    memory_arrays: Vec<Vec<RuntimeValue>>,
     memory_widths: Vec<usize>,
-    /// Full-width memory arrays used by the runtime evaluator
-    wide_memory_arrays: Vec<Vec<RuntimeValue>>,
-    /// Memory reset snapshots
-    memory_reset_arrays: Vec<Vec<u64>>,
-    /// Full-width memory reset snapshots
-    wide_memory_reset_arrays: Vec<Vec<RuntimeValue>>,
+    memory_reset_arrays: Vec<Vec<RuntimeValue>>,
     /// Memory name to index mapping
     pub memory_name_to_idx: HashMap<String, usize>,
     /// Memory write ports
@@ -1661,17 +1656,15 @@ impl CoreSimulator {
             .collect();
 
         // Build memory arrays
-        let mut memory_arrays: Vec<Vec<u64>> = Vec::new();
+        let mut memory_arrays: Vec<Vec<RuntimeValue>> = Vec::new();
         let mut mem_name_to_idx: HashMap<String, usize> = HashMap::new();
         let mut mem_depths: Vec<usize> = Vec::new();
         let mut mem_widths: Vec<usize> = Vec::new();
 
         for (idx, mem) in ir.memories.iter().enumerate() {
-            let mut data = vec![0u64; mem.depth];
-            for (i, &val) in mem.initial_data.iter().enumerate() {
-                if i < data.len() {
-                    data[i] = val as u64;
-                }
+            let mut data = vec![RuntimeValue::zero(mem.width); mem.depth];
+            for (cell, &val) in data.iter_mut().zip(&mem.initial_data) {
+                *cell = RuntimeValue::from_u128(val, mem.width);
             }
             memory_arrays.push(data);
             mem_name_to_idx.insert(mem.name.clone(), idx);
@@ -1682,14 +1675,7 @@ impl CoreSimulator {
         let wide_signals: Vec<RuntimeValue> = signals.iter().enumerate()
             .map(|(idx, &value)| RuntimeValue::from_u128(value as SimValue, widths.get(idx).copied().unwrap_or(0)))
             .collect();
-        let wide_memory_arrays: Vec<Vec<RuntimeValue>> = memory_arrays.iter().enumerate()
-            .map(|(mem_idx, mem)| {
-                let width = *mem_widths.get(mem_idx).unwrap_or(&64);
-                mem.iter().map(|&value| RuntimeValue::from_u128(value as SimValue, width)).collect()
-            })
-            .collect();
         let memory_reset_arrays = memory_arrays.clone();
-        let wide_memory_reset_arrays = wide_memory_arrays.clone();
         let mut compiler = JitCompiler::new()?;
         compiler.set_mappings(name_to_idx.clone(), widths.clone(), mem_name_to_idx.clone(), mem_depths.clone());
         let comb_assigns: Vec<(usize, ExprDef)> = compiler.compute_assignment_levels(&ir.assigns)
@@ -1768,9 +1754,7 @@ impl CoreSimulator {
             seq_sample_fn,
             memory_arrays,
             memory_widths: mem_widths,
-            wide_memory_arrays,
             memory_reset_arrays,
-            wide_memory_reset_arrays,
             memory_name_to_idx: mem_name_to_idx,
             write_ports,
             sync_read_ports,
@@ -1812,7 +1796,7 @@ impl CoreSimulator {
     }
 
     fn memory_runtime_value(&self, memory_idx: usize, width: usize, addr: usize) -> RuntimeValue {
-        self.wide_memory_arrays
+        self.memory_arrays
             .get(memory_idx)
             .and_then(|mem| mem.get(addr))
             .cloned()
@@ -1821,16 +1805,22 @@ impl CoreSimulator {
     }
 
     fn store_memory_runtime_value(&mut self, memory_idx: usize, width: usize, addr: usize, value: RuntimeValue) {
-        let masked = value.mask(width);
-        if let Some(mem) = self.wide_memory_arrays.get_mut(memory_idx) {
-            if addr < mem.len() {
-                mem[addr] = masked.clone();
-            }
+        if let Some(cell) = self.memory_arrays.get_mut(memory_idx).and_then(|mem| mem.get_mut(addr)) {
+            *cell = value.mask(width);
         }
-        if let Some(mem) = self.memory_arrays.get_mut(memory_idx) {
-            if addr < mem.len() {
-                mem[addr] = Self::low_word(masked.low_u128());
-            }
+    }
+
+    pub(crate) fn write_memory_bytes(&mut self, memory_idx: usize, offset: usize, bytes: &[u8]) {
+        let Some(mem) = self.memory_arrays.get_mut(memory_idx) else {
+            return;
+        };
+        let depth = mem.len();
+        if depth == 0 {
+            return;
+        }
+        let width = self.memory_widths[memory_idx];
+        for (i, &byte) in bytes.iter().enumerate() {
+            mem[(offset + i) % depth] = RuntimeValue::from_u128(byte as SimValue, width);
         }
     }
 
@@ -1995,22 +1985,20 @@ impl CoreSimulator {
                 let base_val = self.eval_expr_runtime_with_cache(base, cache);
                 base_val.slice(*low, *width)
             }
-            ExprDef::Concat { parts, width } => {
-                let mut result = RuntimeValue::zero(*width);
-                for part in parts {
+            ExprDef::Concat { parts, width } => RuntimeValue::concat(
+                parts.iter().map(|part| {
                     let part_width = Self::runtime_expr_width(part, &self.widths, &self.name_to_idx);
                     let value = self.eval_expr_runtime_with_cache(part, cache);
-                    result = result.shl(part_width, *width);
-                    result = result.bitor(&value.mask(part_width), *width);
-                }
-                result.mask(*width)
-            }
+                    (value, part_width)
+                }),
+                *width,
+            ),
             ExprDef::Resize { expr, width } => self.eval_expr_runtime_with_cache(expr, cache).resize(*width),
             ExprDef::MemRead { memory, addr, width } => {
                 let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
                     return RuntimeValue::zero(*width);
                 };
-                let Some(mem) = self.wide_memory_arrays.get(memory_idx) else {
+                let Some(mem) = self.memory_arrays.get(memory_idx) else {
                     return RuntimeValue::zero(*width);
                 };
                 if mem.is_empty() {
@@ -2078,7 +2066,7 @@ impl CoreSimulator {
                     }
                 }
 
-                let Some(mem) = self.wide_memory_arrays.get(rp.memory_idx) else {
+                let Some(mem) = self.memory_arrays.get(rp.memory_idx) else {
                     continue;
                 };
                 if mem.is_empty() {
@@ -2173,19 +2161,6 @@ impl CoreSimulator {
                 self.wide_signals[idx] = RuntimeValue::from_u128(value as SimValue, self.widths[idx]);
             }
         }
-
-        for ((low_mem, wide_mem), &width) in self
-            .memory_arrays
-            .iter()
-            .zip(self.wide_memory_arrays.iter_mut())
-            .zip(self.memory_widths.iter())
-        {
-            for (idx, &value) in low_mem.iter().enumerate() {
-                if idx < wide_mem.len() {
-                    wide_mem[idx] = RuntimeValue::from_u128(value as SimValue, width);
-                }
-            }
-        }
     }
 
     fn sync_low_views_from_wide(&mut self) {
@@ -2194,27 +2169,19 @@ impl CoreSimulator {
                 self.signals[idx] = Self::low_word(value.low_u128());
             }
         }
-
-        for (wide_mem, low_mem) in self.wide_memory_arrays.iter().zip(self.memory_arrays.iter_mut()) {
-            for (idx, value) in wide_mem.iter().enumerate() {
-                if idx < low_mem.len() {
-                    low_mem[idx] = Self::low_word(value.low_u128());
-                }
-            }
-        }
     }
 
     #[inline(always)]
     fn evaluate_no_clock_capture(&mut self) {
         self.sync_wide_from_low_views();
-        let comb_assigns = self.comb_assigns.clone();
         let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
         unsafe {
             (*cache).next_epoch();
-            for (target_idx, expr) in comb_assigns {
-                let width = self.widths.get(target_idx).copied().unwrap_or(0);
-                let value = self.eval_expr_runtime_with_cache(&expr, &mut *cache);
-                self.store_signal_runtime_value(target_idx, width, value);
+            for idx in 0..self.comb_assigns.len() {
+                let (target_idx, expr) = &self.comb_assigns[idx];
+                let width = self.widths[*target_idx];
+                let value = self.eval_expr_runtime_with_cache(expr, &mut *cache);
+                self.store_signal_runtime_value(*target_idx, width, value);
             }
         }
     }
@@ -2421,9 +2388,6 @@ impl CoreSimulator {
         for (mem, initial) in self.memory_arrays.iter_mut().zip(self.memory_reset_arrays.iter()) {
             mem.clone_from(initial);
         }
-        for (mem, initial) in self.wide_memory_arrays.iter_mut().zip(self.wide_memory_reset_arrays.iter()) {
-            mem.clone_from(initial);
-        }
         self.sync_low_views_from_wide();
     }
 
@@ -2446,6 +2410,36 @@ impl CoreSimulator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn memory_preserves_high_bits_across_evaluation_host_writes_and_reset() {
+        let initial = 1u128 << 70;
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "wide_memory", "ports": [], "nets": [], "regs": [],
+                "assigns": [], "processes": [], "instances": [],
+                "memories": [{
+                    "name": "mem", "width": 80, "depth": 3,
+                    "initial_data": [initial.to_string(), initial.to_string()]
+                }],
+                "write_ports": [], "sync_read_ports": [], "parameters": {}
+            }]
+        }).to_string();
+        let mut sim = CoreSimulator::new(&payload).unwrap();
+        sim.evaluate();
+        assert_eq!(sim.memory_runtime_value(0, 80, 0).low_u128(), initial);
+
+        sim.write_memory_bytes(0, 2, &[42, 75]);
+        sim.tick();
+        assert_eq!(sim.memory_runtime_value(0, 80, 2).low_u128(), 42);
+        assert_eq!(sim.memory_runtime_value(0, 80, 0).low_u128(), 75);
+        assert_eq!(sim.memory_runtime_value(0, 80, 1).low_u128(), initial);
+
+        sim.reset();
+        assert_eq!(sim.memory_runtime_value(0, 80, 0).low_u128(), initial);
+        assert_eq!(sim.memory_runtime_value(0, 80, 2).low_u128(), 0);
+    }
 
     fn counter_noncompact_payload() -> String {
         json!({
@@ -2593,20 +2587,30 @@ mod tests {
     }
 
     #[test]
-    fn compact_counter_payload_parses_to_expected_seq_expr() {
-        let compact_payload = counter_compact_payload();
-        let sim = CoreSimulator::new(&compact_payload).unwrap();
-        assert_eq!(sim.seq_exprs.len(), 1);
+    fn compact_counter_preserves_guarded_sequential_assignments() {
+        let sim = CoreSimulator::new(&counter_compact_payload()).unwrap();
+        let q = sim.name_to_idx["q"];
+        assert_eq!(sim.seq_targets, [q, q]);
+        let [ExprDef::ExprRef { id: reset, .. }, ExprDef::ExprRef { id: update, .. }] =
+            sim.seq_exprs.as_slice()
+        else {
+            panic!("expected pooled reset and update expressions: {:?}", sim.seq_exprs);
+        };
 
-        match &sim.seq_exprs[0] {
-            ExprDef::Mux { condition, when_true, when_false, width } => {
-                assert_eq!(*width, 4);
-                assert!(matches!(condition.as_ref(), ExprDef::Signal { name, width: 1 } if name == "rst"));
-                assert!(matches!(when_true.as_ref(), ExprDef::Literal { width: 4, .. }));
-                assert!(matches!(when_false.as_ref(), ExprDef::Mux { width: 5, .. }));
-            }
-            other => panic!("unexpected compact seq expr: {other:?}"),
-        }
+        // Each guarded assignment retains its predecessor on the inactive path.
+        let ExprDef::Mux { condition, when_true, when_false, width: 4 } = &sim.exprs[*reset] else {
+            panic!("expected a four-bit reset mux");
+        };
+        assert!(matches!(condition.as_ref(), ExprDef::ExprRef { id, .. }
+            if matches!(&sim.exprs[*id], ExprDef::Signal { name, width: 1 } if name == "rst")));
+        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value: 0, width: 4 }));
+        assert!(matches!(when_false.as_ref(), ExprDef::Signal { name, width: 4 } if name == "q"));
+
+        let ExprDef::Mux { when_true, when_false, width: 5, .. } = &sim.exprs[*update] else {
+            panic!("expected a five-bit update mux");
+        };
+        assert!(matches!(when_true.as_ref(), ExprDef::Mux { width: 5, .. }));
+        assert!(matches!(when_false.as_ref(), ExprDef::ExprRef { id, .. } if id == reset));
     }
 
     #[test]

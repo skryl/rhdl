@@ -1621,7 +1621,7 @@ pub unsafe extern "C" fn jit_sim_get_memory_idx(
 }
 
 /// Bulk write bytes into a memory array by index
-/// Values are stored as u64 (byte value in low 8 bits).
+/// Each byte replaces one cell, wrapping at the declared depth.
 #[no_mangle]
 pub unsafe extern "C" fn jit_sim_mem_write_bytes(
     ctx: *mut JitSimContext,
@@ -1634,24 +1634,8 @@ pub unsafe extern "C" fn jit_sim_mem_write_bytes(
         return;
     }
     let ctx = &mut *ctx;
-    let mem_idx = mem_idx as usize;
-    if mem_idx >= ctx.core.memory_arrays.len() {
-        return;
-    }
-
-    let mem = &mut ctx.core.memory_arrays[mem_idx];
-    if mem.is_empty() {
-        return;
-    }
-
-    let start = offset as usize;
-    let depth = mem.len();
     let data = slice::from_raw_parts(data, data_len);
-
-    for (i, &b) in data.iter().enumerate() {
-        let addr = (start + i) % depth;
-        mem[addr] = b as u64;
-    }
+    ctx.core.write_memory_bytes(mem_idx as usize, offset as usize, data);
 }
 
 /// Poke by index

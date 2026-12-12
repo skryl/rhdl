@@ -656,6 +656,38 @@ RSpec.describe 'IR simulator input formats' do
       end
     end
 
+    it 'evaluates two-state comb operations with the bin modifier' do
+      mlir = <<~MLIR
+        hw.module @two_state(in %clk: i1, in %sel: i1, in %a: i8, in %b: i8, out q: i8, out diff: i8, out same: i1) {
+          %clock = seq.to_clock %clk
+          %selected = comb.mux bin %sel, %a, %b : i8
+          %q = seq.firreg %selected clock %clock : i8
+          %xor = comb.xor bin %a, %b : i8
+          %eq = comb.icmp bin eq %a, %b : i8
+          hw.output %q, %xor, %eq : i8, i8, i1
+        }
+      MLIR
+
+      [
+        [:interpreter, RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE],
+        [:jit, RHDL::Sim::Native::IR::JIT_AVAILABLE],
+        [:compiler, RHDL::Sim::Native::IR::COMPILER_AVAILABLE]
+      ].each do |backend, available|
+        next unless available
+
+        sim = RHDL::Sim::Native::IR::Simulator.new(mlir, backend: backend, input_format: :mlir)
+        [[0, 45, 30], [1, 45, 30], [1, 30, 30]].each do |sel, a, b|
+          sim.poke('sel', sel)
+          sim.poke('a', a)
+          sim.poke('b', b)
+          step_clock_only(sim)
+          expect(sim.peek('q')).to eq(sel == 1 ? a : b)
+          expect(sim.peek('diff')).to eq(a ^ b)
+          expect(sim.peek('same')).to eq(a == b ? 1 : 0)
+        end
+      end
+    end
+
     it 'accepts variadic comb ops emitted by source-backed MLIR export' do
       mlir = variadic_comb_mlir
 
@@ -724,6 +756,44 @@ RSpec.describe 'IR simulator input formats' do
         expect(sim.has_signal?('passthrough__y')).to be(true)
         expect(sim.has_signal?('src.y')).to be(false)
         expect(sim.has_signal?('passthrough.y')).to be(false)
+      end
+    end
+
+    it 'reads zero-latency seq.firmem ports without waiting for another clock edge' do
+      mlir = <<~MLIR
+        hw.module @memory(in %clk: i1, in %addr: i2, in %data: i8, in %we: i1, out y: i8) {
+          %clock = seq.to_clock %clk
+          %mem = seq.firmem 0, 1, undefined, port_order : <4 x 8>
+          seq.firmem.write_port %mem[%addr] = %data, clock %clock enable %we : <4 x 8>
+          %rd = seq.firmem.read_port %mem[%addr], clock %clock : <4 x 8>
+          hw.output %rd : i8
+        }
+      MLIR
+
+      [
+        [:interpreter, RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE],
+        [:jit, RHDL::Sim::Native::IR::JIT_AVAILABLE],
+        [:compiler, RHDL::Sim::Native::IR::COMPILER_AVAILABLE]
+      ].each do |backend, available|
+        next unless available
+
+        sim = RHDL::Sim::Native::IR::Simulator.new(mlir, backend: backend, input_format: :mlir)
+        sim.poke('we', 1)
+        [13, 27].each_with_index do |value, address|
+          sim.poke('addr', address)
+          sim.poke('data', value)
+          sim.poke('clk', 0)
+          sim.evaluate
+          sim.poke('clk', 1)
+          sim.tick
+        end
+        sim.poke('we', 0)
+        sim.poke('clk', 0)
+        [13, 27].each_with_index do |value, address|
+          sim.poke('addr', address)
+          sim.evaluate
+          expect(sim.peek('y')).to eq(value)
+        end
       end
     end
 

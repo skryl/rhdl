@@ -1,6 +1,6 @@
 # Native IR MLIR Frontend PRD
 
-Status: In Progress
+Status: Completed 2026-12-12
 Date: 2026-03-19
 
 ## Context
@@ -101,7 +101,7 @@ Exit Criteria:
 - [x] Phase 1 baseline failure captured
 - [x] Phase 2 shared native frontend implemented
 - [x] Phase 2 MLIR execution specs green
-- [ ] Phase 3 targeted native regressions green
+- [x] Phase 3 targeted native regressions green
 - [x] Phase 3 MLIR/frontend-specific regressions green
 - [x] PRD status/checklist/command log updated
 
@@ -149,3 +149,20 @@ Exit Criteria:
   - Green: the imported AO486 `l1_icache` startup sweep now reaches the first `MEM_REQ` on the MLIR frontend path
 - `bundle exec rspec spec/examples/ao486/import/unit/cache/l1_icache_runtime_spec.rb -e 'delays the first memory request until the startup tag clear sweep completes on IR JIT'`
   - Green: both the legacy flattened path and the MLIR frontend path pass together
+
+## Final regression check on 2026-12-12
+
+The compiler now accepts the supported mixed execution path, and compact
+JSON retains parent probes for child outputs. The AO486 reset vector and
+instruction cache startup tests pass through both import paths. Earlier
+failures in the command log record the development sequence.
+
+- `cargo test` in `ir_compiler`, `ir_interpreter` and `ir_jit` passed
+  33 tests in total after rebuilding the shared libraries.
+- The focused native simulator and extension run passed 71 examples.
+- The combined run of `circt_hierarchy_flatten_runtime_spec.rb`,
+  `ir_simulator_input_format_spec.rb`, `l1_icache_runtime_spec.rb` and
+  AO486's `headless_runner_spec.rb` passed 55 examples.
+- `bundle exec rspec spec/examples/ao486/import/unit/runtime_inventory_spec.rb`
+  passed all five examples, including all 128 tag addresses in both raised
+  and flattened IR.

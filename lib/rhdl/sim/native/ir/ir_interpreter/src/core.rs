@@ -1621,16 +1621,14 @@ impl CoreSimulator {
                 let base_val = self.eval_expr_runtime_with_cache(base, cache);
                 base_val.slice(*low, *width)
             }
-            ExprDef::Concat { parts, width } => {
-                let mut result = RuntimeValue::zero(*width);
-                for part in parts {
+            ExprDef::Concat { parts, width } => RuntimeValue::concat(
+                parts.iter().map(|part| {
                     let part_width = Self::runtime_expr_width(part, &self.widths, &self.name_to_idx);
                     let value = self.eval_expr_runtime_with_cache(part, cache);
-                    result = result.shl(part_width, *width);
-                    result = result.bitor(&value.mask(part_width), *width);
-                }
-                result.mask(*width)
-            }
+                    (value, part_width)
+                }),
+                *width,
+            ),
             ExprDef::Resize { expr, width } => self.eval_expr_runtime_with_cache(expr, cache).resize(*width),
             ExprDef::MemRead { memory, addr, width } => {
                 let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
@@ -1692,8 +1690,7 @@ impl CoreSimulator {
             for idx in 0..self.seq_exprs.len() {
                 let target_idx = self.seq_targets.get(idx).copied().unwrap_or(0);
                 let target_width = self.widths.get(target_idx).copied().unwrap_or(0);
-                let expr = self.seq_exprs[idx].clone();
-                let value = self.eval_expr_runtime_with_cache(&expr, &mut *cache);
+                let value = self.eval_expr_runtime_with_cache(&self.seq_exprs[idx], &mut *cache);
                 self.store_next_reg_runtime_value(idx, target_width, value);
             }
         }
@@ -2471,13 +2468,13 @@ impl CoreSimulator {
     #[inline(always)]
     fn evaluate_no_clock_capture(&mut self) {
         if !self.use_flat_ops {
-            let runtime_comb_assigns = self.runtime_comb_assigns.clone();
             let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
             unsafe {
                 (*cache).next_epoch();
-                for (target_idx, expr) in runtime_comb_assigns {
-                    let value = self.eval_expr_runtime_with_cache(&expr, &mut *cache);
-                    self.store_signal_runtime_value(target_idx, self.widths[target_idx], value);
+                for idx in 0..self.runtime_comb_assigns.len() {
+                    let (target_idx, expr) = &self.runtime_comb_assigns[idx];
+                    let value = self.eval_expr_runtime_with_cache(expr, &mut *cache);
+                    self.store_signal_runtime_value(*target_idx, self.widths[*target_idx], value);
                 }
             }
             return;
@@ -2935,20 +2932,30 @@ mod tests {
     }
 
     #[test]
-    fn compact_counter_payload_parses_to_expected_seq_expr() {
-        let compact_payload = counter_compact_payload();
-        let sim = CoreSimulator::new(&compact_payload).unwrap();
-        assert_eq!(sim.seq_exprs.len(), 1);
+    fn compact_counter_preserves_guarded_sequential_assignments() {
+        let sim = CoreSimulator::new(&counter_compact_payload()).unwrap();
+        let q = sim.name_to_idx["q"];
+        assert_eq!(sim.seq_targets, [q, q]);
+        let [ExprDef::ExprRef { id: reset, .. }, ExprDef::ExprRef { id: update, .. }] =
+            sim.seq_exprs.as_slice()
+        else {
+            panic!("expected pooled reset and update expressions: {:?}", sim.seq_exprs);
+        };
 
-        match &sim.seq_exprs[0] {
-            ExprDef::Mux { condition, when_true, when_false, width } => {
-                assert_eq!(*width, 4);
-                assert!(matches!(condition.as_ref(), ExprDef::Signal { name, width: 1 } if name == "rst"));
-                assert!(matches!(when_true.as_ref(), ExprDef::Literal { width: 4, .. }));
-                assert!(matches!(when_false.as_ref(), ExprDef::Mux { width: 5, .. }));
-            }
-            other => panic!("unexpected compact seq expr: {other:?}"),
-        }
+        // Each guarded assignment retains its predecessor on the inactive path.
+        let ExprDef::Mux { condition, when_true, when_false, width: 4 } = &sim.exprs[*reset] else {
+            panic!("expected a four-bit reset mux");
+        };
+        assert!(matches!(condition.as_ref(), ExprDef::ExprRef { id, .. }
+            if matches!(&sim.exprs[*id], ExprDef::Signal { name, width: 1 } if name == "rst")));
+        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value: 0, width: 4 }));
+        assert!(matches!(when_false.as_ref(), ExprDef::Signal { name, width: 4 } if name == "q"));
+
+        let ExprDef::Mux { when_true, when_false, width: 5, .. } = &sim.exprs[*update] else {
+            panic!("expected a five-bit update mux");
+        };
+        assert!(matches!(when_true.as_ref(), ExprDef::Mux { width: 5, .. }));
+        assert!(matches!(when_false.as_ref(), ExprDef::ExprRef { id, .. } if id == reset));
     }
 
     #[test]

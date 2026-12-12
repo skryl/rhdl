@@ -44,6 +44,7 @@ pub struct GameBoyExtension {
     pub clk_sys_idx: usize,
     pub ce_idx: usize,
     pub speed_ctrl_ce_idx: usize,
+    pub speed_ctrl_clkdiv_idx: usize,
     pub gb_core_ce_idx: usize,
     pub video_unit_ce_idx: usize,
     pub cpu_clken_idx: usize,
@@ -125,6 +126,7 @@ impl GameBoyExtension {
             clk_sys_idx: find(&["clk_sys", "gb_core__clk_sys"]),
             ce_idx: find(&["ce", "gb_core__ce"]),
             speed_ctrl_ce_idx: find(&["speed_ctrl__ce"]),
+            speed_ctrl_clkdiv_idx: find(&["speed_ctrl__clkdiv"]),
             gb_core_ce_idx: find(&["gb_core__ce"]),
             video_unit_ce_idx: find(&["gb_core__video_unit__ce"]),
             cpu_clken_idx: find(&["gb_core__cpu_clken", "cpu_clken"]),
@@ -304,6 +306,12 @@ impl GameBoyExtension {
         let mut frames_completed: u32 = 0;
 
         for _ in 0..n {
+            // Each batched DMG cycle represents one CPU clock. Start the wrapper
+            // at phase zero because tick recomputes CE from the divider.
+            if self.speed_ctrl_clkdiv_idx != INVALID_SIGNAL_IDX {
+                Self::poke(core, self.speed_ctrl_clkdiv_idx, 0);
+            }
+
             // Force CE signals for DMG mode
             if self.ce_idx != INVALID_SIGNAL_IDX {
                 Self::poke(core, self.ce_idx, 1);
@@ -388,16 +396,7 @@ impl GameBoyExtension {
                 Self::poke(core, self.zpram_q_a_idx, self.zpram[zpram_addr] as u64);
             }
 
-            // Clock rising edge - save all clock values BEFORE raising clk_sys
-            // This is critical: we need to capture old clock values of derived clocks
-            // (like gb_core__cpu__clk) which are 0 right now, so that after evaluate
-            // propagates clk_sys=1 through the assign chain, we detect rising edges
-            for (i, &clk_idx) in core.clock_indices.iter().enumerate() {
-                core.prev_clock_values[i] = core.signals[clk_idx];
-            }
-            Self::poke(core, self.clk_sys_idx, 1);
-            core.tick_forced();
-
+            // Sample writes and LCD outputs while the clock enable is still high.
             // VRAM write
             let vram_wren = Self::peek(core, self.vram_wren_cpu_idx);
             if vram_wren != 0 {
@@ -444,6 +443,16 @@ impl GameBoyExtension {
 
             self.lcd_state.prev_clkena = lcd_clkena as u32;
             self.lcd_state.prev_vsync = lcd_vsync as u32;
+
+            // Clock rising edge - save all clock values BEFORE raising clk_sys
+            // This is critical: we need to capture old clock values of derived clocks
+            // (like gb_core__cpu__clk) which are 0 right now, so that after evaluate
+            // propagates clk_sys=1 through the assign chain, we detect rising edges
+            for (i, &clk_idx) in core.clock_indices.iter().enumerate() {
+                core.prev_clock_values[i] = core.signals[clk_idx];
+            }
+            Self::poke(core, self.clk_sys_idx, 1);
+            core.tick_forced();
         }
 
         GbCycleResult {

@@ -124,7 +124,7 @@ module RHDL
           end
 
           sign_darwin_shared_library(lib_path)
-          Fiddle.dlopen(lib_path)
+          Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
         rescue Fiddle::DLError
           raise unless RbConfig::CONFIG['host_os'] =~ /darwin/
 
@@ -132,7 +132,7 @@ module RHDL
           # the first load even after an ad-hoc sign. Re-sign and retry once.
           sign_darwin_shared_library(lib_path)
           sleep 0.1
-          Fiddle.dlopen(lib_path)
+          Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
         end
 
         private
