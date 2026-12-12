@@ -4,195 +4,14 @@
 //! any example-specific code. Extensions for Apple II and MOS6502
 //! are in separate modules.
 
-use serde::Deserialize;
-use crate::runtime_frontend::{parse_module, ExpressionStorage};
+use crate::runtime_frontend::parse_module;
+pub use crate::runtime_frontend::model::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::signal_value::{
-    deserialize_optional_signal_value,
-    deserialize_signal_values,
-    deserialize_signed_signal_value,
-    SignalValue,
-    SignedSignalValue,
-};
 use crate::runtime_value::RuntimeValue;
 
 type SimValue = u128;
-
-// ============================================================================
-// IR Data Structures
-// ============================================================================
-
-/// Port direction
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    In,
-    Out,
-}
-
-/// Port definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct PortDef {
-    pub name: String,
-    pub direction: Direction,
-    pub width: usize,
-}
-
-/// Wire/net definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct NetDef {
-    pub name: String,
-    pub width: usize,
-}
-
-/// Register definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct RegDef {
-    pub name: String,
-    pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_optional_signal_value")]
-    pub reset_value: Option<SignalValue>,
-}
-
-/// Expression types (JSON deserialization)
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ExprDef {
-    Signal { name: String, width: usize },
-    Literal {
-        #[serde(deserialize_with = "deserialize_signed_signal_value")]
-        value: SignedSignalValue,
-        width: usize
-    },
-    ExprRef { id: usize, width: usize },
-    #[serde(alias = "unary")]
-    UnaryOp { op: String, operand: Box<ExprDef>, width: usize },
-    #[serde(alias = "binary")]
-    BinaryOp { op: String, left: Box<ExprDef>, right: Box<ExprDef>, width: usize },
-    Mux { condition: Box<ExprDef>, when_true: Box<ExprDef>, when_false: Box<ExprDef>, width: usize },
-    #[allow(dead_code)]
-    Slice {
-        base: Box<ExprDef>,
-        #[serde(alias = "range_begin")]
-        low: usize,
-        #[serde(alias = "range_end")]
-        high: usize,
-        width: usize,
-    },
-    Concat { parts: Vec<ExprDef>, width: usize },
-    Resize { expr: Box<ExprDef>, width: usize },
-    #[serde(alias = "memory_read")]
-    MemRead { memory: String, addr: Box<ExprDef>, width: usize },
-}
-
-/// Assignment (combinational)
-#[derive(Debug, Clone, Deserialize)]
-pub struct AssignDef {
-    pub target: String,
-    pub expr: ExprDef,
-}
-
-/// Sequential assignment
-#[derive(Debug, Clone, Deserialize)]
-pub struct SeqAssignDef {
-    pub target: String,
-    pub expr: ExprDef,
-}
-
-/// Process (sequential block)
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProcessDef {
-    #[allow(dead_code)]
-    pub name: String,
-    pub clock: Option<String>,
-    pub clocked: bool,
-    pub statements: Vec<SeqAssignDef>,
-}
-
-/// Memory definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoryDef {
-    pub name: String,
-    pub depth: usize,
-    #[allow(dead_code)]
-    pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_signal_values")]
-    pub initial_data: Vec<SignalValue>,
-}
-
-/// Memory write port definition (synchronous)
-#[derive(Debug, Clone, Deserialize)]
-pub struct WritePortDef {
-    pub memory: String,
-    pub clock: String,
-    pub addr: ExprDef,
-    pub data: ExprDef,
-    pub enable: ExprDef,
-}
-
-/// Complete module IR
-#[derive(Debug, Clone, Deserialize)]
-pub struct ModuleIR {
-    #[allow(dead_code)]
-    pub name: String,
-    pub ports: Vec<PortDef>,
-    pub nets: Vec<NetDef>,
-    pub regs: Vec<RegDef>,
-    #[serde(default)]
-    pub exprs: Vec<ExprDef>,
-    pub assigns: Vec<AssignDef>,
-    pub processes: Vec<ProcessDef>,
-    #[serde(default)]
-    pub memories: Vec<MemoryDef>,
-    #[serde(default)]
-    pub write_ports: Vec<WritePortDef>,
-}
-
-#[derive(Default)]
-struct RuntimeExprEvalCache {
-    epoch: u32,
-    marks: Vec<u32>,
-    values: Vec<RuntimeValue>,
-}
-
-impl RuntimeExprEvalCache {
-    fn new(expr_count: usize) -> Self {
-        Self {
-            epoch: 1,
-            marks: vec![0; expr_count],
-            values: vec![RuntimeValue::Narrow(0); expr_count],
-        }
-    }
-
-    fn next_epoch(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.marks.fill(0);
-            self.epoch = 1;
-        }
-    }
-
-    fn get(&self, id: usize) -> Option<RuntimeValue> {
-        if self.marks.get(id).copied() == Some(self.epoch) {
-            self.values.get(id).cloned()
-        } else {
-            None
-        }
-    }
-
-    fn store(&mut self, id: usize, value: RuntimeValue) {
-        if let Some(mark) = self.marks.get_mut(id) {
-            *mark = self.epoch;
-        }
-        if let Some(slot) = self.values.get_mut(id) {
-            *slot = value;
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct ResolvedWritePort {
@@ -269,68 +88,12 @@ pub struct CoreSimulator {
 }
 
 include!("../../common/runtime_clock.rs");
+include!("../../common/runtime_eval.rs");
 
 impl CoreSimulator {
-    fn compute_expr_ref_use_counts(ir: &ModuleIR) -> Vec<usize> {
-        let mut counts = vec![0usize; ir.exprs.len()];
-
-        for expr in &ir.exprs {
-            Self::accumulate_direct_expr_ref_uses(expr, &mut counts);
-        }
-        for assign in &ir.assigns {
-            Self::accumulate_direct_expr_ref_uses(&assign.expr, &mut counts);
-        }
-        for process in &ir.processes {
-            for stmt in &process.statements {
-                Self::accumulate_direct_expr_ref_uses(&stmt.expr, &mut counts);
-            }
-        }
-        for port in &ir.write_ports {
-            Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
-            Self::accumulate_direct_expr_ref_uses(&port.data, &mut counts);
-            Self::accumulate_direct_expr_ref_uses(&port.enable, &mut counts);
-        }
-
-        counts
-    }
-
-    fn accumulate_direct_expr_ref_uses(expr: &ExprDef, counts: &mut [usize]) {
-        match expr {
-            ExprDef::Signal { .. } | ExprDef::Literal { .. } => {}
-            ExprDef::ExprRef { id, .. } => {
-                if let Some(count) = counts.get_mut(*id) {
-                    *count += 1;
-                }
-            }
-            ExprDef::UnaryOp { operand, .. } => Self::accumulate_direct_expr_ref_uses(operand, counts),
-            ExprDef::BinaryOp { left, right, .. } => {
-                Self::accumulate_direct_expr_ref_uses(left, counts);
-                Self::accumulate_direct_expr_ref_uses(right, counts);
-            }
-            ExprDef::Mux {
-                condition,
-                when_true,
-                when_false,
-                ..
-            } => {
-                Self::accumulate_direct_expr_ref_uses(condition, counts);
-                Self::accumulate_direct_expr_ref_uses(when_true, counts);
-                Self::accumulate_direct_expr_ref_uses(when_false, counts);
-            }
-            ExprDef::Slice { base, .. } => Self::accumulate_direct_expr_ref_uses(base, counts),
-            ExprDef::Concat { parts, .. } => {
-                for part in parts {
-                    Self::accumulate_direct_expr_ref_uses(part, counts);
-                }
-            }
-            ExprDef::Resize { expr, .. } => Self::accumulate_direct_expr_ref_uses(expr, counts),
-            ExprDef::MemRead { addr, .. } => Self::accumulate_direct_expr_ref_uses(addr, counts),
-        }
-    }
-
     pub fn new(json: &str) -> Result<Self, String> {
-        let ir: ModuleIR = parse_module(json, ExpressionStorage::Pooled)?;
-        let expr_ref_use_counts = Self::compute_expr_ref_use_counts(&ir);
+        let ir: ModuleIR = parse_module(json)?;
+        let expr_ref_use_counts = ir.expr_ref_use_counts();
         let expr_count = ir.exprs.len();
 
         let mut signals = Vec::new();
@@ -442,13 +205,8 @@ impl CoreSimulator {
         let memory_reset_arrays = memory_arrays.clone();
         let mut compiler = JitCompiler::new(&ir.exprs)?;
         compiler.set_mappings(name_to_idx.clone(), widths.clone(), mem_name_to_idx.clone(), mem_depths.clone());
-        let comb_assigns: Vec<(usize, ExprDef)> = compiler.compute_assignment_levels(&ir.assigns)
-            .into_iter()
-            .flatten()
-            .filter_map(|assign_idx| {
-                let assign = ir.assigns.get(assign_idx)?;
-                name_to_idx.get(&assign.target).copied().map(|idx| (idx, assign.expr.clone()))
-            })
+        let comb_assigns = ir.assigns.iter()
+            .filter_map(|assign| name_to_idx.get(&assign.target).map(|&idx| (idx, assign.expr.clone())))
             .collect();
 
         let mut write_ports: Vec<ResolvedWritePort> = Vec::new();
@@ -610,161 +368,12 @@ impl CoreSimulator {
         }
     }
 
-    fn runtime_expr_width(expr: &ExprDef, widths: &[usize], name_to_idx: &HashMap<String, usize>) -> usize {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                name_to_idx.get(name).and_then(|&idx| widths.get(idx).copied()).unwrap_or(*width)
-            }
-            ExprDef::Literal { width, .. } => *width,
-            ExprDef::ExprRef { width, .. } => *width,
-            ExprDef::UnaryOp { width, .. } => *width,
-            ExprDef::BinaryOp { width, .. } => *width,
-            ExprDef::Mux { width, .. } => *width,
-            ExprDef::Slice { width, .. } => *width,
-            ExprDef::Concat { width, .. } => *width,
-            ExprDef::Resize { width, .. } => *width,
-            ExprDef::MemRead { width, .. } => *width,
-        }
+    fn expression_pool(&self) -> &[ExprDef] {
+        &self.exprs
     }
 
-    fn runtime_shift_amount(value: &RuntimeValue, width: usize) -> usize {
-        if width > 128 && !value.high_words(width).iter().all(|word| *word == 0) {
-            return usize::MAX;
-        }
-
-        let low = value.low_u128();
-        if low > usize::MAX as u128 {
-            usize::MAX
-        } else {
-            low as usize
-        }
-    }
-
-    fn eval_expr_runtime_with_cache(
-        &self,
-        expr: &ExprDef,
-        cache: &mut RuntimeExprEvalCache,
-    ) -> RuntimeValue {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                let idx = self.name_to_idx.get(name).copied().unwrap_or(0);
-                self.signal_runtime_value(idx, *width)
-            }
-            ExprDef::Literal { value, width } => RuntimeValue::from_signed_i128(*value, *width),
-            ExprDef::ExprRef { id, width } => {
-                let should_cache = self
-                    .expr_ref_use_counts
-                    .get(*id)
-                    .copied()
-                    .unwrap_or(0)
-                    > 1;
-                if should_cache {
-                    if let Some(value) = cache.get(*id) {
-                        return value;
-                    }
-                }
-                let Some(expr) = self.exprs.get(*id) else {
-                    return RuntimeValue::zero(*width);
-                };
-                let value = self.eval_expr_runtime_with_cache(expr, cache).resize(*width);
-                if should_cache {
-                    cache.store(*id, value.clone());
-                }
-                value
-            }
-            ExprDef::UnaryOp { op, operand, width } => {
-                let src = self.eval_expr_runtime_with_cache(operand, cache);
-                match op.as_str() {
-                    "~" | "not" => RuntimeValue::from_u128(Self::compute_mask(*width), *width)
-                        .bitxor(&src, *width),
-                    "&" | "reduce_and" => {
-                        let op_width = Self::runtime_expr_width(operand, &self.widths, &self.name_to_idx);
-                        RuntimeValue::from_u128(if src.reduce_and(op_width) { 1 } else { 0 }, *width)
-                    }
-                    "|" | "reduce_or" => RuntimeValue::from_u128(if src.is_zero() { 0 } else { 1 }, *width),
-                    "^" | "reduce_xor" => RuntimeValue::from_u128(src.reduce_xor(), *width),
-                    _ => src.mask(*width),
-                }
-            }
-            ExprDef::BinaryOp { op, left, right, width } => {
-                let l = self.eval_expr_runtime_with_cache(left, cache);
-                let r = self.eval_expr_runtime_with_cache(right, cache);
-                match op.as_str() {
-                    "&" => l.bitand(&r, *width),
-                    "|" => l.bitor(&r, *width),
-                    "^" => l.bitxor(&r, *width),
-                    "+" => l.add(&r, *width),
-                    "-" => l.sub(&r, *width),
-                    "*" => l.mul(&r, *width),
-                    "/" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs / rhs }, *width)
-                    }
-                    "%" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs % rhs }, *width)
-                    }
-                    "<<" => {
-                        let shift = Self::runtime_shift_amount(&r, Self::runtime_expr_width(right, &self.widths, &self.name_to_idx));
-                        if shift == usize::MAX { RuntimeValue::zero(*width) } else { l.shl(shift, *width) }
-                    }
-                    ">>" => {
-                        let shift = Self::runtime_shift_amount(&r, Self::runtime_expr_width(right, &self.widths, &self.name_to_idx));
-                        if shift == usize::MAX { RuntimeValue::zero(*width) } else { l.shr(shift, *width) }
-                    }
-                    "==" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Equal) as u128, *width),
-                    "!=" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Equal) as u128, *width),
-                    "<" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Less) as u128, *width),
-                    ">" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Greater) as u128, *width),
-                    "<=" | "le" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Greater) as u128, *width),
-                    ">=" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Less) as u128, *width),
-                    _ => l.mask(*width),
-                }
-            }
-            ExprDef::Mux { condition, when_true, when_false, width } => {
-                let cond = self.eval_expr_runtime_with_cache(condition, cache);
-                let selected = if cond.is_zero() {
-                    self.eval_expr_runtime_with_cache(when_false, cache)
-                } else {
-                    self.eval_expr_runtime_with_cache(when_true, cache)
-                };
-                selected.mask(*width)
-            }
-            ExprDef::Slice { base, low, width, .. } => {
-                let base_val = self.eval_expr_runtime_with_cache(base, cache);
-                base_val.slice(*low, *width)
-            }
-            ExprDef::Concat { parts, width } => RuntimeValue::concat(
-                parts.iter().map(|part| {
-                    let part_width = Self::runtime_expr_width(part, &self.widths, &self.name_to_idx);
-                    let value = self.eval_expr_runtime_with_cache(part, cache);
-                    (value, part_width)
-                }),
-                *width,
-            ),
-            ExprDef::Resize { expr, width } => self.eval_expr_runtime_with_cache(expr, cache).resize(*width),
-            ExprDef::MemRead { memory, addr, width } => {
-                let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
-                    return RuntimeValue::zero(*width);
-                };
-                let Some(mem) = self.memory_reset_arrays.get(memory_idx) else {
-                    return RuntimeValue::zero(*width);
-                };
-                if mem.is_empty() {
-                    return RuntimeValue::zero(*width);
-                }
-                let addr_val = self.eval_expr_runtime_with_cache(addr, cache).low_u128() as usize % mem.len();
-                self.memory_runtime_value(memory_idx, *width, addr_val)
-            }
-        }
-    }
-
-    fn eval_expr_runtime(&self, expr: &ExprDef) -> RuntimeValue {
-        let mut cache = RuntimeExprEvalCache::new(self.exprs.len());
-        cache.next_epoch();
-        self.eval_expr_runtime_with_cache(expr, &mut cache)
+    fn memory_layout(&self, index: usize) -> (usize, usize) {
+        (self.memory_reset_arrays[index].len(), self.memory_widths[index])
     }
 
     fn apply_write_ports_on_edge(&mut self) {
@@ -1201,7 +810,7 @@ mod tests {
         };
         assert!(matches!(condition.as_ref(), ExprDef::ExprRef { id, .. }
             if matches!(&sim.exprs[*id], ExprDef::Signal { name, width: 1 } if name == "rst")));
-        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value: 0, width: 4 }));
+        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value, width: 4, .. } if value == "0"));
         assert!(matches!(when_false.as_ref(), ExprDef::Signal { name, width: 4 } if name == "q"));
 
         let ExprDef::Mux { when_true, when_false, width: 5, .. } = &sim.exprs[*update] else {

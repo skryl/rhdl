@@ -229,6 +229,36 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       end
     end
 
+    it "inverts the full width of a wide bus on #{backend}" do
+      top = RHDL::HDL::BitwiseNot.to_circt_design(parameters: { width: 145 })
+      [top.mlir, top.runtime_json].each do |text|
+        with_sim(backend, text) do |sim|
+          sim.poke('a', 1)
+          sim.evaluate
+          expect(sim.peek('y')).to eq((1 << 145) - 2)
+        end
+      end
+    end
+
+    [64, 145].each do |width|
+      it "retains the high bits of an i#{width} constant on #{backend}" do
+        value = (1 << (width - 1)) + 17
+        mlir = <<~MLIR
+          hw.module @constant(out result: i#{width}) {
+            %word = hw.constant #{value} : i#{width}
+            hw.output %word : i#{width}
+          }
+        MLIR
+        json = RHDL::Sim::Native::IR.sim_json(strict_import(mlir).first, backend: backend)
+        [mlir, json].each do |text|
+          with_sim(backend, text) do |sim|
+            sim.evaluate
+            expect(sim.peek('result')).to eq(value)
+          end
+        end
+      end
+    end
+
     it "preserves wide named and indexed MLIR I/O on #{backend}" do
       top = stub_const('DesignWide', Class.new(RHDL::Sim::Component))
       widths = [64, 65, 80, 128, 145]

@@ -117,25 +117,23 @@ mod runtime_arrays;
 #[path = "runtime_json.rs"]
 mod runtime_json;
 use runtime_json::{array_field, value_to_string, value_to_usize};
-pub use runtime_json::ExpressionStorage;
+#[path = "runtime_model.rs"]
+pub mod model;
 
-/// Both entry points resolve to the same type before backend selection.
-/// The compiler keeps DAG references. Bytecode and JIT compilation need
-/// inline operands for their narrow fast paths.
-pub fn parse_module<T: serde::de::DeserializeOwned>(
-    payload: &str,
-    storage: ExpressionStorage,
-) -> Result<T, String> {
+/// Both input formats resolve to the same scheduled, typed operation graph.
+pub fn parse_module(payload: &str) -> Result<model::ModuleIR, String> {
     let mut normalized = if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
-        runtime_json::normalize(payload, storage)
+        runtime_json::normalize(payload)
             .map_err(|e| format!("Failed to parse IR JSON: {e}"))?
     } else {
         normalize_mlir_payload(payload)
             .map_err(|e| format!("Failed to parse IR MLIR: {e}"))?
     };
     lower_clocked_reads(&mut normalized)?;
-    serde_json::from_value(normalized)
-        .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))
+    let mut module: model::ModuleIR = serde_json::from_value(normalized)
+        .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))?;
+    module.prepare();
+    Ok(module)
 }
 
 // Sample synchronous reads alongside ordinary registers, before memory

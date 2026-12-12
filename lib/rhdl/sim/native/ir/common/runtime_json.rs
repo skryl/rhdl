@@ -6,13 +6,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum ExpressionStorage {
-    Pooled,
-    Inline,
-}
-
-pub(super) fn normalize(payload: &str, storage: ExpressionStorage) -> Result<Value, String> {
+pub(super) fn normalize(payload: &str) -> Result<Value, String> {
     let mut parser = serde_json::Deserializer::from_str(payload);
     parser.disable_recursion_limit();
     let mut root = Value::deserialize(&mut parser).map_err(|e| e.to_string())?;
@@ -34,23 +28,16 @@ pub(super) fn normalize(payload: &str, storage: ExpressionStorage) -> Result<Val
     let pool = module.remove("exprs").unwrap_or(Value::Array(Vec::new()));
     let pool = pool.as_array().ok_or("Expected expression pool array")?;
     let mut state = vec![0; pool.len()];
-    // Validate the reference graph before sharing or expanding any node.
+    // Validate the entire pool, including nodes not referenced by outputs.
     for id in 0..pool.len() {
         check_ref(id, pool, &mut state)?;
     }
     for field in ["assigns", "processes", "write_ports", "sync_read_ports"] {
-        if let Some(value) = module.get_mut(field) {
-            resolve_references(value, pool, storage)?;
+        if let Some(value) = module.get(field) {
+            check_operands(value, pool.len())?;
         }
     }
-    module_to_normalized_value(
-        module,
-        if storage == ExpressionStorage::Pooled {
-            pool
-        } else {
-            &[]
-        },
-    )
+    module_to_normalized_value(module, pool)
 }
 
 fn reference_id(value: &Value) -> Result<Option<usize>, String> {
@@ -89,35 +76,17 @@ fn check_ref(id: usize, pool: &[Value], state: &mut [u8]) -> Result<(), String> 
     Ok(())
 }
 
-fn resolve_references(
-    node: &mut Value,
-    pool: &[Value],
-    storage: ExpressionStorage,
-) -> Result<(), String> {
+fn check_operands(node: &Value, len: usize) -> Result<(), String> {
     if let Some(id) = reference_id(node)? {
-        let expr = pool
-            .get(id)
-            .ok_or_else(|| format!("Expression ref id {id} out of range"))?;
-        if storage == ExpressionStorage::Pooled {
-            return Ok(());
+        if id >= len {
+            return Err(format!("Expression ref id {id} out of range"));
         }
-        *node = expr.clone();
-        return resolve_references(node, pool, storage);
     }
     match node {
-        Value::Object(obj) => {
-            for v in obj.values_mut() {
-                resolve_references(v, pool, storage)?;
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                resolve_references(v, pool, storage)?;
-            }
-        }
-        _ => {}
+        Value::Object(obj) => obj.values().try_for_each(|v| check_operands(v, len)),
+        Value::Array(items) => items.iter().try_for_each(|v| check_operands(v, len)),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn module_to_normalized_value(

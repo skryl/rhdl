@@ -41,26 +41,8 @@ pub fn compute_mask(width: usize) -> SignalValue {
 }
 
 #[inline]
-pub fn mask_value(value: SignalValue, width: usize) -> SignalValue {
-    value & compute_mask(width)
-}
-
-#[inline]
 pub fn mask_signed_value(value: SignedSignalValue, width: usize) -> SignalValue {
     (value as SignalValue) & compute_mask(width)
-}
-
-#[inline]
-pub fn fits_runtime_width(width: usize) -> bool {
-    width <= MAX_SIGNAL_WIDTH
-}
-
-pub fn deserialize_signal_value<'de, D>(deserializer: D) -> Result<SignalValue, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    parse_signal_value(&value).map_err(D::Error::custom)
 }
 
 pub fn deserialize_optional_signal_value<'de, D>(
@@ -87,14 +69,6 @@ where
         .collect()
 }
 
-pub fn deserialize_signed_signal_value<'de, D>(deserializer: D) -> Result<SignedSignalValue, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    parse_signed_signal_value(&value).map_err(D::Error::custom)
-}
-
 pub fn deserialize_integer_text<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -114,12 +88,6 @@ pub fn parse_signal_value(value: &Value) -> Result<SignalValue, String> {
         text.parse::<SignalValue>()
             .map_err(|e| format!("Invalid signal value {}: {}", text, e))
     }
-}
-
-pub fn parse_signed_signal_value(value: &Value) -> Result<SignedSignalValue, String> {
-    let text = integer_text(value)?;
-    text.parse::<SignedSignalValue>()
-        .map_err(|e| format!("Invalid signed signal value {}: {}", text, e))
 }
 
 fn integer_text(value: &Value) -> Result<String, String> {

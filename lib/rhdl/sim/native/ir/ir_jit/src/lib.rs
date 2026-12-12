@@ -15,7 +15,7 @@
 mod core;
 mod extensions;
 mod ffi;
-#[path = "../../ir_compiler/src/runtime_value.rs"]
+#[path = "../../common/runtime_value.rs"]
 pub mod runtime_value;
 #[path = "../../common/runtime_frontend.rs"]
 pub mod runtime_frontend;

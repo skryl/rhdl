@@ -17,6 +17,7 @@ mod core;
 mod aot_generated;
 mod extensions;
 mod ffi;
+#[path = "../../common/runtime_value.rs"]
 mod runtime_value;
 #[path = "../../common/runtime_frontend.rs"]
 mod runtime_frontend;

@@ -4,7 +4,7 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem;
 
 type EvaluateFn = unsafe extern "C" fn(*mut u64, *const *const u64);
@@ -100,9 +100,10 @@ impl<'a> JitCompiler<'a> {
                     .ins()
                     .load(types::I64, MemFlags::trusted(), signals_ptr, offset)
             }
-            ExprDef::Literal { value, width } => {
+            ExprDef::SignalIndex { .. } => unreachable!("resolved by native compiler only"),
+            ExprDef::Literal { parsed, width, .. } => {
                 let mask = Self::compile_mask(*width);
-                let masked = (*value as i128 as u64) & mask;
+                let masked = (parsed.as_ref().expect("prepared literal").low_u128() as u64) & mask;
                 Self::emit_const(builder, masked)
             }
             ExprDef::ExprRef { id, width } => {
@@ -330,7 +331,7 @@ impl<'a> JitCompiler<'a> {
                 .get(name)
                 .and_then(|&idx| widths.get(idx).copied())
                 .unwrap_or(*width),
-            ExprDef::Literal { width, .. } => *width,
+            ExprDef::SignalIndex { width, .. } | ExprDef::Literal { width, .. } => *width,
             ExprDef::ExprRef { width, .. } => *width,
             ExprDef::UnaryOp { width, .. } => *width,
             ExprDef::BinaryOp { width, .. } => *width,
@@ -342,149 +343,6 @@ impl<'a> JitCompiler<'a> {
         }
     }
 
-    /// Extract signal indices that an expression depends on
-    fn expr_dependencies(&self, expr: &ExprDef) -> HashSet<usize> {
-        let mut deps = HashSet::new();
-        self.collect_expr_deps(expr, &mut deps, &mut HashSet::new());
-        deps
-    }
-
-    fn collect_expr_deps(
-        &self,
-        expr: &ExprDef,
-        deps: &mut HashSet<usize>,
-        visited: &mut HashSet<usize>,
-    ) {
-        match expr {
-            ExprDef::Signal { name, .. } => {
-                if let Some(&idx) = self.name_to_idx.get(name) {
-                    deps.insert(idx);
-                }
-            }
-            ExprDef::Literal { .. } => {}
-            ExprDef::ExprRef { id, .. } => {
-                if visited.insert(*id) {
-                    self.collect_expr_deps(&self.exprs[*id], deps, visited);
-                }
-            }
-            ExprDef::UnaryOp { operand, .. } => {
-                self.collect_expr_deps(operand, deps, visited);
-            }
-            ExprDef::BinaryOp { left, right, .. } => {
-                self.collect_expr_deps(left, deps, visited);
-                self.collect_expr_deps(right, deps, visited);
-            }
-            ExprDef::Mux {
-                condition,
-                when_true,
-                when_false,
-                ..
-            } => {
-                self.collect_expr_deps(condition, deps, visited);
-                self.collect_expr_deps(when_true, deps, visited);
-                self.collect_expr_deps(when_false, deps, visited);
-            }
-            ExprDef::Slice { base, .. } => {
-                self.collect_expr_deps(base, deps, visited);
-            }
-            ExprDef::Concat { parts, .. } => {
-                for part in parts {
-                    self.collect_expr_deps(part, deps, visited);
-                }
-            }
-            ExprDef::Resize { expr, .. } => {
-                self.collect_expr_deps(expr, deps, visited);
-            }
-            ExprDef::MemRead { addr, .. } => {
-                self.collect_expr_deps(addr, deps, visited);
-            }
-        }
-    }
-
-    /// Group assignments into levels based on dependencies (topological sort)
-    pub(super) fn compute_assignment_levels(&self, assigns: &[AssignDef]) -> Vec<Vec<usize>> {
-        let n = assigns.len();
-
-        let mut target_to_assigns: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, assign) in assigns.iter().enumerate() {
-            if let Some(&idx) = self.name_to_idx.get(&assign.target) {
-                target_to_assigns
-                    .entry(idx)
-                    .or_insert_with(Vec::new)
-                    .push(i);
-            }
-        }
-
-        let mut assign_deps: Vec<HashSet<usize>> = Vec::with_capacity(n);
-        for assign in assigns {
-            let signal_deps = self.expr_dependencies(&assign.expr);
-            let mut deps = HashSet::new();
-            for sig_idx in signal_deps {
-                if let Some(assign_indices) = target_to_assigns.get(&sig_idx) {
-                    for &assign_idx in assign_indices {
-                        deps.insert(assign_idx);
-                    }
-                }
-            }
-            assign_deps.push(deps);
-        }
-
-        let mut levels: Vec<Vec<usize>> = Vec::new();
-        let mut assigned_level: Vec<Option<usize>> = vec![None; n];
-
-        loop {
-            let mut made_progress = false;
-            for i in 0..n {
-                if assigned_level[i].is_some() {
-                    continue;
-                }
-                let mut max_dep_level = None;
-                let mut all_deps_ready = true;
-                for &dep_idx in &assign_deps[i] {
-                    if dep_idx == i {
-                        continue;
-                    }
-                    match assigned_level[dep_idx] {
-                        Some(lvl) => {
-                            max_dep_level = Some(max_dep_level.map_or(lvl, |m: usize| m.max(lvl)));
-                        }
-                        None => {
-                            all_deps_ready = false;
-                            break;
-                        }
-                    }
-                }
-                if all_deps_ready {
-                    let my_level = max_dep_level.map_or(0, |l| l + 1);
-                    assigned_level[i] = Some(my_level);
-                    while levels.len() <= my_level {
-                        levels.push(Vec::new());
-                    }
-                    levels[my_level].push(i);
-                    made_progress = true;
-                }
-            }
-            if !made_progress {
-                let last_level = levels.len();
-                for i in 0..n {
-                    if assigned_level[i].is_none() {
-                        if levels.len() <= last_level {
-                            levels.push(Vec::new());
-                        }
-                        levels[last_level].push(i);
-                    }
-                }
-                break;
-            }
-            if assigned_level.iter().all(|l| l.is_some()) {
-                break;
-            }
-        }
-
-        levels
-    }
-
-    /// Compile the evaluate function
     fn compile_evaluate(
         &mut self,
         assigns: &[AssignDef],
@@ -525,10 +383,7 @@ impl<'a> JitCompiler<'a> {
             mem_ptrs.push(mem_ptr);
         }
 
-        let levels = self.compute_assignment_levels(assigns);
-        for level in &levels {
-            for &assign_idx in level {
-                let assign = &assigns[assign_idx];
+        for assign in assigns {
                 let target_idx = match self.name_to_idx.get(&assign.target) {
                     Some(&idx) => idx,
                     None => continue,
@@ -543,7 +398,6 @@ impl<'a> JitCompiler<'a> {
                 builder
                     .ins()
                     .store(MemFlags::trusted(), value, signals_ptr, offset);
-            }
         }
 
         builder.ins().return_(&[]);
@@ -672,67 +526,6 @@ impl WordProgram {
 }
 
 impl JitCompiler<'_> {
-    // A wider carry or product can be computed in one word only when the
-    // high bits are discarded before another operation can observe them.
-    fn suitable(
-        &self,
-        expr: &ExprDef,
-        truncate: bool,
-        seen: &mut HashSet<(usize, bool)>,
-        budget: &mut usize,
-    ) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let width = Self::expr_width(expr, &self.widths, &self.name_to_idx);
-        if width > 64 && !truncate {
-            return false;
-        }
-        let mut fits = |sub, low| self.suitable(sub, low, seen, budget);
-        match expr {
-            ExprDef::Signal { name, .. } => self.name_to_idx.contains_key(name),
-            ExprDef::Literal { .. } => true,
-            ExprDef::ExprRef { id, .. } => {
-                let low = width <= 64 || truncate;
-                if !seen.insert((*id, low)) {
-                    return true;
-                }
-                self.exprs
-                    .get(*id)
-                    .is_some_and(|sub| self.suitable(sub, low, seen, budget))
-            }
-            ExprDef::UnaryOp { operand, op, .. } => {
-                matches!(
-                    op.as_str(),
-                    "~" | "not" | "&" | "reduce_and" | "|" | "reduce_or" | "^" | "reduce_xor"
-                ) && fits(operand, false)
-            }
-            ExprDef::BinaryOp {
-                left, right, op, ..
-            } => {
-                let low = matches!(op.as_str(), "+" | "-" | "*" | "&" | "|" | "^");
-                (low || matches!(
-                    op.as_str(),
-                    "/" | "%" | "<<" | ">>" | "==" | "!=" | "<" | ">" | "<=" | "le" | ">="
-                )) && fits(left, low)
-                    && fits(right, low)
-            }
-            ExprDef::Mux {
-                condition,
-                when_true,
-                when_false,
-                ..
-            } => fits(condition, false) && fits(when_true, true) && fits(when_false, true),
-            ExprDef::Slice { base, .. } => fits(base, false),
-            ExprDef::Concat { parts, .. } => parts.iter().all(|part| fits(part, false)),
-            ExprDef::Resize { expr, .. } => fits(expr, true),
-            ExprDef::MemRead { memory, addr, .. } => {
-                self.mem_name_to_idx.contains_key(memory) && fits(addr, false)
-            }
-        }
-    }
-
     pub fn compile(
         mut self,
         ir: &ModuleIR,
@@ -741,24 +534,7 @@ impl JitCompiler<'_> {
     ) -> Result<Option<WordProgram>, String> {
         // Cranelift functions are monolithic. Avoid submitting very large
         // imported designs or multiword state to the scalar code generator.
-        let mut budget = 65_536;
-        if self.widths.iter().any(|w| *w > 64)
-            || ir
-                .memories
-                .iter()
-                .any(|mem| mem.width > 64 || mem.depth == 0)
-            || !ir.assigns.iter().all(|a| {
-                self.name_to_idx.contains_key(&a.target)
-                    && self.suitable(&a.expr, false, &mut HashSet::new(), &mut budget)
-            })
-        {
-            return Ok(None);
-        }
-        let mut seen = HashSet::new();
-        if !sequential.iter().all(|(target, expr)| {
-            self.name_to_idx.contains_key(target)
-                && self.suitable(expr, false, &mut seen, &mut budget)
-        }) {
+        if !ir.supports_word_ops(&self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536) {
             return Ok(None);
         }
 

@@ -1,0 +1,533 @@
+//! Common executable representation for native and WebAssembly backends.
+//! Operands retain expression sharing and arbitrary-width literal text.
+use crate::runtime_value::RuntimeValue;
+use crate::signal_value::{
+    deserialize_integer_text, deserialize_optional_signal_value, deserialize_signal_values,
+    SignalValue,
+};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    Out,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PortDef {
+    pub name: String,
+    pub direction: Direction,
+    pub width: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NetDef {
+    pub name: String,
+    pub width: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RegDef {
+    pub name: String,
+    pub width: usize,
+    #[serde(default)]
+    #[serde(deserialize_with = "deserialize_optional_signal_value")]
+    pub reset_value: Option<SignalValue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExprDef {
+    Signal {
+        name: String,
+        width: usize,
+    },
+    #[serde(skip)]
+    SignalIndex {
+        idx: usize,
+        width: usize,
+    },
+    Literal {
+        #[serde(deserialize_with = "deserialize_integer_text")]
+        value: String,
+        width: usize,
+        #[serde(skip, default)]
+        parsed: Option<RuntimeValue>,
+    },
+    ExprRef {
+        id: usize,
+        width: usize,
+    },
+    #[serde(alias = "unary")]
+    UnaryOp {
+        op: String,
+        operand: Box<ExprDef>,
+        width: usize,
+    },
+    #[serde(alias = "binary")]
+    BinaryOp {
+        op: String,
+        left: Box<ExprDef>,
+        right: Box<ExprDef>,
+        width: usize,
+    },
+    Mux {
+        condition: Box<ExprDef>,
+        when_true: Box<ExprDef>,
+        when_false: Box<ExprDef>,
+        width: usize,
+    },
+    Slice {
+        base: Box<ExprDef>,
+        #[serde(alias = "range_begin")]
+        low: usize,
+        #[allow(dead_code)]
+        #[serde(alias = "range_end")]
+        high: usize,
+        width: usize,
+    },
+    Concat {
+        parts: Vec<ExprDef>,
+        width: usize,
+    },
+    Resize {
+        expr: Box<ExprDef>,
+        width: usize,
+    },
+    #[serde(alias = "memory_read")]
+    MemRead {
+        memory: String,
+        addr: Box<ExprDef>,
+        width: usize,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AssignDef {
+    pub target: String,
+    pub expr: ExprDef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SeqAssignDef {
+    pub target: String,
+    pub expr: ExprDef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProcessDef {
+    #[allow(dead_code)]
+    pub name: String,
+    pub clock: Option<String>,
+    pub clocked: bool,
+    pub statements: Vec<SeqAssignDef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MemoryDef {
+    pub name: String,
+    pub depth: usize,
+    #[allow(dead_code)]
+    pub width: usize,
+    #[serde(default)]
+    #[serde(deserialize_with = "deserialize_signal_values")]
+    pub initial_data: Vec<SignalValue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WritePortDef {
+    pub memory: String,
+    pub clock: String,
+    pub addr: ExprDef,
+    pub data: ExprDef,
+    pub enable: ExprDef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModuleIR {
+    #[allow(dead_code)]
+    pub name: String,
+    pub ports: Vec<PortDef>,
+    pub nets: Vec<NetDef>,
+    pub regs: Vec<RegDef>,
+    #[serde(default)]
+    pub exprs: Vec<ExprDef>,
+    pub assigns: Vec<AssignDef>,
+    pub processes: Vec<ProcessDef>,
+    #[serde(default)]
+    pub memories: Vec<MemoryDef>,
+    #[serde(default)]
+    pub write_ports: Vec<WritePortDef>,
+}
+
+#[derive(Default)]
+pub(crate) struct RuntimeExprEvalCache {
+    epoch: u32,
+    marks: Vec<u32>,
+    values: Vec<RuntimeValue>,
+}
+
+impl RuntimeExprEvalCache {
+    pub(crate) fn new(expr_count: usize) -> Self {
+        Self {
+            epoch: 1,
+            marks: vec![0; expr_count],
+            values: vec![RuntimeValue::Narrow(0); expr_count],
+        }
+    }
+
+    pub(crate) fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
+        }
+    }
+
+    pub(crate) fn get(&self, id: usize) -> Option<RuntimeValue> {
+        if self.marks.get(id).copied() == Some(self.epoch) {
+            self.values.get(id).cloned()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn store(&mut self, id: usize, value: RuntimeValue) {
+        if let Some(mark) = self.marks.get_mut(id) {
+            *mark = self.epoch;
+        }
+        if let Some(slot) = self.values.get_mut(id) {
+            *slot = value;
+        }
+    }
+}
+
+impl ModuleIR {
+    pub(super) fn prepare(&mut self) {
+        Self::prime_literal_runtime_values_in_ir(self);
+        self.schedule_assignments();
+    }
+
+    fn prime_literal_runtime_values_in_ir(ir: &mut ModuleIR) {
+        for expr in &mut ir.exprs {
+            Self::prime_literal_runtime_values_in_expr(expr);
+        }
+        for assign in &mut ir.assigns {
+            Self::prime_literal_runtime_values_in_expr(&mut assign.expr);
+        }
+        for process in &mut ir.processes {
+            for stmt in &mut process.statements {
+                Self::prime_literal_runtime_values_in_expr(&mut stmt.expr);
+            }
+        }
+        for port in &mut ir.write_ports {
+            Self::prime_literal_runtime_values_in_expr(&mut port.addr);
+            Self::prime_literal_runtime_values_in_expr(&mut port.data);
+            Self::prime_literal_runtime_values_in_expr(&mut port.enable);
+        }
+    }
+
+    fn prime_literal_runtime_values_in_expr(expr: &mut ExprDef) {
+        match expr {
+            ExprDef::Literal {
+                value,
+                width,
+                parsed,
+            } => {
+                if parsed.is_none() {
+                    *parsed = Some(RuntimeValue::from_signed_text(value, *width));
+                }
+            }
+            ExprDef::UnaryOp { operand, .. } => Self::prime_literal_runtime_values_in_expr(operand),
+            ExprDef::BinaryOp { left, right, .. } => {
+                Self::prime_literal_runtime_values_in_expr(left);
+                Self::prime_literal_runtime_values_in_expr(right);
+            }
+            ExprDef::Mux {
+                condition,
+                when_true,
+                when_false,
+                ..
+            } => {
+                Self::prime_literal_runtime_values_in_expr(condition);
+                Self::prime_literal_runtime_values_in_expr(when_true);
+                Self::prime_literal_runtime_values_in_expr(when_false);
+            }
+            ExprDef::Slice { base, .. } => Self::prime_literal_runtime_values_in_expr(base),
+            ExprDef::Concat { parts, .. } => {
+                for part in parts {
+                    Self::prime_literal_runtime_values_in_expr(part);
+                }
+            }
+            ExprDef::Resize { expr, .. } => Self::prime_literal_runtime_values_in_expr(expr),
+            ExprDef::MemRead { addr, .. } => Self::prime_literal_runtime_values_in_expr(addr),
+            ExprDef::Signal { .. } | ExprDef::SignalIndex { .. } | ExprDef::ExprRef { .. } => {}
+        }
+    }
+
+    pub(crate) fn expr_ref_use_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0usize; self.exprs.len()];
+
+        for expr in &self.exprs {
+            Self::accumulate_direct_expr_ref_uses(expr, &mut counts);
+        }
+        for assign in &self.assigns {
+            Self::accumulate_direct_expr_ref_uses(&assign.expr, &mut counts);
+        }
+        for process in &self.processes {
+            for stmt in &process.statements {
+                Self::accumulate_direct_expr_ref_uses(&stmt.expr, &mut counts);
+            }
+        }
+        for port in &self.write_ports {
+            Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
+            Self::accumulate_direct_expr_ref_uses(&port.data, &mut counts);
+            Self::accumulate_direct_expr_ref_uses(&port.enable, &mut counts);
+        }
+
+        counts
+    }
+
+    fn accumulate_direct_expr_ref_uses(expr: &ExprDef, counts: &mut [usize]) {
+        match expr {
+            ExprDef::Signal { .. } | ExprDef::SignalIndex { .. } | ExprDef::Literal { .. } => {}
+            ExprDef::ExprRef { id, .. } => {
+                if let Some(count) = counts.get_mut(*id) {
+                    *count += 1;
+                }
+            }
+            ExprDef::UnaryOp { operand, .. } => {
+                Self::accumulate_direct_expr_ref_uses(operand, counts)
+            }
+            ExprDef::BinaryOp { left, right, .. } => {
+                Self::accumulate_direct_expr_ref_uses(left, counts);
+                Self::accumulate_direct_expr_ref_uses(right, counts);
+            }
+            ExprDef::Mux {
+                condition,
+                when_true,
+                when_false,
+                ..
+            } => {
+                Self::accumulate_direct_expr_ref_uses(condition, counts);
+                Self::accumulate_direct_expr_ref_uses(when_true, counts);
+                Self::accumulate_direct_expr_ref_uses(when_false, counts);
+            }
+            ExprDef::Slice { base, .. } => Self::accumulate_direct_expr_ref_uses(base, counts),
+            ExprDef::Concat { parts, .. } => {
+                for part in parts {
+                    Self::accumulate_direct_expr_ref_uses(part, counts);
+                }
+            }
+            ExprDef::Resize { expr, .. } => Self::accumulate_direct_expr_ref_uses(expr, counts),
+            ExprDef::MemRead { addr, .. } => Self::accumulate_direct_expr_ref_uses(addr, counts),
+        }
+    }
+
+    // Stable topological order over every driver of each referenced signal.
+    // Registers, including synchronous reads, break combinational paths. Keep
+    // the declaration order for unresolved feedback (for example SR latches).
+    fn schedule_assignments(&mut self) {
+        let mut writers: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, assign) in self.assigns.iter().enumerate() {
+            writers.entry(&assign.target).or_default().push(i);
+        }
+        let len = self.assigns.len();
+        let mut readers = vec![Vec::new(); len];
+        let mut pending = vec![0usize; len];
+        let mut ready = Vec::new();
+        let mut seen = HashSet::new();
+        let mut deps = HashSet::new();
+        let mut work = Vec::new();
+        for (i, assign) in self.assigns.iter().enumerate() {
+            seen.clear();
+            deps.clear();
+            work.push(&assign.expr);
+            while let Some(expr) = work.pop() {
+                match expr {
+                    ExprDef::Signal { name, .. } => {
+                        if let Some(indices) = writers.get(name.as_str()) {
+                            deps.extend(indices.iter().copied());
+                        }
+                    }
+                    ExprDef::ExprRef { id, .. } => {
+                        if seen.insert(*id) {
+                            work.push(&self.exprs[*id]);
+                        }
+                    }
+                    ExprDef::UnaryOp { operand, .. } => work.push(operand),
+                    ExprDef::BinaryOp { left, right, .. } => {
+                        work.push(left);
+                        work.push(right);
+                    }
+                    ExprDef::Mux {
+                        condition,
+                        when_true,
+                        when_false,
+                        ..
+                    } => {
+                        work.push(condition);
+                        work.push(when_true);
+                        work.push(when_false);
+                    }
+                    ExprDef::Slice { base, .. } => work.push(base),
+                    ExprDef::Concat { parts, .. } => work.extend(parts),
+                    ExprDef::Resize { expr, .. } => work.push(expr),
+                    ExprDef::MemRead { addr, .. } => work.push(addr),
+                    ExprDef::Literal { .. } | ExprDef::SignalIndex { .. } => {}
+                }
+            }
+            pending[i] = deps.len();
+            if deps.is_empty() {
+                ready.push(i);
+            }
+            for &dep in &deps {
+                readers[dep].push(i);
+            }
+        }
+        let mut next = Vec::new();
+        let mut ordered = Vec::with_capacity(len);
+        while !ready.is_empty() {
+            for i in ready.drain(..) {
+                ordered.push(i);
+                for &reader in &readers[i] {
+                    pending[reader] -= 1;
+                    if pending[reader] == 0 {
+                        next.push(reader);
+                    }
+                }
+            }
+            next.sort_unstable();
+            std::mem::swap(&mut ready, &mut next);
+        }
+        ordered.extend((0..len).filter(|&i| pending[i] != 0));
+        if !ordered.iter().copied().eq(0..len) {
+            let mut entries: Vec<_> = self.assigns.drain(..).map(Some).collect();
+            self.assigns
+                .extend(ordered.into_iter().map(|i| entries[i].take().unwrap()));
+        }
+    }
+}
+
+impl ExprDef {
+    pub fn width(&self) -> usize {
+        match self {
+            Self::Signal { width, .. }
+            | Self::SignalIndex { width, .. }
+            | Self::Literal { width, .. }
+            | Self::ExprRef { width, .. }
+            | Self::UnaryOp { width, .. }
+            | Self::BinaryOp { width, .. }
+            | Self::Mux { width, .. }
+            | Self::Slice { width, .. }
+            | Self::Concat { width, .. }
+            | Self::Resize { width, .. }
+            | Self::MemRead { width, .. } => *width,
+        }
+    }
+}
+
+impl ModuleIR {
+    // Keep scalar bytecode and Cranelift on the same width and op contract.
+    pub fn supports_word_ops(
+        &self,
+        names: &HashMap<String, usize>,
+        widths: &[usize],
+        memories: &HashMap<String, usize>,
+        mut budget: usize,
+    ) -> bool {
+        if widths.iter().any(|w| *w > 64)
+            || self.memories.iter().any(|m| m.width > 64 || m.depth == 0)
+        {
+            return false;
+        }
+        let analysis = WordAnalysis {
+            exprs: &self.exprs,
+            name_to_idx: names,
+            mem_name_to_idx: memories,
+        };
+        let mut seen = HashSet::new();
+        let mut check = |target: &String, expr: &ExprDef| {
+            seen.clear();
+            names.contains_key(target) && analysis.suitable(expr, false, &mut seen, &mut budget)
+        };
+        self.assigns.iter().all(|a| check(&a.target, &a.expr))
+            && self
+                .processes
+                .iter()
+                .flat_map(|p| &p.statements)
+                .all(|a| check(&a.target, &a.expr))
+    }
+}
+
+struct WordAnalysis<'a> {
+    exprs: &'a [ExprDef],
+    name_to_idx: &'a HashMap<String, usize>,
+    mem_name_to_idx: &'a HashMap<String, usize>,
+}
+
+impl WordAnalysis<'_> {
+    // A wider carry or product can be computed in one word only when the
+    // high bits are discarded before another operation can observe them.
+    fn suitable(
+        &self,
+        expr: &ExprDef,
+        truncate: bool,
+        seen: &mut HashSet<(usize, bool)>,
+        budget: &mut usize,
+    ) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let width = expr.width();
+        if width > 64 && !truncate {
+            return false;
+        }
+        let mut fits = |sub, low| self.suitable(sub, low, seen, budget);
+        match expr {
+            ExprDef::Signal { name, .. } => self.name_to_idx.contains_key(name),
+            ExprDef::Literal { .. } => true,
+            ExprDef::SignalIndex { .. } => false,
+            ExprDef::ExprRef { id, .. } => {
+                let low = width <= 64 || truncate;
+                if !seen.insert((*id, low)) {
+                    return true;
+                }
+                self.exprs
+                    .get(*id)
+                    .is_some_and(|sub| self.suitable(sub, low, seen, budget))
+            }
+            ExprDef::UnaryOp { operand, op, .. } => {
+                matches!(
+                    op.as_str(),
+                    "~" | "not" | "&" | "reduce_and" | "|" | "reduce_or" | "^" | "reduce_xor"
+                ) && fits(operand, false)
+            }
+            ExprDef::BinaryOp {
+                left, right, op, ..
+            } => {
+                let low = matches!(op.as_str(), "+" | "-" | "*" | "&" | "|" | "^");
+                (low || matches!(
+                    op.as_str(),
+                    "/" | "%" | "<<" | ">>" | "==" | "!=" | "<" | ">" | "<=" | "le" | ">="
+                )) && fits(left, low)
+                    && fits(right, low)
+            }
+            ExprDef::Mux {
+                condition,
+                when_true,
+                when_false,
+                ..
+            } => fits(condition, false) && fits(when_true, true) && fits(when_false, true),
+            ExprDef::Slice { base, .. } => fits(base, false),
+            ExprDef::Concat { parts, .. } => parts.iter().all(|part| fits(part, false)),
+            ExprDef::Resize { expr, .. } => fits(expr, true),
+            ExprDef::MemRead { memory, addr, .. } => {
+                self.mem_name_to_idx.contains_key(memory) && fits(addr, false)
+            }
+        }
+    }
+}

@@ -3,194 +3,18 @@
 //! This is the generic simulation infrastructure without example-specific code.
 //! Extension modules add specialized functionality for specific use cases.
 
-use serde::Deserialize;
-use crate::runtime_frontend::{parse_module, ExpressionStorage};
+use crate::runtime_frontend::parse_module;
+pub use crate::runtime_frontend::model::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::signal_value::{
     compute_mask as wide_mask,
-    deserialize_optional_signal_value,
-    deserialize_signal_values,
-    deserialize_signed_signal_value,
-    mask_signed_value,
     SignalValue,
-    SignedSignalValue,
 };
 use crate::runtime_value::RuntimeValue;
 
 const EXTENDED_RUNTIME_MAX_SIGNAL_WIDTH: usize = 256;
-
-/// Port direction
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    In,
-    Out,
-}
-
-/// Port definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct PortDef {
-    pub name: String,
-    pub direction: Direction,
-    pub width: usize,
-}
-
-/// Wire/net definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct NetDef {
-    pub name: String,
-    pub width: usize,
-}
-
-/// Register definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct RegDef {
-    pub name: String,
-    pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_optional_signal_value")]
-    pub reset_value: Option<SignalValue>,
-}
-
-/// Expression types (JSON deserialization)
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ExprDef {
-    Signal { name: String, width: usize },
-    Literal {
-        #[serde(deserialize_with = "deserialize_signed_signal_value")]
-        value: SignedSignalValue,
-        width: usize
-    },
-    ExprRef { id: usize, width: usize },
-    #[serde(alias = "unary")]
-    UnaryOp { op: String, operand: Box<ExprDef>, width: usize },
-    #[serde(alias = "binary")]
-    BinaryOp { op: String, left: Box<ExprDef>, right: Box<ExprDef>, width: usize },
-    Mux { condition: Box<ExprDef>, when_true: Box<ExprDef>, when_false: Box<ExprDef>, width: usize },
-    #[allow(dead_code)]
-    Slice {
-        base: Box<ExprDef>,
-        #[serde(alias = "range_begin")]
-        low: usize,
-        #[serde(alias = "range_end")]
-        high: usize,
-        width: usize,
-    },
-    Concat { parts: Vec<ExprDef>, width: usize },
-    Resize { expr: Box<ExprDef>, width: usize },
-    #[serde(alias = "memory_read")]
-    MemRead { memory: String, addr: Box<ExprDef>, width: usize },
-}
-
-/// Assignment (combinational)
-#[derive(Debug, Clone, Deserialize)]
-pub struct AssignDef {
-    pub target: String,
-    pub expr: ExprDef,
-}
-
-/// Sequential assignment
-#[derive(Debug, Clone, Deserialize)]
-pub struct SeqAssignDef {
-    pub target: String,
-    pub expr: ExprDef,
-}
-
-/// Process (sequential block)
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProcessDef {
-    #[allow(dead_code)]
-    pub name: String,
-    #[allow(dead_code)]
-    pub clock: Option<String>,
-    pub clocked: bool,
-    pub statements: Vec<SeqAssignDef>,
-}
-
-/// Memory definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoryDef {
-    pub name: String,
-    pub depth: usize,
-    pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_signal_values")]
-    pub initial_data: Vec<SignalValue>,
-}
-
-/// Memory write port definition (synchronous)
-#[derive(Debug, Clone, Deserialize)]
-pub struct WritePortDef {
-    pub memory: String,
-    pub clock: String,
-    pub addr: ExprDef,
-    pub data: ExprDef,
-    pub enable: ExprDef,
-}
-
-/// Complete module IR
-#[derive(Debug, Clone, Deserialize)]
-pub struct ModuleIR {
-    #[allow(dead_code)]
-    pub name: String,
-    pub ports: Vec<PortDef>,
-    pub nets: Vec<NetDef>,
-    pub regs: Vec<RegDef>,
-    #[serde(default)]
-    pub exprs: Vec<ExprDef>,
-    pub assigns: Vec<AssignDef>,
-    pub processes: Vec<ProcessDef>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub memories: Vec<MemoryDef>,
-    #[serde(default)]
-    pub write_ports: Vec<WritePortDef>,
-}
-
-#[derive(Default)]
-struct RuntimeExprEvalCache {
-    epoch: u32,
-    marks: Vec<u32>,
-    values: Vec<RuntimeValue>,
-}
-
-impl RuntimeExprEvalCache {
-    fn new(expr_count: usize) -> Self {
-        Self {
-            epoch: 1,
-            marks: vec![0; expr_count],
-            values: vec![RuntimeValue::Narrow(0); expr_count],
-        }
-    }
-
-    fn next_epoch(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.marks.fill(0);
-            self.epoch = 1;
-        }
-    }
-
-    fn get(&self, id: usize) -> Option<RuntimeValue> {
-        if self.marks.get(id).copied() == Some(self.epoch) {
-            self.values.get(id).cloned()
-        } else {
-            None
-        }
-    }
-
-    fn store(&mut self, id: usize, value: RuntimeValue) {
-        if let Some(mark) = self.marks.get_mut(id) {
-            *mark = self.epoch;
-        }
-        if let Some(slot) = self.values.get_mut(id) {
-            *slot = value;
-        }
-    }
-}
 
 // ============================================================================
 // Flat Operation Model - Direct Indexing, No Dispatch
@@ -257,6 +81,7 @@ pub const OP_OR_SI: u8 = 39;
 pub const OP_SLICE_S: u8 = 40;
 pub const OP_NOT_S: u8 = 41;
 pub const OP_STORE_NEXT_REG: u8 = 42;
+pub const OP_LITERAL: u8 = 43;
 
 // Operand type tags
 const TAG_SIGNAL: u64 = 0;
@@ -289,13 +114,6 @@ impl FlatOp {
     }
 }
 
-/// Compiled assignment - sequence of flat ops
-pub struct CompiledAssign {
-    pub ops: Vec<FlatOp>,
-    pub final_target: usize,
-    pub fast_source: Option<(usize, u64)>,
-}
-
 #[derive(Debug, Clone)]
 struct ResolvedWritePort {
     memory_idx: usize,
@@ -324,14 +142,10 @@ pub struct CoreSimulator {
     pub input_names: Vec<String>,
     /// Output names
     pub output_names: Vec<String>,
-    /// Compiled sequential assignments
-    pub seq_assigns: Vec<CompiledAssign>,
     /// All combinational ops
     pub all_comb_ops: Vec<FlatOp>,
     /// All sequential ops
     pub all_seq_ops: Vec<FlatOp>,
-    /// Fast paths for sequential assigns
-    pub seq_fast_paths: Vec<Option<(usize, u64)>>,
     /// Runtime combinational assignments used for wide modules
     runtime_comb_assigns: Vec<(usize, ExprDef)>,
     /// Runtime sequential expressions used for wide modules
@@ -369,6 +183,7 @@ pub struct CoreSimulator {
     wide_signal_words: Vec<Vec<u64>>,
     /// Memory arrays
     pub memory_arrays: Vec<Vec<SignalValue>>,
+    memory_widths: Vec<usize>,
     /// High words for memory entries wider than 128 bits
     wide_memory_words: Vec<Vec<Vec<u64>>>,
     /// Memory name to index mapping
@@ -378,68 +193,12 @@ pub struct CoreSimulator {
 }
 
 include!("../../common/runtime_clock.rs");
+include!("../../common/runtime_eval.rs");
 
 impl CoreSimulator {
-    fn compute_expr_ref_use_counts(ir: &ModuleIR) -> Vec<usize> {
-        let mut counts = vec![0usize; ir.exprs.len()];
-
-        for expr in &ir.exprs {
-            Self::accumulate_direct_expr_ref_uses(expr, &mut counts);
-        }
-        for assign in &ir.assigns {
-            Self::accumulate_direct_expr_ref_uses(&assign.expr, &mut counts);
-        }
-        for process in &ir.processes {
-            for stmt in &process.statements {
-                Self::accumulate_direct_expr_ref_uses(&stmt.expr, &mut counts);
-            }
-        }
-        for port in &ir.write_ports {
-            Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
-            Self::accumulate_direct_expr_ref_uses(&port.data, &mut counts);
-            Self::accumulate_direct_expr_ref_uses(&port.enable, &mut counts);
-        }
-
-        counts
-    }
-
-    fn accumulate_direct_expr_ref_uses(expr: &ExprDef, counts: &mut [usize]) {
-        match expr {
-            ExprDef::Signal { .. } | ExprDef::Literal { .. } => {}
-            ExprDef::ExprRef { id, .. } => {
-                if let Some(count) = counts.get_mut(*id) {
-                    *count += 1;
-                }
-            }
-            ExprDef::UnaryOp { operand, .. } => Self::accumulate_direct_expr_ref_uses(operand, counts),
-            ExprDef::BinaryOp { left, right, .. } => {
-                Self::accumulate_direct_expr_ref_uses(left, counts);
-                Self::accumulate_direct_expr_ref_uses(right, counts);
-            }
-            ExprDef::Mux {
-                condition,
-                when_true,
-                when_false,
-                ..
-            } => {
-                Self::accumulate_direct_expr_ref_uses(condition, counts);
-                Self::accumulate_direct_expr_ref_uses(when_true, counts);
-                Self::accumulate_direct_expr_ref_uses(when_false, counts);
-            }
-            ExprDef::Slice { base, .. } => Self::accumulate_direct_expr_ref_uses(base, counts),
-            ExprDef::Concat { parts, .. } => {
-                for part in parts {
-                    Self::accumulate_direct_expr_ref_uses(part, counts);
-                }
-            }
-            ExprDef::Resize { expr, .. } => Self::accumulate_direct_expr_ref_uses(expr, counts),
-            ExprDef::MemRead { addr, .. } => Self::accumulate_direct_expr_ref_uses(addr, counts),
-        }
-    }
-
     pub fn new(json: &str) -> Result<Self, String> {
-        let ir: ModuleIR = parse_module(json, ExpressionStorage::Inline)?;
-        let expr_ref_use_counts = Self::compute_expr_ref_use_counts(&ir);
+        let ir: ModuleIR = parse_module(json)?;
+        let expr_ref_use_counts = ir.expr_ref_use_counts();
         let expr_count = ir.exprs.len();
 
         let mut signals = Vec::new();
@@ -497,36 +256,24 @@ impl CoreSimulator {
             ));
         }
 
-        let use_flat_ops =
-            ir.exprs.is_empty() && widths.iter().all(|&width| width <= 64) && mem_widths.iter().all(|&width| width <= 64);
-
-        // Topologically sort combinational assignments
-        let sorted_assign_indices = Self::topological_sort_assigns(&ir.assigns, &name_to_idx);
-        let runtime_comb_assigns: Vec<(usize, ExprDef)> = sorted_assign_indices
-            .iter()
-            .filter_map(|&assign_idx| {
-                let assign = &ir.assigns[assign_idx];
-                name_to_idx.get(&assign.target).copied().map(|target_idx| (target_idx, assign.expr.clone()))
-            })
-            .collect();
-
+        let use_flat_ops = ir.supports_word_ops(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
+        let mut runtime_comb_assigns = Vec::new();
         // Compile combinational assignments in topological order
         let mut max_temps = 0usize;
         let mut all_comb_ops: Vec<FlatOp> = Vec::new();
-        if use_flat_ops {
-            for assign_idx in sorted_assign_indices {
-                let assign = &ir.assigns[assign_idx];
-                // Skip assigns with unknown targets (same as compiler behavior)
-                if let Some(&target_idx) = name_to_idx.get(&assign.target) {
-                    let (ops, temps_used) = Self::compile_to_flat_ops(&assign.expr, target_idx, &name_to_idx, &mem_name_to_idx, &widths);
-                    max_temps = max_temps.max(temps_used);
-                    all_comb_ops.extend(ops);
-                }
+        for assign in &ir.assigns {
+            let Some(&target) = name_to_idx.get(&assign.target) else { continue; };
+            if use_flat_ops {
+                max_temps = max_temps.max(Self::compile_to_flat_ops(
+                    &assign.expr, target, None, &name_to_idx, &mem_name_to_idx,
+                    &widths, &ir.exprs, &mut all_comb_ops,
+                ));
+            } else {
+                runtime_comb_assigns.push((target, assign.expr.clone()));
             }
         }
 
-        // Compile sequential assignments
-        let mut seq_assigns = Vec::new();
+        let mut all_seq_ops = Vec::new();
         let mut seq_targets = Vec::new();
         let mut seq_clocks = Vec::new();
         let mut seq_exprs = Vec::new();
@@ -544,14 +291,12 @@ impl CoreSimulator {
             for stmt in &process.statements {
                 // Skip sequential statements with unknown targets (same as compiler behavior)
                 if let Some(&target_idx) = name_to_idx.get(&stmt.target) {
-                    let (ops, fast_source) = if use_flat_ops {
-                        let (ops, temps_used) = Self::compile_to_flat_ops(&stmt.expr, target_idx, &name_to_idx, &mem_name_to_idx, &widths);
-                        max_temps = max_temps.max(temps_used);
-                        (ops, Self::detect_fast_source(&stmt.expr, &name_to_idx, &widths))
-                    } else {
-                        (Vec::new(), None)
-                    };
-                    seq_assigns.push(CompiledAssign { ops, final_target: target_idx, fast_source });
+                    if use_flat_ops {
+                        max_temps = max_temps.max(Self::compile_to_flat_ops(
+                            &stmt.expr, target_idx, Some(seq_targets.len()), &name_to_idx,
+                            &mem_name_to_idx, &widths, &ir.exprs, &mut all_seq_ops,
+                        ));
+                    }
                     seq_targets.push(target_idx);
                     seq_clocks.push(clock_idx);
                     seq_exprs.push(stmt.expr.clone());
@@ -593,44 +338,6 @@ impl CoreSimulator {
                 data: wp.data.clone(),
                 enable: wp.enable.clone(),
             });
-        }
-
-        // Flatten sequential ops
-        let mut all_seq_ops = Vec::new();
-        let mut seq_fast_paths = Vec::new();
-
-        for (i, seq_assign) in seq_assigns.iter().enumerate() {
-            if let Some((src_idx, mask)) = seq_assign.fast_source {
-                seq_fast_paths.push(Some((src_idx, mask)));
-            } else if seq_assign.ops.is_empty() {
-                seq_fast_paths.push(None);
-            } else {
-                seq_fast_paths.push(None);
-                let ops_len = seq_assign.ops.len();
-                for op in &seq_assign.ops[..ops_len.saturating_sub(1)] {
-                    all_seq_ops.push(*op);
-                }
-
-                let last_op = &seq_assign.ops[ops_len - 1];
-                if last_op.op_type == OP_COPY_TO_SIG {
-                    all_seq_ops.push(FlatOp {
-                        op_type: OP_STORE_NEXT_REG,
-                        dst: i,
-                        arg0: last_op.arg0,
-                        arg1: 0,
-                        arg2: last_op.arg2,
-                    });
-                } else {
-                    all_seq_ops.push(*last_op);
-                    all_seq_ops.push(FlatOp {
-                        op_type: OP_STORE_NEXT_REG,
-                        dst: i,
-                        arg0: FlatOp::encode_operand(Operand::Signal(seq_assign.final_target)),
-                        arg1: 0,
-                        arg2: u64::MAX,
-                    });
-                }
-            }
         }
 
         let temps = vec![0u128; max_temps + 1];
@@ -676,10 +383,8 @@ impl CoreSimulator {
             name_to_idx,
             input_names,
             output_names,
-            seq_assigns,
             all_comb_ops,
             all_seq_ops,
-            seq_fast_paths,
             runtime_comb_assigns,
             seq_exprs,
             exprs: ir.exprs.clone(),
@@ -699,6 +404,7 @@ impl CoreSimulator {
             reset_values,
             wide_signal_words,
             memory_arrays,
+            memory_widths: mem_widths,
             wide_memory_words,
             memory_name_to_idx: mem_name_to_idx,
             write_ports,
@@ -779,161 +485,12 @@ impl CoreSimulator {
         }
     }
 
-    fn runtime_expr_width(expr: &ExprDef, widths: &[usize], name_to_idx: &HashMap<String, usize>) -> usize {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                name_to_idx.get(name).and_then(|&idx| widths.get(idx).copied()).unwrap_or(*width)
-            }
-            ExprDef::Literal { width, .. } => *width,
-            ExprDef::ExprRef { width, .. } => *width,
-            ExprDef::UnaryOp { width, .. } => *width,
-            ExprDef::BinaryOp { width, .. } => *width,
-            ExprDef::Mux { width, .. } => *width,
-            ExprDef::Slice { width, .. } => *width,
-            ExprDef::Concat { width, .. } => *width,
-            ExprDef::Resize { width, .. } => *width,
-            ExprDef::MemRead { width, .. } => *width,
-        }
+    fn expression_pool(&self) -> &[ExprDef] {
+        &self.exprs
     }
 
-    fn runtime_shift_amount(value: &RuntimeValue, width: usize) -> usize {
-        if width > 128 && !value.high_words(width).iter().all(|word| *word == 0) {
-            return usize::MAX;
-        }
-
-        let low = value.low_u128();
-        if low > usize::MAX as u128 {
-            usize::MAX
-        } else {
-            low as usize
-        }
-    }
-
-    fn eval_expr_runtime_with_cache(
-        &self,
-        expr: &ExprDef,
-        cache: &mut RuntimeExprEvalCache,
-    ) -> RuntimeValue {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                let idx = self.name_to_idx.get(name).copied().unwrap_or(0);
-                self.signal_runtime_value(idx, *width)
-            }
-            ExprDef::Literal { value, width } => RuntimeValue::from_signed_i128(*value, *width),
-            ExprDef::ExprRef { id, width } => {
-                let should_cache = self
-                    .expr_ref_use_counts
-                    .get(*id)
-                    .copied()
-                    .unwrap_or(0)
-                    > 1;
-                if should_cache {
-                    if let Some(value) = cache.get(*id) {
-                        return value;
-                    }
-                }
-                let Some(expr) = self.exprs.get(*id) else {
-                    return RuntimeValue::zero(*width);
-                };
-                let value = self.eval_expr_runtime_with_cache(expr, cache).resize(*width);
-                if should_cache {
-                    cache.store(*id, value.clone());
-                }
-                value
-            }
-            ExprDef::UnaryOp { op, operand, width } => {
-                let src = self.eval_expr_runtime_with_cache(operand, cache);
-                match op.as_str() {
-                    "~" | "not" => RuntimeValue::from_u128(Self::compute_mask(*width), *width)
-                        .bitxor(&src, *width),
-                    "&" | "reduce_and" => {
-                        let op_width = Self::runtime_expr_width(operand, &self.widths, &self.name_to_idx);
-                        RuntimeValue::from_u128(if src.reduce_and(op_width) { 1 } else { 0 }, *width)
-                    }
-                    "|" | "reduce_or" => RuntimeValue::from_u128(if src.is_zero() { 0 } else { 1 }, *width),
-                    "^" | "reduce_xor" => RuntimeValue::from_u128(src.reduce_xor(), *width),
-                    _ => src.mask(*width),
-                }
-            }
-            ExprDef::BinaryOp { op, left, right, width } => {
-                let l = self.eval_expr_runtime_with_cache(left, cache);
-                let r = self.eval_expr_runtime_with_cache(right, cache);
-                match op.as_str() {
-                    "&" => l.bitand(&r, *width),
-                    "|" => l.bitor(&r, *width),
-                    "^" => l.bitxor(&r, *width),
-                    "+" => l.add(&r, *width),
-                    "-" => l.sub(&r, *width),
-                    "*" => l.mul(&r, *width),
-                    "/" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs / rhs }, *width)
-                    }
-                    "%" => {
-                        let lhs = l.low_u128();
-                        let rhs = r.low_u128();
-                        RuntimeValue::from_u128(if rhs == 0 { 0 } else { lhs % rhs }, *width)
-                    }
-                    "<<" => {
-                        let shift = Self::runtime_shift_amount(&r, Self::runtime_expr_width(right, &self.widths, &self.name_to_idx));
-                        if shift == usize::MAX { RuntimeValue::zero(*width) } else { l.shl(shift, *width) }
-                    }
-                    ">>" => {
-                        let shift = Self::runtime_shift_amount(&r, Self::runtime_expr_width(right, &self.widths, &self.name_to_idx));
-                        if shift == usize::MAX { RuntimeValue::zero(*width) } else { l.shr(shift, *width) }
-                    }
-                    "==" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Equal) as u128, *width),
-                    "!=" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Equal) as u128, *width),
-                    "<" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Less) as u128, *width),
-                    ">" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) == std::cmp::Ordering::Greater) as u128, *width),
-                    "<=" | "le" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Greater) as u128, *width),
-                    ">=" => RuntimeValue::from_u128((l.cmp_unsigned(&r, Self::runtime_expr_width(left, &self.widths, &self.name_to_idx).max(Self::runtime_expr_width(right, &self.widths, &self.name_to_idx))) != std::cmp::Ordering::Less) as u128, *width),
-                    _ => l.mask(*width),
-                }
-            }
-            ExprDef::Mux { condition, when_true, when_false, width } => {
-                let cond = self.eval_expr_runtime_with_cache(condition, cache);
-                let selected = if cond.is_zero() {
-                    self.eval_expr_runtime_with_cache(when_false, cache)
-                } else {
-                    self.eval_expr_runtime_with_cache(when_true, cache)
-                };
-                selected.mask(*width)
-            }
-            ExprDef::Slice { base, low, width, .. } => {
-                let base_val = self.eval_expr_runtime_with_cache(base, cache);
-                base_val.slice(*low, *width)
-            }
-            ExprDef::Concat { parts, width } => RuntimeValue::concat(
-                parts.iter().map(|part| {
-                    let part_width = Self::runtime_expr_width(part, &self.widths, &self.name_to_idx);
-                    let value = self.eval_expr_runtime_with_cache(part, cache);
-                    (value, part_width)
-                }),
-                *width,
-            ),
-            ExprDef::Resize { expr, width } => self.eval_expr_runtime_with_cache(expr, cache).resize(*width),
-            ExprDef::MemRead { memory, addr, width } => {
-                let Some(&memory_idx) = self.memory_name_to_idx.get(memory) else {
-                    return RuntimeValue::zero(*width);
-                };
-                let Some(mem) = self.memory_arrays.get(memory_idx) else {
-                    return RuntimeValue::zero(*width);
-                };
-                if mem.is_empty() {
-                    return RuntimeValue::zero(*width);
-                }
-                let addr_val = self.eval_expr_runtime_with_cache(addr, cache).low_u128() as usize % mem.len();
-                self.memory_runtime_value(memory_idx, *width, addr_val)
-            }
-        }
-    }
-
-    fn eval_expr_runtime(&self, expr: &ExprDef) -> RuntimeValue {
-        let mut cache = RuntimeExprEvalCache::new(self.exprs.len());
-        cache.next_epoch();
-        self.eval_expr_runtime_with_cache(expr, &mut cache)
+    fn memory_layout(&self, index: usize) -> (usize, usize) {
+        (self.memory_arrays[index].len(), self.memory_widths[index])
     }
 
     fn apply_write_ports_on_edge(&mut self) {
@@ -998,174 +555,27 @@ impl CoreSimulator {
     }
 
     /// Extract signal dependencies from an expression
-    fn expr_dependencies(expr: &ExprDef, name_to_idx: &HashMap<String, usize>, deps: &mut std::collections::HashSet<usize>) {
-        match expr {
-            ExprDef::Signal { name, .. } => {
-                if let Some(&idx) = name_to_idx.get(name) {
-                    deps.insert(idx);
-                }
-            }
-            ExprDef::Literal { .. } => {}
-            ExprDef::ExprRef { .. } => {}
-            ExprDef::UnaryOp { operand, .. } => {
-                Self::expr_dependencies(operand, name_to_idx, deps);
-            }
-            ExprDef::BinaryOp { left, right, .. } => {
-                Self::expr_dependencies(left, name_to_idx, deps);
-                Self::expr_dependencies(right, name_to_idx, deps);
-            }
-            ExprDef::Mux { condition, when_true, when_false, .. } => {
-                Self::expr_dependencies(condition, name_to_idx, deps);
-                Self::expr_dependencies(when_true, name_to_idx, deps);
-                Self::expr_dependencies(when_false, name_to_idx, deps);
-            }
-            ExprDef::Concat { parts, .. } => {
-                for part in parts {
-                    Self::expr_dependencies(part, name_to_idx, deps);
-                }
-            }
-            ExprDef::Slice { base, .. } => {
-                Self::expr_dependencies(base, name_to_idx, deps);
-            }
-            ExprDef::Resize { expr, .. } => {
-                Self::expr_dependencies(expr, name_to_idx, deps);
-            }
-            ExprDef::MemRead { addr, .. } => {
-                Self::expr_dependencies(addr, name_to_idx, deps);
-            }
-        }
-    }
-
-    /// Topologically sort assigns based on signal dependencies
-    fn topological_sort_assigns(assigns: &[AssignDef], name_to_idx: &HashMap<String, usize>) -> Vec<usize> {
-        let n = assigns.len();
-        if n == 0 {
-            return Vec::new();
-        }
-
-        // Map: target signal idx -> ALL assignment indices that write to it
-        let mut target_to_assigns: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, assign) in assigns.iter().enumerate() {
-            if let Some(&idx) = name_to_idx.get(&assign.target) {
-                target_to_assigns.entry(idx).or_insert_with(Vec::new).push(i);
-            }
-        }
-
-        // Compute dependencies for each assignment
-        let mut assign_deps: Vec<std::collections::HashSet<usize>> = Vec::with_capacity(n);
-        for assign in assigns {
-            let mut signal_deps = std::collections::HashSet::new();
-            Self::expr_dependencies(&assign.expr, name_to_idx, &mut signal_deps);
-
-            // Convert signal dependencies to assignment dependencies
-            let mut deps = std::collections::HashSet::new();
-            for sig_idx in signal_deps {
-                if let Some(assign_indices) = target_to_assigns.get(&sig_idx) {
-                    for &assign_idx in assign_indices {
-                        deps.insert(assign_idx);
-                    }
-                }
-            }
-            assign_deps.push(deps);
-        }
-
-        // Topological sort using level-based approach
-        let mut levels: Vec<Vec<usize>> = Vec::new();
-        let mut assigned_level: Vec<Option<usize>> = vec![None; n];
-
-        loop {
-            let mut made_progress = false;
-            for i in 0..n {
-                if assigned_level[i].is_some() {
-                    continue;
-                }
-                // Check if all dependencies have been assigned
-                let mut max_dep_level = None;
-                let mut all_deps_ready = true;
-                for &dep_idx in &assign_deps[i] {
-                    if dep_idx == i {
-                        // Self-dependency, ignore
-                        continue;
-                    }
-                    match assigned_level[dep_idx] {
-                        Some(lvl) => {
-                            max_dep_level = Some(max_dep_level.map_or(lvl, |m: usize| m.max(lvl)));
-                        }
-                        None => {
-                            all_deps_ready = false;
-                            break;
-                        }
-                    }
-                }
-                if all_deps_ready {
-                    let my_level = max_dep_level.map_or(0, |l| l + 1);
-                    assigned_level[i] = Some(my_level);
-                    while levels.len() <= my_level {
-                        levels.push(Vec::new());
-                    }
-                    levels[my_level].push(i);
-                    made_progress = true;
-                }
-            }
-            if !made_progress {
-                // Handle remaining (cycles or orphans) - put them at the end
-                let last_level = levels.len();
-                for i in 0..n {
-                    if assigned_level[i].is_none() {
-                        if levels.len() <= last_level {
-                            levels.push(Vec::new());
-                        }
-                        levels[last_level].push(i);
-                    }
-                }
-                break;
-            }
-            if assigned_level.iter().all(|l| l.is_some()) {
-                break;
-            }
-        }
-
-        // Flatten levels into single sorted list
-        levels.into_iter().flatten().collect()
-    }
-
     fn compile_to_flat_ops(
         expr: &ExprDef,
-        final_target: usize,
-        name_to_idx: &HashMap<String, usize>,
-        mem_name_to_idx: &HashMap<String, usize>,
-        widths: &[usize]
-    ) -> (Vec<FlatOp>, usize) {
-        let mut ops: Vec<FlatOp> = Vec::new();
-        let mut temp_counter = 0usize;
-
-        let result = Self::compile_expr_to_flat(expr, name_to_idx, mem_name_to_idx, widths, &mut ops, &mut temp_counter);
-
-        let width = widths.get(final_target).copied().unwrap_or(64);
-        let mask = Self::compute_mask(width) as u64;
-        match result {
-            Operand::Signal(idx) if idx == final_target => {}
-            Operand::Signal(src_idx) => {
-                ops.push(FlatOp {
-                    op_type: OP_COPY_SIG_TO_SIG,
-                    dst: final_target,
-                    arg0: src_idx as u64,
-                    arg1: 0,
-                    arg2: mask,
-                });
-            }
-            _ => {
-                ops.push(FlatOp {
-                    op_type: OP_COPY_TO_SIG,
-                    dst: final_target,
-                    arg0: FlatOp::encode_operand(result),
-                    arg1: 0,
-                    arg2: mask,
-                });
-            }
-        }
-
-        (ops, temp_counter)
+        target: usize,
+        register: Option<usize>,
+        names: &HashMap<String, usize>,
+        memories: &HashMap<String, usize>,
+        widths: &[usize],
+        pool: &[ExprDef],
+        ops: &mut Vec<FlatOp>,
+    ) -> usize {
+        let mut count = 0;
+        let result = Self::compile_expr_to_flat(
+            expr, names, memories, widths, ops, &mut count, pool, &mut HashMap::new(),
+        );
+        let (op_type, dst, arg0) = match (register, result) {
+            (Some(slot), value) => (OP_STORE_NEXT_REG, slot, FlatOp::encode_operand(value)),
+            (None, Operand::Signal(index)) => (OP_COPY_SIG_TO_SIG, target, index as u64),
+            (None, value) => (OP_COPY_TO_SIG, target, FlatOp::encode_operand(value)),
+        };
+        ops.push(FlatOp { op_type, dst, arg0, arg1: 0, arg2: Self::compute_mask(widths[target]) as u64 });
+        count
     }
 
     fn compile_expr_to_flat(
@@ -1175,6 +585,8 @@ impl CoreSimulator {
         widths: &[usize],
         ops: &mut Vec<FlatOp>,
         temp_counter: &mut usize,
+        pool: &[ExprDef],
+        memo: &mut HashMap<(usize, usize), Operand>,
     ) -> Operand {
         match expr {
             ExprDef::Signal { name, .. } => {
@@ -1185,13 +597,39 @@ impl CoreSimulator {
                     Operand::Immediate(0)
                 }
             }
-            ExprDef::Literal { value, width } => {
-                let mask = Self::compute_mask(*width) as u64;
-                Operand::Immediate(mask_signed_value(*value, *width) as u64 & mask)
+            ExprDef::SignalIndex { idx, .. } => Operand::Signal(*idx),
+            ExprDef::Literal { parsed, .. } => {
+                let value = parsed.as_ref().expect("prepared literal").low_u128() as u64;
+                if value <= VAL_MASK {
+                    return Operand::Immediate(value);
+                }
+                // The two tag bits in an encoded operand are not payload.
+                let dst = *temp_counter;
+                *temp_counter += 1;
+                ops.push(FlatOp { op_type: OP_LITERAL, dst, arg0: value, arg1: 0, arg2: 0 });
+                Operand::Temp(dst)
             }
-            ExprDef::ExprRef { .. } => Operand::Immediate(0),
+            ExprDef::ExprRef { id, width } => {
+                // References are common subexpressions scoped to this assignment.
+                // A following assignment can overwrite one of the source signals.
+                if let Some(&value) = memo.get(&(*id, *width)) { return value; }
+                let mut result = Self::compile_expr_to_flat(
+                    &pool[*id], name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo,
+                );
+                if *width < pool[*id].width() && *width < 64 {
+                    let dst = *temp_counter;
+                    *temp_counter += 1;
+                    ops.push(FlatOp {
+                        op_type: OP_RESIZE, dst, arg0: FlatOp::encode_operand(result),
+                        arg1: 0, arg2: Self::compute_mask(*width) as u64,
+                    });
+                    result = Operand::Temp(dst);
+                }
+                memo.insert((*id, *width), result);
+                result
+            }
             ExprDef::UnaryOp { op, operand, width } => {
-                let src = Self::compile_expr_to_flat(operand, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                let src = Self::compile_expr_to_flat(operand, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                 let mask = Self::compute_mask(*width) as u64;
                 let dst = *temp_counter;
                 *temp_counter += 1;
@@ -1217,8 +655,8 @@ impl CoreSimulator {
                 Operand::Temp(dst)
             }
             ExprDef::BinaryOp { op, left, right, width } => {
-                let l = Self::compile_expr_to_flat(left, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
-                let r = Self::compile_expr_to_flat(right, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                let l = Self::compile_expr_to_flat(left, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
+                let r = Self::compile_expr_to_flat(right, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                 let mask = Self::compute_mask(*width) as u64;
                 let dst = *temp_counter;
                 *temp_counter += 1;
@@ -1271,9 +709,9 @@ impl CoreSimulator {
                 Operand::Temp(dst)
             }
             ExprDef::Mux { condition, when_true, when_false, width } => {
-                let cond = Self::compile_expr_to_flat(condition, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
-                let t = Self::compile_expr_to_flat(when_true, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
-                let f = Self::compile_expr_to_flat(when_false, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                let cond = Self::compile_expr_to_flat(condition, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
+                let t = Self::compile_expr_to_flat(when_true, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
+                let f = Self::compile_expr_to_flat(when_false, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                 let dst = *temp_counter;
                 *temp_counter += 1;
 
@@ -1298,7 +736,7 @@ impl CoreSimulator {
                 Operand::Temp(masked_dst)
             }
             ExprDef::Slice { base, low, width, .. } => {
-                let src = Self::compile_expr_to_flat(base, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                let src = Self::compile_expr_to_flat(base, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                 let mask = Self::compute_mask(*width) as u64;
                 let dst = *temp_counter;
                 *temp_counter += 1;
@@ -1326,7 +764,7 @@ impl CoreSimulator {
 
                 let mut shift_acc = 0u64;
                 for part in parts.iter().rev() {
-                    let src = Self::compile_expr_to_flat(part, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                    let src = Self::compile_expr_to_flat(part, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                     let part_width = Self::expr_width(part, widths, name_to_idx);
                     let part_mask = Self::compute_mask(part_width) as u64;
 
@@ -1351,7 +789,7 @@ impl CoreSimulator {
                 Operand::Temp(dst)
             }
             ExprDef::Resize { expr, width } => {
-                let src = Self::compile_expr_to_flat(expr, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                let src = Self::compile_expr_to_flat(expr, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                 let mask = Self::compute_mask(*width) as u64;
                 let dst = *temp_counter;
                 *temp_counter += 1;
@@ -1368,7 +806,7 @@ impl CoreSimulator {
             ExprDef::MemRead { memory, addr, width } => {
                 // Unknown memories return 0
                 if let Some(&mem_idx) = mem_name_to_idx.get(memory) {
-                    let addr_op = Self::compile_expr_to_flat(addr, name_to_idx, mem_name_to_idx, widths, ops, temp_counter);
+                    let addr_op = Self::compile_expr_to_flat(addr, name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo);
                     let mask = Self::compute_mask(*width) as u64;
                     let dst = *temp_counter;
                     *temp_counter += 1;
@@ -1393,7 +831,7 @@ impl CoreSimulator {
             ExprDef::Signal { name, width } => {
                 name_to_idx.get(name).and_then(|&idx| widths.get(idx).copied()).unwrap_or(*width)
             }
-            ExprDef::Literal { width, .. } => *width,
+            ExprDef::SignalIndex { width, .. } | ExprDef::Literal { width, .. } => *width,
             ExprDef::ExprRef { width, .. } => *width,
             ExprDef::UnaryOp { width, .. } => *width,
             ExprDef::BinaryOp { width, .. } => *width,
@@ -1402,32 +840,6 @@ impl CoreSimulator {
             ExprDef::Concat { width, .. } => *width,
             ExprDef::Resize { width, .. } => *width,
             ExprDef::MemRead { width, .. } => *width,
-        }
-    }
-
-    fn detect_fast_source(
-        expr: &ExprDef,
-        name_to_idx: &HashMap<String, usize>,
-        widths: &[usize]
-    ) -> Option<(usize, u64)> {
-        match expr {
-            ExprDef::Signal { name, width } => {
-                let idx = *name_to_idx.get(name)?;
-                let actual_width = widths.get(idx).copied().unwrap_or(*width);
-                let mask = Self::compute_mask(actual_width) as u64;
-                Some((idx, mask))
-            }
-            ExprDef::ExprRef { .. } => None,
-            ExprDef::Resize { expr: inner, width } => {
-                if let ExprDef::Signal { name, .. } = inner.as_ref() {
-                    let idx = *name_to_idx.get(name)?;
-                    let mask = Self::compute_mask(*width) as u64;
-                    Some((idx, mask))
-                } else {
-                    None
-                }
-            }
-            _ => None,
         }
     }
 
@@ -1526,6 +938,7 @@ impl CoreSimulator {
                 let val = FlatOp::get_operand(signals, temps, op.arg0) & (op.arg2 as SignalValue);
                 unsafe { *signals.get_unchecked_mut(op.dst) = val; }
             }
+            OP_LITERAL => temps[op.dst] = op.arg0 as SignalValue,
             OP_COPY_SIG | OP_COPY_IMM | OP_COPY_TMP => {
                 let val = FlatOp::get_operand(signals, temps, op.arg0) & (op.arg2 as SignalValue);
                 unsafe { *temps.get_unchecked_mut(op.dst) = val; }
@@ -1853,13 +1266,6 @@ impl CoreSimulator {
 
     fn sample_next_regs(&mut self) {
         if self.use_flat_ops {
-            for (i, fast_path) in self.seq_fast_paths.iter().enumerate() {
-                if let Some((src_idx, mask)) = fast_path {
-                    let val = unsafe { *self.signals.get_unchecked(*src_idx) } & (*mask as SignalValue);
-                    unsafe { *self.next_regs.get_unchecked_mut(i) = val; }
-                }
-            }
-
             for op in &self.all_seq_ops {
                 match op.op_type {
                     OP_STORE_NEXT_REG => {
@@ -2072,6 +1478,7 @@ mod tests {
     #[test]
     fn compact_counter_preserves_guarded_sequential_assignments() {
         let sim = CoreSimulator::new(&counter_compact_payload()).unwrap();
+        assert!(sim.use_flat_ops);
         let q = sim.name_to_idx["q"];
         assert_eq!(sim.seq_targets, [q, q]);
         let [ExprDef::ExprRef { id: reset, .. }, ExprDef::ExprRef { id: update, .. }] =
@@ -2086,13 +1493,14 @@ mod tests {
         };
         assert!(matches!(condition.as_ref(), ExprDef::ExprRef { id, .. }
             if matches!(&sim.exprs[*id], ExprDef::Signal { name, width: 1 } if name == "rst")));
-        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value: 0, width: 4 }));
+        assert!(matches!(when_true.as_ref(), ExprDef::Literal { value, width: 4, .. } if value == "0"));
         assert!(matches!(when_false.as_ref(), ExprDef::Signal { name, width: 4 } if name == "q"));
 
         let ExprDef::Mux { when_true, when_false, width: 5, .. } = &sim.exprs[*update] else {
             panic!("expected a five-bit update mux");
         };
-        assert!(matches!(when_true.as_ref(), ExprDef::Mux { width: 5, .. }));
+        assert!(matches!(when_true.as_ref(), ExprDef::ExprRef { id, width: 5 }
+            if matches!(&sim.exprs[*id], ExprDef::Mux { width: 5, .. })));
         assert!(matches!(when_false.as_ref(), ExprDef::ExprRef { id, .. } if id == reset));
     }
 
