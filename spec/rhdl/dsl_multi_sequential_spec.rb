@@ -128,6 +128,6 @@ RSpec.describe 'RHDL DSL multiple sequential blocks' do
     expect(process).not_to be_nil
     expect(process.reset.to_s).to eq('child__rst_l')
     expect(process.reset_active_low).to eq(true)
-    expect(process.reset_values).to include('q' => 0)
+    expect(process.reset_values).to eq('child__q' => 0)
   end
 end

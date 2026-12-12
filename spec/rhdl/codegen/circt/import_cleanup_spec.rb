@@ -531,6 +531,39 @@ RSpec.describe RHDL::Codegen::CIRCT::ImportCleanup do
     expect(firtool_result).not_to eq(false)
   end
 
+  it 'binds LLHD results by explicit yield order when a constant precedes a packed register' do
+    mlir = <<~MLIR
+      hw.module @reordered(in %clk : i1, in %din : i8, out y : i8) {
+        %t0 = llhd.constant_time <0ns, 0d, 1e>
+        %true = hw.constant true
+        %false = hw.constant false
+        %init = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
+        %arr = llhd.sig %init : !hw.array<2xi8>
+        %proc:3 = llhd.process -> i1, !hw.array<2xi8>, i1 {
+          cf.br ^bb1(%init, %false : !hw.array<2xi8>, i1)
+        ^bb1(%data: !hw.array<2xi8>, %en: i1):
+          llhd.wait yield (%false, %data, %en : i1, !hw.array<2xi8>, i1), (%clk : i1), ^bb2(%clk : i1)
+        ^bb2(%prev: i1):
+          %low = comb.xor bin %prev, %true : i1
+          %rise = comb.and bin %low, %clk : i1
+          cf.cond_br %rise, ^bb3, ^bb1(%init, %false : !hw.array<2xi8>, i1)
+        ^bb3:
+          %pair = hw.array_create %din, %din : i8
+          cf.br ^bb1(%pair, %true : !hw.array<2xi8>, i1)
+        }
+        llhd.drv %arr, %proc#1 after %t0 if %proc#2 : !hw.array<2xi8>
+        %q = llhd.prb %arr : !hw.array<2xi8>
+        %read = hw.array_get %q[%true] : !hw.array<2xi8>, i1
+        hw.output %read : i8
+      }
+    MLIR
+    result = described_class.cleanup_imported_core_mlir(mlir, strict: true, top: 'reordered')
+    expect(result).to be_success
+    expect(result.cleaned_text).to match(/seq[.]firreg .* : i16/)
+    expect(result.cleaned_text).to include('comb.concat %din, %din')
+    RHDL::Codegen::CIRCT::Verifier.verify!(result.cleaned_text)
+  end
+
   it 'preserves branch order in nested resultful LLHD successor ladders' do
     mlir = <<~MLIR
       hw.module @mini_ladder(in %clk : i1, in %sel0 : i1, in %sel1 : i1, in %state_in : i1, out y : i1) {

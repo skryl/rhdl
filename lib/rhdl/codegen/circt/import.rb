@@ -1537,19 +1537,19 @@ module RHDL
             enable_name = parsed_drive[:enable_token] ? result_token_map[parsed_drive[:enable_token]] : nil
             next [] unless value_name
 
-            value_expr = stop_env[value_name]
+            value_expr = stop_env.fetch(value_name) { value_map[value_name] }
             next [] if value_expr.nil?
 
             if value_expr.is_a?(ArrayWriteCandidate) && value_expr.length > IR::MAX_REGISTER_ARRAY_DEPTH &&
                value_map[parsed_drive[:target_token]].is_a?(ArrayForwardRef)
-              enable = stop_env[enable_name] if enable_name
+              enable = stop_env.fetch(enable_name) { value_map[enable_name] } if enable_name
               write = enable ? gate_array_write(value_expr, enable) : value_expr
               next [IR::SeqAssign.new(target: value_map[parsed_drive[:target_token]].name, expr: write)]
             end
 
             enable_expr =
               if enable_name
-                stop_env[enable_name] || IR::Literal.new(value: 0, width: 1)
+                stop_env.fetch(enable_name) { value_map[enable_name] } || IR::Literal.new(value: 0, width: 1)
               else
                 IR::Literal.new(value: 1, width: 1)
               end
@@ -1589,7 +1589,7 @@ module RHDL
             enable_name = parsed_drive[:enable_token] ? result_token_map[parsed_drive[:enable_token]] : nil
             next unless value_name
 
-            value_expr = stop_env[value_name]
+            value_expr = stop_env.fetch(value_name) { value_map[value_name] }
             next if value_expr.nil?
 
             target_expr = lookup_value(value_map, parsed_drive[:target_token], width: parsed_drive[:width])
@@ -1601,7 +1601,7 @@ module RHDL
 
             expr = ensure_expr_with_width(pack_array_value(value_expr), width: parsed_drive[:width])
             if enable_name
-              enable_expr = ensure_expr_with_width(stop_env[enable_name] || IR::Literal.new(value: 0, width: 1), width: 1)
+              enable_expr = ensure_expr_with_width(stop_env.fetch(enable_name) { value_map[enable_name] } || IR::Literal.new(value: 0, width: 1), width: 1)
               if enable_expr.is_a?(IR::Literal)
                 next if enable_expr.value.to_i.zero?
               else
@@ -1631,12 +1631,10 @@ module RHDL
           stop_arg_names = Array(stop_block[:args]).map { |arg_spec| arg_spec[:name] }
           yielded_names = Array(yield_tokens).map { |token| normalize_value_token(token) }
 
-          result_names =
-            if yielded_names.any? && yielded_names.all? { |name| stop_arg_names.include?(name) }
-              yielded_names
-            else
-              stop_arg_names
-            end
+          # Explicit yields may reorder block arguments, omit values, or
+          # interleave constants defined outside the process. A single such
+          # constant must not shift the positions of all subsequent results.
+          result_names = yielded_names.empty? ? stop_arg_names : yielded_names
 
           result_names.each_with_index.each_with_object({}) do |(name, idx), map|
             map["#{process_token}##{idx}"] = name

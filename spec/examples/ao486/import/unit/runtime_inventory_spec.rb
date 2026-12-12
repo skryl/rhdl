@@ -102,16 +102,16 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
   # A clock-enable mux may legitimately hold the current register value
   # on its false arm. Verify reset and the entire tag sweep in both IRs.
   def expect_tag_sweep(mod)
-    state = find_seq_assign(mod, 'rt_tmp_4_3').expr
-    address = find_seq_assign(mod, 'rt_tmp_5_7').expr
-    env = { 'RESET' => 1, 'rt_tmp_4_3' => 1, 'rt_tmp_5_7' => 99 }
+    state = find_seq_assign(mod, 'state_q').expr
+    address = find_seq_assign(mod, 'update_tag_addr_q').expr
+    env = { 'RESET' => 1, 'state_q' => 1, 'update_tag_addr_q' => 99 }
     expect(eval_ir_expr(state, env)).to eq(0)
     expect(eval_ir_expr(address, env)).to eq(0)
 
     env['RESET'] = 0
-    env['rt_tmp_4_3'] = 0
+    env['state_q'] = 0
     128.times do |index|
-      env['rt_tmp_5_7'] = index
+      env['update_tag_addr_q'] = index
       expect(eval_ir_expr(state, env)).to eq(index == 127 ? 1 : 0)
       expect(eval_ir_expr(address, env)).to eq((index + 1) % 128)
     end
@@ -144,7 +144,7 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
 
     session = described_class.current
     mod = session.module_record('l1_icache').component_class.to_flat_circt_nodes(top_name: 'l1_icache')
-    cpu_req_hold_assign = find_seq_assign(mod, 'rt_tmp_9_1')
+    cpu_req_hold_assign = find_seq_assign(mod, 'CPU_REQ_hold_q')
 
     expect(cpu_req_hold_assign).not_to be_nil
 
@@ -153,9 +153,9 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
       {
         'RESET' => 0,
         'CPU_REQ' => 1,
-        'rt_tmp_9_1' => 0,
-        'rt_tmp_20_2' => 0,
-        'rt_tmp_4_3' => 0
+        'CPU_REQ_hold_q' => 0,
+        'burstleft_q' => 0,
+        'state_q' => 0
       }
     )
 
