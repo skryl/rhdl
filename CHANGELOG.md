@@ -21,6 +21,7 @@ These changes target the next major release. The current gem version remains unc
 | Earlier call or type | Use now |
 | --- | --- |
 | `component.to_ir` as a Ruby object | `component.to_circt_nodes` returns the typed top module. `to_ir` and `to_mlir` return MLIR text. |
+| `component.collect_submodule_specs` | `component.to_circt_design.modules` and `design.component_names` preserve every parameter specialization. |
 | `component.to_flat_ir` | `component.to_flat_circt_nodes` returns the flattened typed module. |
 | `component.to_circt` as FIRRTL | `component.to_firrtl` or `to_firrtl_hierarchy`. `to_circt` now returns MLIR. |
 | Ruby IR package or hand-encoded simulation hashes | `component.to_circt_runtime_json` returns versioned JSON with `circt_json_version`, `dialects` and `modules`. |

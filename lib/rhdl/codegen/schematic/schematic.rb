@@ -42,20 +42,21 @@ module RHDL
       # A module with child instances cannot be compiled in isolation.
       def hierarchical_ir_hash(top_class:, design: top_class.to_circt_design, instance_name: 'top')
         modules = design.modules.to_h { |mod| [mod.name.to_s, mod] }
-        render_scope(design.top, modules, top_class, instance_name)
+        classes = design.component_names.merge(design.top.name.to_s => top_class.name.to_s)
+        render_scope(design.top, modules, classes, instance_name)
       end
 
-      def render_scope(mod, modules, component, instance_name)
+      def render_scope(mod, modules, classes, instance_name)
         view = CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true)
         node = deep_stringify_keys(view)
         node['instance_name'] = instance_name.to_s
-        node['component_class'] = component.name.to_s if component
+        class_name = classes[mod.name.to_s]
+        node['component_class'] = class_name if class_name
         return node if mod.instances.empty?
 
-        definitions = component ? component._instance_defs.to_h { |i| [i[:name].to_s, i[:component_class]] } : {}
         node['children'] = mod.instances.map do |inst|
           child = modules.fetch(inst.module_name.to_s)
-          render_scope(child, modules, definitions[inst.name.to_s], inst.name)
+          render_scope(child, modules, classes, inst.name)
         end
         node
       end

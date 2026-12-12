@@ -77,11 +77,12 @@ module RHDL
 
       # Export CIRCT text to Verilog using external tooling.
       # `input_format` is passed through to tool adapters that support explicit format selection.
-      def verilog_from_mlir(mlir_text, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil)
+      def verilog_from_mlir(mlir_text, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil, split: false)
         CIRCT::Verifier.verify!(mlir_text) unless input_format.to_s == 'fir'
         tmpdir = Dir.mktmpdir('rhdl_circt_verilog')
         mlir_path = File.join(tmpdir, 'input.mlir')
-        out_path = File.join(tmpdir, 'output.v')
+        out_path = File.join(tmpdir, split ? 'modules' : 'output.v')
+        Dir.mkdir(out_path) if split
         File.write(mlir_path, mlir_text)
 
         result = CIRCT::Tooling.circt_mlir_to_verilog(
@@ -89,7 +90,8 @@ module RHDL
           out_path: out_path,
           tool: tool,
           extra_args: extra_args,
-          input_format: input_format
+          input_format: input_format,
+          split: split
         )
 
         unless result[:success]
@@ -97,7 +99,11 @@ module RHDL
                 "CIRCT MLIR->Verilog conversion failed with '#{tool}'.\nCommand: #{result[:command]}\n#{result[:stderr]}"
         end
 
-        normalize_verilog_text(File.read(out_path))
+        return normalize_verilog_text(File.read(out_path)) unless split
+
+        Dir.glob('*.sv', base: out_path).to_h do |file|
+          [File.basename(file, '.sv'), normalize_verilog_text(File.read(File.join(out_path, file)))]
+        end
       ensure
         FileUtils.rm_rf(tmpdir) if tmpdir && Dir.exist?(tmpdir)
       end

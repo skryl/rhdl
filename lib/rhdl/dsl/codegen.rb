@@ -180,23 +180,6 @@ module RHDL
           collected.to_a
         end
 
-        # Collect unique sub-module classes with representative parameter overrides.
-        # If a submodule is instantiated multiple times, first-seen parameters win.
-        def collect_submodule_specs(collected = {})
-          return collected unless respond_to?(:_instance_defs)
-
-          _instance_defs.each do |inst_def|
-            component_class = inst_def[:component_class]
-            collected[component_class] ||= (inst_def[:parameters] || {})
-
-            if component_class.respond_to?(:collect_submodule_specs)
-              component_class.collect_submodule_specs(collected)
-            end
-          end
-
-          collected
-        end
-
         # Generate Verilog for this component and all its sub-modules
         # Returns a single string with all module definitions
         # @param top_name [String] Optional name override for top module

@@ -477,7 +477,7 @@ RSpec.describe 'RHDL import path coverage' do
 
       expect(top_mid_class).to equal(mid_component)
       expect(mid_leaf_class).to equal(leaf_component)
-      expect(top_component.collect_submodule_specs.keys.map(&:verilog_module_name)).to include('mid', 'leaf')
+      expect(top_component.to_circt_design.modules.map(&:name)).to include('mid', 'leaf')
 
       hierarchy_mlir = top_component.to_mlir_hierarchy(top_name: 'top', core_mlir_path: mlir_path)
       expect(hierarchy_mlir).to include('hw.module @mid')

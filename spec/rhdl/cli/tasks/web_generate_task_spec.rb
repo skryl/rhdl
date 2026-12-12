@@ -196,6 +196,31 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
   end
 
   describe '#build_source_bundle' do
+    it 'exports the exact linked Verilog module for each specialization without recompiling its class' do
+      top = stub_const('SourceBundleTop', Class.new(RHDL::Sim::Component))
+      [4, 8].each do |width|
+        top.input :"in#{width}", width: width
+        top.output :"out#{width}", width: width
+        top.instance :"invert#{width}", RHDL::HDL::BitwiseNot, width: width
+        top.port :"in#{width}" => [:"invert#{width}", :a]
+        top.port [:"invert#{width}", :y] => :"out#{width}"
+      end
+      design = top.to_circt_design
+      expect(top).not_to receive(:to_circt_design)
+      expect(RHDL::HDL::BitwiseNot).not_to receive(:to_verilog)
+      bundle = described_class.new.send(:build_source_bundle, top, 'test-runner', design: design)
+
+      entries = bundle.fetch(:components).to_h { |entry| [entry.fetch(:module_name), entry] }
+      expect(entries.keys).to match_array(design.modules.map(&:name))
+      design.top.instances.each do |inst|
+        width = inst.name.to_s.delete_prefix('invert').to_i
+        entry = entries.fetch(inst.module_name)
+        expect(entry.fetch(:component_class)).to eq('RHDL::HDL::BitwiseNot')
+        expect(entry.fetch(:verilog_source)).to include("module #{inst.module_name}", "[#{width - 1}:0]")
+        expect(bundle.fetch(:top).fetch(:verilog_source)).to include(inst.module_name)
+      end
+    end
+
     it 'builds a source bundle with rhdl and verilog content' do
       task = described_class.new
       bundle = task.send(:build_source_bundle, RHDL::HDL::AndGate, 'test-runner')

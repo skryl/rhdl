@@ -24,7 +24,7 @@ module RHDL
         PROJECTION_LOCK = Mutex.new
         private_constant :PROJECTIONS, :PROJECTION_LOCK
 
-        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map
+        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names
 
         # Public native consumers also accept typed nodes produced by imports
         # and by hand. Verify these once as a complete translation unit before
@@ -148,6 +148,7 @@ module RHDL
           @modules = entries.map(&:first)
           @top = @modules.last
           lookup = MLIR.build_module_lookup(@modules)
+          @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
           @source_map = {}
           bodies = entries.map do |mod, text|
             @source_map[mod.name.to_s] = text ? :source : :generated
@@ -229,7 +230,7 @@ module RHDL
                             component.mlir_hierarchy_entry(source_module_texts: source, **args)
                           end
               @modules[definition] = mod = bind_instances(mod, definition)
-              [mod, text]
+              [mod, text, component.name.to_s.dup.freeze]
             end
           end
 

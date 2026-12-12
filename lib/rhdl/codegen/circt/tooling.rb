@@ -306,7 +306,7 @@ module RHDL
             prepared[:hwseq_mlir_path]
         end
 
-        def circt_mlir_to_verilog(mlir_path:, out_path:, tool: DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil)
+        def circt_mlir_to_verilog(mlir_path:, out_path:, tool: DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil, split: false)
           unless tool_basename(tool) == DEFAULT_VERILOG_EXPORT_TOOL
             return failed_result(tool: tool, out_path: out_path, cmd: [tool],
                                  stderr: 'Verilog export requires firtool from the pinned CIRCT release')
@@ -317,7 +317,8 @@ module RHDL
             mlir_path: mlir_path,
             out_path: out_path,
             extra_args: extra_args,
-            input_format: input_format
+            input_format: input_format,
+            split: split
           )
           run_external_command(tool: tool, cmd: cmd, out_path: out_path)
         end
@@ -367,7 +368,7 @@ module RHDL
           end
         end
 
-        def mlir_export_command(tool:, mlir_path:, out_path:, extra_args:, input_format:)
+        def mlir_export_command(tool:, mlir_path:, out_path:, extra_args:, input_format:, split: false)
           args = Array(extra_args)
           unless args.any? { |arg| arg.to_s.start_with?('--format=') }
             args = ["--format=#{input_format || 'mlir'}"] + args
@@ -375,7 +376,8 @@ module RHDL
           unless args.any? { |arg| arg.to_s.start_with?('--lowering-options=') }
             args = ["--lowering-options=#{DEFAULT_FIRTOOL_LOWERING_OPTIONS}"] + args
           end
-          [tool, mlir_path.to_s, '--verilog', '-o', out_path.to_s] + args
+          output_mode = split ? '--split-verilog' : '--verilog'
+          [tool, mlir_path.to_s, output_mode, '-o', out_path.to_s] + args
         end
 
         def tool_basename(tool)

@@ -626,7 +626,7 @@ module RHDL
           File.write(runner[:hier_ir], JSON.generate(hier_ir_hash, max_nesting: false))
           puts "Wrote #{runner[:hier_ir]}"
 
-          source_bundle = build_source_bundle(top_class, runner[:id])
+          source_bundle = build_source_bundle(top_class, runner[:id], design: design)
           File.write(runner[:source_output], JSON.pretty_generate(source_bundle, { max_nesting: false }))
           puts "Wrote #{runner[:source_output]} (#{Array(source_bundle[:components]).length} components)"
           write_component_source_files(runner: runner, bundle: source_bundle)
@@ -644,26 +644,8 @@ module RHDL
           constantize(runner[:top_class_name])
         end
 
-        def build_source_bundle(top_class, runner_id)
-          component_classes = RHDL::Codegen::Source.collect_component_classes(top_class)
-          components = component_classes.map do |component_class|
-            source_entry = component_class.to_source(relative_to: PROJECT_ROOT)
-            source_entry[:verilog_source] = component_class.to_verilog
-            source_entry
-          end
-          components.sort_by! { |entry| entry[:component_class].to_s }
-
-          top_class_name = top_class.name.to_s
-          top_entry = components.find { |entry| entry[:component_class] == top_class_name } || components.first
-
-          {
-            format: 'rhdl.web.component_sources.v1',
-            runner: runner_id,
-            generated_at: Time.now.utc.iso8601,
-            top_component_class: top_class_name,
-            top: top_entry,
-            components: components
-          }
+        def build_source_bundle(top_class, runner_id, design: top_class.to_circt_design)
+          RHDL::Codegen::Source.bundle(top_class, runner: runner_id, relative_to: PROJECT_ROOT, design: design)
         end
 
         def write_component_source_files(runner:, bundle:)
@@ -676,9 +658,12 @@ module RHDL
           ensure_dir(ruby_dir)
           ensure_dir(verilog_dir)
 
-          Array(bundle[:components]).each do |entry|
+          components = Array(bundle[:components])
+          counts = components.map { |entry| entry[:component_class].to_s }.tally
+          components.each do |entry|
             class_name = entry[:component_class].to_s
-            slug = normalize_component_slug(class_name, 'component')
+            label = counts[class_name] > 1 ? "#{class_name}_#{entry[:module_name]}" : class_name
+            slug = normalize_component_slug(label)
 
             rhdl_source = entry[:rhdl_source].to_s
             File.write(File.join(ruby_dir, "#{slug}.rb"), rhdl_source) unless rhdl_source.empty?
