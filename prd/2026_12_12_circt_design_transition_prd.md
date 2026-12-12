@@ -60,3 +60,10 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 - **Canonical compilation** — The 288 gate-level checks passed with
   generic typed lowering. A separate sibling-port regression reproduced
   the missing 8-bit CPU stack flags and now passes in all three paths.
+- **Clock and memory parity** — The first derived-clock and initialized-ROM
+  run failed 8 of 18 cases. All 18 now pass through both MLIR and JSON, with
+  one edge schedule across the three native backends. The wider design gate
+  passed 78 tests, including jump, stack, program load and memory regressions.
+- **HDL consumers** — The native RISC-V runners diverged on instruction 431
+  because kernel literals were missing in the data view. Both now match the
+  compiler through 5,000 instructions, boot xv6 and execute a UART echo.

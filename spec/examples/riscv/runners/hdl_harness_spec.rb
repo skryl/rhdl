@@ -244,6 +244,23 @@ RSpec.describe 'RISC-V HDL Runners' do
       expect(word).to eq(program[0])
     end
 
+    it 'loads kernel literals through the ROM ABI into both memory views' do
+      sim = create_runner.sim
+      base = 0x8000_0000
+      image = [asm.lw(1, 0, 8), asm.addi(2, 1, 1), 0x0bad_f00d].pack('V*')
+      expect(sim.runner_load_rom(image, base)).to be(true)
+      expect(sim.runner_read_memory(base, image.bytesize, mapped: false)).to eq(image.bytes)
+      expect(sim.runner_set_reset_vector(base)).to be_truthy
+      sim.reset
+      sim.runner_run_cycles(2)
+      expect(sim.peek('debug_pc')).to eq(base + 8)
+      sim.poke('debug_reg_addr', 2)
+      sim.evaluate
+      expect(sim.peek('debug_reg_data')).to eq(0x0bad_f00e)
+    ensure
+      sim&.close
+    end
+
     it 'loads and reads data memory' do
       runner = create_runner
       runner.load_data([0xDEAD_BEEF], 0x100)
