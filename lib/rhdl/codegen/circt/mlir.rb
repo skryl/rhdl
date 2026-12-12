@@ -59,6 +59,7 @@ module RHDL
             @expr_values = {}
             @active_exprs = Set.new
             seed_known_widths
+            @processes = mod.processes + mod.sync_read_ports.map { |port| clocked_memory_read(port) }
           end
 
           def emit
@@ -77,6 +78,20 @@ module RHDL
           end
 
           private
+
+          # A synchronous port samples the old word at the active clock edge.
+          # Use the same register emission path as all other sequential logic.
+          def clocked_memory_read(port)
+            target = port.data.to_s
+            width = find_width(target)
+            expr = IR::MemoryRead.new(memory: port.memory, addr: port.addr, width: width)
+            if port.enable
+              prior = IR::Signal.new(name: target, width: width)
+              expr = IR::Mux.new(condition: port.enable, when_true: expr, when_false: prior, width: width)
+            end
+            IR::Process.new(name: "#{target}_read", clocked: true, clock: port.clock,
+                            statements: [IR::SeqAssign.new(target: target, expr: expr)])
+          end
 
           def build_assign_map
             @assigns_by_target.clear
@@ -104,7 +119,7 @@ module RHDL
               collect_memory_reads(assign.expr)
             end
 
-            @mod.processes.each do |process|
+            @processes.each do |process|
               process.statements.each do |statement|
                 collect_memory_reads(statement)
               end
@@ -147,7 +162,7 @@ module RHDL
 
           def emit_reg_processes
             shared_reg_tokens = preseed_clocked_reg_tokens
-            @mod.processes.each do |process|
+            @processes.each do |process|
               next unless process.clocked
 
               clock_name = process.clock ? process.clock.to_s : 'clk'
@@ -166,14 +181,14 @@ module RHDL
           def preseed_clocked_reg_tokens
             reg_tokens = {}
 
-            @mod.processes.each do |process|
+            @processes.each do |process|
               next unless process.clocked
 
               collect_seq_targets(Array(process.statements)).each do |target|
                 next if reg_tokens.key?(target)
 
                 width = find_width(target)
-                reg_tokens[target] = fresh(width)
+                reg_tokens[target] = register_token(target, width)
                 @values[target.to_s] = reg_tokens[target]
               end
             end
@@ -678,7 +693,7 @@ module RHDL
           end
 
           def emit_async_memory_initial_value(memory)
-            initial_data = Array(memory.initial_data).compact
+            initial_data = Array(memory.initial_data)
             if initial_data.empty? || initial_data.all? { |value| value.to_i.zero? }
               total_width = [memory.depth.to_i * memory.width.to_i, 1].max
               zero_bits = emit_const(0, total_width)
@@ -690,7 +705,8 @@ module RHDL
             values = initial_data.first(memory.depth.to_i)
             values += Array.new(memory.depth.to_i - values.length, 0)
             array_value = fresh_token('mem_init')
-            elements = values.map { |value| "#{normalize_const(value, memory.width)} : #{iwidth(memory.width)}" }.join(', ')
+            # Packed HW arrays are printed most significant word first.
+            elements = values.reverse_each.map { |value| "#{normalize_const(value.to_i, memory.width)} : #{iwidth(memory.width)}" }.join(', ')
             @lines << "  #{array_value} = hw.aggregate_constant [#{elements}] : #{hw_array_type(memory.depth, memory.width)}"
             array_value
           end
@@ -707,7 +723,7 @@ module RHDL
             clock = write_port&.clock.to_s
             return clock unless clock.nil? || clock.empty?
 
-            clocked_process = @mod.processes.find(&:clocked)
+            clocked_process = @processes.find(&:clocked)
             process_clock = clocked_process&.clock.to_s
             return process_clock unless process_clock.nil? || process_clock.empty?
 
@@ -1389,16 +1405,35 @@ module RHDL
             expr.is_a?(IR::Literal) && expr.value.to_i.zero?
           end
 
+          # Register names survive firtool and arcilator lowering. Give the
+          # state its own SSA identity even when it drives an eponymous port.
+          def register_token(target, width)
+            base = "#{sanitize(target)}_q"
+            name = base
+            suffix = 1
+            while @value_widths.key?(name) || @memory_by_name.key?(name)
+              suffix += 1
+              name = "#{base}_#{suffix}"
+            end
+            @value_widths[name] = width
+            "%#{name}"
+          end
+
           def fresh(width)
-            @temp_idx += 1
-            token = "%rt_tmp_#{@temp_idx}_#{width}"
-            @value_widths[token.sub(/^%/, '')] = [width.to_i, 1].max
-            token
+            begin
+              @temp_idx += 1
+              name = "rt_tmp_#{@temp_idx}_#{width}"
+            end while @value_widths.key?(name) || @memory_by_name.key?(name)
+            @value_widths[name] = [width.to_i, 1].max
+            "%#{name}"
           end
 
           def fresh_token(prefix = 'tmp')
-            @temp_idx += 1
-            "%rt_#{prefix}_#{@temp_idx}"
+            begin
+              @temp_idx += 1
+              name = "rt_#{prefix}_#{@temp_idx}"
+            end while @value_widths.key?(name) || @memory_by_name.key?(name)
+            "%#{name}"
           end
 
           def iwidth(width)

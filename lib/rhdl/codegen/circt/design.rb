@@ -18,8 +18,37 @@ module RHDL
         @cache = {}
         @cache_bytes = 0
         @cache_lock = Mutex.new
+        # Flat views are immutable. The registry must not keep a discarded
+        # design alive or confuse an independently constructed graph for one.
+        PROJECTIONS = ObjectSpace::WeakMap.new
+        PROJECTION_LOCK = Mutex.new
+        private_constant :PROJECTIONS, :PROJECTION_LOCK
 
         attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map
+
+        # Public native consumers also accept typed nodes produced by imports
+        # and by hand. Verify these once as a complete translation unit before
+        # deriving the single module that the native ABI executes.
+        def self.runtime_module(input)
+          return input.flat if input.is_a?(self)
+          return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
+
+          modules = input.respond_to?(:modules) ? Array(input.modules) : [input]
+          unless !modules.empty? && modules.all? { |mod| mod.is_a?(IR::ModuleOp) }
+            raise ArgumentError, "Unsupported IR object for CIRCT runtime JSON: #{input.class}"
+          end
+          if input.respond_to?(:success?) && !input.success?
+            raise ArgumentError, 'Cannot compile a failed CIRCT import'
+          end
+
+          used = modules.flat_map { |mod| mod.instances.map { |inst| inst.module_name.to_s } }.to_set
+          roots = modules.reject { |mod| used.include?(mod.name.to_s) }
+          raise ArgumentError, 'Expected a single top module in CIRCT package' unless roots.size == 1
+
+          Verifier.verify!(MLIR.generate(modules))
+          root = roots.first
+          root.instances.empty? ? root : Flatten.to_flat_module(modules, top: root.name)
+        end
 
         def self.from_instance(component)
           klass = component.class
@@ -89,13 +118,15 @@ module RHDL
           @fingerprint = Verifier.verify!(@mlir)
           @source_map.freeze
           freeze_graph(@modules)
+          @flat = {}
+          @flat_lock = Mutex.new
           freeze
         end
 
         def flat(prefix: '')
-          return top if prefix.empty? && top.instances.empty?
+          return project_flat(prefix) unless prefix.empty?
 
-          Flatten.to_flat_module(modules, top: top.name, prefix: prefix)
+          @flat_lock.synchronize { @flat[:default] ||= project_flat(prefix) }
         end
 
         def runtime_json(prefix: '', compact_exprs: false)
@@ -107,6 +138,17 @@ module RHDL
         end
 
         private
+
+        def project_flat(prefix)
+          mod = if prefix.empty? && top.instances.empty?
+                  top
+                else
+                  Flatten.to_flat_module(modules, top: top.name, prefix: prefix)
+                end
+          freeze_graph(mod)
+          PROJECTION_LOCK.synchronize { PROJECTIONS[mod] = true }
+          mod
+        end
 
         def freeze_graph(node)
           return if node.frozen?

@@ -1146,6 +1146,9 @@ pub unsafe extern "C" fn runner_control(
 
     match op {
         RUNNER_CONTROL_SET_RESET_VECTOR => {
+            if let Some(ref mut cpu) = (*ctx).cpu8bit {
+                return cpu.set_reset_vector(arg0 as u16) as c_int;
+            }
             runner_set_reset_vector_impl(ctx, arg0);
             1
         }
@@ -1710,6 +1713,9 @@ unsafe fn ir_sim_reset(ctx: *mut IrSimContext) {
     if !ctx.is_null() {
         let ctx = &mut *ctx;
         ctx.core.reset();
+        if let Some(ref cpu) = ctx.cpu8bit {
+            cpu.reset_core(&mut ctx.core);
+        }
         if let Some(ref mut riscv) = ctx.riscv {
             riscv.reset_core(&mut ctx.core);
         }

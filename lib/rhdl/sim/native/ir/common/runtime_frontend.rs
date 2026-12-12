@@ -112,6 +112,8 @@ struct FlatState {
     sync_read_ports: Vec<FrontendSyncReadPort>,
 }
 
+#[path = "runtime_arrays.rs"]
+mod runtime_arrays;
 #[path = "runtime_json.rs"]
 mod runtime_json;
 use runtime_json::{array_field, value_to_string, value_to_usize};
@@ -124,15 +126,43 @@ pub fn parse_module<T: serde::de::DeserializeOwned>(
     payload: &str,
     storage: ExpressionStorage,
 ) -> Result<T, String> {
-    let normalized = if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
+    let mut normalized = if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
         runtime_json::normalize(payload, storage)
             .map_err(|e| format!("Failed to parse IR JSON: {e}"))?
     } else {
         normalize_mlir_payload(payload)
             .map_err(|e| format!("Failed to parse IR MLIR: {e}"))?
     };
+    lower_clocked_reads(&mut normalized)?;
     serde_json::from_value(normalized)
         .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))
+}
+
+// Sample synchronous reads alongside ordinary registers, before memory
+// writes commit. This also gives a read-only port its own clock domain.
+fn lower_clocked_reads(module: &mut Value) -> Result<(), String> {
+    let Some(ports) = module["sync_read_ports"].as_array_mut() else {
+        return Ok(());
+    };
+    let ports = std::mem::take(ports);
+    for port in ports {
+        let memory = port["memory"].as_str().ok_or("Missing read memory")?;
+        let target = port["data"].as_str().ok_or("Missing read target")?;
+        let width = module["memories"].as_array().into_iter().flatten()
+            .find(|mem| mem["name"] == memory)
+            .and_then(|mem| mem["width"].as_u64())
+            .ok_or_else(|| format!("Unknown read memory {memory}"))? as usize;
+        let mut expr = memory_read_expr(memory, port["addr"].clone(), width);
+        if !port["enable"].is_null() {
+            expr = mux_expr(port["enable"].clone(), expr, signal_expr(target, width), width);
+        }
+        let process = serde_json::json!({
+            "name": format!("{target}_read"), "clocked": true, "clock": port["clock"],
+            "statements": [{"target": target, "expr": expr}]
+        });
+        module["processes"].as_array_mut().ok_or("Missing process list")?.push(process);
+    }
+    Ok(())
 }
 
 pub fn normalize_mlir_payload(text: &str) -> Result<Value, String> {
@@ -233,6 +263,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
         .collect::<HashMap<_, _>>();
     let mut clock_aliases = HashMap::<String, String>::new();
     let mut constant_values = HashMap::<String, Value>::new();
+    let mut array_regs = runtime_arrays::ArrayRegisters::declare(&lines, &mut module)?;
     let mut aggregate_arrays = HashMap::<String, Vec<Value>>::new();
     let mut output_exprs = Vec::<Value>::new();
 
@@ -314,6 +345,14 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             continue;
         }
 
+        if rhs.contains("!hw.array<") && (rhs.starts_with("hw.array_inject ")
+            || rhs.starts_with("comb.mux ") || rhs.starts_with("seq.firreg ")) {
+            let lhs = expect_single_lhs(&lhs_values, "array update")?;
+            if array_regs.parse_update(&lhs, rhs, &mut module, &widths, &clock_aliases)? {
+                continue;
+            }
+        }
+
         if rhs.starts_with("hw.array_create ") {
             let lhs = expect_single_lhs(&lhs_values, "hw.array_create")?;
             let (elements_text, type_text) = split_once_required(
@@ -336,7 +375,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
         if rhs.starts_with("hw.aggregate_constant ") {
             let lhs = expect_single_lhs(&lhs_values, "hw.aggregate_constant")?;
             let rest = rhs.trim_start_matches("hw.aggregate_constant ").trim();
-            let (elements_text, type_text) = split_once_required(rest, ':', "hw.aggregate_constant")?;
+            let (elements_text, type_text) = rest.rsplit_once(':').ok_or("Missing array constant type")?;
             let array_type = parse_hw_array_type(type_text.trim())?;
             let mut elements = split_top_level(
                 elements_text
@@ -378,6 +417,15 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             let (array_len, element_width) = parse_hw_array_type(type_parts[0].trim())?;
             reject_aggregate_type(type_parts[1].trim(), "hw.array_get index")?;
             let index_width = parse_scalar_width(type_parts[1].trim())?;
+            if module.memories.iter().any(|m| m.name == array_name) {
+                let addr = operand_expr(&index_text, &widths, Some(index_width), &clock_aliases)?;
+                append_net(&mut module.nets, &lhs, element_width);
+                widths.insert(lhs.clone(), element_width);
+                append_assign(&mut module.assigns, FrontendAssign {
+                    target: lhs, expr: memory_read_expr(&array_name, addr, element_width),
+                });
+                continue;
+            }
             let elements = aggregate_arrays
                 .get(&array_name)
                 .cloned()
@@ -647,6 +695,7 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
         return Err(format!("Unsupported MLIR operation for native runtime frontend: {}", rhs));
     }
 
+    array_regs.finish()?;
     if output_exprs.len() != output_ports.len() {
         return Err(format!(
             "hw.output arity mismatch in module {}: expected {} values, got {}",

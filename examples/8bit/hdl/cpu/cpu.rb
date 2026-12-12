@@ -300,14 +300,10 @@ module RHDL
           # ALU B input: use latched memory data from S_READ_MEM
           alu_b_input <= mem_data_latched
 
-          # Combine operand bytes into 16-bit value.
-          # concat places the receiver in the low bits, so use low.concat(high)
-          # to produce the intended big-endian address.
-          operand_16 <= operand_hi.concat(operand_lo)
-
-          # Indirect address from latched pointer bytes.
-          # concat places the receiver in the low bits, so use low.concat(high).
-          indirect_addr <= indirect_lo.concat(indirect_hi)
+          # The first fetched byte (operand_lo) holds the high byte of
+          # three-byte addresses. Indirect reads latch each named byte.
+          operand_16 <= cat(operand_lo, operand_hi)
+          indirect_addr <= cat(indirect_hi, indirect_lo)
 
           # ACC data input - for LDI use latched operand, for LDA use latched memory data
           acc_data_in <= mux(dec_alu_src,

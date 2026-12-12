@@ -148,18 +148,17 @@ impl IrSimContext {
         self.tracer_initialized = true;
     }
 
+    fn needs_tick_helpers(&self) -> bool {
+        self.apple2.is_some() || self.gameboy.is_some() || self.mos6502.is_some()
+            || (self.riscv.is_some() && self.core.compile_fast_path_blocker(true).is_none())
+    }
+
     fn generate_code(&self) -> String {
         if let Some(code) = &self.generated_code_cache {
             return code.clone();
         }
 
-        // The compiled simulator always needs the generated combinational
-        // evaluator, but the large generic tick-helper surface is only used by
-        // extensions that emit direct calls into those helpers. Plain cores,
-        // SPARC64 still uses the generic runtime tick path for now; its large
-        // imported core relies on the more defensive runtime sampling logic.
-        let needs_tick_helpers =
-            self.apple2.is_some() || self.gameboy.is_some() || self.mos6502.is_some();
+        let needs_tick_helpers = self.needs_tick_helpers();
         let mut code = self.core.generate_core_code(needs_tick_helpers);
 
         if self.apple2.is_some() {
@@ -189,8 +188,7 @@ impl IrSimContext {
 
         #[cfg(not(feature = "aot"))]
         {
-            let needs_tick_helpers =
-                self.apple2.is_some() || self.gameboy.is_some() || self.mos6502.is_some();
+            let needs_tick_helpers = self.needs_tick_helpers();
             let force_rustc = std::env::var("RHDL_IR_COMPILER_FORCE_RUSTC")
                 .map(|value| !value.trim().is_empty() && value != "0")
                 .unwrap_or(false);
@@ -1284,6 +1282,9 @@ pub unsafe extern "C" fn runner_control(
 
     match op {
         RUNNER_CONTROL_SET_RESET_VECTOR => {
+            if let Some(ref mut cpu) = (*ctx).cpu8bit {
+                return cpu.set_reset_vector(arg0 as u16) as c_int;
+            }
             runner_set_reset_vector_impl(ctx, arg0);
             1
         }
@@ -1956,8 +1957,8 @@ unsafe fn ir_sim_set_prev_clock(
     }
     let ctx = &mut *ctx;
     let idx = clock_list_idx as usize;
-    if idx < ctx.core.old_clocks.len() {
-        ctx.core.old_clocks[idx] = value as SignalValue;
+    if idx < ctx.core.prev_clock_values.len() {
+        ctx.core.prev_clock_values[idx] = value as SignalValue;
     }
 }
 
@@ -1997,6 +1998,9 @@ unsafe fn ir_sim_reset(ctx: *mut IrSimContext) {
     if !ctx.is_null() {
         let ctx = &mut *ctx;
         ctx.core.reset();
+        if let Some(ref cpu) = ctx.cpu8bit {
+            cpu.reset_core(&mut ctx.core);
+        }
         if let Some(ref mut riscv) = ctx.riscv {
             riscv.reset_core(&mut ctx.core);
         }

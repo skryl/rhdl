@@ -31,8 +31,7 @@ type CompiledLibrary = ();
 type CompiledLibrary = libloading::Library;
 #[cfg(not(feature = "aot"))]
 type CompiledEvalFn = unsafe extern "C" fn(*mut SignalValue, *const u64, *const *const u64, usize);
-#[cfg(not(feature = "aot"))]
-type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue);
+pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue);
 
 const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
 const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 32;
@@ -221,16 +220,6 @@ pub struct WritePortDef {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct SyncReadPortDef {
-    pub memory: String,
-    pub clock: String,
-    pub addr: ExprDef,
-    pub data: String,
-    #[serde(default)]
-    pub enable: Option<ExprDef>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct ModuleIR {
     #[allow(dead_code)]
     pub name: String,
@@ -245,8 +234,6 @@ pub struct ModuleIR {
     pub memories: Vec<MemoryDef>,
     #[serde(default)]
     pub write_ports: Vec<WritePortDef>,
-    #[serde(default)]
-    pub sync_read_ports: Vec<SyncReadPortDef>,
 }
 
 #[derive(Default)]
@@ -341,22 +328,13 @@ pub struct CoreSimulator {
     pub seq_targets: Vec<usize>,
     /// Clock signal index for each sequential assignment
     pub seq_clocks: Vec<usize>,
-    /// Clock-domain slot for each sequential assignment
-    pub seq_clock_slots: Vec<usize>,
     /// All unique clock signal indices
     pub clock_indices: Vec<usize>,
     /// Old clock values for edge detection
-    pub old_clocks: Vec<SignalValue>,
+    pub prev_clock_values: Vec<SignalValue>,
     /// Pre-grouped: for each clock domain, list of (seq_assign_idx, target_idx)
     pub clock_domain_assigns: Vec<Vec<(usize, usize)>>,
-    /// Reused tick scratch: updated sequential assignments
-    tick_updated: Vec<bool>,
-    /// Reused tick scratch: prior clock values for iterative settle
-    tick_clock_before: Vec<SignalValue>,
-    /// Reused tick scratch: rising edges on clock domains
     tick_rising_clocks: Vec<bool>,
-    /// Reused tick scratch: iterative derived rising edges on clock domains
-    tick_derived_rising: Vec<bool>,
     /// Memory arrays
     pub memory_arrays: Vec<Vec<SignalValue>>,
     /// Overwide memory words above bit 127, little-endian 64-bit limbs.
@@ -377,6 +355,8 @@ pub struct CoreSimulator {
     /// cannot yet compile directly.
     pub has_overwide_tick_helper_state: bool,
 }
+
+include!("../../common/runtime_clock.rs");
 
 impl CoreSimulator {
     fn rustc_profile_for_generated_code(code: &str) -> (&'static str, &'static str, &'static str) {
@@ -411,12 +391,6 @@ impl CoreSimulator {
             Self::resolve_signal_indices_in_expr(&mut port.addr, name_to_idx);
             Self::resolve_signal_indices_in_expr(&mut port.data, name_to_idx);
             Self::resolve_signal_indices_in_expr(&mut port.enable, name_to_idx);
-        }
-        for port in &mut ir.sync_read_ports {
-            Self::resolve_signal_indices_in_expr(&mut port.addr, name_to_idx);
-            if let Some(enable) = &mut port.enable {
-                Self::resolve_signal_indices_in_expr(enable, name_to_idx);
-            }
         }
     }
 
@@ -479,12 +453,6 @@ impl CoreSimulator {
             Self::prime_literal_runtime_values_in_expr(&mut port.data);
             Self::prime_literal_runtime_values_in_expr(&mut port.enable);
         }
-        for port in &mut ir.sync_read_ports {
-            Self::prime_literal_runtime_values_in_expr(&mut port.addr);
-            if let Some(enable) = &mut port.enable {
-                Self::prime_literal_runtime_values_in_expr(enable);
-            }
-        }
     }
 
     fn prime_literal_runtime_values_in_expr(expr: &mut ExprDef) {
@@ -516,7 +484,20 @@ impl CoreSimulator {
         }
     }
 
+    pub fn design_id(json: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        // Hash bytes directly so the host and wasm32 agree on lengths.
+        let mut hash = DefaultHasher::new();
+        hash.write(json.trim().as_bytes());
+        hash.finish()
+    }
+
     pub fn new(json: &str) -> Result<Self, String> {
+        // AOT code indexes fixed buffers for one specific design.
+        #[cfg(feature = "aot")]
+        if Self::design_id(json) != crate::aot_generated::DESIGN_ID {
+            return Err("AOT simulator does not match the supplied design. Rebuild the artifact or use the interpreter.".into());
+        }
         let mut ir: ModuleIR = parse_module(json, ExpressionStorage::Pooled)?;
         let expr_count = ir.exprs.len();
 
@@ -584,6 +565,12 @@ impl CoreSimulator {
         }
 
         // Sort clock indices for deterministic ordering (HashSet iteration order is undefined)
+        // Memory-only clocks also need edge history.
+        for port in &ir.write_ports {
+            let index = name_to_idx.get(&port.clock)
+                .ok_or_else(|| format!("Unknown memory clock {}", port.clock))?;
+            clock_indices_set.insert(*index);
+        }
         let mut clock_indices: Vec<usize> = clock_indices_set.into_iter().collect();
         clock_indices.sort();
         let clock_index_to_slot: HashMap<usize, usize> = clock_indices
@@ -591,10 +578,9 @@ impl CoreSimulator {
             .enumerate()
             .map(|(slot, &clk_idx)| (clk_idx, slot))
             .collect();
-        let old_clocks = vec![0u128; clock_indices.len()];
-        let clock_domain_count = old_clocks.len();
+        let prev_clock_values = vec![0u128; clock_indices.len()];
+        let clock_domain_count = prev_clock_values.len();
         let next_regs = vec![0u128; seq_targets.len()];
-        let seq_assign_count = next_regs.len();
         let wide_next_reg_words = seq_targets
             .iter()
             .map(|&target_idx| {
@@ -704,14 +690,10 @@ impl CoreSimulator {
             seq_exprs,
             seq_targets,
             seq_clocks,
-            seq_clock_slots,
             clock_indices,
-            old_clocks,
+            prev_clock_values,
             clock_domain_assigns,
-            tick_updated: vec![false; seq_assign_count],
-            tick_clock_before: vec![0u128; clock_domain_count],
             tick_rising_clocks: vec![false; clock_domain_count],
-            tick_derived_rising: vec![false; clock_domain_count],
             memory_arrays,
             wide_memory_words,
             memory_name_to_idx,
@@ -1098,12 +1080,6 @@ impl CoreSimulator {
             Self::accumulate_direct_expr_ref_uses(&port.data, &mut counts);
             Self::accumulate_direct_expr_ref_uses(&port.enable, &mut counts);
         }
-        for port in &ir.sync_read_ports {
-            Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
-            if let Some(enable) = &port.enable {
-                Self::accumulate_direct_expr_ref_uses(enable, &mut counts);
-            }
-        }
 
         counts
     }
@@ -1400,8 +1376,6 @@ impl CoreSimulator {
 
         self.comb_assigns.clear();
         self.comb_assigns.shrink_to_fit();
-        self.clock_domain_assigns.clear();
-        self.clock_domain_assigns.shrink_to_fit();
 
         self.ir.name.clear();
         self.ir.ports.clear();
@@ -1433,6 +1407,8 @@ impl CoreSimulator {
 
         self.shed_compiled_ir_state();
 
+        self.clock_domain_assigns.clear();
+        self.clock_domain_assigns.shrink_to_fit();
         self.reset_values.clear();
         self.reset_values.shrink_to_fit();
         self.next_regs.clear();
@@ -1445,8 +1421,8 @@ impl CoreSimulator {
         self.seq_clocks.shrink_to_fit();
         self.clock_indices.clear();
         self.clock_indices.shrink_to_fit();
-        self.old_clocks.clear();
-        self.old_clocks.shrink_to_fit();
+        self.prev_clock_values.clear();
+        self.prev_clock_values.shrink_to_fit();
 
         self.ir.exprs.clear();
         self.ir.exprs.shrink_to_fit();
@@ -1454,8 +1430,6 @@ impl CoreSimulator {
         self.ir.processes.shrink_to_fit();
         self.ir.write_ports.clear();
         self.ir.write_ports.shrink_to_fit();
-        self.ir.sync_read_ports.clear();
-        self.ir.sync_read_ports.shrink_to_fit();
         for memory in &mut self.ir.memories {
             memory.initial_data.clear();
             memory.initial_data.shrink_to_fit();
@@ -1666,7 +1640,7 @@ impl CoreSimulator {
         }
     }
 
-    fn sample_next_regs_runtime(&mut self) {
+    fn sample_next_regs(&mut self) {
         let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
         unsafe {
             (*cache).next_epoch();
@@ -1707,7 +1681,7 @@ impl CoreSimulator {
         }
     }
 
-    fn apply_write_ports_runtime(&mut self) {
+    fn apply_write_ports_on_edge(&mut self) {
         if self.ir.write_ports.is_empty() {
             return;
         }
@@ -1729,7 +1703,8 @@ impl CoreSimulator {
                 let Some(&clock_idx) = self.name_to_idx.get(&wp.clock) else {
                     continue;
                 };
-                if self.signals.get(clock_idx).copied().unwrap_or(0) == 0 {
+                let slot = self.clock_indices.binary_search(&clock_idx).expect("memory clock");
+                if !self.tick_rising_clocks[slot] {
                     continue;
                 }
                 if (self.eval_expr_runtime_value_with_cache(&wp.enable, &mut *cache).low_u128() & 1) == 0 {
@@ -1747,63 +1722,15 @@ impl CoreSimulator {
         }
     }
 
-    fn apply_sync_read_ports_runtime(&mut self) {
-        if self.ir.sync_read_ports.is_empty() {
-            return;
-        }
-
-        let mut updates: Vec<(usize, usize, RuntimeValue)> = Vec::new();
-        let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
-        unsafe {
-            (*cache).next_epoch();
-            for rp in &self.ir.sync_read_ports {
-                let Some(&memory_idx) = self.memory_name_to_idx.get(&rp.memory) else {
-                    continue;
-                };
-                let Some(mem) = self.memory_arrays.get(memory_idx) else {
-                    continue;
-                };
-                if mem.is_empty() {
-                    continue;
-                }
-                let Some(&clock_idx) = self.name_to_idx.get(&rp.clock) else {
-                    continue;
-                };
-                if self.signals.get(clock_idx).copied().unwrap_or(0) == 0 {
-                    continue;
-                }
-                if let Some(enable) = &rp.enable {
-                    if (self.eval_expr_runtime_value_with_cache(enable, &mut *cache).low_u128() & 1) == 0 {
-                        continue;
-                    }
-                }
-                let Some(&data_idx) = self.name_to_idx.get(&rp.data) else {
-                    continue;
-                };
-                let data_width = self.widths.get(data_idx).copied().unwrap_or(64);
-                let addr = (self.eval_expr_runtime_value_with_cache(&rp.addr, &mut *cache).low_u128() as usize) % mem.len();
-                let memory_width = self.ir.memories.get(memory_idx).map(|memory| memory.width).unwrap_or(data_width);
-                let data = self.memory_runtime_value(memory_idx, memory_width, addr).resize(data_width);
-                updates.push((data_idx, data_width, data));
-            }
-        }
-
-        for (idx, width, value) in updates {
-            if idx < self.signals.len() {
-                self.store_signal_runtime_value(idx, width, value);
-            }
-        }
-    }
-
     pub fn evaluate(&mut self) {
         self.evaluate_compiled_without_clock_capture();
 
-        // Update old_clocks to current clock values after evaluation
-        // This ensures that after poke('clk', 0); evaluate(), old_clocks will be 0,
+        // Update prev_clock_values to current clock values after evaluation
+        // This ensures that after poke('clk', 0); evaluate(), prev_clock_values will be 0,
         // so the subsequent tick() will properly detect the rising edge (0->1)
         for (list_idx, &clk_idx) in self.clock_indices.iter().enumerate() {
-            if list_idx < self.old_clocks.len() {
-                self.old_clocks[list_idx] = self.signals[clk_idx];
+            if list_idx < self.prev_clock_values.len() {
+                self.prev_clock_values[list_idx] = self.signals[clk_idx];
             }
         }
     }
@@ -1910,99 +1837,33 @@ impl CoreSimulator {
             return;
         }
 
+        #[cfg(feature = "aot")]
+        let tick_fn = crate::aot_generated::COMPILED_TICK;
         #[cfg(not(feature = "aot"))]
-        if let Some(func) = self.compiled_tick_fn {
+        let tick_fn = self.compiled_tick_fn;
+        if let Some(func) = tick_fn {
             unsafe {
                 func(
                     self.signals.as_mut_ptr(),
                     self.signals.len(),
-                    self.old_clocks.as_mut_ptr(),
+                    self.prev_clock_values.as_mut_ptr(),
                     self.next_regs.as_mut_ptr(),
                 );
             }
             return;
         }
 
-        // Mirror the JIT runtime semantics for sequential sampling and memory
-        // ports. AO486 import trees exercise nested mux chains that the fully
-        // generated tick path does not currently handle reliably.
-        self.evaluate_compiled_without_clock_capture();
-        self.apply_write_ports_runtime();
-        self.sample_next_regs_runtime();
-
-        self.tick_updated.fill(false);
-        self.tick_rising_clocks.fill(false);
-        for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-            let before = self.old_clocks.get(i).copied().unwrap_or(0);
-            let after = self.signals.get(clk_idx).copied().unwrap_or(0);
-            if before == 0 && after == 1 {
-                self.tick_rising_clocks[i] = true;
-            }
-        }
-
-        for i in 0..self.seq_targets.len() {
-            let target_idx = self.seq_targets[i];
-            let clock_slot = self.seq_clock_slots.get(i).copied().unwrap_or(0);
-            if self.tick_rising_clocks.get(clock_slot).copied().unwrap_or(false) && !self.tick_updated[i] {
-                let width = self.widths.get(target_idx).copied().unwrap_or(0);
-                let value = self.next_reg_runtime_value(i, width);
-                self.store_signal_runtime_value(target_idx, width, value);
-                self.tick_updated[i] = true;
-            }
-        }
-
-        for _iteration in 0..10 {
-            for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-                self.tick_clock_before[i] = self.signals.get(clk_idx).copied().unwrap_or(0);
-            }
-            self.tick_derived_rising.fill(false);
-
-            self.evaluate_compiled_without_clock_capture();
-            self.apply_write_ports_runtime();
-            self.sample_next_regs_runtime();
-
-            let mut any_rising = false;
-            for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-                let before = self.tick_clock_before[i];
-                let after = self.signals.get(clk_idx).copied().unwrap_or(0);
-                if before == 0 && after == 1 {
-                    self.tick_derived_rising[i] = true;
-                    any_rising = true;
-                }
-            }
-
-            if !any_rising {
-                break;
-            }
-
-            for i in 0..self.seq_targets.len() {
-                let target_idx = self.seq_targets[i];
-                let clock_slot = self.seq_clock_slots.get(i).copied().unwrap_or(0);
-                if self.tick_derived_rising.get(clock_slot).copied().unwrap_or(false) && !self.tick_updated[i] {
-                    let width = self.widths.get(target_idx).copied().unwrap_or(0);
-                    let value = self.next_reg_runtime_value(i, width);
-                    self.store_signal_runtime_value(target_idx, width, value);
-                    self.tick_updated[i] = true;
-                }
-            }
-        }
-
-        self.apply_sync_read_ports_runtime();
-        self.evaluate_compiled_without_clock_capture();
-
-        for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-            if i < self.old_clocks.len() {
-                self.old_clocks[i] = self.signals.get(clk_idx).copied().unwrap_or(0);
-            }
-        }
+        self.tick_scheduled();
     }
 
-    #[inline(always)]
-    pub fn tick_forced(&mut self) {
-        // The compiler core already uses old_clocks from the previous phase as
-        // the "before" edge values and updates them at the end of tick().
-        // That matches the forced two-phase runner usage in the other backends.
-        self.tick();
+    fn settle_combinational(&mut self) {
+        self.evaluate_compiled_without_clock_capture();
+    }
+
+    fn commit_sample(&mut self, seq: usize, target: usize) {
+        let width = self.widths[target];
+        let value = self.next_reg_runtime_value(seq, width);
+        self.store_signal_runtime_value(target, width, value);
     }
 
     pub fn reset(&mut self) {
@@ -2023,7 +1884,7 @@ impl CoreSimulator {
         for words in self.wide_next_reg_words.iter_mut() {
             words.fill(0);
         }
-        for val in self.old_clocks.iter_mut() {
+        for val in self.prev_clock_values.iter_mut() {
             *val = 0;
         }
 
@@ -3594,6 +3455,7 @@ impl CoreSimulator {
         }
 
         let mut write_port_code = String::new();
+        let mut commit_write_code = String::new();
         for (wp_idx, wp) in self.ir.write_ports.iter().enumerate() {
             let Some(&memory_idx) = self.memory_name_to_idx.get(&wp.memory) else {
                 continue;
@@ -3614,7 +3476,10 @@ impl CoreSimulator {
             let mut data_lines = Vec::new();
             let addr_code = self.expr_to_rust_ptr_emitting(&wp.addr, "s", None, None, &mut port_expr_state, &mut data_lines);
             let data_code = self.expr_to_rust_ptr_emitting(&wp.data, "s", None, None, &mut port_expr_state, &mut data_lines);
-            write_port_code.push_str(&format!("    if *s.add({}) != 0 {{\n", clock_idx));
+            let clock_slot = clock_indices.binary_search(&clock_idx).expect("memory clock");
+            write_port_code.push_str(&format!(
+                "    let mut pending_{wp_idx} = None;\n    if previous[{clock_slot}] == 0 && *s.add({clock_idx}) == 1 {{\n"
+            ));
             self.append_indented_lines(&mut write_port_code, "        ", &enable_lines);
             write_port_code.push_str(&format!("        if (({}) & 1) != 0 {{\n", enable_code));
             self.append_indented_lines(&mut write_port_code, "            ", &data_lines);
@@ -3628,82 +3493,15 @@ impl CoreSimulator {
                 data_code,
                 Self::mask_const(memory.width)
             ));
+            // Every data/address expression sees the pre-edge memory.
             write_port_code.push_str(&format!(
-                "            MEM_{}[wp_addr_{}] = wp_data_{};\n",
-                memory_idx, wp_idx, wp_idx
+                "            pending_{wp_idx} = Some((wp_addr_{wp_idx}, wp_data_{wp_idx}));\n"
+            ));
+            commit_write_code.push_str(&format!(
+                "    if let Some((addr, data)) = pending_{wp_idx} {{ MEM_{memory_idx}[addr] = data; }}\n"
             ));
             write_port_code.push_str("        }\n");
             write_port_code.push_str("    }\n");
-        }
-
-        let mut sync_read_port_code = String::new();
-        for (rp_idx, rp) in self.ir.sync_read_ports.iter().enumerate() {
-            let Some(&memory_idx) = self.memory_name_to_idx.get(&rp.memory) else {
-                continue;
-            };
-            let Some(&clock_idx) = self.name_to_idx.get(&rp.clock) else {
-                continue;
-            };
-            let Some(&data_idx) = self.name_to_idx.get(&rp.data) else {
-                continue;
-            };
-            let Some(memory) = self.ir.memories.get(memory_idx) else {
-                continue;
-            };
-            if memory.depth == 0 {
-                continue;
-            }
-            let data_width = self.widths.get(data_idx).copied().unwrap_or(64);
-            let mut port_expr_state = ExprCodegenState::default();
-            let mut addr_lines = Vec::new();
-            let addr_code = self.expr_to_rust_ptr_emitting(&rp.addr, "s", None, None, &mut port_expr_state, &mut addr_lines);
-            sync_read_port_code.push_str(&format!("    if *s.add({}) != 0 {{\n", clock_idx));
-            if let Some(enable) = &rp.enable {
-                let mut enable_lines = Vec::new();
-                let enable_code =
-                    self.expr_to_rust_ptr_emitting(enable, "s", None, None, &mut port_expr_state, &mut enable_lines);
-                self.append_indented_lines(&mut sync_read_port_code, "        ", &enable_lines);
-                sync_read_port_code.push_str(&format!("        if (({}) & 1) != 0 {{\n", enable_code));
-                self.append_indented_lines(&mut sync_read_port_code, "            ", &addr_lines);
-                sync_read_port_code.push_str(&format!(
-                    "            let rp_addr_{} = (({}) as usize) % {};\n",
-                    rp_idx, addr_code, memory.depth
-                ));
-                sync_read_port_code.push_str(&format!(
-                    "            let rp_data_{} = MEM_{}[rp_addr_{}] & {};\n",
-                    rp_idx,
-                    memory_idx,
-                    rp_idx,
-                    Self::mask_const(memory.width)
-                ));
-                sync_read_port_code.push_str(&format!(
-                    "            *s.add({}) = rp_data_{} & {};\n",
-                    data_idx,
-                    rp_idx,
-                    Self::mask_const(data_width)
-                ));
-                sync_read_port_code.push_str("        }\n");
-            } else {
-                self.append_indented_lines(&mut sync_read_port_code, "        ", &addr_lines);
-                sync_read_port_code.push_str(&format!(
-                    "        let rp_addr_{} = (({}) as usize) % {};\n",
-                    rp_idx, addr_code, memory.depth
-                ));
-                sync_read_port_code.push_str(&format!(
-                    "        let rp_data_{} = MEM_{}[rp_addr_{}] & {};\n",
-                    rp_idx,
-                    memory_idx,
-                    rp_idx,
-                    Self::mask_const(memory.width)
-                ));
-                sync_read_port_code.push_str(&format!(
-                    "        *s.add({}) = rp_data_{} & {};\n",
-                    data_idx,
-                    rp_idx,
-                    Self::mask_const(data_width)
-                ));
-            }
-            sync_read_port_code.push_str("    }\n");
         }
 
         code.push_str("/// Sample next values for all sequential targets\n");
@@ -3726,26 +3524,12 @@ impl CoreSimulator {
         code.push_str(&seq_apply_code);
         code.push_str("}\n\n");
 
-        code.push_str("/// Apply synchronous memory write ports for the current level\n");
+        code.push_str("/// Commit synchronous writes on rising edges only.\n");
         code.push_str("#[inline(always)]\n");
-        code.push_str("pub unsafe fn apply_write_ports_inline(signals: &mut [u128]) {\n");
+        code.push_str("pub unsafe fn apply_write_ports_inline(signals: &mut [u128], previous: &[u128]) {\n");
         code.push_str("    let s = signals.as_mut_ptr();\n");
-        if write_port_code.is_empty() {
-            code.push_str("    let _ = s;\n");
-        } else {
-            code.push_str(&write_port_code);
-        }
-        code.push_str("}\n\n");
-
-        code.push_str("/// Apply synchronous memory read ports for the current level\n");
-        code.push_str("#[inline(always)]\n");
-        code.push_str("pub unsafe fn apply_sync_read_ports_inline(signals: &mut [u128]) {\n");
-        code.push_str("    let s = signals.as_mut_ptr();\n");
-        if sync_read_port_code.is_empty() {
-            code.push_str("    let _ = s;\n");
-        } else {
-            code.push_str(&sync_read_port_code);
-        }
+        code.push_str(&write_port_code);
+        code.push_str(&commit_write_code);
         code.push_str("}\n\n");
 
         code.push_str("/// Forced-edge tick for specialized batched runners.\n");
@@ -3757,10 +3541,9 @@ impl CoreSimulator {
             num_regs.max(1)
         ));
         code.push_str("    evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n");
-        code.push_str("    apply_write_ports_inline(signals);\n\n");
         code.push_str("    sample_next_regs_inline(signals, next_regs);\n");
+        code.push_str(&format!("    apply_write_ports_inline(signals, &[0; {num_clocks}]);\n"));
         code.push_str("    apply_next_regs_inline(signals, next_regs);\n");
-        code.push_str("    apply_sync_read_ports_inline(signals);\n");
         code.push_str("    evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n");
         code.push_str("}\n\n");
 
@@ -3811,67 +3594,30 @@ impl CoreSimulator {
                                num_clocks, num_regs.max(1)));
         code.push_str("    let s = signals.as_mut_ptr();\n");
 
-        // Evaluate combinational logic (this propagates clock changes to derived clocks)
-        code.push_str("    evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n");
-        code.push_str("    apply_write_ports_inline(signals);\n\n");
-
-        // Compute next values for all registers ONCE (like JIT's seq_sample)
-        code.push_str("    sample_next_regs_inline(signals, next_regs);\n\n");
-
-        // Track which registers have been updated (like JIT)
-        code.push_str(&format!("    let mut updated = [false; {}];\n\n", num_regs.max(1)));
-
-        // Check for rising edges using old_clocks (set by caller) vs current signals
-        for (domain_idx, &clk_idx) in clock_indices.iter().enumerate() {
-            code.push_str(&format!("    // Clock domain {} (signal {})\n", domain_idx, clk_idx));
-            code.push_str(&format!("    if old_clocks[{}] == 0 && *s.add({}) == 1 {{\n", domain_idx, clk_idx));
-
-            for &(seq_idx, target_idx) in &self.clock_domain_assigns[domain_idx] {
-                code.push_str(&format!("        if !updated[{}] {{ *s.add({}) = next_regs[{}]; updated[{}] = true; }}\n",
-                                       seq_idx, target_idx, seq_idx, seq_idx));
-            }
-            code.push_str("    }\n");
-        }
-        code.push_str("\n");
-
-        // Loop to handle derived clocks (like JIT's iteration loop)
-        // After updating registers, re-evaluate to propagate changes that might cause
-        // additional clock edges in derived/gated clocks
-        code.push_str("    // Loop for derived clock propagation (like JIT)\n");
-        code.push_str("    for _iter in 0..10 {\n");
-        code.push_str(&format!("        let mut clock_before = [0u128; {}];\n", num_clocks));
-        for (domain_idx, &clk_idx) in clock_indices.iter().enumerate() {
-            code.push_str(&format!("        clock_before[{}] = *s.add({});\n", domain_idx, clk_idx));
-        }
-        code.push_str("\n");
+        // Mirror common/runtime_clock.rs. Sample all inputs before committing
+        // stores and follow derived edges until the design is settled.
+        code.push_str("    let mut previous = *old_clocks;\n");
+        code.push_str("    for _ in 0..10 {\n");
         code.push_str("        evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n");
-        code.push_str("        apply_write_ports_inline(signals);\n");
-        code.push_str("        sample_next_regs_inline(signals, next_regs);\n\n");
-
-        // Check for NEW rising edges
-        code.push_str("        let mut any_rising = false;\n");
-            for (domain_idx, &clk_idx) in clock_indices.iter().enumerate() {
-                code.push_str(&format!("        if clock_before[{}] == 0 && *s.add({}) == 1 {{\n", domain_idx, clk_idx));
-                code.push_str("            any_rising = true;\n");
-                for &(seq_idx, target_idx) in &self.clock_domain_assigns[domain_idx] {
-                code.push_str(&format!("            if !updated[{}] {{ *s.add({}) = next_regs[{}]; updated[{}] = true; }}\n",
-                                       seq_idx, target_idx, seq_idx, seq_idx));
-                }
-                code.push_str("        }\n");
+        for (slot, &clock) in clock_indices.iter().enumerate() {
+            code.push_str(&format!("        let rising_{slot} = previous[{slot}] == 0 && *s.add({clock}) == 1;\n"));
+        }
+        code.push_str("        if !(false");
+        for slot in 0..clock_indices.len() {
+            code.push_str(&format!(" || rising_{slot}"));
+        }
+        code.push_str(") { return; }\n");
+        code.push_str("        sample_next_regs_inline(signals, next_regs);\n");
+        code.push_str("        apply_write_ports_inline(signals, &previous);\n");
+        for (slot, targets) in self.clock_domain_assigns.iter().enumerate() {
+            code.push_str(&format!("        if rising_{slot} {{\n            previous[{slot}] = 1;\n"));
+            for &(seq, target) in targets {
+                code.push_str(&format!("            *s.add({target}) = next_regs[{seq}];\n"));
             }
-        code.push_str("\n");
-        code.push_str("        if !any_rising { break; }\n");
-        code.push_str("    }\n\n");
-
-        code.push_str("    apply_sync_read_ports_inline(signals);\n");
-        // Final evaluate (like JIT)
-        code.push_str("    evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n\n");
-
-        // Note: Do NOT update old_clocks here - caller manages it
-        // This is consistent with interpreter's tick_forced behavior
-        // The MOS6502 extension manages old_clocks explicitly before each tick_inline call
-
-        code.push_str("}\n\n");
+            code.push_str("        }\n");
+        }
+        code.push_str("    }\n");
+        code.push_str("    evaluate_inline(signals, std::ptr::null(), std::ptr::null());\n}\n\n");
 
         // Generate extern "C" wrapper
         // This wrapper updates old_clocks AFTER tick_inline for the regular tick() path

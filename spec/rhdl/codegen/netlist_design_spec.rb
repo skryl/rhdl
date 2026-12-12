@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'rhdl'
+require_relative '../../support/synth_memory'
 
 module RHDL::SpecFixtures
   class ModifiedAndGate < RHDL::HDL::AndGate
@@ -32,20 +33,6 @@ module RHDL::SpecFixtures
     end
   end
 
-  class SynthMemory < RHDL::Sim::Component
-    include RHDL::DSL::Memory
-
-    input :clk
-    input :we
-    input :addr, width: 2
-    input :d, width: 8
-    output :q, width: 8
-    output :sample, width: 8
-    memory :mem, depth: 4, width: 8
-    sync_write :mem, clock: :clk, enable: :we, addr: :addr, data: :d
-    async_read :q, from: :mem, addr: :addr
-    sync_read :sample, from: :mem, addr: :addr, clock: :clk
-  end
 end
 
 RSpec.describe 'Verified CIRCT netlist lowering' do

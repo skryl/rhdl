@@ -1480,17 +1480,11 @@ module RHDL
             raise ArgumentError, 'CIRCT runtime JSON must include circt_json_version and non-empty modules' if Simulator.malformed_circt_runtime_payload?(payload)
           end
 
-          require_relative '../../../codegen/circt/runtime_json' unless defined?(RHDL::Codegen::CIRCT::RuntimeJSON)
-          nodes = circt_nodes_for_runtime(ir_obj)
+          require_relative '../../../codegen' unless defined?(RHDL::Codegen::CIRCT::Design)
+          nodes = RHDL::Codegen::CIRCT::Design.runtime_module(ir_obj)
           io = StringIO.new
           RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(nodes, io, compact_exprs: true)
           io.string
-        end
-
-        def circt_nodes_for_runtime(ir_obj)
-          return ir_obj if circt_ir_object?(ir_obj)
-
-          raise ArgumentError, "Unsupported IR object for CIRCT runtime JSON: #{ir_obj.class}"
         end
 
         def parse_json_string(text)
@@ -1501,14 +1495,6 @@ module RHDL
 
         def stringify_hash_keys(hash)
           hash.each_with_object({}) { |(k, v), out| out[k.to_s] = v }
-        end
-
-        def circt_ir_object?(ir_obj)
-          class_name = ir_obj.class.name.to_s
-          return true if class_name.include?('::CIRCT::IR::')
-
-          ir_obj.respond_to?(:modules) &&
-            Array(ir_obj.modules).all? { |mod| mod.class.name.to_s.include?('::CIRCT::IR::') }
         end
       end
       end

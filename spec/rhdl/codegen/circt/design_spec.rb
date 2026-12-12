@@ -45,6 +45,26 @@ RSpec.describe 'Verified CIRCT designs' do
     end
   end
 
+  it 'preserves named register state in exports without colliding with input names' do
+    component = stub_const('StableRegister', Class.new(RHDL::Sim::Component))
+    component.include RHDL::DSL::Sequential
+    component.input :clk
+    component.input :q_q, width: 3
+    component.output :q, width: 3
+    component.sequential(clock: :clk) { q <= q_q }
+    expect(component.to_mlir).to include('%q_q_2 = seq.firreg')
+    expect(RHDL::HDL::Register.to_mlir).to include('%q_q = seq.firreg')
+  end
+
+  it 'requires verification of raw typed modules and direct MLIR exports' do
+    text = top.to_mlir
+    nodes = circt::Import.from_mlir(text, strict: true).modules.first
+    with_path('/nonexistent') do
+      expect { RHDL::Sim::Native::IR.sim_json(nodes) }.to raise_error(/circt-opt.*firtool-/)
+      expect { RHDL::Codegen.verilog_from_mlir(text) }.to raise_error(/circt-opt.*firtool-/)
+    end
+  end
+
   it 'rejects a mismatched CIRCT installation' do
     Dir.mktmpdir do |dir|
       tool = File.join(dir, 'circt-opt')

@@ -131,17 +131,6 @@ pub struct WritePortDef {
     pub enable: ExprDef,
 }
 
-/// Memory synchronous read port definition
-#[derive(Debug, Clone, Deserialize)]
-pub struct SyncReadPortDef {
-    pub memory: String,
-    pub clock: String,
-    pub addr: ExprDef,
-    pub data: String,
-    #[serde(default)]
-    pub enable: Option<ExprDef>,
-}
-
 /// Complete module IR
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModuleIR {
@@ -159,8 +148,6 @@ pub struct ModuleIR {
     pub memories: Vec<MemoryDef>,
     #[serde(default)]
     pub write_ports: Vec<WritePortDef>,
-    #[serde(default)]
-    pub sync_read_ports: Vec<SyncReadPortDef>,
 }
 
 #[derive(Default)]
@@ -320,17 +307,6 @@ struct ResolvedWritePort {
     enable: ExprDef,
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedSyncReadPort {
-    memory_idx: usize,
-    memory_width: usize,
-    clock_idx: usize,
-    addr: ExprDef,
-    data_idx: usize,
-    data_width: usize,
-    enable: Option<ExprDef>,
-}
-
 // ============================================================================
 // Core Interpreter Simulator
 // ============================================================================
@@ -384,6 +360,7 @@ pub struct CoreSimulator {
     pub clock_indices: Vec<usize>,
     /// Previous clock values for edge detection
     pub prev_clock_values: Vec<SignalValue>,
+    tick_rising_clocks: Vec<bool>,
     /// Pre-grouped clock domain assignments
     pub clock_domain_assigns: Vec<Vec<(usize, usize)>>,
     /// Reset values for registers
@@ -398,9 +375,9 @@ pub struct CoreSimulator {
     pub memory_name_to_idx: HashMap<String, usize>,
     /// Memory write ports
     write_ports: Vec<ResolvedWritePort>,
-    /// Memory synchronous read ports
-    sync_read_ports: Vec<ResolvedSyncReadPort>,
 }
+
+include!("../../common/runtime_clock.rs");
 
 impl CoreSimulator {
     fn compute_expr_ref_use_counts(ir: &ModuleIR) -> Vec<usize> {
@@ -421,12 +398,6 @@ impl CoreSimulator {
             Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
             Self::accumulate_direct_expr_ref_uses(&port.data, &mut counts);
             Self::accumulate_direct_expr_ref_uses(&port.enable, &mut counts);
-        }
-        for port in &ir.sync_read_ports {
-            Self::accumulate_direct_expr_ref_uses(&port.addr, &mut counts);
-            if let Some(enable) = &port.enable {
-                Self::accumulate_direct_expr_ref_uses(enable, &mut counts);
-            }
         }
 
         counts
@@ -588,6 +559,12 @@ impl CoreSimulator {
             }
         }
 
+        // Memory-only clocks also need edge history.
+        for port in &ir.write_ports {
+            let index = name_to_idx.get(&port.clock)
+                .ok_or_else(|| format!("Unknown memory clock {}", port.clock))?;
+            clock_set.insert(*index);
+        }
         let mut clock_indices: Vec<usize> = clock_set.into_iter().collect();
         clock_indices.sort();
         let prev_clock_values = vec![0u128; clock_indices.len()];
@@ -615,28 +592,6 @@ impl CoreSimulator {
                 addr: wp.addr.clone(),
                 data: wp.data.clone(),
                 enable: wp.enable.clone(),
-            });
-        }
-
-        let mut sync_read_ports: Vec<ResolvedSyncReadPort> = Vec::new();
-        for rp in &ir.sync_read_ports {
-            let Some(&memory_idx) = mem_name_to_idx.get(&rp.memory) else {
-                continue;
-            };
-            let Some(&clock_idx) = name_to_idx.get(&rp.clock) else {
-                continue;
-            };
-            let Some(&data_idx) = name_to_idx.get(&rp.data) else {
-                continue;
-            };
-            sync_read_ports.push(ResolvedSyncReadPort {
-                memory_idx,
-                memory_width: *mem_widths.get(memory_idx).unwrap_or(&64),
-                clock_idx,
-                addr: rp.addr.clone(),
-                data_idx,
-                data_width: *widths.get(data_idx).unwrap_or(&64),
-                enable: rp.enable.clone(),
             });
         }
 
@@ -738,6 +693,7 @@ impl CoreSimulator {
             seq_targets,
             seq_clocks,
             clock_indices,
+            tick_rising_clocks: vec![false; prev_clock_values.len()],
             prev_clock_values,
             clock_domain_assigns,
             reset_values,
@@ -746,7 +702,6 @@ impl CoreSimulator {
             wide_memory_words,
             memory_name_to_idx: mem_name_to_idx,
             write_ports,
-            sync_read_ports,
         })
     }
 
@@ -981,7 +936,7 @@ impl CoreSimulator {
         self.eval_expr_runtime_with_cache(expr, &mut cache)
     }
 
-    fn apply_write_ports_level(&mut self) {
+    fn apply_write_ports_on_edge(&mut self) {
         if self.write_ports.is_empty() {
             return;
         }
@@ -991,7 +946,8 @@ impl CoreSimulator {
         unsafe {
             (*cache).next_epoch();
             for wp in &self.write_ports {
-                if self.signals.get(wp.clock_idx).copied().unwrap_or(0) == 0 {
+                let slot = self.clock_indices.binary_search(&wp.clock_idx).expect("memory clock");
+                if !self.tick_rising_clocks[slot] {
                     continue;
                 }
                 if (self.eval_expr_runtime_with_cache(&wp.enable, &mut *cache).low_u128() & 1) == 0 {
@@ -1021,46 +977,6 @@ impl CoreSimulator {
                 let target_width = self.widths.get(target_idx).copied().unwrap_or(0);
                 let value = self.eval_expr_runtime_with_cache(&self.seq_exprs[idx], &mut *cache);
                 self.store_next_reg_runtime_value(idx, target_width, value);
-            }
-        }
-    }
-
-    fn apply_sync_read_ports_level(&mut self) {
-        if self.sync_read_ports.is_empty() {
-            return;
-        }
-
-        let mut updates: Vec<(usize, RuntimeValue)> = Vec::new();
-        let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
-        unsafe {
-            (*cache).next_epoch();
-            for rp in &self.sync_read_ports {
-                if self.signals.get(rp.clock_idx).copied().unwrap_or(0) == 0 {
-                    continue;
-                }
-                if let Some(enable) = &rp.enable {
-                    if (self.eval_expr_runtime_with_cache(enable, &mut *cache).low_u128() & 1) == 0 {
-                        continue;
-                    }
-                }
-
-                let Some(mem) = self.memory_arrays.get(rp.memory_idx) else {
-                    continue;
-                };
-                if mem.is_empty() {
-                    continue;
-                }
-
-                let addr = (self.eval_expr_runtime_with_cache(&rp.addr, &mut *cache).low_u128() as usize) % mem.len();
-                let data = self.memory_runtime_value(rp.memory_idx, rp.memory_width, addr).resize(rp.data_width);
-                updates.push((rp.data_idx, data));
-            }
-        }
-
-        for (idx, value) in updates {
-            if idx < self.signals.len() {
-                let width = self.widths.get(idx).copied().unwrap_or(0);
-                self.store_signal_runtime_value(idx, width, value);
             }
         }
     }
@@ -1928,11 +1844,14 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn tick(&mut self) {
-        // Use prev_clock_values captured by the previous evaluate()/tick() call
-        // as the "before" side of edge detection.
-        self.evaluate_no_clock_capture();
-        self.apply_write_ports_level();
+        self.tick_scheduled();
+    }
 
+    fn settle_combinational(&mut self) {
+        self.evaluate_no_clock_capture();
+    }
+
+    fn sample_next_regs(&mut self) {
         if self.use_flat_ops {
             for (i, fast_path) in self.seq_fast_paths.iter().enumerate() {
                 if let Some((src_idx, mask)) = fast_path {
@@ -1955,125 +1874,15 @@ impl CoreSimulator {
         } else {
             self.sample_next_regs_runtime();
         }
-
-        const MAX_ITERATIONS: usize = 10;
-        for _ in 0..MAX_ITERATIONS {
-            let mut any_edge = false;
-            for clock_list_idx in 0..self.clock_indices.len() {
-                let clk_idx = self.clock_indices[clock_list_idx];
-                let old_val = self.prev_clock_values[clock_list_idx];
-                let new_val = unsafe { *self.signals.get_unchecked(clk_idx) };
-
-                if old_val == 0 && new_val == 1 {
-                    any_edge = true;
-                    let clock_domain_assigns = self.clock_domain_assigns[clock_list_idx].clone();
-                    for (seq_idx, target_idx) in clock_domain_assigns {
-                        if self.use_flat_ops {
-                            unsafe { *self.signals.get_unchecked_mut(target_idx) = self.next_regs[seq_idx]; }
-                        } else {
-                            let width = self.widths.get(target_idx).copied().unwrap_or(0);
-                            let value = self.next_reg_runtime_value(seq_idx, width);
-                            self.store_signal_runtime_value(target_idx, width, value);
-                        }
-                    }
-                    self.prev_clock_values[clock_list_idx] = 1;
-                }
-            }
-
-            if !any_edge {
-                break;
-            }
-
-            self.evaluate_no_clock_capture();
-        }
-
-        self.apply_sync_read_ports_level();
-        self.evaluate_no_clock_capture();
-
-        for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-            self.prev_clock_values[i] = self.signals[clk_idx];
-        }
     }
 
-    /// Tick with forced edge detection using prev_clock_values set by caller
-    /// This skips the initial save of clock values, allowing extensions
-    /// to manually control edge detection by setting prev_clock_values first.
-    #[inline(always)]
-    pub fn tick_forced(&mut self) {
-        // Skip saving current clock values - use prev_clock_values set by caller
-
-        // Assigns are now topologically sorted, so a single evaluate pass is sufficient
-        self.evaluate_no_clock_capture();
-        self.apply_write_ports_level();
-
+    fn commit_sample(&mut self, seq: usize, target: usize) {
         if self.use_flat_ops {
-            for (i, fast_path) in self.seq_fast_paths.iter().enumerate() {
-                if let Some((src_idx, mask)) = fast_path {
-                    let val = unsafe { *self.signals.get_unchecked(*src_idx) } & (*mask as SignalValue);
-                    unsafe { *self.next_regs.get_unchecked_mut(i) = val; }
-                }
-            }
-
-            for op in self.all_seq_ops.iter() {
-                match op.op_type {
-                    OP_STORE_NEXT_REG => {
-                        let val = FlatOp::get_operand(&self.signals, &self.temps, op.arg0) & (op.arg2 as SignalValue);
-                        unsafe { *self.next_regs.get_unchecked_mut(op.dst) = val; }
-                    }
-                    _ => {
-                        Self::execute_flat_op(&mut self.signals, &mut self.temps, &self.memory_arrays, op);
-                    }
-                }
-            }
+            self.signals[target] = self.next_regs[seq];
         } else {
-            self.sample_next_regs_runtime();
-        }
-
-        // Track which registers have been updated to prevent double updates
-        let num_seq = self.next_regs.len();
-        let mut updated = vec![false; num_seq];
-
-        const MAX_ITERATIONS: usize = 10;
-        for _iter in 0..MAX_ITERATIONS {
-            let mut any_edge = false;
-            for clock_list_idx in 0..self.clock_indices.len() {
-                let clk_idx = self.clock_indices[clock_list_idx];
-                let old_val = self.prev_clock_values[clock_list_idx];
-                let new_val = unsafe { *self.signals.get_unchecked(clk_idx) };
-
-                if old_val == 0 && new_val == 1 {
-                    any_edge = true;
-                    let clock_domain_assigns = self.clock_domain_assigns[clock_list_idx].clone();
-                    for (seq_idx, target_idx) in clock_domain_assigns {
-                        // Only update if not already updated (prevents double updates)
-                        if !updated[seq_idx] {
-                            if self.use_flat_ops {
-                                unsafe { *self.signals.get_unchecked_mut(target_idx) = self.next_regs[seq_idx]; }
-                            } else {
-                                let width = self.widths.get(target_idx).copied().unwrap_or(0);
-                                let value = self.next_reg_runtime_value(seq_idx, width);
-                                self.store_signal_runtime_value(target_idx, width, value);
-                            }
-                            updated[seq_idx] = true;
-                        }
-                    }
-                    // Update prev_clock_values to prevent re-triggering in this iteration
-                    self.prev_clock_values[clock_list_idx] = 1;
-                }
-            }
-
-            if !any_edge {
-                break;
-            }
-
-            self.evaluate_no_clock_capture();
-        }
-
-        self.apply_sync_read_ports_level();
-        self.evaluate_no_clock_capture();
-
-        for (i, &clk_idx) in self.clock_indices.iter().enumerate() {
-            self.prev_clock_values[i] = self.signals[clk_idx];
+            let width = self.widths[target];
+            let value = self.next_reg_runtime_value(seq, width);
+            self.store_signal_runtime_value(target, width, value);
         }
     }
 

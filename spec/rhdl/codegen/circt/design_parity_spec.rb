@@ -115,6 +115,30 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     expect(text).to match(/sig\s*\^\s*sig_fir|sig_fir\s*\^\s*sig\b/)
   end
 
+  it 'puts the first part in the high bits for both concat and cat' do
+    component = stub_const('ByteOrder', Class.new(RHDL::Sim::Component))
+    component.input :hi, width: 4
+    component.input :lo, width: 4
+    %i[direct chained stored].each { |name| component.output name, width: 8 }
+    component.behavior do
+      nibble = local(:nibble, hi, width: 4)
+      direct <= hi.concat(lo)
+      chained <= hi[3..2].concat(hi[1..0], lo)
+      stored <= nibble.concat(lo)
+    end
+    ruby = component.new
+    ruby.set_input(:hi, 0xA)
+    ruby.set_input(:lo, 0x3)
+    ruby.propagate
+    expect(%i[direct chained stored].map { |name| ruby.get_output(name) }).to eq([0xA3] * 3)
+    with_sim(:interpreter, component.to_mlir) do |sim|
+      sim.poke('hi', 0xA)
+      sim.poke('lo', 0x3)
+      sim.evaluate
+      expect(%w[direct chained stored].map { |name| sim.peek(name) }).to eq([0xA3] * 3)
+    end
+  end
+
   it 'connects sibling instances through an internal output with the parent width' do
     top = stub_const('SiblingTop', Class.new(RHDL::Sim::Component))
     top.parameter :width, default: 4

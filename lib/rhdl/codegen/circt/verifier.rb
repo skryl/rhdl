@@ -14,12 +14,23 @@ module RHDL
         LIMIT = 128
         FLAGS = %w[--mlir-disable-threading --emit-bytecode].freeze
         @verified = {}
+        @checked = {}
         @lock = Mutex.new
 
         module_function
 
         def identity
           executable.last
+        end
+
+        def compatible_version?(output)
+          output.match?(/CIRCT\s+#{Regexp.escape(RELEASE)}(?:-|\s|\z)/)
+        end
+
+        def require_tool!(tool)
+          path, identity = executable(tool)
+          @lock.synchronize { check_version!(path, identity) }
+          path
         end
 
         def verify!(mlir)
@@ -46,26 +57,28 @@ module RHDL
           end
         end
 
-        def executable
-          ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).each do |dir|
-            path = File.expand_path('circt-opt', dir)
+        def executable(tool = 'circt-opt')
+          dirs = tool.include?(File::SEPARATOR) ? [Dir.pwd] : ENV.fetch('PATH', '').split(File::PATH_SEPARATOR)
+          dirs.each do |dir|
+            path = File.expand_path(tool, dir)
             next unless File.file?(path) && File.executable?(path)
 
             stat = File.stat(path)
             return [path, [path, stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]]
           end
-          raise RuntimeError, "circt-opt (CIRCT #{RELEASE}) is required for compilation. Install the pinned CIRCT tools and add bin to PATH."
+          raise RuntimeError, "#{tool} (CIRCT #{RELEASE}) is required for compilation. Install the pinned CIRCT tools and add bin to PATH."
         end
 
         def check_version!(path, identity)
-          return if @checked == identity
+          tool = File.basename(path)
+          return if @checked[tool] == identity
 
           out, status = Open3.capture2e(path, '--version')
           version = out[/CIRCT\s+(\S+)/, 1]
-          unless status.success? && version&.match?(/\A#{Regexp.escape(RELEASE)}(?:-|\z)/)
-            raise RuntimeError, "circt-opt requires CIRCT #{RELEASE}, found #{version || out.strip.inspect} at #{path}"
+          unless status.success? && compatible_version?(out)
+            raise RuntimeError, "#{tool} requires CIRCT #{RELEASE}, found #{version || out.strip.inspect} at #{path}"
           end
-          @checked = identity
+          @checked[tool] = identity
         end
         private_class_method :executable, :check_version!
       end

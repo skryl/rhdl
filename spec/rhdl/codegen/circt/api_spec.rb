@@ -48,7 +48,7 @@ end
 RSpec.describe 'RHDL::Codegen CIRCT APIs' do
   let(:mlir) do
     <<~MLIR
-      hw.module @top(%a: i8, %b: i8) -> (y: i8) {
+      hw.module @top(in %a: i8, in %b: i8, out y: i8) {
         %sum = comb.add %a, %b : i8
         hw.output %sum : i8
       }

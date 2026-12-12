@@ -387,13 +387,11 @@ module RHDL
       # Concatenation
       def concat(*others)
         result = @value & MaskCache.mask(@width)
-        offset = @width
         total_width = @width
         others.each do |other|
           other_val = @context.send(:resolve_value, other)
           other_width = other.respond_to?(:width) ? other.width : (other_val == 0 ? 1 : other_val.bit_length)
-          result = ((other_val & MaskCache.mask(other_width)) << offset) | result
-          offset += other_width
+          result = (result << other_width) | (other_val & MaskCache.mask(other_width))
           total_width += other_width
         end
         LocalProxy.new(nil, result, total_width, @context)

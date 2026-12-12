@@ -147,8 +147,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     code.push_str("#![allow(unused_variables)]\n");
     code.push_str("#![allow(unused_mut)]\n\n");
     code.push_str("#![allow(unused_parens)]\n\n");
-    let needs_tick_helpers = has_apple2 || has_gameboy || has_mos6502;
+    // Use the same compiled edge sampler as native execution. Fall back to
+    // runtime sampling for designs with wide state or deferred expressions.
+    let needs_tick_helpers = !core.seq_targets.is_empty() && !core.clock_indices.is_empty()
+        && core.compile_fast_path_blocker(true).is_none();
+    if !needs_tick_helpers && (has_apple2 || has_gameboy || has_mos6502) {
+        return Err("This batched runner requires compiled tick helpers".into());
+    }
     code.push_str(&core.generate_core_code(needs_tick_helpers));
+    let tick = if needs_tick_helpers { "Some(tick)" } else { "None" };
+    code.push_str(&format!("pub const DESIGN_ID: u64 = {};\n", CoreSimulator::design_id(&ir_json)));
+    code.push_str(&format!("pub const COMPILED_TICK: Option<crate::core::CompiledTickFn> = {tick};\n"));
 
     if has_apple2 {
         code.push_str(&Apple2Extension::generate_code(&core));
