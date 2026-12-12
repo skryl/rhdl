@@ -1664,14 +1664,8 @@ module RHDL
               method = RHDL::DSL::Signed::METHODS.key(expr.op.to_sym)
               "(#{left}).#{method}(#{right})"
             elsif comparison_op_conflicts_with_assignment?(expr.op)
-              case expr.op.to_sym
-              when :<=
-                "((#{left} < #{right}) | (#{left} == #{right}))"
-              when :>=
-                "((#{left} > #{right}) | (#{left} == #{right}))"
-              else
-                "(#{left} #{expr.op} #{right})"
-              end
+              method = expr.op.to_sym == :<= ? :ule : :uge
+              "(#{left}).#{method}(#{right})"
             else
               "(#{left} #{expr.op} #{right})#{binary_width_suffix(expr)}"
             end

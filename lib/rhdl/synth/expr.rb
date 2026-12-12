@@ -106,6 +106,10 @@ module RHDL
         BinaryOp.new(:>=, self, wrap(other), 1)
       end
 
+      # Output proxies use <= for assignment.
+      alias_method :ule, :<=
+      alias_method :uge, :>=
+
       # Bit selection
       def [](index)
         if index.is_a?(Range)

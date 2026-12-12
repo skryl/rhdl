@@ -100,6 +100,10 @@ module RHDL
         ValueProxy.create((value >= resolve(other)) ? 1 : 0, 1, @context)
       end
 
+      # Keep comparisons available when an output overrides <= for assignment.
+      alias_method :ule, :<=
+      alias_method :uge, :>=
+
       # Bit selection
       def [](index)
         if index.is_a?(Range)

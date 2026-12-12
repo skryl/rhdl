@@ -1053,7 +1053,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(emitted_mlir).not_to include('hw.module @rename_text(')
     end
 
-    it 'rewrites <= comparisons so output proxies are not treated as assignments in expressions' do
+    it 'keeps the unsigned comparison when the left operand is an output proxy' do
       mod = ir::ModuleOp.new(
         name: 'cmp_internal',
         ports: [
@@ -1085,7 +1085,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
 
       source_result = described_class.to_sources(mod, top: 'cmp_internal', strict: true)
       expect(source_result.success?).to be(true), source_result.diagnostics.map(&:message).join("\n")
-      expect(source_result.sources.fetch('cmp_internal')).to include('y <= ((w < b) | (w == b))')
+      expect(source_result.sources.fetch('cmp_internal')).to include('y <= (w).ule(b)')
 
       component_result = described_class.to_components(mod, namespace: Module.new, top: 'cmp_internal', strict: true)
       expect(component_result.success?).to be(true), component_result.diagnostics.map(&:message).join("\n")
@@ -1094,7 +1094,28 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect do
         emitted_mlir = component_result.components.fetch('cmp_internal').to_ir(top_name: 'cmp_internal')
       end.not_to raise_error
-      expect(emitted_mlir).to include('comb.icmp')
+      expect(emitted_mlir).to include('comb.icmp ule')
+      expect(emitted_mlir).not_to include('comb.or')
+    end
+
+    it 'preserves unsigned predicate identity and equality in raised Ruby and fresh CIRCT' do
+      mlir = <<~MLIR
+        hw.module @bounds(in %a : i8, in %b : i8, out le : i1, out ge : i1) {
+          %x = comb.icmp ule %a, %b : i8
+          %y = comb.icmp uge %a, %b : i8
+          hw.output %x, %y : i1, i1
+        }
+      MLIR
+      klass = described_class.to_components(mlir, namespace: Module.new, top: 'bounds', strict: true).components.fetch('bounds')
+      expect(klass.to_ir).to include('comb.icmp ule', 'comb.icmp uge')
+      dut = klass.new('bounds')
+      [0, 127, 128, 255].product([0, 128, 255]).each do |a, b|
+        dut.set_input(:a, a)
+        dut.set_input(:b, b)
+        dut.propagate
+        expect(dut.get_output(:le)).to eq(a <= b ? 1 : 0)
+        expect(dut.get_output(:ge)).to eq(a >= b ? 1 : 0)
+      end
     end
   end
 

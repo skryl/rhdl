@@ -157,6 +157,10 @@ module RHDL
           BehaviorBinaryOp.new(:>=, self, wrap(other), width: 1)
         end
 
+        # Keep comparisons available when an output overrides <= for assignment.
+        alias_method :ule, :<=
+        alias_method :uge, :>=
+
         # Bit selection and slicing
         def [](index)
           if index.is_a?(Range)

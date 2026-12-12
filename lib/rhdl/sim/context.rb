@@ -420,6 +420,16 @@ module RHDL
         LocalProxy.new(nil, @value > other_val ? 1 : 0, 1, @context)
       end
 
+      def ule(other)
+        other_val = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, @value <= other_val ? 1 : 0, 1, @context)
+      end
+
+      def uge(other)
+        other_val = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, @value >= other_val ? 1 : 0, 1, @context)
+      end
+
       # Ruby coercion for mixed-type arithmetic (e.g., Integer + LocalProxy)
       # When Ruby sees `integer + local_proxy`, it calls local_proxy.coerce(integer)
       # and expects [converted_integer, self] back, then does converted_integer + self
