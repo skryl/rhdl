@@ -88,6 +88,13 @@ jobs:
       - name: Verify checked-in simulators against fresh CIRCT designs
         run: bundle exec rake hygiene:check web:verify
 
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
       - name: Run test suite (parallel)
         env:
           RSPEC_QUIET_OUTPUT: "1"
