@@ -13,6 +13,13 @@ reproduced a false match before the independent checks were added. The
 integration runner contract also caught lost high bits on Wishbone
 inputs. The two affected trace cases passed with the native bridge fix.
 
+All twelve five-artifact comparison cases passed on December 13.
+Each staged Verilator baseline matched the four other runners over
+the full sequence of acknowledged Wishbone events, including the cycle.
+Prime sieve returned `0xA0`, Mandelbrot returned `0xFFF0` and Game of
+Life returned `0x2`. All runs reached the DRAM and both mailbox addresses
+without unmapped accesses.
+
 The scoped task tests cover integration file isolation, reuse of the
 W1 unit tree and the outer timeout for slow profiles. The earlier
 investigation notes below describe intermediate results.
@@ -794,8 +801,8 @@ Each program must live in DRAM, execute through the real `s1_top` Wishbone maste
 - [x] Phase 3 green: boot shim and minimal DRAM benchmark flow implemented
 - [x] Phase 3 exit criteria validated
 - [x] Phase 4 red: benchmark parity/correctness specs added
-- [ ] Phase 4 green: `prime_sieve`, `mandelbrot`, and `game_of_life` five-artifact parity is green
-- [ ] Phase 4 exit criteria validated
+- [x] Phase 4 green: `prime_sieve`, `mandelbrot`, and `game_of_life` five-artifact parity is green
+- [x] Phase 4 exit criteria validated
 - [x] Phase 5 red: regression/task-level checks added
 - [ ] Phase 5 green: sequential SPARC64 regression closure complete
 - [ ] Acceptance criteria validated

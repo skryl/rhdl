@@ -162,3 +162,22 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   outputs alongside the module's declared names. All 401 CIRCT examples
   passed. The only change to the SPARC64 assembly was the resulting
   disambiguation of one definition and its use.
+- **Named memory banks** — A fresh import caught a regression masked by a
+  process that loaded the old timing parser. CIRCT emitted 15 named memory
+  banks in the W1 import. The strict timing parser rejected the display name
+  before the latency fields, leading to 448 SPARC64 failures in CI.
+  Six tests reproduced the problem across both representations and all
+  three engines. The parsers now use the SSA identity even when display
+  names repeat. Unmasked writes remain valid with a mask width in the type.
+  An explicit partial write mask is rejected. All 121 native input and
+  design parity checks and the 206 import and cleanup checks passed.
+  Each shared test import now publishes a complete inventory or retains
+  its original diagnostic. Both negative cases passed. W1 and S1Top
+  passed all four inventory and Verilator comparisons within the existing
+  time limits, followed by 31 passing runner, loader and session checks.
+- **AO486 interaction** — A real terminal test at 937 cycles per frame
+  verified the debug display, cursor restoration and terminal settings for
+  all three engines. The CLI also exposed a transient prompt between DOS
+  startup commands. Two failures reproduced the premature display and
+  absent prompt accessor. All 56 CLI and integration checks passed after
+  comparing consecutive guest displays independently of debug output.
