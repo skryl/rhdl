@@ -3,6 +3,28 @@
 require 'spec_helper'
 
 module RHDL::SpecFixtures
+  class ImportedGameBoyClock < RHDL::HDL::SequentialComponent
+    include RHDL::DSL::Behavior
+    include RHDL::DSL::Sequential
+
+    input :clk_sys
+    input :ce
+    input :ce_n
+    input :ce_2x
+    input :lcd_vsync
+    output :lcd_clkena
+    output :lcd_data_gb, width: 2
+    output :observed, width: 3
+
+    behavior do
+      lcd_clkena <= lit(1, width: 1)
+      lcd_data_gb <= lit(3, width: 2)
+    end
+    sequential clock: :clk_sys do
+      observed <= cat(ce, ce_n, ce_2x)
+    end
+  end
+
   class GameBoyBus < RHDL::HDL::SequentialComponent
     include RHDL::DSL::Behavior
     include RHDL::DSL::Sequential
@@ -55,6 +77,34 @@ RSpec.describe 'Game Boy CIRCT cartridge interface' do
   end
 
   %i[interpreter jit compiler].each do |backend|
+    it "keeps the imported 8-phase clock enables across batch boundaries on #{backend}" do
+      design = RHDL::SpecFixtures::ImportedGameBoyClock.to_circt_design
+      sim = RHDL::Sim::Native::IR::Simulator.new(design.runtime_json, backend: backend)
+      expect(sim.gameboy_mode?).to be(true)
+      observations = [1, 1, 2, 1, 3, 1].map do |n|
+        sim.run_gb_cycles(n)
+        sim.peek('observed')
+      end
+      expect(observations).to eq([5, 0, 0, 3, 0, 5])
+      expect(sim.read_framebuffer.first(3)).to eq([3, 3, 0])
+    ensure
+      sim&.close
+    end
+
+    it "gives the vertical sync edge priority over the next pixel on #{backend}" do
+      design = RHDL::SpecFixtures::ImportedGameBoyClock.to_circt_design
+      sim = RHDL::Sim::Native::IR::Simulator.new(design, backend: backend)
+      sim.poke('lcd_vsync', 1)
+      sim.run_gb_cycles(1)
+      expect(sim.frame_count).to eq(1)
+      expect(sim.read_framebuffer.first).to eq(0)
+      sim.poke('lcd_vsync', 0)
+      sim.run_gb_cycles(8)
+      expect(sim.read_framebuffer.first(2)).to eq([3, 0])
+    ensure
+      sim&.close
+    end
+
     it "retains MBC1 banks across batches without modifying internal registers on #{backend}" do
       sim = RHDL::Sim::Native::IR::Simulator.new(RHDL::SpecFixtures::GameBoyBus.to_circt_runtime_json, backend: backend)
       expect(sim.gameboy_mode?).to be(true)

@@ -5,14 +5,14 @@ require 'tmpdir'
 
 require_relative './headless_runtime_support'
 
-RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRunner/VerilatorRunner/ArcilatorRunner)', slow: true do
+RSpec.describe 'GameBoy mixed import runtime parity (Verilator, Arcilator and compiled IR)', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
   max_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_MAX_CYCLES', '4000000'))
   trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_CYCLES', '16384'))
   trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_SAMPLE_EVERY', '128'))
-  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_COMPARE_LIMIT', '64'))
-  parity_legs = %i[staged normalized arcilator].freeze
+  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_COMPARE_LIMIT', trace_cycles.fdiv(trace_sample_every).ceil))
+  parity_legs = %i[staged normalized arcilator ir].freeze
 
   def require_non_verilator_parity_enabled!
     return if ENV['RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY'] == '1'
@@ -26,7 +26,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
     warn("[gameboy/import/runtime_parity_3way] #{label}")
   end
 
-  it 'matches standard headless traces and video snapshots across staged Verilator, normalized Verilator, and Arcilator AOT', timeout: 3600 do
+  it 'matches standard headless traces and video snapshots across staged and normalized Verilator, Arcilator and compiled IR', timeout: 10_800 do
     require_non_verilator_parity_enabled!
     require_reference_tree!
     require_tool!('ghdl')
@@ -35,6 +35,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
     require_pop_rom!
     require_boot_rom!
     require_arcilator_aot_toolchain!
+    require_ir_compiler!
 
     out_dir, workspace = stable_import_dirs('gameboy_runtime_parity')
     rom_bytes = File.binread(require_pop_rom!)

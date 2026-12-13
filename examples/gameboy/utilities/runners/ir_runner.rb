@@ -14,6 +14,7 @@ require_relative '../hdl_loader'
 require_relative '../output/speaker'
 require_relative '../renderers/lcd_renderer'
 require_relative '../clock_enable_waveform'
+require_relative '../import/cpu_probes'
 require 'json'
 
 module RHDL
@@ -57,6 +58,15 @@ module RHDL
     # High-performance IR-level runner
     class IrRunner
       attr_reader :sim, :ir_json
+
+      IMPORT_DEBUG_SIGNALS = Import::CpuProbes::FLAT.merge(
+        gb_core_cpu_di: 'gb_core__cpu__DI',
+        lcd_on: 'lcd_on', lcd_clkena: 'lcd_clkena', lcd_vsync: 'lcd_vsync',
+        gb_core_boot_rom_enabled: 'gb_core__boot_rom_enabled',
+        video_lcdc: 'gb_core__video__lcdc', video_scy: 'gb_core__video__scy',
+        video_scx: 'gb_core__video__scx', video_h_cnt: 'gb_core__video__h_cnt',
+        video_v_cnt: 'gb_core__video__v_cnt'
+      ).freeze
 
       # Screen dimensions
       SCREEN_WIDTH = 160
@@ -270,11 +280,15 @@ module RHDL
       def reset
         @clock_enable_phase = 0
         if @use_batched && @sim.gameboy_mode?
-          # Keep reset deterministic for tests: assert reset for one cycle, then release.
+          # The import wrapper uploads its boot ROM after external reset.
+          # Match the reset and divider phase of the native HDL runners.
+          imported = requires_manual_clock_enable_drive?
+          @sim.reset_lcd_state if imported
           poke_input('reset', 1)
-          @sim.run_gb_cycles(1)
+          @sim.run_gb_cycles(imported ? 10 : 1)
           poke_input('reset', 0)
-          @sim.reset_lcd_state if @sim.respond_to?(:reset_lcd_state)
+          @sim.run_gb_cycles(100) if imported
+          @sim.reset_lcd_state
         elsif @use_batched
           poke_input('reset', 1)
           @sim.runner_run_cycles(1, 0, false)
@@ -487,10 +501,7 @@ module RHDL
         @signal_presence ||= {}
         return @signal_presence[name] if @signal_presence.key?(name)
 
-        @sim.peek(name)
-        @signal_presence[name] = true
-      rescue StandardError
-        @signal_presence[name] = false
+        @signal_presence[name] = @sim.has_signal?(name)
       end
 
       def input_names
@@ -505,9 +516,16 @@ module RHDL
         input_names.include?('ce') || input_names.include?('ce_n') || input_names.include?('ce_2x')
       end
 
+      def debug_state
+        @debug_signals ||= IMPORT_DEBUG_SIGNALS.select { |_, name| @sim.has_signal?(name) }
+        @debug_signals.transform_values { |name| @sim.peek(name) }
+      end
+
       def cpu_state
         debug_pc =
-          if signal_available?('gb_core__cpu__debug_pc')
+          if signal_available?(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
+            @sim.peek(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
+          elsif signal_available?('gb_core__cpu__debug_pc')
             safe_peek('gb_core__cpu__debug_pc')
           elsif signal_available?('debug_pc')
             safe_peek('debug_pc')

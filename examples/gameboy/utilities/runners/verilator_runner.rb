@@ -1102,6 +1102,7 @@ module RHDL
         bus_a = "((#{regs}doah << 8) | #{regs}doal)"
         probes = {
           cpu_pc: "#{state1} & 0xFFFFu",
+          cpu_ir: "#{mcode}ir",
           cpu_addr: "#{gb}_md_swizz_a_out",
           cpu_addr_raw: "#{gb}_cpu_A",
           cpu_di_reg: "#{t80}di",
@@ -1194,6 +1195,7 @@ module RHDL
           lines << "else if (strcmp(name, \"video_irq_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___video_unit_irq;"
         elsif staged_direct_verilog_import_wrapper_gameboy?
           lines << "#{keyword} (strcmp(name, \"cpu_pc_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__pc;"
+          lines << "else if (strcmp(name, \"cpu_ir_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__u0__DOT__ir;"
           lines << "else if (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu_addr;"
           lines << "else if (strcmp(name, \"cpu_addr_raw_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu_addr_raw;"
           lines << "else if (strcmp(name, \"cpu_di_reg_internal\") == 0) return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__cpu__DOT__di_reg;"
@@ -2957,6 +2959,7 @@ module RHDL
           frame_count: @frame_count.to_i,
           gb_core_boot_rom_enabled: verilator_peek('boot_rom_enabled_internal') & 0x1,
           gb_core_cpu_pc: verilator_peek('cpu_pc_internal') & 0xFFFF,
+          gb_core_cpu_ir: verilator_peek('cpu_ir_internal') & 0xFF,
           gb_core_cpu_addr: verilator_peek('cpu_addr_internal') & 0xFFFF,
           gb_core_cpu_di: verilator_peek('cpu_di_internal') & 0xFF,
           gb_core_cpu_do: verilator_peek('cpu_do_internal') & 0xFF,

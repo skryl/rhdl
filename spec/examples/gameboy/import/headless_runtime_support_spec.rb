@@ -29,6 +29,7 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
 
       allow(helper).to receive(:runtime_debug_snapshot).with(headless).and_return(
         gb_core_cpu_pc: 0,
+        gb_core_cpu_ir: 0x6C,
         gb_core_cpu_tstate: 0,
         gb_core_cpu_mcycle: 1,
         gb_core_cpu_addr: 0,
@@ -39,6 +40,7 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
 
       expect(helper.sampled_state(headless)).to include(
         pc: 0x8000,
+        opcode: 0x6C,
         tstate: 0,
         mcycle: 1,
         addr: 0,

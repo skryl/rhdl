@@ -704,7 +704,7 @@ unsafe fn runner_run_impl(
     }
 
     if let Some(ref mut gameboy) = ctx.gameboy {
-        let result = gameboy.run_gb_cycles(&mut ctx.core, cycles);
+        let result = gameboy.run_on_model(&mut ctx.core, cycles);
         write_runner_run_result(
             result_out,
             false,

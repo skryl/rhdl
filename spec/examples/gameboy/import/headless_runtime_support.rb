@@ -310,6 +310,7 @@ module GameboyImportHeadlessRuntimeSupport
     sampled_pc = state[:pc].to_i & 0xFFFF if sampled_pc.zero?
     {
       pc: sampled_pc,
+      opcode: debug.fetch(:gb_core_cpu_ir) & 0xFF,
       tstate: debug.fetch(:gb_core_cpu_tstate, 0).to_i & 0x7,
       mcycle: debug.fetch(:gb_core_cpu_mcycle, 0).to_i & 0x7,
       addr: debug.fetch(:gb_core_cpu_addr, 0).to_i & 0xFFFF,

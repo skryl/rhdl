@@ -6,6 +6,39 @@ require 'rhdl/codegen'
 RSpec.describe 'IR compiler overwide runtime-only support' do
   let(:ir) { RHDL::Codegen::CIRCT::IR }
 
+  it 'clocks wide registers on a compiled Game Boy bus without discarding its clock schedule', timeout: 90 do
+    skip 'IR compiler unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+    component = stub_const('WidePalette', Class.new(RHDL::Sim::Component))
+    component.include(RHDL::DSL::Sequential)
+    component.input :clk_sys
+    component.input :ce
+    component.input :palette_data, width: 512
+    component.output :lcd_clkena
+    component.output :lcd_data_gb, width: 2
+    component.output :palette, width: 512
+    component.behavior do
+      lcd_clkena <= ce
+      lcd_data_gb <= palette[511..510]
+    end
+    component.sequential(clock: :clk_sys) { palette <= palette_data }
+
+    sim = RHDL::Sim::Native::IR::Simulator.new(
+      component.to_circt_runtime_json, backend: :compiler, trim_batched_gameboy_state: true
+    )
+    expect(sim).to be_compiled
+    expect(sim.runner_kind).to eq(:gameboy)
+    [1, 3, 0, 2].each do |pixel|
+      value = (pixel << 510) | 0x1234
+      sim.poke('palette_data', value)
+      expect(sim.run_gb_cycles(1).fetch(:cycles_run)).to eq(1)
+      expect(sim.peek('palette')).to eq(value)
+      expect(sim.peek('lcd_data_gb')).to eq(pixel)
+    end
+  ensure
+    sim&.close
+  end
+
   def build_packet_probe_package
     flag = ir::Signal.new(name: :flag, width: 1)
     opcode = ir::Signal.new(name: :opcode, width: 4)

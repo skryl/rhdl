@@ -133,6 +133,7 @@ impl GameBoyExtension {
     /// Reset LCD state
     pub fn reset_lcd_state(&mut self) {
         self.state.lcd = GbLcdState::default();
+        self.state.clock_phase = 0;
         self.framebuffer.fill(0);
     }
 }

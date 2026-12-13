@@ -136,7 +136,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // runtime sampling for designs with wide state or deferred expressions.
     let needs_tick_helpers = !core.seq_targets.is_empty() && !core.clock_indices.is_empty()
         && core.compile_fast_path_blocker(true).is_none();
-    if !needs_tick_helpers && (has_apple2 || has_gameboy || has_mos6502) {
+    let inline_gameboy = has_gameboy && needs_tick_helpers;
+    if !needs_tick_helpers && (has_apple2 || has_mos6502) {
         return Err("This batched runner requires compiled tick helpers".into());
     }
     code.push_str(&core.generate_core_code(needs_tick_helpers));
@@ -147,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if has_apple2 {
         code.push_str(&Apple2Extension::generate_code(&core));
     }
-    if has_gameboy {
+    if inline_gameboy {
         code.push_str(&GameBoyExtension::generate_code(&core));
     }
     if has_mos6502 {
@@ -157,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
-    append_missing_stubs(&mut code, has_apple2, has_gameboy, has_mos6502);
+    append_missing_stubs(&mut code, has_apple2, inline_gameboy, has_mos6502);
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;
     }

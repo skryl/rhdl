@@ -14,6 +14,7 @@ require_relative '../hdl_loader'
 require_relative '../output/speaker'
 require_relative '../renderers/lcd_renderer'
 require_relative '../import/verilog_wrapper'
+require_relative '../import/cpu_probes'
 
 module RHDL
   module Examples
@@ -110,18 +111,7 @@ module RHDL
           gb_core_reset_r: { names: ['gb_core/reset_r', 'gb_core/rt_tmp_1_1'], preferred_type: 'register', required: false },
           gb_core_boot_rom_enabled: { names: ['gb_core/boot_rom_enabled', 'gb_core/rt_tmp_22_1'], preferred_type: 'register', required: false },
           gb_core_boot_q: { name: 'gb_core/boot_rom/rt_tmp_1_8', preferred_type: 'register', required: false },
-          gb_core_cpu_pc: { name: 'gb_core/cpu/u0/n1787', preferred_type: 'register', required: false },
-          gb_core_cpu_ir: { name: 'gb_core/cpu/u0/n1796', preferred_type: 'register', required: false },
-          gb_core_cpu_tstate: { name: 'gb_core/cpu/u0/n1799', preferred_type: 'register', required: false },
-          gb_core_cpu_mcycle: { name: 'gb_core/cpu/u0/n1800', preferred_type: 'register', required: false },
-          gb_core_cpu_addr: { name: 'gb_core/cpu/u0/n1836', preferred_type: 'register', required: false },
-          gb_core_cpu_di: { name: 'gb_core/cpu/n166', preferred_type: 'register', required: false },
-          gb_core_cpu_do: { name: 'gb_core/cpu/u0/n1837', preferred_type: 'register', required: false },
-          gb_core_cpu_m1_n: { name: 'gb_core/cpu/u0/n1834', preferred_type: 'register', required: false },
-          gb_core_cpu_mreq_n: { name: 'gb_core/cpu/n169', preferred_type: 'register', required: false },
-          gb_core_cpu_iorq_n: { name: 'gb_core/cpu/n170', preferred_type: 'register', required: false },
-          gb_core_cpu_rd_n: { name: 'gb_core/cpu/n171', preferred_type: 'register', required: false },
-          gb_core_cpu_wr_n: { name: 'gb_core/cpu/n172', preferred_type: 'register', required: false },
+          **Import::CpuProbes::PATHS.transform_values { |name| { name: name, preferred_type: 'register', required: false } },
           speed_ctrl_ce: { names: ['lcd_ce', 'speed_ctrl/rt_tmp_1_1'], preferred_type: 'output', required: false },
           speed_ctrl_ce_n: { name: 'speed_ctrl/rt_tmp_2_1', preferred_type: 'register', required: false },
           speed_ctrl_ce_2x: { name: 'speed_ctrl/rt_tmp_3_1', preferred_type: 'register', required: false },

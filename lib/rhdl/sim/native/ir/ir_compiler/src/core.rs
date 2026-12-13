@@ -123,6 +123,9 @@ pub struct CoreSimulator {
     pub wide_signal_words: Vec<Vec<u64>>,
     /// Fixed transport view for compiled evaluate (bits 128..255).
     pub compiled_wide_signal_words: Vec<[u64; COMPILED_WIDE_SIGNAL_WORDS]>,
+    // Only 129..=256-bit signals use the separate fixed-size high words.
+    // Larger values already point directly to wide_signal_words.
+    compiled_wide_indices: Vec<usize>,
     /// Stable pointers to signal high-word storage for signals wider than 256 bits.
     pub compiled_overwide_signal_ptrs: Vec<*const u64>,
     /// Signal widths
@@ -435,6 +438,9 @@ impl CoreSimulator {
                 }
             })
             .collect();
+        let compiled_wide_indices = widths.iter().enumerate()
+            .filter_map(|(idx, &width)| (129..=256).contains(&width).then_some(idx))
+            .collect();
         let compiled_overwide_signal_ptrs = widths
             .iter()
             .enumerate()
@@ -454,6 +460,7 @@ impl CoreSimulator {
             signals,
             wide_signal_words,
             compiled_wide_signal_words,
+            compiled_wide_indices,
             compiled_overwide_signal_ptrs,
             widths,
             name_to_idx,
@@ -753,24 +760,11 @@ impl CoreSimulator {
     }
 
     fn sync_compiled_wide_signal_words_from_fast_path(&mut self) {
-        for idx in 0..self.widths.len() {
-            let width = self.widths[idx];
-            if width <= 128 || width > 256 {
-                continue;
-            }
-
-            let word_count = width.div_ceil(64).saturating_sub(2);
-            let Some(words) = self.wide_signal_words.get_mut(idx) else {
-                continue;
-            };
+        for &idx in &self.compiled_wide_indices {
+            let word_count = self.widths[idx].div_ceil(64) - 2;
+            let words = &mut self.wide_signal_words[idx];
             words.resize(word_count, 0);
-            for word_idx in 0..word_count.min(COMPILED_WIDE_SIGNAL_WORDS) {
-                words[word_idx] = self.compiled_wide_signal_words[idx][word_idx];
-            }
-            for word_idx in COMPILED_WIDE_SIGNAL_WORDS..word_count {
-                words[word_idx] = 0;
-            }
-            self.refresh_compiled_overwide_signal_ptr(idx, width);
+            words.copy_from_slice(&self.compiled_wide_signal_words[idx][..word_count]);
         }
     }
 
@@ -1097,7 +1091,7 @@ impl CoreSimulator {
     }
 
     pub fn shed_batched_gameboy_state(&mut self) {
-        if !self.runtime_comb_assigns.is_empty() {
+        if self.compiled_tick().is_none() || !self.runtime_comb_assigns.is_empty() {
             return;
         }
 
@@ -1362,16 +1356,19 @@ impl CoreSimulator {
         self.name_to_idx.get(name).copied()
     }
 
+    pub fn compiled_tick(&self) -> Option<CompiledTickFn> {
+        #[cfg(feature = "aot")]
+        return crate::aot_generated::COMPILED_TICK;
+        #[cfg(not(feature = "aot"))]
+        return self.compiled_tick_fn;
+    }
+
     fn tick_mode(&mut self, settled: bool) {
         if !self.compiled {
             return;
         }
 
-        #[cfg(feature = "aot")]
-        let tick_fn = crate::aot_generated::COMPILED_TICK;
-        #[cfg(not(feature = "aot"))]
-        let tick_fn = self.compiled_tick_fn;
-        if let Some(func) = tick_fn {
+        if let Some(func) = self.compiled_tick() {
             unsafe {
                 func(
                     self.signals.as_mut_ptr(),

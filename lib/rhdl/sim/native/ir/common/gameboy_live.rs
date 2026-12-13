@@ -19,7 +19,7 @@ impl GbModel for CoreSimulator {
 }
 
 impl GameBoyExtension {
-    pub fn run_gb_cycles(&mut self, core: &mut CoreSimulator, n: usize) -> GbCycleResult {
+    pub fn run_on_model(&mut self, core: &mut CoreSimulator, n: usize) -> GbCycleResult {
         let mut bus = GbBus {
             rom: &self.rom,
             boot_rom: &self.boot_rom,

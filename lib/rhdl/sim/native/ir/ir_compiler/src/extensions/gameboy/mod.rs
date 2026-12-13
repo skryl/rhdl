@@ -1,16 +1,22 @@
 //! Game Boy code generation using the same cartridge and LCD implementation as the live engines.
-// AOT and runtime compilation embed this source below. The host reads the
-// ABI types and port indices, while the generated model runs the bus methods.
-#[allow(dead_code)]
+type GbWord = u128;
 #[path = "../../../../common/gameboy_bus.rs"]
 mod bus;
 include!("../../../../common/gameboy.rs");
+include!("../../../../common/gameboy_live.rs");
 
 impl GameBoyExtension {
     /// Run batched Game Boy cycles
     pub fn run_gb_cycles(&mut self, core: &mut CoreSimulator, n: usize) -> GbCycleResult {
         if !core.compiled {
             return GbCycleResult::default();
+        }
+
+        // The inline batch ABI passes narrow register words. Models with
+        // wider palette or cartridge state need the core's full clock
+        // schedule, which still calls the compiled evaluator on each edge.
+        if core.compiled_tick().is_none() {
+            return self.run_on_model(core, n);
         }
 
         #[cfg(feature = "aot")]

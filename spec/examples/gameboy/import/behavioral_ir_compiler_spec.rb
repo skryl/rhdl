@@ -6,20 +6,21 @@ require 'tmpdir'
 require_relative '../../../../examples/gameboy/utilities/tasks/run_task'
 require_relative './headless_runtime_support'
 
-RSpec.describe 'GameBoy imported design behavioral parity on standard Verilator runners', slow: true do
+RSpec.describe 'GameBoy imported design behavioral parity on Verilator and the IR compiler', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
-  trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_CYCLES', '8192'))
-  trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_SAMPLE_EVERY', '64'))
-  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_COMPARE_LIMIT', '64'))
-  parity_legs = %i[staged normalized raised].freeze
+  trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_CYCLES', '16384'))
+  trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_SAMPLE_EVERY', '128'))
+  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_IMPORT_BEHAVIOR_TRACE_COMPARE_LIMIT', trace_cycles.fdiv(trace_sample_every).ceil))
+  parity_legs = %i[staged normalized raised ir].freeze
 
-  it 'matches staged source, normalized import, and raised RHDL on the shared headless Verilator harness', timeout: 1800 do
+  it 'matches staged and normalized sources, regenerated Verilog and native compiled simulation', timeout: 1800 do
     require_reference_tree!
     require_tool!('ghdl')
     require_tool!('circt-verilog')
     require_tool!('verilator')
     require_boot_rom!
+    require_ir_compiler!
 
     out_dir, workspace = stable_import_dirs('gameboy_import_behavior')
     rom_bytes = RHDL::Examples::GameBoy::Tasks::RunTask.create_demo_rom
@@ -38,6 +39,12 @@ RSpec.describe 'GameBoy imported design behavioral parity on standard Verilator 
       end
       trim_ruby_heap!
     end
+
+    # Sample the live CPU data pins too. A registered copy of DI can have
+    # the previous byte even when the instruction address already matches.
+    reference = results.fetch(:staged).fetch(:debug)
+    expect(reference.fetch(:gb_core_cpu_di)).to be_a(Integer)
+    expect(results.fetch(:ir).fetch(:debug)).to include(reference)
 
     failures = []
     summary_lines = []

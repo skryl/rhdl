@@ -25,6 +25,7 @@ pub struct GbState {
     bank_low: u8,
     bank_high: u8,
     banking_mode: u8,
+    pub(super) clock_phase: u8,
 }
 
 impl GbState {
@@ -138,21 +139,24 @@ impl GbBus<'_> {
         let enable = read(signals, ports.lcd_enable) as u32;
         let vsync = read(signals, ports.lcd_vsync) as u32;
         let lcd = &mut self.state.lcd;
-        if enable != 0 && lcd.prev_clkena == 0 {
-            if lcd.x < 160 && lcd.y < 144 {
-                let idx = (lcd.y * 160 + lcd.x) as usize;
-                self.framebuffer[idx] = (read(signals, ports.lcd_data) & 3) as u8;
-            }
+        let sample = match ports.ce {
+            Some(index) => signals[index].into() != 0,
+            None => lcd.prev_clkena == 0,
+        };
+        // As in the HDL capture path, the sync edge starts a new frame
+        // and consumes no pixel even when the previous enable is still high.
+        if vsync != 0 && lcd.prev_vsync == 0 {
+            lcd.x = 0;
+            lcd.y = 0;
+            lcd.frame_count += 1;
+        } else if enable != 0 && sample && lcd.y < 144 {
+            let idx = (lcd.y * 160 + lcd.x) as usize;
+            self.framebuffer[idx] = (read(signals, ports.lcd_data) & 3) as u8;
             lcd.x += 1;
             if lcd.x == 160 {
                 lcd.x = 0;
                 lcd.y += 1;
             }
-        }
-        if vsync != 0 && lcd.prev_vsync == 0 {
-            lcd.x = 0;
-            lcd.y = 0;
-            lcd.frame_count += 1;
         }
         lcd.prev_clkena = enable;
         lcd.prev_vsync = vsync;
@@ -211,9 +215,13 @@ impl GbBus<'_> {
             let signals = model.signals();
             signals[clock] = M::Word::from(0);
             drive(signals, ports.speedup, 1);
-            drive(signals, ports.ce, 1);
-            drive(signals, ports.ce_n, 0);
-            drive(signals, ports.ce_2x, 1);
+            // The imported wrapper exposes the reference clock divider as
+            // three inputs. The handwritten top owns its divider internally.
+            let phase = self.state.clock_phase;
+            drive(signals, ports.ce, u8::from(phase == 0));
+            drive(signals, ports.ce_n, u8::from(phase == 4));
+            drive(signals, ports.ce_2x, u8::from((phase & 3) == 0));
+            self.state.clock_phase = (phase + 1) & 7;
             model.settle();
             self.respond(model.signals(), ports, true);
             self.mirror_writes(model.signals(), ports);

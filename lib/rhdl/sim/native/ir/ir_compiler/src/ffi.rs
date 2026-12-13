@@ -149,8 +149,9 @@ impl IrSimContext {
     }
 
     fn needs_tick_helpers(&self) -> bool {
-        self.apple2.is_some() || self.gameboy.is_some() || self.mos6502.is_some()
-            || (self.riscv.is_some() && self.core.compile_fast_path_blocker(true).is_none())
+        self.apple2.is_some() || self.mos6502.is_some()
+            || ((self.riscv.is_some() || self.gameboy.is_some())
+                && self.core.compile_fast_path_blocker(true).is_none())
     }
 
     fn generate_code(&self) -> String {
@@ -165,7 +166,7 @@ impl IrSimContext {
             code.push_str(&Apple2Extension::generate_code(&self.core));
         }
 
-        if let Some(gameboy) = &self.gameboy {
+        if let Some(gameboy) = self.gameboy.as_ref().filter(|_| needs_tick_helpers) {
             code.push_str(&gameboy.generate_for_model(&self.core));
         }
 
@@ -1387,7 +1388,7 @@ unsafe fn ir_sim_release_batched_gameboy_state(ctx: *mut IrSimContext) -> c_int 
     }
 
     let ctx = &mut *ctx;
-    if ctx.gameboy.is_none() || !ctx.core.compiled {
+    if ctx.gameboy.is_none() || !ctx.core.compiled || ctx.core.compiled_tick().is_none() {
         return -1;
     }
 
