@@ -1,6 +1,17 @@
 # Status
 
-In Progress - March 9, 2026
+Completed on 2026-12-13
+
+The original long run exceeded 12 GiB while constructing the imported model.
+A fresh behavioral run now completes with the compiled backend and all three
+Verilator inputs. The staged, normalized and raised Verilog models also agree
+over four million cycles. For the separate mixed import measurements see
+[the compile performance report](2026_03_09_gameboy_import_compile_perf_prd.md).
+
+A new regression caught the headless adapter keeping a reference after the
+simulator loaded the payload. Both headless and import runners now release
+it while the direct runner retains its documented reader. All 280 input,
+bus, runner and utility checks passed, including execution after release.
 
 ## Context
 
@@ -102,4 +113,4 @@ March 9 update:
 
 - [x] Phase 1: Drop Avoidable Retained State
 - [x] Phase 2: Remove Trace Comparison Duplication
-- [ ] Phase 3: Validation
+- [x] Phase 3: Validation

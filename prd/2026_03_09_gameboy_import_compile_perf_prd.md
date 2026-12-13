@@ -1,6 +1,21 @@
 # Status
 
-In Progress - March 9, 2026
+Completed on 2026-12-13
+
+A strict mixed import with runtime export was measured in separate Ruby
+processes on this host. Both runs used the same sources, top and toolchain.
+The measurements exclude child processes. Wall time varied with CPU contention.
+
+| Ruby measurement | `002c650` | Verified design |
+| --- | ---: | ---: |
+| Process CPU time | 26.74 s | 16.43 s |
+| Peak resident memory | 213,636 KiB | 185,152 KiB |
+| Largest runtime JSON file | 14,550,393 bytes | 5,491,931 bytes |
+
+Selecting narrow slices of a shared wide signal used to expand its expression
+at each use. Retaining the shared node and writing compact expression references
+keeps the exported graph small. All 29 mixed import and round-trip checks passed.
+A separate run of 190 importer, ABI and runner checks also passed.
 
 ## Context
 
@@ -87,7 +102,7 @@ Game Boy mixed import and compiler-backed parity flows are showing long wall-clo
 
 - [x] Phase 1: Importer Rescan Reduction
 - [x] Phase 2: Canonical Verilog Overlay Rewrite Cost
-- [ ] Phase 3: Runtime/Compiler Path Follow-Up
+- [x] Phase 3: Runtime/Compiler Path Follow-Up
   - Runtime JSON liveness recursion and module-wide DAG hoisting landed.
   - Import runtime JSON now writes compact `expr_ref` form for compiler-backed consumers.
-  - Remaining work: compact runtime JSON expression-table construction is still the dominant late-stage RSS spike for full Game Boy import.
+  - Shared nodes survive slicing and compact serialization. See the measurements above.
