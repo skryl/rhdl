@@ -7,6 +7,7 @@ require 'base64'
 require 'etc'
 require_relative '../task'
 require_relative '../config'
+require_relative 'utilities/web_compiler_build'
 require_relative '../../codegen/atomic_file'
 
 module RHDL
@@ -473,7 +474,8 @@ module RHDL
         def build_wasm_backend(crate_dir:, artifact:)
           crate_name = File.basename(crate_dir)
           puts "Building #{crate_name} -> #{artifact}"
-          built = run_command('cargo', 'build', '--locked', '--release', '--lib', '--target', 'wasm32-unknown-unknown',
+          built = run_command(WebCompilerBuild.wasm_environment, 'cargo', 'build', '--locked', '--release', '--lib',
+                              '--target', WebCompilerBuild::TARGET,
                               '--target-dir', File.join(crate_dir, 'target'), chdir: crate_dir)
           raise "Failed to build #{crate_name} for #{artifact}" unless built
 
@@ -482,8 +484,6 @@ module RHDL
         end
 
         def build_compiler_aot_wasm(ir_path:, artifact:)
-          require_relative 'utilities/web_compiler_build'
-
           puts "Building ir_compiler -> #{artifact}"
           WebCompilerBuild.build(compiler_dir: File.join(SIM_DIR, 'ir_compiler'), ir_path: ir_path,
                                  destination: File.join(PKG_DIR, artifact))

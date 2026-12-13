@@ -9,9 +9,18 @@ import { WasmIrSimulator } from '../app/components/sim/runtime/wasm_ir_simulator
 
 const interpreter = join(import.meta.dir, '..', 'assets', 'pkg', 'ir_interpreter.wasm');
 
+function loadSimulator(path: string) {
+  const bytes = readFileSync(path);
+  // Source locations in Rust panics and HDL assertions are visible in the
+  // distributed binaries, even in release builds. Require remapped paths.
+  const localSource = /\/(?:home|Users|workspace|tmp|private\/var\/folders)\/[^\0\r\n]{1,384}\.(?:rs|cpp|h|v)\b/;
+  assert(!localSource.test(bytes.toString('latin1')), basename(path) + ' contains a local source path');
+  return new WebAssembly.Module(bytes);
+}
+
 function trace(path: string, json: string, backend: 'compiler' | 'interpreter') {
   const meta = parseIrMeta(json);
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)));
+  const instance = new WebAssembly.Instance(loadSimulator(path));
   const sim = new WasmIrSimulator(instance, json, backend);
   try {
     const inputs = sim.input_names() as string[];
@@ -42,7 +51,7 @@ function trace(path: string, json: string, backend: 'compiler' | 'interpreter') 
 const examples = join(import.meta.dir, '..', '..', 'examples');
 
 function exerciseRunner(json: string, path: string, backend: string, runner: string) {
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), createWasmImportObject());
+  const instance = new WebAssembly.Instance(loadSimulator(path), createWasmImportObject());
   const sim = new WasmIrSimulator(instance, json, backend);
   try {
     assert.equal(sim.runner_kind(), runner, basename(path));

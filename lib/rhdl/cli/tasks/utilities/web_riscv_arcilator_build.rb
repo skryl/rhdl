@@ -2,6 +2,7 @@
 
 require 'json'
 require 'fileutils'
+require_relative 'web_arcilator_build'
 require 'rhdl/codegen/circt/tooling'
 
 module RHDL
@@ -46,6 +47,7 @@ module RHDL
           debug_pc debug_inst debug_x1 debug_x2 debug_x10 debug_x11 debug_reg_data
         ].freeze
 
+        extend WebArcilatorBuild
         module_function
 
         # Build the arcilator RISC-V WASM module.
@@ -174,20 +176,6 @@ module RHDL
 
         def install_wasm(dest_dir)
           FileUtils.cp(WASM_OUTPUT, File.join(dest_dir, 'riscv_arcilator.wasm'))
-        end
-
-        def rewrite_llvm_ir_for_wasm32(ll_content)
-          ll_content.lines.map do |line|
-            if line.start_with?('target datalayout')
-              "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\"\n"
-            elsif line.start_with?('target triple')
-              "target triple = \"wasm32-unknown-unknown\"\n"
-            elsif line.include?('i64') && line.include?('ptrtoint')
-              line.gsub(/ptrtoint\s+([^)]+)\s+to\s+i64/, 'ptrtoint \\1 to i32')
-            else
-              line
-            end
-          end.join
         end
 
         def ensure_required_offsets!(offsets)

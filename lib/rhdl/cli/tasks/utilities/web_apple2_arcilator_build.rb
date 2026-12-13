@@ -2,6 +2,7 @@
 
 require 'json'
 require 'fileutils'
+require_relative 'web_arcilator_build'
 require 'rhdl/codegen/circt/tooling'
 
 module RHDL
@@ -39,6 +40,7 @@ module RHDL
         RAM_SIZE = 48 * 1024   # 48 KB main RAM ($0000-$BFFF)
         ROM_SIZE = 12 * 1024   # 12 KB ROM ($D000-$FFFF)
 
+        extend WebArcilatorBuild
         module_function
 
         # Build the arcilator Apple II WASM module.
@@ -180,23 +182,6 @@ module RHDL
         def install_wasm(dest_dir)
           dest = File.join(dest_dir, 'apple2_arcilator.wasm')
           FileUtils.cp(WASM_OUTPUT, dest)
-        end
-
-        # Rewrite LLVM IR target triple and data layout for wasm32.
-        def rewrite_llvm_ir_for_wasm32(ll_content)
-          lines = ll_content.lines.map do |line|
-            if line.start_with?('target datalayout')
-              "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\"\n"
-            elsif line.start_with?('target triple')
-              "target triple = \"wasm32-unknown-unknown\"\n"
-            elsif line.include?('i64') && line.include?('ptrtoint')
-              # Convert i64 ptrtoint to i32 for wasm32 pointer size
-              line.gsub(/ptrtoint\s+([^)]+)\s+to\s+i64/, 'ptrtoint \\1 to i32')
-            else
-              line
-            end
-          end
-          lines.join
         end
 
         # ---- C Wrapper Source Generator ----

@@ -12,6 +12,9 @@ fn main() {
     let source =
         root.join(env::var_os("RHDL_AOT_SOURCE").unwrap_or_else(|| "src/aot_generated.rs".into()));
     println!("cargo:rerun-if-changed={}", source.display());
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("aot_module.rs");
-    fs::write(out, format!("#[path = {source:?}] mod aot_generated;")).unwrap();
+    // file!() and panic sites can embed source paths in the resulting
+    // module. Use Cargo's build output path instead of a random temp path.
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::copy(source, out.join("aot_generated.rs")).unwrap();
+    fs::write(out.join("aot_module.rs"), "mod aot_generated;").unwrap();
 }

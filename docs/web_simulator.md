@@ -68,6 +68,14 @@ Commit the stamp and binaries with the inputs that changed. CI checks
 source hashes, regenerated runtime JSON, both auxiliary HDL hierarchies and
 each binary. The Pages workflow also checks the packaged file hashes.
 
+The checked-in builds used Rust 1.100.1, CIRCT `firtool-1.143.0`, Verilator
+5.032, Clang and LLD 19.1.7, and Emscripten 7.0.5 on Linux. Toolchain
+upgrades can change binary hashes. To check repeatability with the same
+tools, save a copy of `.web_build_stamp`, run `web:build` a second time
+and compare the stamps. The builders remap local source paths and use
+fresh model directories. The verification task also checks for local paths
+in diagnostics embedded in the shipped binaries.
+
 For the optional Ruby terminal run `bundle exec rake web:mruby` before
 bundling. This builds mruby, mirb and the worker. Only Ruby source files
 are embedded. The terminal assets are local build products.

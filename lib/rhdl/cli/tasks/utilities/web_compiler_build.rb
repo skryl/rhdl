@@ -12,6 +12,16 @@ module RHDL
       module WebCompilerBuild
         TARGET = 'wasm32-unknown-unknown'
 
+        # Cargo embeds dependency paths in panic locations. Pass a per-build
+        # environment so installed packages don't expose the builder's home.
+        def self.wasm_environment(env = ENV)
+          cargo_home = File.expand_path(env.fetch('CARGO_HOME', '~/.cargo'))
+          flags = env['CARGO_ENCODED_RUSTFLAGS']&.split("\x1f") || env.fetch('RUSTFLAGS', '').split
+          flags << "--remap-path-prefix=#{cargo_home}=cargo"
+          flags << "--remap-path-prefix=#{File.expand_path('../../../../..', __dir__)}=rhdl"
+          { 'CARGO_ENCODED_RUSTFLAGS' => flags.join("\x1f") }
+        end
+
         def self.build(compiler_dir:, ir_path:, destination:)
           target_dir = File.join(compiler_dir, 'target')
           FileUtils.mkdir_p(target_dir)
@@ -24,7 +34,8 @@ module RHDL
 
             File.open(File.join(target_dir, 'web-aot.lock'), 'w') do |lock|
               lock.flock(File::LOCK_EX)
-              built = system({ 'RHDL_AOT_SOURCE' => source }, 'cargo', 'build', '--locked', '--release', '--lib',
+              env = wasm_environment.merge('RHDL_AOT_SOURCE' => source)
+              built = system(env, 'cargo', 'build', '--locked', '--release', '--lib',
                              '--target-dir', target_dir, '--target', TARGET, '--features', 'aot', chdir: compiler_dir)
               raise "Compiler WASM build failed for #{destination}" unless built
 
