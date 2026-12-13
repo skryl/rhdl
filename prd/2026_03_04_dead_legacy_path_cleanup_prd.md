@@ -1,7 +1,14 @@
 # 2026_03_04_dead_legacy_path_cleanup_prd
 
 ## Status
-Proposed
+Completed on 2026-12-13
+
+The initial cleanup check had five failures. All 50 focused checks now
+pass, including the retained CIRCT and IR aliases and the supported
+Verilog backends. `bundle exec rake hygiene:check` and the 8-bit native
+benchmark also pass. The opt-in GPU path now checks for ArcToGPU support.
+The pinned Arcilator binary lacks that lowering, so only its source export
+and capability diagnostic could be verified here.
 
 ## Context
 Repository review identified remaining dead and legacy code paths after namespace and simulator migrations:
@@ -146,9 +153,9 @@ Exit criteria:
    Mitigation: keep CLI/help/docs explicit about implemented backends only.
 
 ## Implementation Checklist
-- [ ] Phase 1: Baseline failure reproduction and red gates added.
-- [ ] Phase 2: P0 namespace breakages fixed (`Codegen::IR` usage removed).
-- [ ] Phase 3: Dead compatibility shims/helpers/aliases removed.
-- [ ] Phase 4: `to_circt*` retained and IR aliases locked via specs/docs.
-- [ ] Phase 5: Verilog backend surface aligned to implemented backends.
-- [ ] Phase 6: Hygiene guardrails updated and full validation completed.
+- [x] Phase 1: Baseline failure reproduction and red gates added.
+- [x] Phase 2: P0 namespace breakages fixed (`Codegen::IR` usage removed).
+- [x] Phase 3: Dead compatibility shims/helpers/aliases removed.
+- [x] Phase 4: `to_circt*` retained and IR aliases locked via specs/docs.
+- [x] Phase 5: Verilog backend surface aligned to implemented backends.
+- [x] Phase 6: Hygiene guardrails updated and full validation completed.
