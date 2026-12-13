@@ -932,9 +932,14 @@ fn parse_seq_compreg(
 fn parse_memory_decl(lhs: &str, rhs: &str, module: &mut FrontendModule) -> Result<(), String> {
     let rest = rhs.trim_start_matches("seq.firmem ").trim();
     let (params, type_text) = split_once_required(rest, ':', "seq.firmem")?;
-    let (latency, _) = split_once_required(params, ',', "seq.firmem")?;
-    let read_latency = latency.trim().parse::<usize>()
-        .map_err(|_| format!("Invalid seq.firmem read latency: {}", latency))?;
+    // As in the typed importer, accept only representable memory timings.
+    let settings: Vec<_> = params.split(',').map(str::trim).collect();
+    let read_latency = match settings.as_slice() {
+        [latency @ ("0" | "1"), "1", "old" | "undefined", "port_order" | "undefined"] => {
+            usize::from(*latency == "1")
+        }
+        _ => return Err(format!("Unsupported seq.firmem settings: {params}")),
+    };
     let (depth, width) = parse_firmem_type(type_text.trim())?;
     module.memories.push(FrontendMemory {
         name: lhs.to_string(),
@@ -944,6 +949,22 @@ fn parse_memory_decl(lhs: &str, rhs: &str, module: &mut FrontendModule) -> Resul
         initial_data: Vec::new(),
     });
     Ok(())
+}
+
+fn memory_port_controls(
+    text: &str,
+    widths: &HashMap<String, usize>,
+    clock_aliases: &HashMap<String, String>,
+) -> Result<(String, Option<Value>), String> {
+    let (clock, enable) = match text.split_once(" enable ") {
+        Some((clock, en)) => (
+            clock,
+            Some(operand_expr(en.trim(), widths, Some(1), clock_aliases)?),
+        ),
+        None => (text, None),
+    };
+    let name = resolve_clock_name(&normalize_value_name(clock.trim()), clock_aliases);
+    Ok((name, enable))
 }
 
 fn parse_memory_write_port(
@@ -959,9 +980,7 @@ fn parse_memory_write_port(
     let (data_text, clock_and_enable) = rhs_text
         .split_once(", clock ")
         .ok_or_else(|| format!("Invalid seq.firmem.write_port syntax: {}", line))?;
-    let (clock_text, enable_text) = clock_and_enable
-        .split_once(" enable ")
-        .ok_or_else(|| format!("Missing seq.firmem.write_port enable clause: {}", line))?;
+    let (clock, enable) = memory_port_controls(clock_and_enable, widths, clock_aliases)?;
 
     let memory = module
         .memories
@@ -971,10 +990,15 @@ fn parse_memory_write_port(
 
     module.write_ports.push(FrontendWritePort {
         memory: memory_name,
-        clock: resolve_clock_name(&normalize_value_name(clock_text.trim()), clock_aliases),
-        addr: operand_expr(&addr_text, widths, Some(memory_addr_width(memory.depth)), clock_aliases)?,
+        clock,
+        addr: operand_expr(
+            &addr_text,
+            widths,
+            Some(memory_addr_width(memory.depth)),
+            clock_aliases,
+        )?,
         data: operand_expr(data_text, widths, Some(memory.width), clock_aliases)?,
-        enable: operand_expr(enable_text, widths, Some(1), clock_aliases)?,
+        enable: enable.unwrap_or_else(|| literal_expr("1", 1)),
     });
     Ok(())
 }
@@ -991,6 +1015,7 @@ fn parse_memory_read_port(
     let (target_text, clock_text) = before_type
         .split_once(", clock ")
         .ok_or_else(|| format!("Invalid seq.firmem.read_port syntax: {}", rhs))?;
+    let (clock, enable) = memory_port_controls(clock_text, widths, clock_aliases)?;
     let (memory_name, addr_text) = parse_memory_access_target(target_text.trim())?;
     let memory = module
         .memories
@@ -1000,19 +1025,36 @@ fn parse_memory_read_port(
 
     append_net(&mut module.nets, lhs, memory.width);
     widths.insert(lhs.to_string(), memory.width);
-    let addr = operand_expr(&addr_text, widths, Some(memory_addr_width(memory.depth)), clock_aliases)?;
+    let addr = operand_expr(
+        &addr_text,
+        widths,
+        Some(memory_addr_width(memory.depth)),
+        clock_aliases,
+    )?;
     if memory.read_latency == 0 {
-        append_assign(&mut module.assigns, FrontendAssign {
-            target: lhs.to_string(),
-            expr: memory_read_expr(&memory_name, addr, memory.width),
-        });
+        let mut expr = memory_read_expr(&memory_name, addr, memory.width);
+        if let Some(condition) = enable {
+            expr = mux_expr(
+                condition,
+                expr,
+                literal_expr("0", memory.width),
+                memory.width,
+            );
+        }
+        append_assign(
+            &mut module.assigns,
+            FrontendAssign {
+                target: lhs.to_string(),
+                expr,
+            },
+        );
     } else {
         module.sync_read_ports.push(FrontendSyncReadPort {
             memory: memory_name,
-            clock: resolve_clock_name(&normalize_value_name(clock_text.trim()), clock_aliases),
+            clock,
             addr,
             data: lhs.to_string(),
-            enable: None,
+            enable,
         });
     }
     Ok(())

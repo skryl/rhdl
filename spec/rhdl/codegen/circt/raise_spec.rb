@@ -796,6 +796,41 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
   end
 
   describe '.to_components' do
+    it 'raises a verified design or import result instead of returning an empty success' do
+      text = <<~MLIR
+        hw.module @increment(in %x: i8, out y: i8) {
+          %one = hw.constant 1 : i8
+          %sum = comb.add %x, %one : i8
+          hw.output %sum : i8
+        }
+      MLIR
+      imported, design = RHDL::Codegen::CIRCT::Design.import_mlir(text)
+      [design, imported].each do |input|
+        result = described_class.to_components(input, strict: true)
+        expect(result).to be_success
+        component = result.components.fetch('increment')
+        expect(component.to_mlir_hierarchy(fresh: true)).to include('comb.add')
+      end
+    end
+
+    %i[text import].each do |input|
+      it "keeps a failed strict #{input} out of the caller's namespace" do
+        text = <<~MLIR
+          hw.module @partial(in %x: i8, out y: i8) {
+            %mem = seq.firmem 2, 1, undefined, port_order : <4 x 8>
+            hw.output %x : i8
+          }
+        MLIR
+        source = input == :text ? text : RHDL::Codegen.import_circt_mlir(text, strict: true)
+        namespace = Module.new
+        result = described_class.to_components(source, namespace: namespace, strict: true)
+        expect(result).not_to be_success
+        expect(result.diagnostics.map(&:op)).to include('seq.firmem')
+        expect(result.components).to be_empty
+        expect(namespace.constants(false)).to be_empty
+      end
+    end
+
     it 'wraps intermediate arithmetic at the MLIR width before concatenations and comparisons' do
       mlir = <<~MLIR
         hw.module @wrap(%a: i4, %b: i4) -> (packed: i12, larger: i1, shifted: i1) {

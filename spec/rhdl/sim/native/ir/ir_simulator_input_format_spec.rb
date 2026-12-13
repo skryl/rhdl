@@ -760,6 +760,114 @@ RSpec.describe 'IR simulator input formats' do
       end
     end
 
+    def firmem_mlir(settings, enable: true)
+      <<~MLIR
+        hw.module @pipeline(in %clk: i1, in %addr: i2, in %data: i8, in %we: i1, in %re: i1, out y: i8) {
+          %clock = seq.to_clock %clk
+          %mem = seq.firmem #{settings} : <4 x 8>
+          seq.firmem.write_port %mem[%addr] = %data, clock %clock enable %we : <4 x 8>
+          %rd = seq.firmem.read_port %mem[%addr], clock %clock#{' enable %re' if enable} : <4 x 8>
+          hw.output %rd : i8
+        }
+      MLIR
+    end
+
+    { interpreter: RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE,
+      jit: RHDL::Sim::Native::IR::JIT_AVAILABLE,
+      compiler: RHDL::Sim::Native::IR::COMPILER_AVAILABLE }.each do |backend, available|
+      next unless available
+
+      %i[mlir design regenerated].each do |input|
+        it "uses the pre-write word for an unconditional clocked seq.firmem port on #{backend} (#{input})" do
+          mlir = firmem_mlir('1, 1, old, port_order', enable: false).sub(' enable %we', '')
+          payload = case input
+                    when :mlir then mlir
+                    when :design then RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+                    when :regenerated
+                      raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, strict: true)
+                      raised.components.fetch('pipeline').to_mlir_hierarchy(fresh: true)
+                    end
+          sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+          sim.poke('addr', 2)
+          sim.poke('data', 55)
+          step_clock_only(sim)
+          sim.poke('data', 91)
+          step_clock_only(sim)
+          expect(sim.peek('y')).to eq(55)
+          step_clock_only(sim)
+          expect(sim.peek('y')).to eq(91)
+        ensure
+          sim&.close
+        end
+      end
+
+      %i[mlir design].each do |input|
+        it "clocks enabled seq.firmem reads once per rising edge on #{backend} (#{input})" do
+          mlir = firmem_mlir('1, 1, old, port_order')
+          payload = input == :mlir ? mlir : RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+          sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+          sim.poke('we', 1)
+          sim.poke('re', 1)
+          [13, 27].each_with_index do |word, index|
+            sim.poke('addr', index)
+            sim.poke('data', word)
+            step_clock_only(sim)
+          end
+          sim.poke('we', 0)
+          sim.poke('addr', 0)
+          step_clock_only(sim)
+          expect(sim.peek('y')).to eq(13)
+
+          sim.poke('clk', 0)
+          sim.poke('addr', 1)
+          sim.evaluate
+          expect(sim.peek('y')).to eq(13)
+          sim.poke('clk', 1)
+          sim.tick
+          expect(sim.peek('y')).to eq(27)
+
+          sim.poke('re', 0)
+          sim.poke('addr', 0)
+          step_clock_only(sim)
+          expect(sim.peek('y')).to eq(27)
+        ensure
+          sim&.close
+        end
+
+        it "gates zero-latency seq.firmem reads on #{backend} (#{input})" do
+          mlir = firmem_mlir('0, 1, undefined, port_order')
+          payload = input == :mlir ? mlir : RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+          sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+          sim.poke('we', 1)
+          sim.poke('addr', 2)
+          sim.poke('data', 55)
+          step_clock_only(sim)
+          sim.poke('we', 0)
+          sim.poke('re', 1)
+          sim.evaluate
+          expect(sim.peek('y')).to eq(55)
+          sim.poke('re', 0)
+          sim.evaluate
+          expect(sim.peek('y')).to eq(0)
+        ensure
+          sim&.close
+        end
+      end
+    end
+
+    ['2, 1, undefined, port_order', '1, 2, undefined, port_order', '1, 1, new, port_order'].each do |settings|
+      it "rejects unrepresentable seq.firmem settings #{settings}" do
+        mlir = firmem_mlir(settings, enable: false)
+        RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
+        expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem/)
+        next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+
+        expect do
+          RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
+        end.to raise_error(RuntimeError, /seq\.firmem/)
+      end
+    end
+
     it 'reads zero-latency seq.firmem ports without waiting for another clock edge' do
       mlir = <<~MLIR
         hw.module @memory(in %clk: i1, in %addr: i2, in %data: i8, in %we: i1, out y: i8) {

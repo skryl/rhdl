@@ -111,6 +111,12 @@ module RHDL
           source_module_texts = nodes_or_mlir.is_a?(String) ? module_texts_by_name(nodes_or_mlir) : {}
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)
           diagnostics = source_result.diagnostics.dup
+          # Diagnostics can describe a partial source projection. Never load
+          # those definitions into a caller's namespace for a strict import.
+          if strict && !source_result.success?
+            return ComponentResult.new(components: {}, namespace: namespace, diagnostics: diagnostics)
+          end
+
           components = {}
           module_by_name = source_result.modules.each_with_object({}) { |mod, memo| memo[mod.name.to_s] = mod }
 
@@ -232,25 +238,19 @@ module RHDL
           end
         end
 
-        def normalize_modules(nodes_or_mlir)
-          case nodes_or_mlir
-          when IR::Package
-            nodes_or_mlir.modules
+        def resolve_modules_and_diagnostics(input, strict: false)
+          input = Import.from_mlir(input, strict: strict) if input.is_a?(String)
+          case input
+          when ImportResult
+            [input.modules, input.diagnostics.dup]
+          when Design, IR::Package
+            [input.modules, []]
           when IR::ModuleOp
-            [nodes_or_mlir]
+            [[input], []]
           when Array
-            nodes_or_mlir
+            [input, []]
           else
-            []
-          end
-        end
-
-        def resolve_modules_and_diagnostics(nodes_or_mlir, strict: false)
-          if nodes_or_mlir.is_a?(String)
-            import_result = Import.from_mlir(nodes_or_mlir, strict: strict)
-            [import_result.modules, import_result.diagnostics.dup]
-          else
-            [normalize_modules(nodes_or_mlir), []]
+            raise ArgumentError, "Unsupported CIRCT input for raising: #{input.class}"
           end
         end
 

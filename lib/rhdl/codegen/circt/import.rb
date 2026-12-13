@@ -39,7 +39,7 @@ module RHDL
         end
         ArrayMeta = Struct.new(:token, :name, :length, :element_width, keyword_init: true)
         ArrayElementRef = Struct.new(:array_token, :array_name, :length, :element_width, :index_expr, keyword_init: true)
-        ArrayForwardRef = Struct.new(:token, :name, :length, :element_width, :valid_words, keyword_init: true) do
+        ArrayForwardRef = Struct.new(:token, :name, :length, :element_width, :valid_words, :read_latency, keyword_init: true) do
           def width
             length.to_i * element_width.to_i
           end
@@ -3862,7 +3862,9 @@ module RHDL
           if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firmem\.read_port\b/)
             return if parse_seq_firmem_read_port_line(
               body,
-              value_map: value_map
+              value_map: value_map,
+              regs: regs,
+              sync_read_ports: sync_read_ports
             )
 
             diagnostics << Diagnostic.new(
@@ -4695,10 +4697,12 @@ module RHDL
         end
 
         def parse_seq_firmem_line(body, value_map:, memories:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\s+.+\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/)
+          # These are the latencies and read-before-write policies supported
+          # by the memory ports. Do not silently drop other timing or init data.
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\s+([01]),\s*1,\s*(?:undefined|old),\s*(?:undefined|port_order)\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/)
           return false unless m
 
-          mem_type = parse_firmem_type(m[2])
+          mem_type = parse_firmem_type(m[3])
           mem_name = m[1].sub('%', '')
           unless Array(memories).any? { |memory| memory.name.to_s == mem_name }
             memories << IR::Memory.new(
@@ -4712,41 +4716,48 @@ module RHDL
             token: m[1],
             name: mem_name,
             length: mem_type[:depth],
-            element_width: mem_type[:width]
+            element_width: mem_type[:width],
+            read_latency: m[2].to_i
           )
           true
         end
 
-        def parse_seq_firmem_read_port_line(body, value_map:)
+        def parse_seq_firmem_read_port_line(body, value_map:, regs:, sync_read_ports:)
           m = body.match(
             /\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\.read_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\],\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/
           )
           return false unless m
 
           mem_type = parse_firmem_type(m[6])
-          memory_name = m[2].sub('%', '')
+          memory = value_map[m[2]]
+          return false unless memory.is_a?(ArrayForwardRef) && !memory.read_latency.nil?
+
+          width = mem_type[:width]
           addr_width = [Math.log2(mem_type[:depth]).ceil, 1].max
-          read_expr = IR::MemoryRead.new(
-            memory: memory_name,
-            addr: lookup_value(value_map, m[3], width: addr_width),
-            width: mem_type[:width]
-          )
-          if m[5]
-            enable = lookup_value(value_map, m[5], width: 1)
-            read_expr = IR::Mux.new(
-              condition: enable,
-              when_true: read_expr,
-              when_false: IR::Literal.new(value: 0, width: mem_type[:width]),
-              width: mem_type[:width]
+          addr = lookup_value(value_map, m[3], width: addr_width)
+          enable = lookup_value(value_map, m[5], width: 1) if m[5]
+          if memory.read_latency == 1
+            target = m[1].delete_prefix('%')
+            regs << IR::Reg.new(name: target, width: width)
+            sync_read_ports << IR::MemorySyncReadPort.new(
+              memory: memory.name, clock: clock_name_for_token(value_map, m[4]),
+              addr: addr, data: target, enable: enable
             )
+            value_map[m[1]] = import_signal(name: target, width: width)
+          else
+            expr = IR::MemoryRead.new(memory: memory.name, addr: addr, width: width)
+            if enable
+              expr = IR::Mux.new(condition: enable, when_true: expr,
+                                 when_false: IR::Literal.new(value: 0, width: width), width: width)
+            end
+            value_map[m[1]] = expr
           end
-          value_map[m[1]] = read_expr
           true
         end
 
         def parse_seq_firmem_write_port_line(body, value_map:, memories:, write_ports:)
           m = body.match(
-            /\Aseq\.firmem\.write_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*=\s*(#{SSA_TOKEN_PATTERN}),\s*clock\s+(#{SSA_TOKEN_PATTERN})\s+enable\s+(#{SSA_TOKEN_PATTERN})\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/
+            /\Aseq\.firmem\.write_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*=\s*(#{SSA_TOKEN_PATTERN}),\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/
           )
           return false unless m
 
@@ -4766,7 +4777,7 @@ module RHDL
             clock: clock_name_for_token(value_map, m[4]),
             addr: lookup_value(value_map, m[2], width: addr_width),
             data: lookup_value(value_map, m[3], width: mem_type[:width]),
-            enable: lookup_value(value_map, m[5], width: 1)
+            enable: m[5] ? lookup_value(value_map, m[5], width: 1) : IR::Literal.new(value: 1, width: 1)
           )
           true
         end

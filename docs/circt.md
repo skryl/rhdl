@@ -93,6 +93,14 @@ AO486 and SPARC64 runtime importers use strict mode. A construct can be valid
 CIRCT and still fail this check. For example, the native engines cannot
 execute arbitrary SystemVerilog in `sv.verbatim`.
 
+For `seq.firmem`, the runtime supports zero- or one-cycle reads and
+one-cycle writes. A one-cycle read samples the previous word before
+writes on that edge and holds the last value while disabled. A disabled
+zero-cycle read returns zero. Strict import rejects unsupported latency
+settings and write-through (`new`) semantics. Check `success?` before
+using a raise result. A failed strict import produces diagnostics without
+installing its partial modules in the caller's namespace.
+
 A raised class can retain its original operations. Pass `core_mlir_path:`
 to reuse unchanged source text, or `fresh: true` to regenerate from the
 Ruby declarations. Inspect `design.source_map` to see which modules reused
