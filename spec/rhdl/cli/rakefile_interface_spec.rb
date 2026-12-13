@@ -280,6 +280,21 @@ RSpec.describe 'Rakefile interface' do
       Rake::Task['web:build'].invoke
     end
 
+    it 'checks the published simulator files after verification, generation and production bundling' do
+      check = Rake::Task['web:check']
+      expect(check.prerequisites).to eq(%w[web:verify web:generate web:bundle:prod])
+
+      web = File.expand_path('../../../web', __dir__)
+      manifest = File.join(web, 'assets/pkg/.web_build_stamp')
+      output = File.join(web, 'dist/assets/pkg/ir_compiler.wasm')
+      allow(File).to receive(:read).and_call_original
+      allow(File).to receive(:read).with(manifest).and_return(
+        JSON.generate('outputs' => { 'ir_compiler.wasm' => Digest::SHA256.hexdigest('checked in') })
+      )
+      expect(Digest::SHA256).to receive(:file).with(output).and_return(Digest::SHA256.new.update('stale'))
+      expect { check.execute }.to raise_error(RuntimeError, /ir_compiler.wasm/)
+    end
+
     it 'web:generate invokes WebGenerateTask with no options' do
       expect_task_class(RHDL::CLI::Tasks::WebGenerateTask, {})
       Rake::Task['web:generate'].invoke

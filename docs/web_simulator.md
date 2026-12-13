@@ -41,7 +41,7 @@ the checkout.
 
 ```bash
 (cd web && bun install --frozen-lockfile)
-bundle exec rake web:verify web:generate web:bundle:prod
+bundle exec rake web:check
 ```
 
 `web:verify` compiles all five designs and compares the inputs and binaries
@@ -50,7 +50,9 @@ ahead-of-time compiler for each design through the web runtime. It also
 exercises the Apple II and RISC-V Verilator and Arcilator backends. The
 verification task fails on missing or stale binaries. `web:generate` writes
 the runner inputs, source bundles, memory assets and schematics.
-`web:bundle:prod` packages them into `web/dist`.
+`web:bundle:prod` packages them into `web/dist`. The `web:check` task runs
+all three steps, then checks each packaged simulator against the recorded
+SHA-256 digest. Pull requests and GitHub Pages builds use this same task.
 
 ### Refreshing binaries
 

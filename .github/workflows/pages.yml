@@ -53,17 +53,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Verify checked-in simulators and generate web assets
-        run: bundle exec rake web:verify web:generate
-
-      - name: Bundle web UI
-        run: bundle exec rake web:bundle
-
-      - name: Verify WASM artifacts
-        run: |
-          set -euo pipefail
-          jq -r '.outputs | to_entries[] | "\(.value)  \(.key)"' web/assets/pkg/.web_build_stamp |
-            (cd web/dist/assets/pkg && sha256sum --check)
+      - name: Verify checked-in simulators and package the production site
+        run: bundle exec rake web:check
 
       - name: Assemble Pages artifact
         run: |

@@ -884,6 +884,21 @@ namespace :web do
     RHDL::CLI::Tasks::WebGenerateTask.new.run_verify
   end
 
+  desc "Verify shipped simulators and compare the production bundle with the checked-in hashes"
+  task check: %w[web:verify web:generate web:bundle:prod] do
+    require 'digest/sha2'
+    require 'json'
+
+    stamp = JSON.parse(File.read(File.join(web_dir, 'assets/pkg/.web_build_stamp')))
+    stamp.fetch('outputs').each do |name, expected|
+      path = File.join(web_dir, 'dist/assets/pkg', name)
+      next if Digest::SHA256.file(path).hexdigest == expected
+
+      raise "Bundled simulator #{name} does not match the checked-in build stamp"
+    end
+    puts "[web] Verified #{stamp.fetch('outputs').size} bundled simulators."
+  end
+
   desc "Generate web simulator artifacts (IR, schematics, Ruby/Verilog source bundles)"
   task :generate do
     load_cli_tasks
