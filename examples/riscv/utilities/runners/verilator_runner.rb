@@ -431,9 +431,7 @@ module RHDL
 
         def build_simulation
           verilog_dir = File.join(build_dir, 'verilog')
-          obj_dir = File.join(build_dir, 'obj_dir')
           FileUtils.mkdir_p(verilog_dir)
-          FileUtils.mkdir_p(obj_dir)
 
           verilog_file = File.join(verilog_dir, 'riscv_cpu.v')
           wrapper_file = File.join(verilog_dir, 'sim_wrapper.cpp')

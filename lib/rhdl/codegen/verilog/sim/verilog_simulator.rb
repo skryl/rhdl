@@ -163,6 +163,7 @@ module RHDL
           makefile_name = "#{verilator_prefix}.mk"
           wrapper_include_dir = File.dirname(File.expand_path(wrapper_file))
           verilator_cflags = [cflags, "-I#{wrapper_include_dir}"].join(' ')
+          prepare_build_dirs!
           clean_verilator_obj_dir!
 
           verilate_cmd = [

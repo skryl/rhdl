@@ -64,6 +64,23 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
   end
 
   describe '#compile_verilator' do
+    it 'creates the per-library build directory on the first compilation' do
+      Dir.mktmpdir('rhdl_cold_build') do |dir|
+        builder = described_class.new(backend: :verilator, build_dir: dir, library_basename: 'riscv_sim',
+                                      top_module: 'riscv_cpu', verilator_prefix: 'Vriscv')
+        expect(Dir.exist?(builder.obj_dir)).to be(false)
+        expect(builder).to receive(:system) do |*args, **options|
+          expect(args.first).to eq('verilator')
+          expect(Dir.exist?(options.fetch(:chdir))).to be(true)
+          expect(Dir.exist?(builder.obj_dir)).to be(true)
+          false
+        end
+        expect do
+          builder.compile_backend(verilog_file: 'cpu.v', wrapper_file: 'wrapper.cpp')
+        end.to raise_error(RuntimeError, /Verilator compilation failed/)
+      end
+    end
+
     [true, false].each do |success|
       it "preserves the published library throughout a #{success ? 'successful' : 'failed'} rebuild" do
         Dir.mktmpdir('rhdl_publish') do |dir|
