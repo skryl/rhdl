@@ -54,10 +54,11 @@ module RHDL
         require_relative 'codegen/netlist/lower'
         require_relative 'sim/native/netlist/simulator'
 
+        backend = normalize_gate_backend(backend)
         ir = RHDL::Codegen::Netlist::Lower.from_components(components, name: name)
         RHDL::Sim::Native::Netlist::Simulator.new(
           ir,
-          backend: normalize_gate_backend(backend),
+          backend: backend,
           lanes: lanes
         )
       end
