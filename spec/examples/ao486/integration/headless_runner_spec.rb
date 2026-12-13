@@ -6,6 +6,14 @@ require_relative '../../../../examples/ao486/utilities/runners/headless_runner'
 RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
   let(:text_base) { RHDL::Examples::AO486::DisplayAdapter::TEXT_BASE }
 
+  it 'checks the current guest prompt independently of the debug display' do
+    backend = double('headless backend')
+    allow(backend).to receive(:render_display).with(debug_lines: []).and_return('A:\>_', 'Loading...')
+    runner = described_class.new(headless: true, debug: true, runner: backend)
+    expect(runner.shell_prompt_display).to eq('A:\>_')
+    expect(runner.shell_prompt_display).to be_nil
+  end
+
   it 'publishes each headless result without changing an explicit cycle limit' do
     backend = double('headless backend', state: {}, cycles_run: 100, last_run_stats: nil)
     expect(backend).to receive(:run).once.with(cycles: 100, speed: nil, headless: true)

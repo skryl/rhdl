@@ -184,6 +184,11 @@ module RHDL
           @runner.render_display(debug_lines: Array(debug_lines) + (debug ? debug_lines_for_runner : []))
         end
 
+        def shell_prompt_display
+          display = @runner.render_display(debug_lines: [])
+          display if BackendRunner::SHELL_PROMPT_PATTERN.match?(display)
+        end
+
         def read_text_screen
           if $stdout.tty?
             bordered_text_frame

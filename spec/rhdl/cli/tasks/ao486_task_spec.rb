@@ -95,9 +95,41 @@ RSpec.describe RHDL::CLI::Tasks::AO486Task do
     FakeHeadlessRunner.instance = nil
   end
 
+  it 'ignores an interim AUTOEXEC prompt in an unlimited headless run' do
+    output = StringIO.new
+    prompt = 'A:\>_'
+    temporary = "A:\\>ECHO ON\n#{prompt}"
+    ready = "Startup complete\n#{prompt}"
+    screen = nil
+    runner = double('runner', close: true)
+    allow(runner).to receive(:shell_prompt_display) { screen&.end_with?(prompt) ? screen : nil }
+    allow(runner).to receive(:render_display) { screen }
+    allow(runner).to receive(:run) do |&publish|
+      [temporary, 'Loading...', 'Loading...', ready, ready, ready].each do |frame|
+        screen = frame
+        publish.call(shell_prompt_detected: true)
+      end
+    end
+    task = described_class.new(action: :run, headless: true, output: output,
+                               headless_runner_class: double('runner class', new: runner))
+    task.run
+    expect(output.string).to eq("#{ready}\n")
+  end
+
+  it 'prints a visible prompt after a single explicitly bounded headless run' do
+    output = StringIO.new
+    runner = double('runner', close: true, render_display: 'A:\>')
+    allow(runner).to receive(:run).once.and_yield(shell_prompt_detected: true)
+    task = described_class.new(action: :run, headless: true, cycles: 1_000, output: output,
+                               headless_runner_class: double('runner class', new: runner))
+    task.run
+    expect(output.string).to eq("A:\\>\n")
+  end
+
   it 'prints the guest display once when headless DOS reaches its prompt' do
     output = StringIO.new
-    runner = double('runner', load_bios: true, load_dos: true, render_display: 'A:\>', close: true)
+    runner = double('runner', load_bios: true, load_dos: true, shell_prompt_display: 'A:\>',
+                    render_display: 'A:\>', close: true)
     klass = double('runner class', new: runner)
     allow(runner).to receive(:run).and_yield(shell_prompt_detected: false)
                                   .and_yield(shell_prompt_detected: true)

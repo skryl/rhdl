@@ -62,8 +62,22 @@ module RHDL
             runner.load_hdd(path: hdd_path)
           end
           displayed = false
+          unlimited = options[:cycles].nil? && options[:speed].nil?
+          last_prompt = nil
           runner.run do |snapshot|
-            next if displayed || !snapshot[:shell_prompt_detected]
+            next if displayed
+
+            # AUTOEXEC can briefly echo a prompt between commands. Wait for
+            # the same guest screen over two chunks, without extending a
+            # bounded run or including the changing debug counters.
+            if unlimited
+              prompt = snapshot[:shell_prompt_detected] && runner.shell_prompt_display
+              stable = prompt && prompt == last_prompt
+              last_prompt = prompt
+              next unless stable
+            elsif !snapshot[:shell_prompt_detected]
+              next
+            end
 
             output = options.fetch(:output, $stdout)
             output.puts runner.render_display.rstrip

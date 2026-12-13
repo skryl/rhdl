@@ -703,7 +703,7 @@ bundle exec rake native:build          # Build native extensions
 bundle exec rake native:check          # Check extension availability
 
 # AO486 import/parity workflow (CLI)
-bundle exec exe/rhdl examples ao486 --bios --dos --headless # Print the first DOS prompt and continue until Ctrl+C
+bundle exec exe/rhdl examples ao486 --bios --dos --headless # Print the first stable DOS prompt and continue until Ctrl+C
 bundle exec exe/rhdl examples ao486 -m verilog --bios --dos --headless --cycles 100000 # Run AO486 on the Verilator-backed path using the shared mode naming
 bundle exec exe/rhdl examples ao486 -m circt --bios --dos -d -s 5000 # Run AO486 on the Arcilator-backed path with boxed debug output
 bundle exec exe/rhdl examples ao486 -m verilog --bios --dos-disk1 examples/ao486/software/bin/msdos622_boot.img --headless --cycles 100000 # Run the patched verbose MS-DOS 6.22 boot disk explicitly

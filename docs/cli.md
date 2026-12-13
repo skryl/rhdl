@@ -443,7 +443,7 @@ rhdl examples ao486 <subcommand> [options]
 | `--dos` | Load the patched verbose MS-DOS 6.22 boot disk from `examples/ao486/software/bin` |
 | `--dos-disk1 FILE` | Load `FILE` as the primary floppy image in slot 0 |
 | `--dos-disk2 FILE` | Preload `FILE` as the secondary floppy image in slot 1 for hot swapping |
-| `--headless` | Print the guest screen once when the DOS prompt appears. Run until Ctrl+C by default. |
+| `--headless` | Print the guest screen once when the DOS prompt is stable. Run until Ctrl+C by default. |
 | `--cycles N` | Stop after N cycles in headless mode. |
 | `-s`, `--speed CYCLES` | Set cycles per frame. In headless mode this also limits the run when `--cycles` is omitted. |
 | `-d`, `--debug` | Show boxed debug info below the AO486 display |

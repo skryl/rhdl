@@ -192,7 +192,7 @@ module RHDL
             opts.on('--hdd [FILE]', String, 'Mount hard disk image (default: fs.img when FILE is omitted)') do |v|
               options[:hdd] = v || true
             end
-            opts.on('--headless', 'Run without the terminal UI and print the first DOS prompt') do
+            opts.on('--headless', 'Run without the terminal UI and print the first stable DOS prompt') do
               options[:headless] = true
             end
             opts.on('--cycles N', Integer, 'Headless cycle count override (defaults to unlimited)') do |v|
