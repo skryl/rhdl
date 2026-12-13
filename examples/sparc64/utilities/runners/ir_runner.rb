@@ -167,11 +167,11 @@ module RHDL
         private
 
         def build_simulator(component_class, backend)
-          with_compiler_env do
-            json = cached_runtime_json_payload(component_class) ||
-                   RHDL::Sim::Native::IR.sim_json(component_class.to_flat_circt_nodes, backend: backend)
-            RHDL::Sim::Native::IR::Simulator.new(json, backend: backend)
-          end
+          # :compile is compile-or-fail in the native API. Do not alter
+          # process-wide settings for this runner or concurrent simulators.
+          json = cached_runtime_json_payload(component_class) ||
+                 RHDL::Sim::Native::IR.sim_json(component_class.to_flat_circt_nodes, backend: backend)
+          RHDL::Sim::Native::IR::Simulator.new(json, backend: backend)
         end
 
         def cached_runtime_json_payload(component_class)
@@ -255,21 +255,6 @@ module RHDL
 
           raise ArgumentError,
                 "Unsupported SPARC64 compiler mode #{value.inspect}. The compiler backend is rustc-only; use :jit for fallback."
-        end
-
-        def with_compiler_env
-          return yield unless backend.to_sym == :compile
-
-          previous = ENV['RHDL_IR_COMPILER_FORCE_RUSTC']
-          ENV['RHDL_IR_COMPILER_FORCE_RUSTC'] = '1'
-          yield
-        ensure
-          if previous.nil?
-            ENV.delete('RHDL_IR_COMPILER_FORCE_RUSTC')
-          else
-            ENV['RHDL_IR_COMPILER_FORCE_RUSTC'] = previous
-          end
-          ENV.delete('RHDL_IR_COMPILER_FORCE_RUNTIME_ONLY')
         end
 
         def ensure_sparc64_runner!

@@ -350,7 +350,7 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(runner.native?).to be(true)
   end
 
-  it 'does not pre-reject compiler-backed input that contains overwide non-zero literals in auto mode' do
+  it 'does not pre-reject compiler-backed input that contains overwide non-zero literals in the default rustc mode' do
     ir = RHDL::Codegen::CIRCT::IR
     wide_component_class = Class.new do
       define_singleton_method(:to_flat_circt_nodes) do
@@ -556,7 +556,6 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
       runner_kind: :sparc64
     )
     previous = ENV['RHDL_IR_COMPILER_FORCE_RUSTC']
-    ENV.delete('RHDL_IR_COMPILER_FORCE_RUSTC')
 
     expect(RHDL::Sim::Native::IR).to receive(:sim_json)
       .with(instance_of(RHDL::Codegen::CIRCT::IR::ModuleOp), backend: :compile)
@@ -564,7 +563,7 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(RHDL::Sim::Native::IR::Simulator).to receive(:new) do |json, backend:|
       expect(json).to eq('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}')
       expect(backend).to eq(:compile)
-      expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq('1')
+      expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq(previous)
       simulator
     end
 
@@ -577,12 +576,6 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
 
     expect(runner.sim).to eq(simulator)
     expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq(previous)
-  ensure
-    if previous.nil?
-      ENV.delete('RHDL_IR_COMPILER_FORCE_RUSTC')
-    else
-      ENV['RHDL_IR_COMPILER_FORCE_RUSTC'] = previous
-    end
   end
 
   it 'rejects removed auto/runtime-only compiler modes for SPARC64' do
@@ -626,65 +619,45 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     end.to raise_error(ArgumentError, /rustc-only/)
   end
 
-  it 'always forces the compiler backend down the rustc path' do
-    component_class = Class.new do
-      define_singleton_method(:to_flat_circt_nodes) do
-        RHDL::Codegen::CIRCT::IR::ModuleOp.new(
-          name: 'tiny_top',
-          ports: [
-            RHDL::Codegen::CIRCT::IR::Port.new(name: 'clk', direction: :in, width: 1),
-            RHDL::Codegen::CIRCT::IR::Port.new(name: 'out', direction: :out, width: 1)
-          ],
-          nets: [],
-          regs: [],
-          assigns: [
-            RHDL::Codegen::CIRCT::IR::Assign.new(
-              target: 'out',
-              expr: RHDL::Codegen::CIRCT::IR::Literal.new(value: 1, width: 1)
-            )
-          ],
-          processes: [],
-          instances: [],
-          memories: [],
-          write_ports: [],
-          sync_read_ports: [],
-          parameters: {}
-        )
-      end
-    end
+  it 'builds and executes a real compiled simulator by default' do
+    skip 'IR compiler unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
-    simulator = instance_double(
-      RHDL::Sim::Native::IR::Simulator,
-      native?: true,
-      simulator_type: :ir_compile,
-      runner_kind: :sparc64
-    )
-    previous = ENV['RHDL_IR_COMPILER_FORCE_RUSTC']
-    ENV.delete('RHDL_IR_COMPILER_FORCE_RUSTC')
-
-    expect(RHDL::Sim::Native::IR).to receive(:sim_json).and_return('{"circt_json_version":1,"modules":[{"name":"tiny_top"}]}')
-    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new) do |json, backend:|
-      expect(json).to eq('{"circt_json_version":1,"modules":[{"name":"tiny_top"}]}')
-      expect(backend).to eq(:compile)
-      expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq('1')
-      simulator
-    end
-
-    runner = described_class.new(
-      component_class: component_class,
-      backend: :compile,
-      strict_runner_kind: false,
-      compiler_mode: :rustc
-    )
-
-    expect(runner.sim).to eq(simulator)
-    expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq(previous)
+    runner = described_class.new(component_class: RHDL::HDL::BitwiseNot, strict_runner_kind: false)
+    expect(runner.compiler_mode).to eq(:rustc)
+    expect(runner.sim.backend).to eq(:compile)
+    expect(runner.sim.compiled?).to be(true)
+    runner.sim.poke('a', 0)
+    runner.sim.evaluate
+    expect(runner.sim.peek('y')).to eq(255)
   ensure
-    if previous.nil?
-      ENV.delete('RHDL_IR_COMPILER_FORCE_RUSTC')
-    else
-      ENV['RHDL_IR_COMPILER_FORCE_RUSTC'] = previous
+    runner&.sim&.close
+  end
+
+  it 'preserves the compiler environment after a failed compile and rejects the removed mode on every attempt' do
+    skip 'IR compiler unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+    key = 'RHDL_IR_COMPILER_FORCE_RUNTIME_ONLY'
+    previous = ENV[key]
+    ENV[key] = '1'
+    2.times do
+      expect do
+        described_class.new(component_class: RHDL::HDL::BitwiseNot, strict_runner_kind: false)
+      end.to raise_error(RuntimeError, /FORCE_RUNTIME_ONLY has been removed/)
+      expect(ENV[key]).to eq('1')
     end
+  ensure
+    ENV[key] = previous if key
+  end
+
+  it 'leaves the compiler environment untouched when initializing a different backend' do
+    key = 'RHDL_IR_COMPILER_FORCE_RUSTC'
+    previous = ENV[key]
+    ENV[key] = '0'
+    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new).with(anything, backend: :jit).and_return(sim)
+    described_class.new(component_class: RHDL::HDL::BitwiseNot, backend: :jit)
+    expect(ENV[key]).to eq('0')
+  ensure
+    ENV[key] = previous
   end
 
   it 'uses a cached runtime JSON artifact from the import report when available' do

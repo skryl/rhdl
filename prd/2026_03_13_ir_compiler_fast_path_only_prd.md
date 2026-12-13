@@ -1,4 +1,15 @@
-Status: In Progress
+Status: Completed on 2026-12-13
+
+The native compiler now produces compiled code or reports a compilation
+error. The SPARC64 headless and IR runners request `:rustc` and reject
+`:auto` and `:runtime_only`. They delegate to the native compiler without
+changing process-wide settings. The shared graph preserves wide state
+and the compiler emits code for the full W1 design.
+
+Two regression tests reproduced the loss of compiler settings after a JIT
+initialization or a failed compile. All 55 SPARC64 runner and wide-signal
+compiler checks passed after the fix. They also execute a real compiled
+circuit and reject an unsupported mode twice in the same process.
 
 Context
 
@@ -61,7 +72,7 @@ Risks and Mitigations
 - Risk: SPARC64 compile integration becomes loudly red before wide fast-path support lands.
   - Mitigation: document that as intentional policy enforcement and isolate the next blocker clearly.
 
-Latest Checkpoint
+Earlier compilation measurements
 
 1. SPARC64 runner surface is now rustc-only for compile mode:
    - `examples/sparc64/utilities/runners/ir_runner.rb` rejects `:auto` and `:runtime_only`
@@ -242,5 +253,5 @@ Implementation Checklist
 - [x] Phase 1 exit criteria validated
 - [x] Phase 2 red tests updated
 - [x] Phase 2 green implementation landed
-- [ ] Phase 2 exit criteria validated
-- [ ] Acceptance criteria validated
+- [x] Phase 2 exit criteria validated
+- [x] Acceptance criteria validated
