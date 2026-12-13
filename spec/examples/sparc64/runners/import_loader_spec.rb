@@ -9,7 +9,7 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
   include Sparc64UnitSupport::RuntimeImportRequirements
 
   before do
-    described_class.instance_variable_set(:@loaded_from, nil)
+    described_class.instance_variable_set(:@loaded_tree, nil)
   end
 
   it 'loads the generated SPARC64 import tree and resolves S1Top', timeout: 480 do
@@ -17,14 +17,34 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
     require_import_tool!
     session = Sparc64UnitSupport::RuntimeImportSession.current
     stub_const("#{described_class.name}::DEFAULT_IMPORT_DIR", session.output_dir)
-    # The loader replaces global component classes. Restore the suite's
-    # originals afterwards so inventory checks remain order independent.
-    session.emitted_ruby_records.each { |record| hide_const(record.class_name) }
-
+    previous = stub_const('S1Top', Class.new)
     klass = described_class.load_component_class(top: 'S1Top')
-    expect(klass.name).to eq('S1Top')
+    expect(klass.name.split('::').last).to eq('S1Top')
+    expect(S1Top).to equal(previous)
+    expect(klass).not_to equal(previous)
     expect(klass).to respond_to(:verilog_module_name)
     expect(klass.verilog_module_name).to eq('s1_top')
+  end
+
+  it 'loads independent import roots without replacing user classes or binding a stale child' do
+    stub_const('ScopedSparc', Class.new)
+    previous = ScopedSparc
+    Dir.mktmpdir do |dir|
+      classes = %w[first second].map do |name|
+        path = File.join(dir, name)
+        Dir.mkdir(path)
+        File.write(File.join(path, 'top.rb'), <<~RUBY)
+          class ScopedSparc < RHDL::Sim::Component
+            def self.verilog_module_name
+              '#{name}'
+            end
+          end
+        RUBY
+        described_class.load_component_class(top: 'ScopedSparc', import_dir: path)
+      end
+      expect(classes.map(&:verilog_module_name)).to eq(%w[first second])
+      expect(ScopedSparc).to equal(previous)
+    end
   end
 
   it 'builds a patched import tree through the importer patch path when requested' do
@@ -156,7 +176,7 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
     expect(digest_after).not_to eq(digest_before)
   end
 
-  it 'removes partially loaded generated classes before retrying dependent files' do
+  it 'declares each dependency exactly once even when its file sorts after the parent' do
     import_root = Dir.mktmpdir('sparc64_import_loader_retry')
 
     begin
@@ -210,19 +230,16 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
         RUBY
       )
 
-      described_class.load_tree!(import_dir: import_root)
+      top = described_class.load_component_class(top: 'RetryTop', import_dir: import_root)
 
       aggregate_failures do
-        expect(RetryTop._instance_defs.count { |entry| entry[:name] == :early }).to eq(1)
-        expect(RetryTop._instance_defs.count { |entry| entry[:name] == :late }).to eq(1)
-        expect(RetryTop._connection_defs.count { |entry| entry[:dest] == [:early, :a] }).to eq(1)
-        expect(RetryTop._connection_defs.count { |entry| entry[:dest] == [:late, :a] }).to eq(1)
+        expect(top._instance_defs.count { |entry| entry[:name] == :early }).to eq(1)
+        expect(top._instance_defs.count { |entry| entry[:name] == :late }).to eq(1)
+        expect(top._connection_defs.count { |entry| entry[:dest] == [:early, :a] }).to eq(1)
+        expect(top._connection_defs.count { |entry| entry[:dest] == [:late, :a] }).to eq(1)
       end
     ensure
-      described_class.instance_variable_set(:@loaded_from, nil)
-      %i[RetryTop RetryEarlyChild RetryLateChild].each do |const_name|
-        Object.send(:remove_const, const_name) if Object.const_defined?(const_name, false)
-      end
+      described_class.instance_variable_set(:@loaded_tree, nil)
       FileUtils.rm_rf(import_root)
     end
   end

@@ -3564,64 +3564,7 @@ module RHDL
         end
 
         def resolve_component_class(hdl_dir:, top: nil)
-          resolved_hdl_dir = HdlLoader.resolve_hdl_dir(hdl_dir: hdl_dir)
-          if resolved_hdl_dir == HdlLoader::DEFAULT_HDL_DIR
-            HdlLoader.configure!(hdl_dir: resolved_hdl_dir)
-            require_relative '../../hdl/gameboy'
-            return ::RHDL::Examples::GameBoy::Gameboy
-          end
-
-          HdlLoader.load_component_tree!(hdl_dir: resolved_hdl_dir)
-          top_name = top || default_import_top_name(resolved_hdl_dir: resolved_hdl_dir)
-          if top_name.nil? || top_name.to_s.empty?
-            raise ArgumentError,
-                  "Imported Game Boy HDL at #{resolved_hdl_dir} does not define a wrapper top. "\
-                  "Re-run the importer or pass --top explicitly."
-          end
-
-          class_name = camelize_name(top_name.to_s)
-          candidates = []
-          candidates << Object.const_get(class_name, false) if Object.const_defined?(class_name, false)
-          if defined?(::RHDL::Examples::GameBoy) && ::RHDL::Examples::GameBoy.const_defined?(class_name, false)
-            candidates << ::RHDL::Examples::GameBoy.const_get(class_name, false)
-          end
-
-          component_class = candidates.find do |candidate|
-            candidate.is_a?(Class) && candidate.respond_to?(:to_mlir_hierarchy)
-          end
-          return component_class if component_class
-
-          raise NameError,
-                "Unable to resolve imported Game Boy top component '#{top_name}' "\
-                "(expected class '#{class_name}') in #{resolved_hdl_dir}"
-        end
-
-        def default_import_top_name(resolved_hdl_dir:)
-          report_path = File.expand_path(File.join(resolved_hdl_dir, 'import_report.json'))
-          if File.file?(report_path)
-            begin
-              report = JSON.parse(File.read(report_path))
-              wrapper_name = report.dig('import_wrapper', 'class_name')
-              return wrapper_name unless wrapper_name.to_s.empty?
-            rescue JSON::ParserError
-              # Fall through to static path probes.
-            end
-          end
-
-          wrapper_path = File.join(resolved_hdl_dir, 'gameboy.rb')
-          return 'Gameboy' if File.file?(wrapper_path)
-
-          nil
-        end
-
-        def camelize_name(value)
-          tokens = value.to_s
-                        .gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
-                        .gsub(/([a-z\d])([A-Z])/, '\1_\2')
-                        .tr('-', '_')
-                        .split('_')
-                        .reject(&:empty?)
-          tokens.map(&:capitalize).join
+          HdlLoader.component_class(hdl_dir: hdl_dir, top: top)
         end
 
         def underscore_name(name)

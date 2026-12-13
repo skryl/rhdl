@@ -32,8 +32,7 @@ module RHDL
             top: top,
             import_dir: @import_dir,
             fast_boot: fast_boot
-          )
-          @import_dir ||= Integration::ImportLoader.loaded_from if component_class.nil?
+          ) { |directory| @import_dir = directory }
           @sim = sim_factory ? sim_factory.call : build_simulator(@component_class, @backend)
           @trace_reader = trace_reader || default_trace_reader
           @fault_reader = fault_reader || default_fault_reader

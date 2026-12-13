@@ -305,8 +305,7 @@ module RHDL
             reference_root: reference_root,
             import_top: import_top,
             import_top_file: import_top_file
-          )
-          resolved_import_dir ||= Integration::ImportLoader.loaded_from
+          ) { |directory| resolved_import_dir = directory }
           top_module = component_class.respond_to?(:verilog_module_name) ? component_class.verilog_module_name.to_s : import_top.to_s
           build_dir = File.join(
             GENERATED_SOURCE_BUILD_ROOT,

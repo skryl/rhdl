@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'json'
 require_relative '../../../lib/rhdl'
+require_relative '../../../lib/rhdl/codegen/source/component_tree'
 
 module RHDL
   module Examples
@@ -67,7 +69,61 @@ module RHDL
             resolved
           end
 
+          # Imported runners can coexist with the hand-written model and
+          # each other. Only the hand-written entry point loads global files.
+          def component_class(hdl_dir:, top: nil)
+            root = resolve_hdl_dir(hdl_dir: hdl_dir)
+            if root == DEFAULT_HDL_DIR
+              configure!(hdl_dir: root)
+              require_relative '../hdl/gameboy'
+              return ::RHDL::Examples::GameBoy::Gameboy
+            end
+
+            top_name = top || default_import_top_name(resolved_hdl_dir: root)
+            if top_name.to_s.empty?
+              raise ArgumentError,
+                    "Imported Game Boy HDL at #{root} does not define a wrapper top. "\
+                    "Re-run the importer or pass --top explicitly."
+            end
+
+            namespace = RHDL::Codegen::Source::ComponentTree.load(root)
+            name = camelize_name(top_name.to_s)
+            component = namespace.const_get(name, false) if namespace.const_defined?(name, false)
+            return component if component.is_a?(Class) && component.respond_to?(:to_circt_design)
+
+            raise NameError, "Unable to resolve imported Game Boy top component '#{top_name}' "\
+                             "(expected class '#{name}') in #{root}"
+          end
+
+          def default_import_top_name(resolved_hdl_dir:)
+            report_path = File.expand_path(File.join(resolved_hdl_dir, 'import_report.json'))
+            if File.file?(report_path)
+              begin
+                report = JSON.parse(File.read(report_path))
+                wrapper_name = report.dig('import_wrapper', 'class_name')
+                return wrapper_name unless wrapper_name.to_s.empty?
+              rescue JSON::ParserError
+                # Fall through to static path probes.
+              end
+            end
+
+            wrapper_path = File.join(resolved_hdl_dir, 'gameboy.rb')
+            return 'Gameboy' if File.file?(wrapper_path)
+
+            nil
+          end
+
           private
+
+          def camelize_name(value)
+            tokens = value.to_s
+                          .gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
+                          .gsub(/([a-z\d])([A-Z])/, '\1_\2')
+                          .tr('-', '_')
+                          .split('_')
+                          .reject(&:empty?)
+            tokens.map(&:capitalize).join
+          end
 
           def require_ordered_components(root)
             ORDERED_COMPONENT_FILES.each do |relative|

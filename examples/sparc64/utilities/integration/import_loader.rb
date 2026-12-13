@@ -4,7 +4,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'rhdl'
-require 'pathname'
+require 'rhdl/codegen/source/component_tree'
 
 require_relative '../import/system_importer'
 require_relative 'import_patch_set'
@@ -26,7 +26,7 @@ module RHDL
             end
 
             def loaded_from
-              @loaded_from
+              @loaded_tree&.first
             end
 
             def load_component_class(top: 'S1Top', import_dir: nil, fast_boot: false,
@@ -51,8 +51,10 @@ module RHDL
                   resolve_import_dir
                 end
 
-              load_tree!(import_dir: resolved_import_dir)
-              constantize(top)
+              namespace = load_tree!(import_dir: resolved_import_dir)
+              component = namespace.const_get(top.to_s, false)
+              yield resolved_import_dir if block_given?
+              component
             end
 
             def build_import_dir(build_cache_root: DEFAULT_BUILD_CACHE_ROOT,
@@ -105,17 +107,14 @@ module RHDL
             def load_tree!(import_dir: nil)
               resolved = resolve_import_dir(import_dir: import_dir)
               raise ArgumentError, "SPARC64 import directory not found: #{resolved}" unless Dir.exist?(resolved)
-              return resolved if loaded_from == resolved
+              # A successful import publishes a complete class table. Keep
+              # just the last immutable, content-addressed build in memory.
+              previous = @loaded_tree
+              return previous.last if previous && previous.first == resolved && import_tree_ready?(resolved)
 
-              if loaded_from && loaded_from != resolved
-                raise ArgumentError,
-                      "SPARC64 import tree already loaded from #{loaded_from}; cannot switch to #{resolved} in the same process"
-              end
-
-              clear_existing_component_classes!(resolved)
-              require_directory_tree_with_retries(resolved)
-              @loaded_from = resolved
-              resolved
+              namespace = RHDL::Codegen::Source::ComponentTree.load(resolved)
+              @loaded_tree = [resolved, namespace].freeze
+              namespace
             end
 
             private
@@ -161,83 +160,6 @@ module RHDL
             def import_tree_ready?(root)
               marker = File.join(root, '.complete')
               File.file?(marker) && File.read(marker) == File.basename(root) && Dir.glob(File.join(root, '**', '*.rb')).any?
-            end
-
-            def clear_existing_component_classes!(root)
-              Dir.glob(File.join(root, '**', '*.rb')).each do |path|
-                source = File.read(path)
-                class_name = source[/^\s*class\s+([A-Za-z_][A-Za-z0-9_:]*)\s*</, 1]
-                next unless class_name
-
-                remove_component_constant(class_name)
-              end
-            end
-
-            def remove_component_constant(constant_path)
-              names = constant_path.to_s.split('::')
-              return if names.empty?
-
-              scope = Object
-              *parents, leaf = names
-
-              parents.each do |name|
-                break unless scope.const_defined?(name, false)
-                value = scope.const_get(name, false)
-                return unless value.is_a?(Module)
-                scope = value
-              end
-
-              scope.send(:remove_const, leaf.to_sym) if scope.const_defined?(leaf, false)
-            rescue NameError
-              nil
-            end
-
-            def require_directory_tree_with_retries(root)
-              files = Dir.glob(File.join(root, '**', '*.rb')).sort
-              raise ArgumentError, "No Ruby HDL files found in #{root}" if files.empty?
-
-              class_names_by_path = files.each_with_object({}) do |path, acc|
-                acc[path] = generated_class_name_for_path(path)
-              end
-              pending = files
-              last_errors = {}
-
-              while pending.any?
-                progressed = false
-                still_pending = []
-
-                pending.each do |path|
-                  begin
-                    load path
-                    progressed = true
-                  rescue NameError => e
-                    remove_component_constant(class_names_by_path[path]) if class_names_by_path[path]
-                    still_pending << path
-                    last_errors[path] = e
-                  end
-                end
-
-                break if still_pending.empty?
-                unless progressed
-                  details = still_pending.first(8).map do |path|
-                    "#{Pathname.new(path).relative_path_from(Pathname.new(root))}: #{last_errors[path].message}"
-                  end.join("\n")
-                  raise RuntimeError, "Unable to resolve generated SPARC64 HDL tree:\n#{details}"
-                end
-
-                pending = still_pending
-              end
-            end
-
-            def generated_class_name_for_path(path)
-              source = File.read(path)
-              source[/^\s*class\s+([A-Za-z_][A-Za-z0-9_:]*)\s*</, 1]
-            end
-
-            def constantize(class_name)
-              class_name.to_s.split('::').inject(Object) do |scope, name|
-                scope.const_get(name, false)
-              end
             end
           end
         end

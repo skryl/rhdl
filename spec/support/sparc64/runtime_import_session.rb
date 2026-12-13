@@ -4,6 +4,7 @@ require 'fileutils'
 require 'pathname'
 require 'set'
 require 'tmpdir'
+require 'rhdl/codegen/source/component_tree'
 
 require_relative '../../../examples/sparc64/utilities/import/system_importer'
 
@@ -299,63 +300,7 @@ module Sparc64UnitSupport
     end
 
     def load_generated_tree!
-      files = Dir.glob(File.join(output_dir, '**', '*.rb')).sort
-      raise ArgumentError, "No generated Ruby HDL files found in #{output_dir}" if files.empty?
-
-      class_names_by_path = files.each_with_object({}) do |path, acc|
-        acc[path] = generated_class_name_for_path(path)
-      end
-      pending = files
-      last_errors = {}
-
-      while pending.any?
-        progressed = false
-        still_pending = []
-
-        pending.each do |path|
-          begin
-            component_namespace.module_eval(File.read(path), path, 1)
-            progressed = true
-          rescue NameError => e
-            remove_component_constant(class_names_by_path[path]) if class_names_by_path[path]
-            still_pending << path
-            last_errors[path] = e
-          end
-        end
-
-        break if still_pending.empty?
-        unless progressed
-          details = still_pending.first(8).map do |path|
-            "#{relative_path(path, output_dir)}: #{last_errors[path].message}"
-          end.join("\n")
-          raise RuntimeError, "Unable to resolve generated SPARC64 HDL tree:\n#{details}"
-        end
-
-        pending = still_pending
-      end
-    end
-
-    def generated_class_name_for_path(path)
-      File.read(path)[/^\s*class\s+([A-Za-z_][A-Za-z0-9_:]*)\s*</, 1]
-    end
-
-    def remove_component_constant(constant_path)
-      names = constant_path.to_s.split('::')
-      return if names.empty?
-
-      scope = component_namespace
-      *parents, leaf = names
-
-      parents.each do |name|
-        return unless scope.const_defined?(name, false)
-        value = scope.const_get(name, false)
-        return unless value.is_a?(Module)
-        scope = value
-      end
-
-      scope.send(:remove_const, leaf.to_sym) if scope.const_defined?(leaf, false)
-    rescue NameError
-      nil
+      RHDL::Codegen::Source::ComponentTree.load(output_dir, namespace: component_namespace)
     end
 
     def build_inventory(selected_records)

@@ -2,6 +2,9 @@
 
 require 'spec_helper'
 require_relative '../../../../examples/gameboy/utilities/hdl_loader'
+require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
+require_relative '../../../../examples/gameboy/utilities/runners/verilator_runner'
+require_relative '../../../../examples/gameboy/utilities/runners/arcilator_runner'
 
 RSpec.describe RHDL::Examples::GameBoy::HdlLoader do
   around do |example|
@@ -16,6 +19,35 @@ RSpec.describe RHDL::Examples::GameBoy::HdlLoader do
       ENV.delete(described_class::HDL_DIR_ENV)
     else
       ENV[described_class::HDL_DIR_ENV] = previous_env
+    end
+  end
+
+  it 'keeps imported runner hierarchies local even when two imports use the same class names' do
+    stub_const('LocalChild', Class.new)
+    stub_const('LocalParent', Class.new)
+    original = [LocalChild, LocalParent]
+    Dir.mktmpdir do |root|
+      runners = [RHDL::Examples::GameBoy::IrRunner, RHDL::Examples::GameBoy::VerilogRunner,
+                 RHDL::Examples::GameBoy::ArcilatorRunner]
+      classes = runners.each_with_index.map do |runner, index|
+        dir = File.join(root, index.to_s)
+        Dir.mkdir(dir)
+        File.write(File.join(dir, 'parent.rb'), <<~RUBY)
+          class LocalParent < RHDL::Sim::Component
+            instance :child, LocalChild
+          end
+        RUBY
+        File.write(File.join(dir, 'z_child.rb'), <<~RUBY)
+          class LocalChild < RHDL::Sim::Component
+            input :value, width: #{index + 1}
+          end
+        RUBY
+        runner.allocate.send(:resolve_component_class, hdl_dir: dir, top: 'local_parent')
+      end
+      expect(classes.map { |klass| klass._instance_defs.fetch(0).fetch(:component_class)._ports.first.width }).to eq([1, 2, 3])
+      expect([LocalChild, LocalParent]).to eq(original)
+      expect(described_class.loaded_from).to be_nil
+      expect(ENV[described_class::HDL_DIR_ENV]).to be_nil
     end
   end
 
