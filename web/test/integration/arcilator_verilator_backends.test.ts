@@ -97,8 +97,10 @@ async function getSimCycle(page: Page): Promise<number> {
 
 async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<void> {
   await waitForSelectOption(page, '#backendSelect', scenario.backendId);
+  // selectOption fires change, which can reload the current runner. Wait
+  // for that load to finish before selecting a different design.
   await page.selectOption('#backendSelect', scenario.backendId);
-  await page.dispatchEvent('#backendSelect', 'change');
+  await page.waitForSelector('#loadRunnerBtn:enabled', { timeout: 120000 });
 
   await waitForSelectOption(page, '#runnerSelect', scenario.runnerId);
   await page.selectOption('#runnerSelect', scenario.runnerId);
@@ -106,7 +108,7 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 
   await page.waitForFunction(({ runnerLabel, backendLabel }) => {
     const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes(runnerLabel) && text.includes(backendLabel);
+    return text.includes(runnerLabel) && text.includes(backendLabel) && !!document.querySelector('#loadRunnerBtn:enabled');
   }, { runnerLabel: scenario.runnerLabel, backendLabel: scenario.backendLabel }, { timeout: 120000, polling: 100 });
 
   await page.waitForFunction(() => {
@@ -116,17 +118,17 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 
   const startCycle = await getSimCycle(page);
   await page.fill('#stepTicks', String(scenario.stepTicks));
-  await page.click('#stepBtn');
+  await page.click('#stepBtn', { timeout: 120000 });
 
-  await page.waitForFunction((previousCycle) => {
+  await page.waitForFunction((expectedCycle) => {
     const text = document.querySelector('#simStatus')?.textContent || '';
     const match = text.match(/Cycle\s+([\d,]+)/);
     if (!match) {
       return false;
     }
     const cycle = Number.parseInt(match[1].replace(/,/g, ''), 10);
-    return Number.isFinite(cycle) && cycle > Number(previousCycle);
-  }, startCycle, { timeout: 120000, polling: 100 });
+    return Number.isFinite(cycle) && cycle === expectedCycle;
+  }, startCycle + scenario.stepTicks, { timeout: 120000, polling: 100 });
 
   const simStatus = await page.$eval('#simStatus', (el) => String(el.textContent || ''));
   assert.equal(
