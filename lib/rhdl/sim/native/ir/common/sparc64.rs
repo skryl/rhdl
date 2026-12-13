@@ -1,4 +1,4 @@
-//! SPARC64 `s1_top` native runner extension for the IR compiler.
+//! SPARC64 `s1_top` native runner extension shared by the three native IR backends.
 //!
 //! This bridges the imported `s1_top` Wishbone master interface to sparse
 //! flash/DRAM backing stores using a deterministic one-cycle ACK response.
@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use crate::core::CoreSimulator;
 use serde::Serialize;
 
+const MAILBOX_STATUS: u64 = 0x1000;
 const FLASH_BOOT_BASE: u64 = 0x0000_0003_FFFF_C000;
 const PHYSICAL_ADDR_MASK: u64 = (1u64 << 59) - 1;
 const FAST_DRAM_LIMIT: usize = 16 * 1024 * 1024;
@@ -213,8 +214,8 @@ impl Sparc64Extension {
         out.len()
     }
 
-    pub fn run_cycles(&mut self, core: &mut CoreSimulator, n: usize) -> usize {
-        for _ in 0..n {
+    pub fn run_cycles(&mut self, core: &mut CoreSimulator, n: usize, until_mailbox: bool) -> usize {
+        for elapsed in 1..=n {
             let reset_active = self.reset_cycles_remaining > 0;
             let acked_response = if reset_active {
                 None
@@ -241,7 +242,8 @@ impl Sparc64Extension {
             };
             let next_response = if reset_active {
                 None
-            } else if let Some(request) = current_request.filter(|request| !same_as_acked(request)) {
+            } else if let Some(request) = current_request.filter(|request| !same_as_acked(request))
+            {
                 self.deferred_request = None;
                 Some(self.service_request(request))
             } else if current_request.is_none() {
@@ -270,8 +272,17 @@ impl Sparc64Extension {
             self.pending_response = next_response;
             self.cycle_count = self.cycle_count.wrapping_add(1);
             self.reset_cycles_remaining = self.reset_cycles_remaining.saturating_sub(1);
+            if until_mailbox {
+                let wrote_status = acked_response.is_some_and(|ack| {
+                    ack.request.write && ack.request.addr & !7 == MAILBOX_STATUS
+                });
+                if !self.unmapped_accesses.is_empty()
+                    || (wrote_status && self.read_wishbone_word(MAILBOX_STATUS, 0xff).0 != 0)
+                {
+                    return elapsed;
+                }
+            }
         }
-
         n
     }
 
@@ -317,11 +328,11 @@ impl Sparc64Extension {
 
     fn service_request(&mut self, request: Sparc64WishboneRequest) -> PendingResponse {
         if request.write {
-            let mapped = self.write_wishbone_word(request.addr, request.data, request.sel);
+            // A pending write has no side effects until ACK.
             PendingResponse {
                 request,
                 read_data: 0,
-                unmapped: !mapped,
+                unmapped: false,
             }
         } else {
             let (read_data, mapped) = self.read_wishbone_word(request.addr, request.sel);
@@ -334,10 +345,17 @@ impl Sparc64Extension {
     }
 
     fn record_acknowledged_response(&mut self, response: PendingResponse) {
-        if response.unmapped {
+        let request = response.request;
+        if response.unmapped
+            || (request.write && !self.write_wishbone_word(request.addr, request.data, request.sel))
+        {
             self.unmapped_accesses.push(Sparc64Fault {
                 cycle: self.cycle_count,
-                op: if response.request.write { "write" } else { "read" },
+                op: if response.request.write {
+                    "write"
+                } else {
+                    "read"
+                },
                 addr: response.request.addr,
                 sel: response.request.sel,
             });
@@ -345,7 +363,11 @@ impl Sparc64Extension {
 
         self.trace.push(Sparc64WishboneTraceEvent {
             cycle: self.cycle_count,
-            op: if response.request.write { "write" } else { "read" },
+            op: if response.request.write {
+                "write"
+            } else {
+                "read"
+            },
             addr: response.request.addr,
             sel: response.request.sel,
             write_data: if response.request.write {

@@ -12,7 +12,7 @@ module RHDL
       include RHDL::DSL::Sequential
 
       FLASH_ADDR = 0x0000_0003_FFFF_C000
-      DRAM_ADDR = 0x0000_0000_0000_4000
+      DRAM_ADDR = 0x0000_0000_0000_1000 # status mailbox
       WRITE_DATA = 0x1122_3344_5566_7788
       WRITE_SEL = 0b1010_0101
 
@@ -257,11 +257,11 @@ end
 RSpec.describe 'IR native SPARC64 runner extension' do
   include Sparc64UnitSupport::RuntimeImportRequirements
 
-  FLASH_ADDR = RHDL::SpecFixtures::Sparc64WishboneProbe::FLASH_ADDR
-  DRAM_ADDR = RHDL::SpecFixtures::Sparc64WishboneProbe::DRAM_ADDR
-  FLASH_WORD = 0xDEAD_BEEF_FEED_FACE
-  INITIAL_DRAM_BYTES = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22].freeze
-  EXPECTED_DRAM_BYTES = [0x11, 0xBB, 0x33, 0xDD, 0xEE, 0x66, 0x11, 0x88].freeze
+  let(:flash_addr) { RHDL::SpecFixtures::Sparc64WishboneProbe::FLASH_ADDR }
+  let(:dram_addr) { RHDL::SpecFixtures::Sparc64WishboneProbe::DRAM_ADDR }
+  let(:flash_word) { 0xDEAD_BEEF_FEED_FACE }
+  let(:initial_dram_bytes) { [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22].freeze }
+  let(:expected_dram_bytes) { [0x11, 0xBB, 0x33, 0xDD, 0xEE, 0x66, 0x11, 0x88].freeze }
 
   def create_simulator(ir, backend:, skip_signal_widths: false, retain_ir_json: true)
     ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
@@ -347,34 +347,34 @@ RSpec.describe 'IR native SPARC64 runner extension' do
 
       expect(sim.runner_kind).to eq(:sparc64)
 
-      sim.runner_load_rom(flash_bytes, FLASH_ADDR)
-      sim.runner_load_memory(INITIAL_DRAM_BYTES, DRAM_ADDR, false)
+      sim.runner_load_rom(flash_bytes, flash_addr)
+      sim.runner_load_memory(initial_dram_bytes, dram_addr, false)
 
-      expect(sim.runner_read_rom(FLASH_ADDR, 8)).to eq(flash_bytes)
-      expect(sim.runner_read_memory(FLASH_ADDR, 8, mapped: true)).to eq(flash_bytes)
-      expect(sim.runner_read_memory(DRAM_ADDR, 8, mapped: false)).to eq(INITIAL_DRAM_BYTES)
+      expect(sim.runner_read_rom(flash_addr, 8)).to eq(flash_bytes)
+      expect(sim.runner_read_memory(flash_addr, 8, mapped: true)).to eq(flash_bytes)
+      expect(sim.runner_read_memory(dram_addr, 8, mapped: false)).to eq(initial_dram_bytes)
 
       sim.reset
       result = sim.runner_run_cycles(8)
 
       expect(result[:cycles_run]).to eq(8)
-      expect(sim.peek('observed_read')).to eq(FLASH_WORD)
+      expect(sim.peek('observed_read')).to eq(flash_word)
       expect(sim.peek('phase')).to eq(RHDL::SpecFixtures::Sparc64WishboneProbe::PHASE_DONE)
-      expect(sim.runner_read_memory(DRAM_ADDR, 8, mapped: false)).to eq(EXPECTED_DRAM_BYTES)
+      expect(sim.runner_read_memory(dram_addr, 8, mapped: false)).to eq(expected_dram_bytes)
       expect(sim.runner_sparc64_wishbone_trace).to eq(
         [
           {
             cycle: 5,
             op: :read,
-            addr: FLASH_ADDR,
+            addr: flash_addr,
             sel: 0xFF,
             write_data: nil,
-            read_data: FLASH_WORD
+            read_data: flash_word
           },
           {
             cycle: 7,
             op: :write,
-            addr: DRAM_ADDR,
+            addr: dram_addr,
             sel: RHDL::SpecFixtures::Sparc64WishboneProbe::WRITE_SEL,
             write_data: RHDL::SpecFixtures::Sparc64WishboneProbe::WRITE_DATA,
             read_data: nil
@@ -383,8 +383,26 @@ RSpec.describe 'IR native SPARC64 runner extension' do
       )
       expect(sim.runner_sparc64_unmapped_accesses).to eq([])
 
-      sim.runner_write_memory(DRAM_ADDR + 8, [0x10, 0x20, 0x30, 0x40], mapped: false)
-      expect(sim.runner_read_memory(DRAM_ADDR + 8, 4, mapped: false)).to eq([0x10, 0x20, 0x30, 0x40])
+      sim.runner_write_memory(dram_addr + 8, [0x10, 0x20, 0x30, 0x40], mapped: false)
+      expect(sim.runner_read_memory(dram_addr + 8, 4, mapped: false)).to eq([0x10, 0x20, 0x30, 0x40])
+    end
+
+    it 'commits the status write on ACK and stops a long batch on that cycle' do
+      sim = create_simulator(
+        RHDL::SpecFixtures::Sparc64WishboneProbe.to_flat_circt_nodes(top_name: 'sparc64_wishbone_probe'),
+        backend: backend
+      )
+      sim.runner_load_rom(flash_bytes, flash_addr)
+      sim.reset
+      sim.runner_run_cycles(7)
+      expect(sim.runner_read_memory(dram_addr, 8, mapped: false)).to eq([0] * 8)
+      expect(sim.runner_sparc64_wishbone_trace.length).to eq(1)
+      expect(sim.runner_run_until_mailbox(1_000).fetch(:cycles_run)).to eq(1)
+      expect(sim.runner_sparc64_wishbone_trace.last).to include(
+        cycle: 7, op: :write, addr: dram_addr, read_data: nil
+      )
+      expect(sim.runner_read_memory(dram_addr, 8, mapped: false)).not_to eq([0] * 8)
+      expect(sim.runner_run_cycles(13).fetch(:cycles_run)).to eq(13)
     end
 
     it 'returns the full 64-bit bus word for partial read selects' do
@@ -395,22 +413,22 @@ RSpec.describe 'IR native SPARC64 runner extension' do
         backend: backend
       )
 
-      sim.runner_load_rom(flash_bytes, FLASH_ADDR)
+      sim.runner_load_rom(flash_bytes, flash_addr)
       sim.reset
       result = sim.runner_run_cycles(6)
 
       expect(result[:cycles_run]).to eq(6)
       expect(sim.peek('done')).to eq(1)
-      expect(sim.peek('observed_read')).to eq(FLASH_WORD)
+      expect(sim.peek('observed_read')).to eq(flash_word)
       expect(sim.runner_sparc64_wishbone_trace).to eq(
         [
           {
             cycle: 5,
             op: :read,
-            addr: FLASH_ADDR,
+            addr: flash_addr,
             sel: 0xF0,
             write_data: nil,
-            read_data: FLASH_WORD
+            read_data: flash_word
           }
         ]
       )
@@ -425,22 +443,22 @@ RSpec.describe 'IR native SPARC64 runner extension' do
         backend: backend
       )
 
-      sim.runner_load_rom(flash_bytes, FLASH_ADDR)
+      sim.runner_load_rom(flash_bytes, flash_addr)
       sim.reset
       result = sim.runner_run_cycles(7)
 
       expect(result[:cycles_run]).to eq(7)
       expect(sim.peek('done')).to eq(1)
-      expect(sim.peek('observed_read')).to eq(FLASH_WORD)
+      expect(sim.peek('observed_read')).to eq(flash_word)
       expect(sim.runner_sparc64_wishbone_trace).to eq(
         [
           {
             cycle: 6,
             op: :read,
-            addr: FLASH_ADDR,
+            addr: flash_addr,
             sel: 0xFF,
             write_data: nil,
-            read_data: FLASH_WORD
+            read_data: flash_word
           }
         ]
       )
@@ -455,7 +473,7 @@ RSpec.describe 'IR native SPARC64 runner extension' do
         backend: backend
       )
 
-      sim.runner_load_rom(flash_bytes, FLASH_ADDR)
+      sim.runner_load_rom(flash_bytes, flash_addr)
       sim.reset
       result = sim.runner_run_cycles(10)
 
@@ -466,18 +484,18 @@ RSpec.describe 'IR native SPARC64 runner extension' do
           {
             cycle: 6,
             op: :read,
-            addr: FLASH_ADDR,
+            addr: flash_addr,
             sel: 0xF0,
             write_data: nil,
-            read_data: FLASH_WORD
+            read_data: flash_word
           },
           {
             cycle: 8,
             op: :read,
-            addr: FLASH_ADDR,
+            addr: flash_addr,
             sel: 0xF0,
             write_data: nil,
-            read_data: FLASH_WORD
+            read_data: flash_word
           }
         ]
       )
@@ -492,20 +510,20 @@ RSpec.describe 'IR native SPARC64 runner extension' do
         backend: backend
       )
 
-      sim.runner_load_rom(flash_bytes, FLASH_ADDR)
+      sim.runner_load_rom(flash_bytes, flash_addr)
       sim.reset
       result = sim.runner_run_cycles(8)
       trace = sim.runner_sparc64_wishbone_trace
 
       expect(result[:cycles_run]).to eq(8)
       expect(sim.peek('done')).to eq(1)
-      expect(sim.peek('observed_read')).to eq(FLASH_WORD)
+      expect(sim.peek('observed_read')).to eq(flash_word)
       expect(trace.length).to eq(1)
       expect(trace.first).to include(
         op: :read,
-        addr: FLASH_ADDR,
+        addr: flash_addr,
         sel: 0xFF,
-        read_data: FLASH_WORD
+        read_data: flash_word
       )
       expect(sim.runner_sparc64_unmapped_accesses).to eq([])
     end

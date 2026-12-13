@@ -118,6 +118,7 @@ module RHDL
 
         RUNNER_RUN_MODE_BASIC = 0
         RUNNER_RUN_MODE_FULL = 1
+        RUNNER_RUN_MODE_UNTIL_MAILBOX = 2
 
         RUNNER_CONTROL_SET_RESET_VECTOR = 0
         RUNNER_CONTROL_RESET_SPEAKER_TOGGLES = 1
@@ -668,7 +669,7 @@ module RHDL
           runner_mem_read(RUNNER_MEM_SPACE_DISK, offset, length, 0)
         end
 
-        def runner_run_cycles(n, key_data = 0, key_ready = false)
+        def runner_run_cycles(n, key_data = 0, key_ready = false, mode: RUNNER_RUN_MODE_BASIC)
 
           result_buf = Fiddle::Pointer.malloc(20)
           ok = @fn_runner_run.call(
@@ -676,7 +677,7 @@ module RHDL
             n,
             key_data,
             key_ready ? 1 : 0,
-            RUNNER_RUN_MODE_BASIC,
+            mode,
             result_buf
           )
           return nil if ok == 0
@@ -690,6 +691,10 @@ module RHDL
           }
           @sim_runner_speaker_toggles = ((@sim_runner_speaker_toggles || 0) + result[:speaker_toggles]) & 0xFFFFFFFF
           result
+        end
+
+        def runner_run_until_mailbox(n)
+          runner_run_cycles(n, mode: RUNNER_RUN_MODE_UNTIL_MAILBOX)
         end
 
         def runner_load_rom(data, offset = 0)

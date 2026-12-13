@@ -20,7 +20,7 @@ use crate::extensions::{
 };
 use crate::signal_value::{SignalValue, SignalValue128};
 use crate::vcd::{TraceMode, VcdTracer};
-#[path = "extensions/sparc64/mod.rs"]
+#[path = "../../common/sparc64.rs"]
 mod sparc64_extension;
 
 use sparc64_extension::Sparc64Extension;
@@ -254,6 +254,7 @@ pub const RUNNER_MEM_FLAG_MAPPED: c_uint = 1;
 
 pub const RUNNER_RUN_MODE_BASIC: c_uint = 0;
 pub const RUNNER_RUN_MODE_FULL: c_uint = 1;
+pub const RUNNER_RUN_MODE_UNTIL_MAILBOX: c_uint = 2;
 
 pub const RUNNER_CONTROL_SET_RESET_VECTOR: c_uint = 0;
 pub const RUNNER_CONTROL_RESET_SPEAKER_TOGGLES: c_uint = 1;
@@ -762,7 +763,7 @@ unsafe fn runner_run_impl(
     cycles: usize,
     key_data: u8,
     key_ready: bool,
-    full_mode: bool,
+    mode: c_uint,
     result_out: *mut RunnerRunResult,
 ) -> c_int {
     if ctx.is_null() {
@@ -811,7 +812,7 @@ unsafe fn runner_run_impl(
             false,
             result.cycles_run,
             0,
-            if full_mode { result.frames_completed } else { 0 },
+            if mode == RUNNER_RUN_MODE_FULL { result.frames_completed } else { 0 },
         );
         return 1;
     }
@@ -836,7 +837,9 @@ unsafe fn runner_run_impl(
     }
 
     if let Some(ref mut sparc64) = ctx.sparc64 {
-        let cycles_run = sparc64.run_cycles(&mut ctx.core, cycles);
+        let cycles_run = sparc64.run_cycles(
+            &mut ctx.core, cycles, mode == RUNNER_RUN_MODE_UNTIL_MAILBOX,
+        );
         write_runner_run_result(result_out, false, false, cycles_run, 0, 0);
         return 1;
     }
@@ -1013,7 +1016,7 @@ pub unsafe extern "C" fn runner_run(
         cycles as usize,
         key_data,
         key_ready != 0,
-        mode == RUNNER_RUN_MODE_FULL,
+        mode,
         result_out,
     )
 }

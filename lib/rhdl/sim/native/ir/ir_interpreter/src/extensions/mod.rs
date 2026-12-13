@@ -15,6 +15,7 @@ pub mod cpu8bit;
 pub mod gameboy;
 pub mod mos6502;
 pub mod riscv;
+#[path = "../../../common/sparc64.rs"]
 pub mod sparc64;
 
 pub use ao486::Ao486Extension;
