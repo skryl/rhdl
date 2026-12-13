@@ -10,7 +10,7 @@ module RHDL
 
       def initialize(component)
         @component = component
-        @assignments = []
+        @assignments = {}.compare_by_identity
         @locals = {}
         @proxy_pool = ProxyPoolAccessor.pool
 
@@ -46,17 +46,19 @@ module RHDL
         @locals.clear
         instance_eval(&block)
 
-        # Apply all collected assignments
-        @assignments.each do |assignment|
-          assignment[:wire].set(assignment[:value])
-        end
+        # Publish only the final value of each combinational driver.
+        @assignments.each { |wire, value| wire.set(value) }
 
         # Release pooled proxies back to pool
         @proxy_pool.release_all
       end
 
       def record_assignment(wire, value)
-        @assignments << { wire: wire, value: value }
+        @assignments[wire] = value & MaskCache.mask(wire.width)
+      end
+
+      def assigned_value(wire)
+        @assignments.fetch(wire) { wire.get }
       end
 
       # Access component instance variables (e.g., @width, @input_count)

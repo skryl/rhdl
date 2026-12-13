@@ -8,10 +8,13 @@ module RHDL
         super(name, wire, :output, context)
       end
 
+      def value
+        @context.assigned_value(@wire)
+      end
+
       # The <= operator for assignments
       def <=(expr)
-        val = resolve(expr)
-        @context.record_assignment(@wire, val & MaskCache.mask(@width))
+        @context.record_assignment(@wire, resolve(expr))
       end
 
       private

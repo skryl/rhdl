@@ -19,6 +19,9 @@ module RHDL
       end
 
       def to_ir(cache = nil)
+        bound = cache&.dig(:bindings, @name)
+        return bound if bound
+
         memoize_ir(cache) do
           RHDL::Codegen::CIRCT::IR::Signal.new(name: @name, width: @width)
         end

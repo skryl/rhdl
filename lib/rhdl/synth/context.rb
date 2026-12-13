@@ -93,14 +93,30 @@ module RHDL
           RHDL::Codegen::CIRCT::IR::Assign.new(target: local_var.name, expr: ir_expr)
         end
 
-        # Then, create output assignments
-        output_assigns = @assignments.map do |assignment|
-          ir_expr = assignment[:expr].to_ir(ir_cache)
-          ir_expr = resize_ir(ir_expr, assignment[:width]) if ir_expr.width != assignment[:width]
-          RHDL::Codegen::CIRCT::IR::Assign.new(target: assignment[:target], expr: ir_expr)
+        # A combinational block can assign a default and then override it.
+        # Reads between writes see the previous, width-limited expression.
+        # After the final write, preserve the named wire in subsequent uses.
+        remaining = @assignments.map { |a| a[:target] }.tally
+        intermediate = {}
+        outputs = {}
+        @assignments.each do |assignment|
+          target = assignment[:target]
+          width = assignment[:width]
+          expr = assignment[:expr].to_ir(ir_cache)
+          expr = resize_ir(expr, width) if expr.width != width
+          remaining[target] -= 1
+          if remaining[target].positive?
+            intermediate[target] = expr
+          else
+            outputs[target] = RHDL::Codegen::CIRCT::IR::Assign.new(target: target, expr: expr)
+            next unless intermediate.delete(target)
+          end
+
+          # Cached expressions can depend on a just-rebound signal.
+          ir_cache = { bindings: intermediate }
         end
 
-        wire_assigns + output_assigns
+        wire_assigns + outputs.values
       end
 
       # Get wire declarations for locals
