@@ -86,14 +86,14 @@ module GameboyImportHeadlessRuntimeSupport
     end
   end
 
-  def parity_leg_filter(env_key:, default_legs:, allowed_legs: nil)
-    raw = ENV.fetch(env_key, '').strip
-    return default_legs if raw.empty?
+  def verilator_parity_legs(raw = ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_LEGS', ''))
+    sources = %i[staged normalized raised]
+    return sources if raw.strip.empty?
 
-    allowed_legs ||= default_legs
-    legs = raw.split(',').map { |value| value.strip.downcase.to_sym }.reject(&:empty?)
-    unknown = legs - allowed_legs
+    legs = raw.split(',').map { |value| value.strip.downcase }.reject(&:empty?).map(&:to_sym).uniq
+    unknown = legs - sources
     raise ArgumentError, "Unknown parity legs: #{unknown.join(', ')}" if unknown.any?
+    raise ArgumentError, 'Parity requires at least two distinct Verilator sources' if legs.size < 2
 
     legs
   end
@@ -188,6 +188,10 @@ module GameboyImportHeadlessRuntimeSupport
   end
 
   def collect_runtime_capture(headless, rom_bytes:, trace_cycles:, trace_sample_every:, total_cycles:)
+    unless trace_cycles.positive? && trace_sample_every.positive?
+      raise ArgumentError, 'Trace cycles and sampling interval must be positive'
+    end
+
     load_rom_and_reset!(headless, rom_bytes)
 
     trace = []
@@ -378,6 +382,8 @@ module GameboyImportHeadlessRuntimeSupport
   end
 
   def compare_trace_prefix(lhs, rhs, limit:)
+    raise ArgumentError, 'Trace comparison limit must be positive' unless limit.positive?
+
     compare_len = [Array(lhs).length, Array(rhs).length, limit].min
     return { compare_len: compare_len, mismatch: "trace shorter than #{limit} samples" } if compare_len < limit
 
@@ -429,24 +435,37 @@ module GameboyImportHeadlessRuntimeSupport
     parts.join(' ')
   end
 
-  def record_trace_comparison!(summary_lines:, failures:, lhs_name:, lhs_trace:, rhs_name:, rhs_trace:, limit:)
-    compare = compare_trace_prefix(lhs_trace, rhs_trace, limit: limit)
-    if compare[:mismatch]
-      failures << "#{lhs_name} vs #{rhs_name} mismatch: #{compare[:mismatch]}"
-      summary_lines << "#{lhs_name} vs #{rhs_name}: mismatch (#{compare[:mismatch]})"
-    else
-      summary_lines << "#{lhs_name} vs #{rhs_name}: OK on first #{compare[:compare_len]} samples"
-    end
-  end
+  def expect_runtime_parity!(captures, limit:, cycles:, require_frame:)
+    raise ArgumentError, 'Parity requires at least two captures' if captures.size < 2
 
-  def record_video_comparison!(summary_lines:, failures:, lhs_name:, lhs_video:, rhs_name:, rhs_video:)
-    mismatch = first_video_mismatch(lhs_video, rhs_video)
-    if mismatch
-      failures << "#{lhs_name} vs #{rhs_name} video mismatch: #{mismatch}"
-      summary_lines << "#{lhs_name} vs #{rhs_name} video: mismatch (#{mismatch})"
-    else
-      summary_lines << "#{lhs_name} vs #{rhs_name} video: OK"
+    failures = []
+    captures.each do |leg, capture|
+      actual_cycles = capture.fetch(:final_state).fetch(:cycles)
+      failures << "#{leg} ran #{actual_cycles} of #{cycles} cycles" unless actual_cycles == cycles
+      if require_frame && !capture.fetch(:video).fetch(:frame_count).positive?
+        failures << "#{leg} did not produce any completed frame"
+      end
     end
+
+    captures.keys.combination(2) do |lhs, rhs|
+      left = captures.fetch(lhs)
+      right = captures.fetch(rhs)
+      pair = "#{lhs} vs #{rhs}"
+      trace = compare_trace_prefix(left.fetch(:trace), right.fetch(:trace), limit: limit)
+      failures << "#{pair} trace mismatch: #{trace[:mismatch]}" if trace[:mismatch]
+      video = first_video_mismatch(left.fetch(:video), right.fetch(:video))
+      failures << "#{pair} video mismatch: #{video}" if video
+
+      # Full runs continue for millions of cycles after the sampled boot trace.
+      next if left.fetch(:final_state) == right.fetch(:final_state)
+
+      failures << "#{pair} final state mismatch: #{left[:final_state].inspect} vs #{right[:final_state].inspect}"
+    end
+    return if failures.empty?
+
+    summary = captures.map { |leg, capture| "#{leg}: #{video_summary(capture.fetch(:video))}" }
+    raise RSpec::Expectations::ExpectationNotMetError,
+          (['Runtime parity summary:'] + summary + ['Failures:'] + failures).join("\n")
   end
 
   def trim_ruby_heap!

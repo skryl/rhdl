@@ -11,9 +11,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
   max_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_MAX_CYCLES', '4000000'))
   trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_CYCLES', '16384'))
   trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_SAMPLE_EVERY', '128'))
-  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_COMPARE_LIMIT', '64'))
-  parity_legs = %i[staged normalized raised].freeze
-  default_parity_legs = %i[staged normalized].freeze
+  trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_TRACE_COMPARE_LIMIT', trace_cycles.fdiv(trace_sample_every).ceil))
 
   def announce_parity_phase!(label)
     return unless ENV['RHDL_IMPORT_PARITY_PROGRESS'] == '1'
@@ -29,12 +27,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
     require_pop_rom!
     require_boot_rom!
 
-    enabled_legs = parity_leg_filter(
-      env_key: 'RHDL_GAMEBOY_VERILATOR_PARITY_LEGS',
-      default_legs: default_parity_legs,
-      allowed_legs: parity_legs
-    )
-
+    enabled_legs = verilator_parity_legs
     out_dir, workspace = stable_import_dirs('gameboy_runtime_parity_verilator')
     rom_bytes = File.binread(require_pop_rom!)
     import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
@@ -53,45 +46,6 @@ RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRun
       trim_ruby_heap!
     end
 
-    failures = []
-    summary_lines = []
-
-    enabled_legs.each do |leg|
-      video = results.fetch(leg).fetch(:video)
-      summary_lines << "#{leg}: #{video_summary(video)}"
-      if video[:frame_count] <= 0
-        failures << "#{leg} did not produce any completed frame"
-      end
-    end
-
-    enabled_legs.combination(2) do |lhs, rhs|
-      lhs_result = results.fetch(lhs)
-      rhs_result = results.fetch(rhs)
-      record_trace_comparison!(
-        summary_lines: summary_lines,
-        failures: failures,
-        lhs_name: lhs.to_s,
-        lhs_trace: lhs_result.fetch(:trace),
-        rhs_name: rhs.to_s,
-        rhs_trace: rhs_result.fetch(:trace),
-        limit: trace_compare_limit
-      )
-      record_video_comparison!(
-        summary_lines: summary_lines,
-        failures: failures,
-        lhs_name: lhs.to_s,
-        lhs_video: lhs_result.fetch(:video),
-        rhs_name: rhs.to_s,
-        rhs_video: rhs_result.fetch(:video)
-      )
-    end
-
-    if failures.any?
-      raise RSpec::Expectations::ExpectationNotMetError,
-            "Runtime parity summary:\n" \
-            "#{summary_lines.map { |line| "  - #{line}" }.join("\n")}\n" \
-            "Failures:\n" \
-            "#{failures.map { |line| "  - #{line}" }.join("\n")}"
-    end
+    expect_runtime_parity!(results, limit: trace_compare_limit, cycles: max_cycles, require_frame: true)
   end
 end

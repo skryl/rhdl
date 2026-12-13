@@ -46,37 +46,6 @@ RSpec.describe 'GameBoy imported design behavioral parity on Verilator and the I
     expect(reference.fetch(:gb_core_cpu_di)).to be_a(Integer)
     expect(results.fetch(:ir).fetch(:debug)).to include(reference)
 
-    failures = []
-    summary_lines = []
-
-    parity_legs.combination(2) do |lhs, rhs|
-      lhs_result = results.fetch(lhs)
-      rhs_result = results.fetch(rhs)
-      record_trace_comparison!(
-        summary_lines: summary_lines,
-        failures: failures,
-        lhs_name: lhs.to_s,
-        lhs_trace: lhs_result.fetch(:trace),
-        rhs_name: rhs.to_s,
-        rhs_trace: rhs_result.fetch(:trace),
-        limit: trace_compare_limit
-      )
-      record_video_comparison!(
-        summary_lines: summary_lines,
-        failures: failures,
-        lhs_name: lhs.to_s,
-        lhs_video: lhs_result.fetch(:video),
-        rhs_name: rhs.to_s,
-        rhs_video: rhs_result.fetch(:video)
-      )
-    end
-
-    if failures.any?
-      raise RSpec::Expectations::ExpectationNotMetError,
-            "Behavior parity summary:\n" \
-            "#{summary_lines.map { |line| "  - #{line}" }.join("\n")}\n" \
-            "Failures:\n" \
-            "#{failures.map { |line| "  - #{line}" }.join("\n")}"
-    end
+    expect_runtime_parity!(results, limit: trace_compare_limit, cycles: trace_cycles, require_frame: false)
   end
 end
