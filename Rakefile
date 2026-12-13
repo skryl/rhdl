@@ -698,13 +698,8 @@ namespace :web do
       File.join(web_dir, 'bun.lock')
     ]
 
-    inject_live_reload_client = lambda do
-      index_path = File.join(web_root, 'index.html')
-      next unless File.file?(index_path)
-
-      html = File.read(index_path)
-      marker = 'window.__RHDLLiveReloadPoll'
-      next if html.include?(marker)
+    with_live_reload_client = lambda do |html|
+      next html if html.include?('window.__RHDLLiveReloadPoll')
 
       snippet = <<~HTML
         <script>
@@ -735,11 +730,10 @@ namespace :web do
       HTML
 
       if html.include?('</body>')
-        html.sub!('</body>', "#{snippet}\n  </body>")
+        html.sub('</body>', "#{snippet}\n  </body>")
       else
-        html << "\n#{snippet}\n"
+        "#{html}\n#{snippet}\n"
       end
-      File.write(index_path, html)
     end
 
     snapshot_watch_inputs = lambda do
@@ -777,7 +771,6 @@ namespace :web do
       Dir.chdir(web_dir) do
         sh 'bun run build'
       end
-      inject_live_reload_client.call if watch_enabled
     end
 
     unless File.directory?(web_root) && File.file?(File.join(web_root, 'index.html'))
@@ -786,10 +779,18 @@ namespace :web do
     puts "Starting web server at http://#{host}:#{port} (root: #{web_root})"
     puts '[web] Watching for changes with auto-reload enabled.' if watch_enabled
 
-    headers_callback = proc do |_req, res|
+    request_callback = proc do |req, res|
       res['Cross-Origin-Opener-Policy'] = 'same-origin'
       res['Cross-Origin-Embedder-Policy'] = 'require-corp'
       res['Cross-Origin-Resource-Policy'] = 'same-origin'
+
+      # Keep the build output usable by static servers and browser tests while watching.
+      next unless watch_enabled && %w[GET HEAD].include?(req.request_method) && %w[/ /index.html].include?(req.path)
+
+      res['Content-Type'] = 'text/html; charset=utf-8'
+      res['Cache-Control'] = 'no-store'
+      res.body = with_live_reload_client.call(File.read(File.join(web_root, 'index.html')))
+      raise WEBrick::HTTPStatus::OK
     end
 
     server = WEBrick::HTTPServer.new(
@@ -798,7 +799,7 @@ namespace :web do
       DocumentRoot: web_root,
       AccessLog: [],
       Logger: WEBrick::Log.new($stderr, WEBrick::Log::WARN),
-      RequestCallback: headers_callback
+      RequestCallback: request_callback
     )
     server.mount_proc('/__rhdl_live_reload_version') do |_req, res|
       version = live_reload_mutex.synchronize { live_reload_version }
@@ -831,7 +832,6 @@ namespace :web do
           end
 
           if build_ok
-            inject_live_reload_client.call
             live_reload_mutex.synchronize { live_reload_version += 1 }
             version = live_reload_mutex.synchronize { live_reload_version }
             puts "[web] Rebuild complete (reload version #{version})."

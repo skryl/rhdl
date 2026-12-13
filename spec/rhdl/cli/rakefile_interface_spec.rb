@@ -240,34 +240,54 @@ RSpec.describe 'Rakefile interface' do
   end
 
   describe 'web tasks' do
-    it 'web:start launches WEBrick static server with COOP/COEP headers' do
+    it 'web:start serves live reload with isolation headers without modifying the static bundle' do
+      require 'tmpdir'
       require 'webrick'
-      server = instance_double(WEBrick::HTTPServer)
+      Dir.mktmpdir do |dir|
+        dist = File.join(dir, 'web/dist')
+        FileUtils.mkdir_p(dist)
+        index = File.join(dist, 'index.html')
+        html = '<body>app</body>'
+        File.write(index, html)
+        allow(File).to receive(:expand_path).and_call_original
+        allow(File).to receive(:expand_path).with('web/dist', anything).and_return(dist)
+        allow(Rake::Task['web:start'].actions.first.binding.receiver).to receive(:sh)
 
-      expect(WEBrick::HTTPServer).to receive(:new) do |opts|
-        expect(opts[:BindAddress]).to eq('127.0.0.1')
-        expect(opts[:Port]).to eq(8080)
-        expect(opts[:DocumentRoot]).to end_with('/web/dist')
-        expect(opts[:RequestCallback]).to be_a(Proc)
+        server = instance_double(WEBrick::HTTPServer)
 
-        response = {}
-        opts[:RequestCallback].call(nil, response)
-        expect(response['Cross-Origin-Opener-Policy']).to eq('same-origin')
-        expect(response['Cross-Origin-Embedder-Policy']).to eq('require-corp')
-        expect(response['Cross-Origin-Resource-Policy']).to eq('same-origin')
-        server
+        expect(WEBrick::HTTPServer).to receive(:new) do |opts|
+          expect(opts[:BindAddress]).to eq('127.0.0.1')
+          expect(opts[:Port]).to eq(8080)
+          expect(opts[:DocumentRoot]).to end_with('/web/dist')
+          expect(opts[:RequestCallback]).to be_a(Proc)
+
+          response = {}
+          callback = opts[:RequestCallback]
+          callback.call(double(request_method: 'GET', path: '/assets/app.js'), response)
+          expect(response['Cross-Origin-Opener-Policy']).to eq('same-origin')
+          expect(response['Cross-Origin-Embedder-Policy']).to eq('require-corp')
+          expect(response['Cross-Origin-Resource-Policy']).to eq('same-origin')
+          %w[/ /index.html].each do |path|
+            page = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+            expect { callback.call(double(request_method: 'GET', path: path), page) }.to raise_error(WEBrick::HTTPStatus::OK)
+            expect(page.body).to include('window.__RHDLLiveReloadPoll', '</body>')
+            expect(page['Cache-Control']).to include('no-store')
+          end
+          server
+        end
+        expect(server).to receive(:mount).with(
+          '/',
+          WEBrick::HTTPServlet::FileHandler,
+          a_string_ending_with('/web/dist')
+        )
+        expect(server).to receive(:mount_proc).with('/__rhdl_live_reload_version')
+        expect(Kernel).to receive(:trap).with('INT')
+        expect(Kernel).to receive(:trap).with('TERM')
+        expect(server).to receive(:start)
+
+        Rake::Task['web:start'].invoke
+        expect(File.read(index)).to eq(html)
       end
-      expect(server).to receive(:mount).with(
-        '/',
-        WEBrick::HTTPServlet::FileHandler,
-        a_string_ending_with('/web/dist')
-      )
-      expect(server).to receive(:mount_proc).with('/__rhdl_live_reload_version')
-      expect(Kernel).to receive(:trap).with('INT')
-      expect(Kernel).to receive(:trap).with('TERM')
-      expect(server).to receive(:start)
-
-      Rake::Task['web:start'].invoke
     end
 
     it 'web:build invokes WebGenerateTask#run_build' do

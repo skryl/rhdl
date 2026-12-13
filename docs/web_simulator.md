@@ -74,13 +74,17 @@ are embedded. The terminal assets are local build products.
 
 ## Run Web UI
 
-Serve the bundled `web/dist` directory:
+Build and serve the development bundle with live reload.
 
 ```bash
 bundle exec rake web:start
 ```
 
-`web:start` serves with cross-origin isolation headers required for `SharedArrayBuffer`:
+The server adds the reload script to index responses. Files in `web/dist`
+can still be served separately without polling the development server.
+Use `WEB_WATCH=0` to disable watching or `SKIP_WEB_BUNDLE=1` to serve an
+existing production build unchanged. Both modes use the cross-origin
+isolation headers required for `SharedArrayBuffer`.
 
 - `Cross-Origin-Opener-Policy: same-origin`
 - `Cross-Origin-Embedder-Policy: require-corp`

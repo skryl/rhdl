@@ -93,3 +93,9 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 - **Packaging** — Built and unpacked a gem outside the source directory.
   The unpacked CLI exported Counter, `circt-opt` accepted its MLIR and the
   unpacked library emitted a native runtime payload.
+- **Static bundle** — A browser run following the server tests exposed
+  repeated 404s for the development reload endpoint. The server now adds
+  the script to index responses only. All 80 Rake interface examples passed.
+  A live server check covered GET, HEAD, assets and isolation headers. The
+  static index checksum was stable across the tests and three consecutive
+  browser runs passed the memory and console assertions.
