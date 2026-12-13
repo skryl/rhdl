@@ -124,6 +124,29 @@ RSpec.describe 'Verified CIRCT designs' do
     end
   end
 
+  it 'keeps user ports distinct from generated instance result names' do
+    leaf = stub_const('EchoLeaf', Class.new(RHDL::Sim::Component))
+    leaf.input :d, width: 8
+    leaf.output :y, width: 8
+    leaf.behavior { y <= d }
+
+    parent = stub_const('EchoParent', Class.new(RHDL::Sim::Component))
+    parent.input :u__y_8, width: 8
+    parent.output :out, width: 8
+    parent.instance :u, leaf
+    parent.port :u__y_8 => [:u, :d]
+    parent.port [:u, :y] => :out
+
+    design = parent.to_circt_design
+    [design.mlir, design.runtime_json].each do |payload|
+      sim = simulator.new(payload)
+      sim.poke('u__y_8', 0xf5)
+      sim.evaluate
+      expect(sim.peek('out')).to eq(0xf5)
+      sim.close
+    end
+  end
+
   it 'applies width overrides to sequential proxies, registers and reset values' do
     top = RHDL::HDL::Register.to_circt_design(parameters: { width: 12 }).top
     expect(top.regs.find { |reg| reg.name == :q }.width).to eq(12)

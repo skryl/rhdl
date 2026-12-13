@@ -44,7 +44,7 @@ module RHDL
             @sanitized_cache = {}
             @value_widths = {}
             @literal_values = {}
-            @instance_output_tokens = build_instance_output_tokens
+            @instance_output_tokens = {}
             @clock_values = {}
             @presets = mod.regs.each_with_object({}) do |reg, values|
               next if reg.initial_value.nil?
@@ -71,6 +71,7 @@ module RHDL
           def emit
             build_assign_map
             build_memory_map
+            reserve_instance_outputs
             emit_header
             emit_memories
             emit_reg_processes
@@ -163,14 +164,14 @@ module RHDL
           end
 
           def seed_known_widths
-            @mod.ports.each do |port|
-              @value_widths[sanitize(port.name.to_s)] = port.width.to_i
-            end
-            @mod.regs.each do |reg|
-              @value_widths[sanitize(reg.name.to_s)] = reg.width.to_i
-            end
-            @mod.nets.each do |net|
-              @value_widths[sanitize(net.name.to_s)] = net.width.to_i
+            @signal_widths = {}
+            @port_directions = @mod.ports.to_h { |port| [port.name.to_s, port.direction.to_s] }
+            [@mod.ports, @mod.regs, @mod.nets].each do |signals|
+              signals.each do |signal|
+                name = signal.name.to_s
+                @signal_widths[name] ||= signal.width
+                @value_widths[sanitize(name)] = signal.width.to_i
+              end
             end
           end
 
@@ -394,42 +395,23 @@ module RHDL
             @module_lookup[key] || @module_lookup[sanitize(key)]
           end
 
-          def build_instance_output_tokens
-            tokens = {}
-            used = Set.new
-
+          # A connection may reference an instance appearing later in the module.
+          # Reserve its result up front in the same SSA namespace as user signals.
+          def reserve_instance_outputs
             @mod.instances.each do |instance|
               instance.connections.each do |conn|
                 next unless conn.direction.to_s == 'out'
+                next if conn.signal.to_s.empty?
 
-                signal_name = conn.signal.to_s
-                next if signal_name.empty?
-                next if tokens.key?(signal_name)
-
-                width = connection_width(conn)
-                base = "%#{sanitize(signal_name)}_#{[width.to_i, 1].max}"
-                token = base
-                suffix = 2
-                while used.include?(token)
-                  token = "#{base}_#{suffix}"
-                  suffix += 1
-                end
-
-                tokens[signal_name] = token
-                used << token
+                instance_output_token(conn.signal, connection_width(conn))
               end
             end
-
-            tokens
           end
 
           def instance_output_token(signal_name, width)
             key = signal_name.to_s
-            return @instance_output_tokens[key] if @instance_output_tokens.key?(key)
-
-            token = "%#{sanitize(key)}_#{[width.to_i, 1].max}"
-            @instance_output_tokens[key] = token
-            token
+            width = [width.to_i, 1].max
+            @instance_output_tokens[key] ||= named_token("#{sanitize(key)}_#{width}", width)
           end
 
           def emit_seq_statements(statements, clock_value, shared_reg_tokens: nil,
@@ -1199,21 +1181,6 @@ module RHDL
             key = value_name.to_s.sub(/^%/, '')
             return @value_widths[key] if @value_widths.key?(key)
 
-            if (port = @mod.ports.find { |p| sanitize(p.name.to_s) == key })
-              @value_widths[key] = port.width.to_i
-              return @value_widths[key]
-            end
-
-            if (reg = @mod.regs.find { |r| sanitize(r.name.to_s) == key })
-              @value_widths[key] = reg.width.to_i
-              return @value_widths[key]
-            end
-
-            if (net = @mod.nets.find { |n| sanitize(n.name.to_s) == key })
-              @value_widths[key] = net.width.to_i
-              return @value_widths[key]
-            end
-
             if (m = key.match(/_(\d+)\z/))
               @value_widths[key] = [m[1].to_i, 1].max
               return @value_widths[key]
@@ -1245,25 +1212,15 @@ module RHDL
           end
 
           def find_width(signal_name)
-            name = signal_name.to_s
-            if (port = @mod.ports.find { |p| p.name.to_s == name })
-              return port.width
-            end
-            if (reg = @mod.regs.find { |r| r.name.to_s == name })
-              return reg.width
-            end
-            if (net = @mod.nets.find { |n| n.name.to_s == name })
-              return net.width
-            end
-            1
+            @signal_widths.fetch(signal_name.to_s, 1)
           end
 
           def input_port?(name)
-            @mod.ports.any? { |p| p.direction.to_s == 'in' && p.name.to_s == name }
+            @port_directions[name.to_s] == 'in'
           end
 
           def output_port?(name)
-            @mod.ports.any? { |p| p.direction.to_s == 'out' && p.name.to_s == name.to_s }
+            @port_directions[name.to_s] == 'out'
           end
 
           def ensure_llhd_signal(name, width)
@@ -1439,7 +1396,10 @@ module RHDL
           # Register names survive firtool and arcilator lowering. Give the
           # state its own SSA identity even when it drives an eponymous port.
           def register_token(target, width)
-            base = "#{sanitize(target)}_q"
+            named_token("#{sanitize(target)}_q", width)
+          end
+
+          def named_token(base, width)
             name = base
             suffix = 1
             while @value_widths.key?(name) || @memory_by_name.key?(name)

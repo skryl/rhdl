@@ -94,8 +94,8 @@ module RHDL
 
         def materialize_clocked_seq_targets(mod)
           reg_names = Array(mod.regs).map { |reg| reg.name.to_s }.to_set
-          seq_targets = collect_runtime_seq_targets(Array(mod.processes))
-          promoted_targets = seq_targets.reject { |target| reg_names.include?(target) }
+          # Keep a set for the membership test on every combinational driver.
+          promoted_targets = collect_runtime_seq_targets(Array(mod.processes)) - reg_names
           return mod if promoted_targets.empty?
 
           signal_widths = build_signal_width_map(mod)
