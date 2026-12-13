@@ -1067,6 +1067,10 @@ module RHDL
             when '!', :'!'
               zero = emit_const(0, operand_width)
               emit_icmp('eq', operand_raw, zero, operand_width)
+            when 'reduce_xor', '^'
+              out = fresh(1)
+              @lines << "  #{out} = comb.parity #{operand_raw} : #{iwidth(operand_width)}"
+              out
             when 'reduce_or', :reduce_or
               zero = emit_const(0, operand_width)
               emit_icmp('ne', operand_raw, zero, operand_width)

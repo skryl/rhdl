@@ -629,6 +629,19 @@ fn parse_mlir_module(module_text: &str) -> Result<FrontendModule, String> {
             reject_aggregate_type(ty_text.trim(), mlir_op)?;
             let width = parse_scalar_width(ty_text.trim())?;
             let args = split_top_level(args_text, ',');
+            if mlir_op == "parity" && args.len() == 1 {
+                let operand = operand_expr(&args[0], &widths, Some(width), &clock_aliases)?;
+                append_net(&mut module.nets, &lhs, 1);
+                widths.insert(lhs.clone(), 1);
+                append_assign(
+                    &mut module.assigns,
+                    FrontendAssign {
+                        target: lhs,
+                        expr: unary_expr("reduce_xor", operand, 1),
+                    },
+                );
+                continue;
+            }
             if args.len() < 2 {
                 return Err(format!("Invalid comb op arity for {} in module {}: {}", mlir_op, module_name, rhs));
             }

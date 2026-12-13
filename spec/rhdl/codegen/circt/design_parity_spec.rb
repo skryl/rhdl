@@ -60,6 +60,21 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     sim&.close
   end
 
+  it 'exports the DSL reduction as a single comb.parity' do
+    stub_const('ParityReduction', Class.new(RHDL::Sim::Component) do
+      input :bits, width: 17
+      output :result
+      behavior { result <= reduce_xor(bits) }
+    end)
+    expect(ParityReduction.to_mlir).to include('comb.parity %bits : i17')
+    dut = ParityReduction.new('dut')
+    [0, 1, 3, 0x10000, 0x1ffff].each do |value|
+      dut.set_input(:bits, value)
+      dut.propagate
+      expect(dut.get_output(:result)).to eq(value.digits(2).sum & 1)
+    end
+  end
+
   it 'round-trips signed operators through strict import' do
     mlir = RHDL::Codegen::CIRCT::MLIR.generate(strict_import(signed))
     expect(mlir).to include('comb.shrs', 'comb.icmp slt', 'comb.divs', 'comb.mods')
@@ -203,6 +218,27 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
   end
 
   %i[interpreter jit compiler].each do |backend|
+    it "reduces all input bits of comb.parity on #{backend}" do
+      [2, 17, 129].each do |width|
+        source = <<~MLIR
+          hw.module @parity(in %bits: i#{width}, out result: i1) {
+            %p = comb.parity %bits : i#{width}
+            hw.output %p : i1
+          }
+        MLIR
+        json = RHDL::Sim::Native::IR.sim_json(strict_import(source).first, backend: backend)
+        [source, json].each do |payload|
+          with_sim(backend, payload) do |sim|
+            [0, 1, 2, 3, 1 << (width - 1), (1 << width) - 1].each do |bits|
+              sim.poke('bits', bits)
+              sim.evaluate
+              expect(sim.peek('result')).to eq(bits.digits(2).sum & 1)
+            end
+          end
+        end
+      end
+    end
+
     it "honors default operands in both formats on #{backend}" do
       top = RHDL::SpecFixtures::DefaultParent
       [top.to_circt_runtime_json, top.to_mlir_hierarchy].each do |text|
