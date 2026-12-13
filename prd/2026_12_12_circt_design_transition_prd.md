@@ -181,3 +181,11 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   startup commands. Two failures reproduced the premature display and
   absent prompt accessor. All 56 CLI and integration checks passed after
   comparing consecutive guest displays independently of debug output.
+- **SPARC64 regression** — The parallel scope initially exceeded the
+  240-second export limit on W1 and S1Top. The optimized serializer and
+  module lookup cleared both cases. All 572 examples passed with the
+  standard limits and no pending cases.
+- **Checked-in binaries** — After the memory timing fix, two consecutive
+  web builds produced identical hashes for every simulator and the build
+  stamp. The 416 unit tests, TypeScript check and hygiene check passed.
+  `web:check` verified all ten simulators in the production bundle.

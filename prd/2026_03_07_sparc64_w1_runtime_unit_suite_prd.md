@@ -8,7 +8,11 @@ The sequential `bundle exec rake 'spec[sparc64]'` run passed all 21
 importer checks and 485 unit checks. The session built W1 once, matched
 the inventory and ran all 240 source-backed module comparisons, including
 `Top/W1.v` and `os2wb/s1_top.v`. None were pending. Rake interface coverage
-also passed. The parallel command is `bundle exec rake 'pspec[sparc64]'`.
+also passed. The parallel `bundle exec rake 'pspec[sparc64]'` run passed
+all 572 examples, with no pending cases. Its first run hit the export time
+limit on W1 and S1Top. Both now finish within the original 240-second
+export and 480-second example limits after indexing module widths and
+streaming the runtime payload.
 
 Earlier execution notes
 1. Phase 1 and Phase 2 infrastructure are implemented and covered with targeted specs.
