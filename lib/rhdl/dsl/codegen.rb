@@ -51,8 +51,8 @@ module RHDL
         end
 
         # Compatibility alias that returns CIRCT MLIR.
-        def to_circt(top_name: nil)
-          to_ir(top_name: top_name)
+        def to_circt(**options)
+          to_ir(**options)
         end
 
         # Explicit MLIR alias that resolves after to_ir definition.
@@ -68,13 +68,13 @@ module RHDL
         end
 
         # Generate CIRCT MLIR for this component hierarchy.
-        def to_circt_hierarchy(top_name: nil)
-          to_mlir_hierarchy(top_name: top_name)
+        def to_circt_hierarchy(**options)
+          to_mlir_hierarchy(**options)
         end
 
         # IR-named hierarchy alias to match CIRCT hierarchy export.
-        def to_ir_hierarchy(top_name: nil)
-          to_circt_hierarchy(top_name: top_name)
+        def to_ir_hierarchy(**options)
+          to_circt_hierarchy(**options)
         end
 
         # Backward-compatible misspelling retained by request.

@@ -28,6 +28,17 @@ RSpec.describe 'Verified CIRCT designs' do
     expect { design.top.ports.clear }.to raise_error(FrozenError)
   end
 
+  it 'preserves parameter bindings and fresh generation across the documented MLIR aliases' do
+    options = { top_name: 'custom', parameters: { width: 5 } }
+    unit = top.to_circt_design(**options)
+    %i[to_circt to_ir to_mlir].each do |method|
+      expect(top.public_send(method, **options)).to eq(unit.top_mlir)
+    end
+    %i[to_circt_hierarchy to_mlir_hierarchy to_ir_hierarchy].each do |method|
+      expect(top.public_send(method, **options, fresh: true)).to eq(unit.mlir)
+    end
+  end
+
   it 'uses the instance parameter binding for all documented code generation APIs' do
     instance = top.new('dut', width: 5)
     codegen = RHDL::Codegen

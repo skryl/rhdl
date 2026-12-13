@@ -60,6 +60,63 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     sim&.close
   end
 
+  describe 'using a compiled design directly' do
+    let(:design) { RHDL::SpecFixtures::DefaultParent.to_circt_design(top_name: 'bound') }
+
+    it 'exports the whole translation unit without elaborating the class again' do
+      unit = design
+      expect(RHDL::SpecFixtures::DefaultParent).not_to receive(:build_circt_module)
+      expect(RHDL::Codegen.mlir(unit)).to eq(unit.mlir)
+      expect(RHDL::Codegen.firrtl(unit)).to eq(unit.firrtl)
+      expect(RHDL::Codegen.verilog(unit)).to match(/module bound\b/)
+      expect { RHDL::Codegen.verilog(unit, top_name: 'different') }.to raise_error(ArgumentError, /top name/)
+    end
+
+    it 'renders schematic children from an imported hierarchy without a DSL class' do
+      imported = RHDL::Codegen::CIRCT::Design.from_mlir(design.mlir)
+      components = RHDL::Codegen::Schematic.bundle(design: imported).fetch(:components)
+      expect(components.map { |component| component.fetch(:path) }).to contain_exactly('top', 'child')
+    end
+
+    it 'runs the verified hierarchy through the native and netlist entry points' do
+      imported = RHDL::Codegen::CIRCT::Design.from_mlir(design.mlir)
+      expect(RHDL::Codegen::CIRCT::Verifier).not_to receive(:verify!)
+      [design, imported].each do |unit|
+        %i[auto mlir].each do |format|
+          with_sim(:interpreter, unit, input_format: format) do |sim|
+            sim.evaluate
+            expect(sim.peek('result')).to eq(1)
+          end
+        end
+
+        gates = RHDL::Sim.gate_level(unit, lanes: 1)
+        gates.evaluate
+        expect(gates.peek('bound.result')).to eq(1)
+      ensure
+        gates&.close
+      end
+    end
+
+    it 'lowers the input and output buses of an already specialized module' do
+      unit = RHDL::HDL::BitwiseNot.to_circt_design(top_name: 'inverter', parameters: { width: 5 })
+      gates = RHDL::Sim.gate_level(unit, lanes: 1)
+      gates.poke('inverter.a', [2])
+      gates.evaluate
+      expect(gates.peek('inverter.y')).to eq([1, 0, 1, 1, 1])
+    ensure
+      gates&.close
+    end
+
+    it 'keeps the external-state guard when lowering a design without the original instance' do
+      component = stub_const('ExternalState', Class.new(RHDL::Sim::Component))
+      component.input :a
+      component.output :y
+      component.behavior(external_state: true) { y <= a }
+      unit = component.to_circt_design
+      expect { RHDL::Sim.gate_level(unit) }.to raise_error(ArgumentError, /state updated outside CIRCT/)
+    end
+  end
+
   it 'resolves disjoint slices of mutually referenced concatenations' do
     # Each extraction reads independent bits. Traversing the whole source
     # expression introduces a spurious combinational loop after hw-flatten.

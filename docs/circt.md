@@ -51,12 +51,12 @@ modules, use `to_mlir_hierarchy` when writing a standalone MLIR file.
 require 'rhdl'
 require 'rhdl/sim/native/ir/simulator'
 
-design = RHDL::HDL::BitwiseNot.to_circt_design(parameters: { width: 5 })
+design = RHDL::HDL::BitwiseNot.to_circt_design(top_name: 'invert', parameters: { width: 5 })
 File.write('invert.mlir', design.mlir)
 File.write('invert.json', design.runtime_json)
-File.write('invert.v', RHDL::Codegen.verilog_from_mlir(design.mlir))
+File.write('invert.v', RHDL::Codegen.verilog(design))
 
-sim = RHDL::Sim::Native::IR::Simulator.new(File.read('invert.json'), backend: :interpreter)
+sim = RHDL::Sim::Native::IR::Simulator.new(design, backend: :interpreter)
 begin
   sim.poke('a', 2)
   sim.evaluate
@@ -71,6 +71,16 @@ end
 design for several exports. A new call to `to_circt_design` rechecks the
 elaboration so that changed declarations and memory images invalidate
 reuse. The first compile in a process also checks the installed tool version.
+
+Pass the same design to `RHDL::Codegen.mlir` for the complete translation
+unit, `RHDL::Codegen::Schematic.bundle(design: design)` for the hierarchy
+or `RHDL::Sim.gate_level(design, lanes: 1)` for gate-level execution.
+Gate-level port names start with the bound top symbol, such as `invert.a`
+and `invert.y`. Set the top name and parameters when compiling. Changing
+either requires a new design.
+
+In another process, `RHDL::Sim::Native::IR::Simulator.new(File.read('invert.json'))`
+loads the existing payload without invoking CIRCT.
 
 ## Import and regeneration
 

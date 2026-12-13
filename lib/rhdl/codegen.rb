@@ -69,7 +69,9 @@ module RHDL
 
       # CIRCT MLIR codegen (HW/Comb/Seq).
       def mlir(component, top_name: nil)
-        return CIRCT::Design.from_instance(component, top_name: top_name).top_mlir if component.is_a?(RHDL::Sim::Component)
+        unit = compiled_design(component, top_name)
+        return unit.mlir if component.is_a?(CIRCT::Design)
+        return unit.top_mlir if unit
 
         component.to_ir(top_name: top_name)
       end
@@ -122,8 +124,23 @@ module RHDL
       end
       alias_method :to_verilog_via_circt, :verilog_via_circt
 
+      # A compiled translation unit already owns its top symbol and the
+      # parameter bindings of every child. Export it without re-elaborating.
+      def compiled_design(component, top_name)
+        return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(RHDL::Sim::Component)
+        return unless component.is_a?(CIRCT::Design)
+
+        if top_name && top_name.to_s != component.top.name.to_s
+          raise ArgumentError, "Cannot change the top name of a compiled design (#{component.top.name})"
+        end
+
+        component
+      end
+      private :compiled_design
+
       def mlir_for_verilog(component, top_name:)
-        return CIRCT::Design.from_instance(component, top_name: top_name).mlir if component.is_a?(RHDL::Sim::Component)
+        unit = compiled_design(component, top_name)
+        return unit.mlir if unit
 
         if component.respond_to?(:to_mlir_hierarchy)
           component.to_mlir_hierarchy(top_name: top_name)
@@ -137,7 +154,8 @@ module RHDL
       end
 
       def firrtl_for_verilog(component, top_name:)
-        return CIRCT::Design.from_instance(component, top_name: top_name).firrtl if component.is_a?(RHDL::Sim::Component)
+        unit = compiled_design(component, top_name)
+        return unit.firrtl if unit
 
         if component.respond_to?(:to_firrtl_hierarchy)
           component.to_firrtl_hierarchy(top_name: top_name)

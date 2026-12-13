@@ -23,8 +23,11 @@ module RHDL
         PROJECTIONS = ObjectSpace::WeakMap.new
         PROJECTION_LOCK = Mutex.new
         private_constant :PROJECTIONS, :PROJECTION_LOCK
+        # Only the elaborator and importer can pair operations with assembly.
+        private_class_method :new
 
-        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names
+        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
+                    :external_state_modules
 
         # Public native consumers also accept typed nodes produced by imports
         # and by hand. Verify these once as a complete translation unit before
@@ -149,6 +152,9 @@ module RHDL
           @top = @modules.last
           lookup = MLIR.build_module_lookup(@modules)
           @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
+          @external_state_modules = entries.filter_map do |mod, _, _, external|
+            mod.name.to_s if external
+          end.freeze
           @source_map = {}
           bodies = entries.map do |mod, text|
             @source_map[mod.name.to_s] = text ? :source : :generated
@@ -230,7 +236,9 @@ module RHDL
                             component.mlir_hierarchy_entry(source_module_texts: source, **args)
                           end
               @modules[definition] = mod = bind_instances(mod, definition)
-              [mod, text, component.name.to_s.dup.freeze]
+              behavior = component._behavior_block if component.respond_to?(:_behavior_block)
+              external = behavior&.options&.fetch(:external_state, false)
+              [mod, text, component.name.to_s.dup.freeze, external]
             end
           end
 

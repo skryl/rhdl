@@ -21,15 +21,26 @@ module RHDL
         end
 
         def initialize(components, name:)
-          @components = components
+          if components.is_a?(CIRCT::Design)
+            @design = components
+          else
+            @components = components
+          end
           @name = name
           @ir = IR.new(name: name)
           @net_map = {}
         end
 
         def lower
-          build_net_map
-          lower_components
+          @primitives = {}
+          if @design
+            lower_design(@design, standalone_ports(@design))
+          else
+            build_net_map
+            @components.each do |component|
+              lower_design(CIRCT::Design.from_instance(component), wired_signals(component))
+            end
+          end
           @ir.set_schedule(Toposort.schedule(@ir.gates))
           dump_netlist if ENV.fetch('RHDL_DUMP_NETLIST', '0') == '1'
           @ir
@@ -108,24 +119,39 @@ module RHDL
           (0...wire.width).map { |bit| @net_map[[wire, bit]] }
         end
 
-        def lower_components
-          @primitives = {}
-          @components.each do |component|
-            design = CIRCT::Design.from_instance(component)
-            if component.class._behavior_block&.options&.fetch(:external_state, false)
-              raise ArgumentError, "Unsupported component with state updated outside CIRCT: #{component.class}"
+        def wired_signals(component)
+          signals = {}
+          [component.inputs, component.outputs, component.internal_signals].each do |wires|
+            wires.each { |name, wire| signals[name.to_s] = map_bus(wire) }
+          end
+          signals
+        end
+
+        # A standalone design has no Ruby wires. Expose its bound top ports
+        # and allocate each bus directly from the CIRCT types.
+        def standalone_ports(design)
+          design.top.ports.to_h do |port|
+            name = "#{design.top.name}.#{port.name}"
+            bits = Array.new(port.width) { @ir.new_net }
+            case port.direction.to_s
+            when 'in' then @ir.add_input(name, bits)
+            when 'out' then @ir.add_output(name, bits)
+            else raise ArgumentError, "Unsupported CIRCT port direction for #{name}"
             end
-            lower_module(design.flat, component)
+            [port.name.to_s, bits]
           end
         end
 
-        def lower_module(mod, component)
-          @signals = {}
+        def lower_design(design, signals)
+          if design.external_state_modules.any?
+            names = design.external_state_modules.join(', ')
+            raise ArgumentError, "Unsupported component with state updated outside CIRCT: #{names}"
+          end
+
+          mod = design.flat
+          @signals = signals
           @expressions = {}.compare_by_identity
           @divisions = {}
-          [component.inputs, component.outputs, component.internal_signals].each do |wires|
-            wires.each { |name, wire| @signals[name.to_s] = map_bus(wire) }
-          end
           (mod.nets + mod.regs).each do |wire|
             @signals[wire.name.to_s] ||= Array.new(wire.width) { @ir.new_net }
           end

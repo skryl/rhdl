@@ -9,9 +9,11 @@ module RHDL
     module Schematic
       module_function
 
-      def bundle(top_class:, sim_ir: nil, runner: nil, hierarchy: nil)
+      def bundle(top_class: nil, design: nil, sim_ir: nil, runner: nil, hierarchy: nil)
         unless hierarchy
-          design = top_class.to_circt_design
+          raise ArgumentError, 'Expected a design or top class' unless design || top_class
+
+          design ||= top_class.to_circt_design
           hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
           sim_ir ||= design.flat
         end
@@ -40,9 +42,10 @@ module RHDL
 
       # Render the operations and specializations of the verified hierarchy.
       # A module with child instances cannot be compiled in isolation.
-      def hierarchical_ir_hash(top_class:, design: top_class.to_circt_design, instance_name: 'top')
+      def hierarchical_ir_hash(top_class: nil, design: top_class.to_circt_design, instance_name: 'top')
         modules = design.modules.to_h { |mod| [mod.name.to_s, mod] }
-        classes = design.component_names.merge(design.top.name.to_s => top_class.name.to_s)
+        classes = design.component_names
+        classes = classes.merge(design.top.name.to_s => top_class.name.to_s) if top_class
         render_scope(design.top, modules, classes, instance_name)
       end
 

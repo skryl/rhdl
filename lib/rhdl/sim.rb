@@ -48,7 +48,8 @@ module RHDL
   module Sim
     class << self
       # Canonical gate-level simulation entrypoint.
-      # Lower components to netlist IR, then instantiate a native backend.
+      # Lower a verified CIRCT design or an array of wired component instances.
+      # Design ports use the bound top symbol as their instance prefix.
       def gate_level(components, backend: :interpreter, lanes: 64, name: 'design')
         require_relative 'codegen/netlist/lower'
         require_relative 'sim/native/netlist/simulator'

@@ -1278,6 +1278,12 @@ module RHDL
         end
 
         def prepare_ir_json(ir_json, input_format)
+          if defined?(RHDL::Codegen::CIRCT::Design) && ir_json.is_a?(RHDL::Codegen::CIRCT::Design)
+            return { json: ir_json.mlir, effective_format: :mlir } if input_format == :mlir
+
+            return { json: ir_json.runtime_json(compact_exprs: true), effective_format: :circt }
+          end
+
           case input_format
           when :auto
             detected = self.class.detect_input_format(ir_json)
