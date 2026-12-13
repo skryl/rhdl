@@ -340,7 +340,15 @@ RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
       running_flag.call if iterations == 2
     end
 
-    result = runner.run
+    signals = %w[INT TERM WINCH] & Signal.list.keys
+    handler = proc {}
+    previous = signals.to_h { |name| [name, Signal.trap(name, handler)] }
+    begin
+      result = runner.run
+      signals.each { |name| expect(Signal.trap(name, handler)).to equal(handler) }
+    ensure
+      previous.each { |name, saved| Signal.trap(name, saved) }
+    end
 
     expect(backend).to have_received(:run).with(cycles: nil, speed: 10_000, headless: false).twice
     expect(result[:cycles]).to eq(20_000)

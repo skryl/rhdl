@@ -320,9 +320,10 @@ module RHDL
           running = true
           stty_state = nil
 
-          trap('INT') { running = false }
-          trap('TERM') { running = false }
-          trap('WINCH') { @resize_pending = true } if Signal.list.key?('WINCH')
+          previous = {}
+          previous['INT'] = trap('INT') { running = false }
+          previous['TERM'] = trap('TERM') { running = false }
+          previous['WINCH'] = trap('WINCH') { @resize_pending = true } if Signal.list.key?('WINCH')
 
           @resize_pending = false
           stty_state = setup_terminal_input_mode
@@ -355,6 +356,7 @@ module RHDL
 
           state.merge(cycles: @runner.cycles_run)
         ensure
+          previous.each { |name, handler| trap(name, handler) }
           restore_terminal_input_mode(stty_state)
           if $stdout.tty?
             print SHOW_CURSOR
