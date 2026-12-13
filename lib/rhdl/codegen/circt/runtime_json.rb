@@ -1955,52 +1955,13 @@ module RHDL
           refs
         end
 
-        def signal_refs_from_expr(expr, cache:, visiting: nil)
+        # The worklist needs the references of a driver as a whole. Caching
+        # transitive sets per child retains every intermediate union for the
+        # lifetime of the module, even for a single-use chain of operations.
+        def signal_refs_from_expr(expr, cache:)
           return EMPTY_SET if expr.nil?
 
-          visiting ||= Set.new
-          oid = expr.object_id
-          return cache[oid] if cache.key?(oid)
-          return EMPTY_SET if visiting.include?(oid)
-
-          visiting.add(oid)
-          refs = case expr
-                 when IR::Signal
-                   Set[expr.name.to_s]
-                 when IR::UnaryOp
-                   signal_refs_from_expr(expr.operand, cache: cache, visiting: visiting)
-                 when IR::BinaryOp
-                   merge_signal_ref_sets(
-                     signal_refs_from_expr(expr.left, cache: cache, visiting: visiting),
-                     signal_refs_from_expr(expr.right, cache: cache, visiting: visiting)
-                   )
-                 when IR::Mux
-                   merge_signal_ref_sets(
-                     signal_refs_from_expr(expr.condition, cache: cache, visiting: visiting),
-                     signal_refs_from_expr(expr.when_true, cache: cache, visiting: visiting),
-                     signal_refs_from_expr(expr.when_false, cache: cache, visiting: visiting)
-                   )
-                 when IR::Slice
-                   signal_refs_from_expr(expr.base, cache: cache, visiting: visiting)
-                 when IR::Concat
-                   Array(expr.parts).each_with_object(Set.new) do |part, acc|
-                     acc.merge(signal_refs_from_expr(part, cache: cache, visiting: visiting))
-                   end
-                 when IR::Resize
-                   signal_refs_from_expr(expr.expr, cache: cache, visiting: visiting)
-                 when IR::Case
-                   refs = signal_refs_from_expr(expr.selector, cache: cache, visiting: visiting).dup
-                   expr.cases.each_value do |value|
-                     refs.merge(signal_refs_from_expr(value, cache: cache, visiting: visiting))
-                   end
-                   refs.merge(signal_refs_from_expr(expr.default, cache: cache, visiting: visiting))
-                 when IR::MemoryRead
-                   signal_refs_from_expr(expr.addr, cache: cache, visiting: visiting)
-                 else
-                   EMPTY_SET
-                 end
-          visiting.delete(oid)
-          cache[oid] = refs.frozen? ? refs : refs.freeze
+          cache[expr.object_id] ||= collect_signal_refs_from_expr(expr, Set.new).freeze
         end
 
         def rewrite_runtime_expr_aliases(expr, alias_targets:, signal_widths:, resolution_cache:, visiting: nil)
@@ -3064,75 +3025,51 @@ module RHDL
             JSON.dump(mod.name.to_s, io)
 
             field.call('ports')
-            write_json_array(io, mod.ports) { |port| JSON.dump(serialize_port(port), io, false) }
+            write_json_array(io, mod.ports) { |port| serialize_port(port) }
 
             field.call('nets')
             write_json_array(io, mod.nets) do |net|
-              JSON.dump({ name: net.name.to_s, width: net.width.to_i }, io, false)
+              { name: net.name.to_s, width: net.width.to_i }
             end
 
             field.call('regs')
             write_json_array(io, mod.regs) do |reg|
-              JSON.dump(
-                {
-                  name: reg.name.to_s,
-                  width: reg.width.to_i,
-                  reset_value: serialize_runtime_integer(reg.startup_value)
-                },
-                io,
-                false
-              )
+              {
+                name: reg.name.to_s,
+                width: reg.width.to_i,
+                reset_value: serialize_runtime_integer(reg.startup_value)
+              }
             end
 
             field.call('assigns')
             write_json_array(io, mod.assigns) do |assign|
-              JSON.dump(
-                {
-                  target: assign.target.to_s,
-                  expr: serialize_runtime_expr(assign.expr, expr_cache: expr_cache, compact_state: compact_state)
-                },
-                io,
-                false
-              )
+              {
+                target: assign.target.to_s,
+                expr: serialize_runtime_expr(assign.expr, expr_cache: expr_cache, compact_state: compact_state)
+              }
             end
 
             field.call('processes')
             write_json_array(io, mod.processes) do |process|
-              JSON.dump(
-                serialize_process(process, expr_cache: expr_cache, compact_state: compact_state),
-                io,
-                false
-              )
+              serialize_process(process, expr_cache: expr_cache, compact_state: compact_state)
             end
 
             field.call('instances')
             write_json_array(io, mod.instances) do |instance|
-              JSON.dump(
-                serialize_instance(instance, expr_cache: expr_cache, compact_state: compact_state),
-                io,
-                false
-              )
+              serialize_instance(instance, expr_cache: expr_cache, compact_state: compact_state)
             end
 
             field.call('memories')
-            write_json_array(io, mod.memories) { |memory| JSON.dump(serialize_memory(memory), io, false) }
+            write_json_array(io, mod.memories) { |memory| serialize_memory(memory) }
 
             field.call('write_ports')
             write_json_array(io, mod.write_ports) do |write_port|
-              JSON.dump(
-                serialize_write_port(write_port, expr_cache: expr_cache, compact_state: compact_state),
-                io,
-                false
-              )
+              serialize_write_port(write_port, expr_cache: expr_cache, compact_state: compact_state)
             end
 
             field.call('sync_read_ports')
             write_json_array(io, mod.sync_read_ports) do |sync_read_port|
-              JSON.dump(
-                serialize_sync_read_port(sync_read_port, expr_cache: expr_cache, compact_state: compact_state),
-                io,
-                false
-              )
+              serialize_sync_read_port(sync_read_port, expr_cache: expr_cache, compact_state: compact_state)
             end
 
             field.call('parameters')
@@ -3140,16 +3077,20 @@ module RHDL
 
             unless compact_state[:exprs].empty?
               field.call('exprs')
-              write_json_array(io, compact_state[:exprs]) { |expr| JSON.dump(expr, io, false) }
+              write_json_array(io, compact_state[:exprs])
             end
           end
         end
 
         def write_json_array(io, items)
+          # Reuse the generator across the array while streaming one item at
+          # a time. A full CPU can contain hundreds of thousands of operations.
+          generator = JSON::State.new(JSON.dump_default_options.merge(max_nesting: false))
           io.write('[')
           Array(items).each_with_index do |item, index|
             io.write(',') if index.positive?
-            yield item
+            value = block_given? ? yield(item) : item
+            io.write(generator.generate(value))
           end
           io.write(']')
         end
