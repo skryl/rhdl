@@ -58,10 +58,11 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
       task = described_class.new
 
       expect(task).to receive(:ensure_aot_ir_inputs).ordered
-      allow(task).to receive(:build_wasm_backends)
-      allow(task).to receive(:mark_wasm_build_complete!)
-      expect(task).to receive(:build_wasm_backends)
-      expect(task).to receive(:mark_wasm_build_complete!)
+      inputs = { 'design/cpu' => 'current' }
+      expect(task).to receive(:wasm_inputs).ordered.and_return(inputs)
+      expect(task).to receive(:build_wasm_backends).ordered
+      expect(task).to receive(:wasm_inputs).ordered.and_return(inputs)
+      expect(task).to receive(:mark_wasm_build_complete!).with(inputs).ordered
 
       expect { task.run_build }.to output(/Web WASM build complete/).to_stdout
     end
@@ -85,7 +86,7 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
         end
         allow(task).to receive(:runner_exports).and_return([])
         [common, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each { |path| File.write(path, 'original') }
-        task.send(:mark_wasm_build_complete!)
+        task.send(:mark_wasm_build_complete!, task.send(:wasm_inputs))
         [common, design, binary, *aux].each do |path|
           expect(task.send(:wasm_backends_built?)).to be(true)
           File.write(path, 'changed')
@@ -98,6 +99,14 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
       end
     end
 
+    it 'does not certify a build when the design or Rust inputs change during compilation' do
+      allow(task).to receive(:ensure_aot_ir_inputs)
+      allow(task).to receive(:wasm_inputs).and_return({ 'design/cpu' => 'before' }, { 'design/cpu' => 'after' })
+      allow(task).to receive(:build_wasm_backends)
+      expect(task).not_to receive(:mark_wasm_build_complete!)
+      expect { task.run_build }.to raise_error(/WASM inputs changed/)
+    end
+
     it 'rejects a skipped auxiliary build even if an old artifact exists' do
       allow(task).to receive(:build_apple2_arcilator_wasm).and_return(false)
       expect { task.send(:build_arcilator_wasm) }.to raise_error(/apple2_arcilator/)
@@ -105,6 +114,7 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
 
     it 'never signs old outputs when a required build fails' do
       allow(task).to receive(:ensure_aot_ir_inputs)
+      allow(task).to receive(:wasm_inputs).and_return({})
       allow(task).to receive(:copy_ghostty_web_assets)
       allow(task).to receive(:copy_vim_wasm_assets)
       allow(task).to receive(:run_rustup_target_add!).and_return(true)

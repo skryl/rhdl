@@ -7,6 +7,7 @@ require 'base64'
 require 'etc'
 require_relative '../task'
 require_relative '../config'
+require_relative '../../codegen/atomic_file'
 
 module RHDL
   module CLI
@@ -117,8 +118,13 @@ module RHDL
 
         def run_build(regenerate: true)
           ensure_aot_ir_inputs if regenerate
+          inputs = wasm_inputs
           build_wasm_backends
-          mark_wasm_build_complete!
+          # A long build can span several edits. Never associate binaries
+          # compiled from an older revision with the new source hashes.
+          raise 'WASM inputs changed during compilation. Run web:build again.' unless inputs == wasm_inputs
+
+          mark_wasm_build_complete!(inputs)
           puts 'Web WASM build complete.'
         end
 
@@ -164,7 +170,8 @@ module RHDL
             mlir = load_runner_top_class(runner).to_mlir_hierarchy(top_name: AUXILIARY_TOPS.fetch(id))
             inputs["hierarchy/#{id}"] = Digest::SHA256.hexdigest(mlir)
           end
-          wrappers = ['lib/rhdl/cli/tasks/utilities/web_*_build.rb',
+          wrappers = ['lib/rhdl/cli/tasks/web_generate_task.rb',
+                      'lib/rhdl/cli/tasks/utilities/web_*_build.rb',
                       'examples/riscv/utilities/runners/hdl_*.h']
           Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|
             inputs[path] = Digest::SHA256.file(File.join(PROJECT_ROOT, path)).hexdigest
@@ -178,11 +185,13 @@ module RHDL
           names.to_h { |name| [name, Digest::SHA256.file(File.join(PKG_DIR, name)).hexdigest] }
         end
 
-        def mark_wasm_build_complete!
+        def mark_wasm_build_complete!(inputs)
           ensure_dir(PKG_DIR)
           stamp = { 'rustc' => IO.popen(%w[rustc --version], &:read).strip,
-                    'inputs' => wasm_inputs, 'outputs' => wasm_outputs }
-          File.write(WASM_BUILD_STAMP_PATH, JSON.pretty_generate(stamp) + "\n")
+                    'inputs' => inputs, 'outputs' => wasm_outputs }
+          RHDL::Codegen::AtomicFile.write(WASM_BUILD_STAMP_PATH) do |file|
+            file.puts JSON.pretty_generate(stamp)
+          end
         end
 
         def build_wasm_backends
