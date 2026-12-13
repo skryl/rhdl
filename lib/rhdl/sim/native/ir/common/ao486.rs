@@ -1,18 +1,14 @@
-//! AO486 CPU-top runner scaffold for the IR compiler.
-//!
-//! This extension intentionally keeps the first slice small: it identifies the
-//! imported `ao486` CPU-top signature, provides sparse backing stores for main
-//! memory and ROM, and applies safe top-level reset defaults so higher-level
-//! runtimes can build on a stable native runner shape.
+//! PC memory, Avalon bus, BIOS and I/O for the imported AO486 CPU.
+//! All native engines use the same clock phases and peripheral state.
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::core::CoreSimulator;
 
-#[path = "../../../../common/ao486_avalon.rs"]
+#[path = "ao486_avalon.rs"]
 mod avalon;
 use avalon::ReadBurst;
-#[path = "../../../../common/ao486_int13.rs"]
+#[path = "ao486_int13.rs"]
 mod int13;
 
 const REQUIRED_PORTS: &[&str] = &[
@@ -58,32 +54,7 @@ const POST_INIT_IVT_RETURN_START_EIP: u64 = 0xE0CC;
 const POST_INIT_IVT_RETURN_END_EIP: u64 = 0xE0D4;
 const DOS_POST_INIT_HELPER_START_EIP: u64 = 0x1080;
 const DOS_POST_INIT_HELPER_END_EIP: u64 = 0x10EE;
-const POST_INIT_IVT_VECTOR_COUNT: usize = 120;
-const POST_INIT_IVT_DEFAULT_SEGMENT: u16 = 0xF000;
-const POST_INIT_IVT_DEFAULT_HANDLER: u16 = 0xFF53;
-const POST_INIT_IVT_MASTER_PIC_HANDLER: u16 = 0xE9E6;
-const POST_INIT_IVT_SLAVE_PIC_HANDLER: u16 = 0xE9EC;
-const POST_INIT_IVT_RUNTIME_VECTORS: &[(u8, u16)] = &[
-    (0x08, 0xFEA5),
-    (0x09, 0xE987),
-    (0x0E, 0xEF57),
-    (0x10, 0xF065),
-    (0x13, 0xE3FE),
-    (0x14, 0xE739),
-    (0x16, 0xE82E),
-    (0x1A, 0xFE6E),
-    (0x40, 0xEC59),
-    (0x70, 0xFE6E),
-    (0x71, 0xE987),
-    (0x75, 0xE2C3),
-];
-const POST_INIT_IVT_INT17_HANDLER: u16 = 0xEFD2;
-const POST_INIT_IVT_INT18_HANDLER: u16 = 0x8666;
-const POST_INIT_IVT_INT19_HANDLER: u16 = 0xE6F2;
-const DOS_INT19_STUB_OFFSET: u16 = 0x0500;
-const POST_INIT_IVT_INT12_HANDLER: u16 = 0xF841;
-const POST_INIT_IVT_INT11_HANDLER: u16 = 0xF84D;
-const POST_INIT_IVT_INT15_HANDLER: u16 = 0xF859;
+const IVT_BYTES: usize = 256 * 4;
 const DMA_FDC_CHANNEL: u8 = 2;
 const FLOPPY_HEADS: usize = 2;
 const FLOPPY_SECTORS_PER_TRACK: usize = 18;
@@ -205,7 +176,7 @@ pub struct Ao486Extension {
     pending_read_burst: Option<ReadBurst>,
     pending_io_read_data: Option<u32>,
     pending_io_write_ack: bool,
-    post_init_ivt_seeded: bool,
+    post_init_ivt: Option<[u8; IVT_BYTES]>,
     dos_int13_ax: u16,
     dos_int13_bx: u16,
     dos_int13_cx: u16,
@@ -322,7 +293,7 @@ impl Ao486Extension {
             pending_read_burst: None,
             pending_io_read_data: None,
             pending_io_write_ack: false,
-            post_init_ivt_seeded: false,
+            post_init_ivt: None,
             dos_int13_ax: 0,
             dos_int13_bx: 0,
             dos_int13_cx: 0,
@@ -436,7 +407,7 @@ impl Ao486Extension {
         self.pending_read_burst = None;
         self.pending_io_read_data = None;
         self.pending_io_write_ack = false;
-        self.post_init_ivt_seeded = false;
+        self.post_init_ivt = None;
         self.dos_int13_ax = 0;
         self.dos_int13_bx = 0;
         self.dos_int13_cx = 0;
@@ -633,20 +604,20 @@ impl Ao486Extension {
         key_data: u8,
         key_ready: bool,
     ) -> Ao486RunResult {
-        if !core.compiled {
-            return Ao486RunResult {
-                cycles_run: 0,
-                key_cleared: false,
-                text_dirty: false,
-            };
-        }
-
         self.text_dirty = false;
         let key_cleared = if key_ready {
             self.enqueue_keyboard_byte(key_data)
         } else {
             false
         };
+
+        // The PC host preloads the BIOS and, for an attached disk, its DOS
+        // handlers. Keep that exact IVT for the abbreviated POST handoff.
+        if n != 0 && self.reset_cycles_remaining > 0 && self.memory.contains_key(&0) {
+            let mut ivt = [0u8; IVT_BYTES];
+            self.read_memory(0, &mut ivt, false);
+            self.post_init_ivt = Some(ivt);
+        }
 
         for _ in 0..n {
             let reset_active = self.reset_cycles_remaining > 0;
@@ -735,8 +706,16 @@ impl Ao486Extension {
         self.set_signal(core, self.rst_n_idx, if reset_active { 0 } else { 1 });
         self.set_signal(core, self.a20_enable_idx, 1);
         self.set_signal(core, self.cache_disable_idx, 1);
-        self.set_signal(core, self.interrupt_do_idx, if irq_vector.is_some() { 1 } else { 0 });
-        self.set_signal(core, self.interrupt_vector_idx, irq_vector.unwrap_or(0) as u128);
+        self.set_signal(
+            core,
+            self.interrupt_do_idx,
+            if irq_vector.is_some() { 1 } else { 0 },
+        );
+        self.set_signal(
+            core,
+            self.interrupt_vector_idx,
+            irq_vector.unwrap_or(0) as u128,
+        );
         self.set_signal(core, self.avm_waitrequest_idx, 0);
         self.set_signal(core, self.avm_readdatavalid_idx, 0);
         self.set_signal(core, self.avm_readdata_idx, 0);
@@ -827,7 +806,10 @@ impl Ao486Extension {
         if ready == 0 {
             None
         } else {
-            Some(self.pic_master_base.wrapping_add(ready.trailing_zeros() as u8))
+            Some(
+                self.pic_master_base
+                    .wrapping_add(ready.trailing_zeros() as u8),
+            )
         }
     }
 
@@ -861,7 +843,7 @@ impl Ao486Extension {
     }
 
     fn maybe_seed_post_init_ivt(&mut self, core: &CoreSimulator) {
-        if self.post_init_ivt_seeded {
+        if self.post_init_ivt.is_none() {
             return;
         }
 
@@ -870,7 +852,8 @@ impl Ao486Extension {
             .and_then(|idx| {
                 let value = self.signal(core, idx) as u64;
                 if (POST_INIT_IVT_START_EIP..=POST_INIT_IVT_END_EIP).contains(&value)
-                    || (POST_INIT_IVT_RETURN_START_EIP..=POST_INIT_IVT_RETURN_END_EIP).contains(&value)
+                    || (POST_INIT_IVT_RETURN_START_EIP..=POST_INIT_IVT_RETURN_END_EIP)
+                        .contains(&value)
                     || (DOS_POST_INIT_HELPER_START_EIP..=DOS_POST_INIT_HELPER_END_EIP)
                         .contains(&value)
                 {
@@ -883,7 +866,8 @@ impl Ao486Extension {
                 self.decode_eip_idx.and_then(|idx| {
                     let value = self.signal(core, idx) as u64;
                     if (POST_INIT_IVT_START_EIP..=POST_INIT_IVT_END_EIP).contains(&value)
-                        || (POST_INIT_IVT_RETURN_START_EIP..=POST_INIT_IVT_RETURN_END_EIP).contains(&value)
+                        || (POST_INIT_IVT_RETURN_START_EIP..=POST_INIT_IVT_RETURN_END_EIP)
+                            .contains(&value)
                         || (DOS_POST_INIT_HELPER_START_EIP..=DOS_POST_INIT_HELPER_END_EIP)
                             .contains(&value)
                     {
@@ -898,47 +882,8 @@ impl Ao486Extension {
             return;
         }
 
-        for vector in 0..POST_INIT_IVT_VECTOR_COUNT {
-            self.write_interrupt_vector(
-                vector as u8,
-                POST_INIT_IVT_DEFAULT_SEGMENT,
-                POST_INIT_IVT_DEFAULT_HANDLER,
-            );
-        }
-        for vector in 0x08u8..=0x0Fu8 {
-            self.write_interrupt_vector(
-                vector,
-                POST_INIT_IVT_DEFAULT_SEGMENT,
-                POST_INIT_IVT_MASTER_PIC_HANDLER,
-            );
-        }
-        for vector in 0x70u8..=0x77u8 {
-            self.write_interrupt_vector(
-                vector,
-                POST_INIT_IVT_DEFAULT_SEGMENT,
-                POST_INIT_IVT_SLAVE_PIC_HANDLER,
-            );
-        }
-        self.write_interrupt_vector(0x11, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT11_HANDLER);
-        self.write_interrupt_vector(0x12, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT12_HANDLER);
-        self.write_interrupt_vector(0x15, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT15_HANDLER);
-        self.write_interrupt_vector(0x17, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT17_HANDLER);
-        self.write_interrupt_vector(0x18, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT18_HANDLER);
-        for (vector, offset) in POST_INIT_IVT_RUNTIME_VECTORS {
-            self.write_interrupt_vector(*vector, POST_INIT_IVT_DEFAULT_SEGMENT, *offset);
-        }
-        if self.disk.is_empty() {
-            self.write_interrupt_vector(0x19, POST_INIT_IVT_DEFAULT_SEGMENT, POST_INIT_IVT_INT19_HANDLER);
-        } else {
-            self.write_interrupt_vector(0x19, 0x0000, DOS_INT19_STUB_OFFSET);
-        }
-        self.clear_interrupt_vector(0x1D);
-        self.clear_interrupt_vector(0x1F);
-        for vector in 0x60u8..=0x67u8 {
-            self.clear_interrupt_vector(vector);
-        }
-        for vector in 0x78u16..=0xFFu16 {
-            self.clear_interrupt_vector(vector as u8);
+        if let Some(ivt) = self.post_init_ivt.take() {
+            load_bytes(&mut self.memory, &ivt, 0);
         }
         self.pic_master_base = 0x08;
         self.pic_slave_base = 0x70;
@@ -949,19 +894,6 @@ impl Ao486Extension {
         self.pit_control = 0x36;
         self.pit_low_byte = None;
         self.set_pit_reload(0);
-        self.post_init_ivt_seeded = true;
-    }
-
-    fn write_interrupt_vector(&mut self, vector: u8, segment: u16, offset: u16) {
-        let base = vector as u64 * 4;
-        self.memory.insert(base, (offset & 0x00FF) as u8);
-        self.memory.insert(base + 1, ((offset >> 8) & 0x00FF) as u8);
-        self.memory.insert(base + 2, (segment & 0x00FF) as u8);
-        self.memory.insert(base + 3, ((segment >> 8) & 0x00FF) as u8);
-    }
-
-    fn clear_interrupt_vector(&mut self, vector: u8) {
-        self.write_interrupt_vector(vector, 0, 0);
     }
 
     fn read_io_value(&mut self, address: u16, length: usize) -> u32 {
@@ -1023,7 +955,11 @@ impl Ao486Extension {
             DOS_INT1A_PORT_RESULT_DX_HI => ((self.dos_int1a_result_dx >> 8) & 0x00FF) as u8,
             DOS_INT1A_PORT_RESULT_FLAGS => self.dos_int1a_result_flags,
             0x03D4 | 0x03D5 | 0x03DA => {
-                if address == 0x03DA { 0x08 } else { 0x00 }
+                if address == 0x03DA {
+                    0x08
+                } else {
+                    0x00
+                }
             }
             0x03B4 | 0x03B5 | 0x03C0..=0x03CF => 0x00,
             _ => 0xFF,
@@ -1035,67 +971,97 @@ impl Ao486Extension {
             let addr = address.wrapping_add(offset as u16);
             let byte = ((data >> (offset * 8)) & 0xFF) as u8;
             match addr {
-                DOS_INT13_PORT_AX => self.dos_int13_ax = (self.dos_int13_ax & 0xFF00) | (byte as u16),
+                DOS_INT13_PORT_AX => {
+                    self.dos_int13_ax = (self.dos_int13_ax & 0xFF00) | (byte as u16)
+                }
                 DOS_INT13_PORT_AX_HI => {
                     self.dos_int13_ax = (self.dos_int13_ax & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT13_PORT_BX => self.dos_int13_bx = (self.dos_int13_bx & 0xFF00) | (byte as u16),
+                DOS_INT13_PORT_BX => {
+                    self.dos_int13_bx = (self.dos_int13_bx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT13_PORT_BX_HI => {
                     self.dos_int13_bx = (self.dos_int13_bx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT13_PORT_CX => self.dos_int13_cx = (self.dos_int13_cx & 0xFF00) | (byte as u16),
+                DOS_INT13_PORT_CX => {
+                    self.dos_int13_cx = (self.dos_int13_cx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT13_PORT_CX_HI => {
                     self.dos_int13_cx = (self.dos_int13_cx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT13_PORT_DX => self.dos_int13_dx = (self.dos_int13_dx & 0xFF00) | (byte as u16),
+                DOS_INT13_PORT_DX => {
+                    self.dos_int13_dx = (self.dos_int13_dx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT13_PORT_DX_HI => {
                     self.dos_int13_dx = (self.dos_int13_dx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT13_PORT_ES => self.dos_int13_es = (self.dos_int13_es & 0xFF00) | (byte as u16),
+                DOS_INT13_PORT_ES => {
+                    self.dos_int13_es = (self.dos_int13_es & 0xFF00) | (byte as u16)
+                }
                 DOS_INT13_PORT_ES_HI => {
                     self.dos_int13_es = (self.dos_int13_es & 0x00FF) | ((byte as u16) << 8)
                 }
                 int13::SS..=int13::SP_HI => self.dos_int13_frame.write(addr, byte),
                 DOS_INT13_PORT_TRIGGER => self.execute_dos_int13_request(),
-                DOS_INT10_PORT_AX => self.dos_int10_ax = (self.dos_int10_ax & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_AX => {
+                    self.dos_int10_ax = (self.dos_int10_ax & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_AX_HI => {
                     self.dos_int10_ax = (self.dos_int10_ax & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT10_PORT_BX => self.dos_int10_bx = (self.dos_int10_bx & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_BX => {
+                    self.dos_int10_bx = (self.dos_int10_bx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_BX_HI => {
                     self.dos_int10_bx = (self.dos_int10_bx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT10_PORT_CX => self.dos_int10_cx = (self.dos_int10_cx & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_CX => {
+                    self.dos_int10_cx = (self.dos_int10_cx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_CX_HI => {
                     self.dos_int10_cx = (self.dos_int10_cx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT10_PORT_DX => self.dos_int10_dx = (self.dos_int10_dx & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_DX => {
+                    self.dos_int10_dx = (self.dos_int10_dx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_DX_HI => {
                     self.dos_int10_dx = (self.dos_int10_dx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT10_PORT_BP => self.dos_int10_bp = (self.dos_int10_bp & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_BP => {
+                    self.dos_int10_bp = (self.dos_int10_bp & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_BP_HI => {
                     self.dos_int10_bp = (self.dos_int10_bp & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT10_PORT_ES => self.dos_int10_es = (self.dos_int10_es & 0xFF00) | (byte as u16),
+                DOS_INT10_PORT_ES => {
+                    self.dos_int10_es = (self.dos_int10_es & 0xFF00) | (byte as u16)
+                }
                 DOS_INT10_PORT_ES_HI => {
                     self.dos_int10_es = (self.dos_int10_es & 0x00FF) | ((byte as u16) << 8)
                 }
                 DOS_INT10_PORT_TRIGGER => self.execute_dos_int10_request(),
-                DOS_INT16_PORT_AX => self.dos_int16_ax = (self.dos_int16_ax & 0xFF00) | (byte as u16),
+                DOS_INT16_PORT_AX => {
+                    self.dos_int16_ax = (self.dos_int16_ax & 0xFF00) | (byte as u16)
+                }
                 DOS_INT16_PORT_AX_HI => {
                     self.dos_int16_ax = (self.dos_int16_ax & 0x00FF) | ((byte as u16) << 8)
                 }
                 DOS_INT16_PORT_TRIGGER => self.execute_dos_int16_request(),
-                DOS_INT1A_PORT_AX => self.dos_int1a_ax = (self.dos_int1a_ax & 0xFF00) | (byte as u16),
+                DOS_INT1A_PORT_AX => {
+                    self.dos_int1a_ax = (self.dos_int1a_ax & 0xFF00) | (byte as u16)
+                }
                 DOS_INT1A_PORT_AX_HI => {
                     self.dos_int1a_ax = (self.dos_int1a_ax & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT1A_PORT_CX => self.dos_int1a_cx = (self.dos_int1a_cx & 0xFF00) | (byte as u16),
+                DOS_INT1A_PORT_CX => {
+                    self.dos_int1a_cx = (self.dos_int1a_cx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT1A_PORT_CX_HI => {
                     self.dos_int1a_cx = (self.dos_int1a_cx & 0x00FF) | ((byte as u16) << 8)
                 }
-                DOS_INT1A_PORT_DX => self.dos_int1a_dx = (self.dos_int1a_dx & 0xFF00) | (byte as u16),
+                DOS_INT1A_PORT_DX => {
+                    self.dos_int1a_dx = (self.dos_int1a_dx & 0xFF00) | (byte as u16)
+                }
                 DOS_INT1A_PORT_DX_HI => {
                     self.dos_int1a_dx = (self.dos_int1a_dx & 0x00FF) | ((byte as u16) << 8)
                 }
@@ -1104,11 +1070,12 @@ impl Ao486Extension {
                 0x0005 => self.write_dma_channel2_count(byte),
                 0x0020 => {
                     if byte & 0x20 != 0 {
-                        self.pic_master_in_service = clear_lowest_set_bit(self.pic_master_in_service);
+                        self.pic_master_in_service =
+                            clear_lowest_set_bit(self.pic_master_in_service);
                     }
                 }
                 0x0021 => self.pic_master_mask = byte,
-                0x00A0 => {},
+                0x00A0 => {}
                 0x00A1 => self.pic_slave_mask = byte,
                 0x0040 => self.write_pit_counter_byte(byte),
                 0x0043 => self.write_pit_control(byte),
@@ -1119,8 +1086,8 @@ impl Ao486Extension {
                 0x000B => self.dma_ch2_mode = byte,
                 0x000C => self.dma_flip_flop_low = true,
                 0x000D => self.reset_dma_controller(),
-                0x00DA => {},
-                0x00D4 => {},
+                0x00DA => {}
+                0x00D4 => {}
                 0x03F2 => self.write_fdc_dor(byte),
                 0x03F5 => self.write_fdc_data(byte),
                 0x03F7 => self.fdc_data_rate = byte,
@@ -1142,13 +1109,17 @@ impl Ao486Extension {
                 let Some(drive) = drive else {
                     self.dos_int13_result_ax = 0x0100;
                     self.dos_int13_result_flags = 1;
-                    self.write_bios_diskette_result_bytes(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+                    self.write_bios_diskette_result_bytes(
+                        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    );
                     return;
                 };
 
                 self.dos_int13_result_ax = 0;
                 self.dos_int13_result_flags = 0;
-                self.write_bios_diskette_result_bytes(0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+                self.write_bios_diskette_result_bytes(
+                    0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                );
                 self.write_bios_floppy_current_cylinder(drive, 0);
                 self.fdc_current_cylinder = 0;
                 self.fdc_last_st0 = 0x20;
@@ -1188,7 +1159,8 @@ impl Ao486Extension {
         let buffer = ((self.dos_int13_es as usize) << 4).saturating_add(self.dos_int13_bx as usize);
         let cl = (self.dos_int13_cx & 0x00FF) as u8;
         let ch = ((self.dos_int13_cx >> 8) & 0x00FF) as u8;
-        let Some(drive) = self.normalize_dos_floppy_drive((self.dos_int13_dx & 0x00FF) as u8) else {
+        let Some(drive) = self.normalize_dos_floppy_drive((self.dos_int13_dx & 0x00FF) as u8)
+        else {
             self.write_bios_diskette_result_bytes(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
             self.dos_int13_result_flags = 1;
             return 0x0100;
@@ -1207,12 +1179,22 @@ impl Ao486Extension {
         // boot media instead of spinning on a synthetic "drive not ready"
         // error.
         if count == 0 || head >= FLOPPY_HEADS || sector == 0 || sector > FLOPPY_SECTORS_PER_TRACK {
-            self.write_bios_diskette_result_bytes(0x01, 0x00, 0x00, 0x00, cylinder as u8, head as u8, sector as u8, 0);
+            self.write_bios_diskette_result_bytes(
+                0x01,
+                0x00,
+                0x00,
+                0x00,
+                cylinder as u8,
+                head as u8,
+                sector as u8,
+                0,
+            );
             self.dos_int13_result_flags = 1;
             return 0x0100;
         }
 
-        let start_lba = ((cylinder * FLOPPY_HEADS) + head) * FLOPPY_SECTORS_PER_TRACK + (sector - 1);
+        let start_lba =
+            ((cylinder * FLOPPY_HEADS) + head) * FLOPPY_SECTORS_PER_TRACK + (sector - 1);
         let byte_count = count.saturating_mul(FLOPPY_BYTES_PER_SECTOR);
         let disk_offset = start_lba.saturating_mul(FLOPPY_BYTES_PER_SECTOR);
 
@@ -1226,7 +1208,16 @@ impl Ao486Extension {
 
         let end_sector = sector.saturating_add(count.saturating_sub(1)) as u8;
         let st0 = 0x20 | ((head as u8) & 0x01);
-        self.write_bios_diskette_result_bytes(0x00, st0, 0x00, 0x00, cylinder as u8, head as u8, end_sector, 0x02);
+        self.write_bios_diskette_result_bytes(
+            0x00,
+            st0,
+            0x00,
+            0x00,
+            cylinder as u8,
+            head as u8,
+            end_sector,
+            0x02,
+        );
         self.write_bios_floppy_current_cylinder(drive, cylinder as u8);
         self.fdc_current_cylinder = cylinder as u8;
         self.fdc_last_st0 = st0;
@@ -1285,7 +1276,8 @@ impl Ao486Extension {
     }
 
     fn execute_dos_int13_get_drive_type(&mut self) -> u16 {
-        let Some(drive) = self.normalize_dos_floppy_drive((self.dos_int13_dx & 0x00FF) as u8) else {
+        let Some(drive) = self.normalize_dos_floppy_drive((self.dos_int13_dx & 0x00FF) as u8)
+        else {
             self.dos_int13_result_flags = 1;
             return 0;
         };
@@ -1298,7 +1290,11 @@ impl Ao486Extension {
         }
 
         self.dos_int13_result_flags = 0;
-        if drive_type == 0 { 0 } else { 0x0100 }
+        if drive_type == 0 {
+            0
+        } else {
+            0x0100
+        }
     }
 
     fn execute_dos_int13_get_change_line_status(&mut self) -> u16 {
@@ -1467,8 +1463,10 @@ impl Ao486Extension {
         self.memory.insert(VIDEO_MODE_BDA_ADDR, mode);
         self.memory
             .insert(VIDEO_COLUMNS_BDA_ADDR, (TEXT_MODE_COLUMNS & 0xFF) as u8);
-        self.memory
-            .insert(VIDEO_COLUMNS_BDA_ADDR + 1, ((TEXT_MODE_COLUMNS >> 8) & 0xFF) as u8);
+        self.memory.insert(
+            VIDEO_COLUMNS_BDA_ADDR + 1,
+            ((TEXT_MODE_COLUMNS >> 8) & 0xFF) as u8,
+        );
         self.set_active_video_page(0);
         self.clear_text_screen();
     }
@@ -1532,19 +1530,11 @@ impl Ao486Extension {
         }
     }
 
-    fn cursor_position(&self) -> (u8, u8) {
-        self.cursor_position_for_page(self.active_video_page())
-    }
-
     fn cursor_position_for_page(&self, page: u8) -> (u8, u8) {
         let base = CURSOR_BDA_ADDR + (self.normalize_text_page(page) as u64 * 2);
         let col = *self.memory.get(&base).unwrap_or(&0);
         let row = *self.memory.get(&(base + 1)).unwrap_or(&0);
         (row, col)
-    }
-
-    fn set_cursor_position(&mut self, row: u8, col: u8) {
-        self.set_cursor_position_for_page(self.active_video_page(), row, col);
     }
 
     fn set_cursor_position_for_page(&mut self, page: u8, row: u8, col: u8) {
@@ -1609,12 +1599,14 @@ impl Ao486Extension {
             }
         }
         for col in 0..TEXT_MODE_COLUMNS {
-            self.write_text_cell_for_page(page, TEXT_MODE_ROWS - 1, col, b' ', TEXT_MODE_DEFAULT_ATTR);
+            self.write_text_cell_for_page(
+                page,
+                TEXT_MODE_ROWS - 1,
+                col,
+                b' ',
+                TEXT_MODE_DEFAULT_ATTR,
+            );
         }
-    }
-
-    fn write_text_cell(&mut self, row: usize, col: usize, ch: u8, attr: u8) {
-        self.write_text_cell_for_page(self.active_video_page(), row, col, ch, attr);
     }
 
     fn write_text_cell_for_page(&mut self, page: u8, row: usize, col: usize, ch: u8, attr: u8) {
@@ -1640,7 +1632,10 @@ impl Ao486Extension {
         let base = self.text_page_base(page) + (row * TEXT_MODE_BYTES_PER_ROW + (col * 2)) as u64;
         (
             *self.memory.get(&base).unwrap_or(&b' '),
-            *self.memory.get(&(base + 1)).unwrap_or(&TEXT_MODE_DEFAULT_ATTR),
+            *self
+                .memory
+                .get(&(base + 1))
+                .unwrap_or(&TEXT_MODE_DEFAULT_ATTR),
         )
     }
 
@@ -1699,7 +1694,10 @@ impl Ao486Extension {
 
         for index in 0..count {
             let item_offset = if with_attr { index * 2 } else { index };
-            let ch = *self.memory.get(&((base + item_offset) as u64)).unwrap_or(&b' ');
+            let ch = *self
+                .memory
+                .get(&((base + item_offset) as u64))
+                .unwrap_or(&b' ');
             let attr = if with_attr {
                 *self
                     .memory
@@ -1851,7 +1849,8 @@ impl Ao486Extension {
             self.dma_ch2_current_count = (self.dma_ch2_current_count & 0xFF00) | (byte as u16);
         } else {
             self.dma_ch2_base_count = (self.dma_ch2_base_count & 0x00FF) | ((byte as u16) << 8);
-            self.dma_ch2_current_count = (self.dma_ch2_current_count & 0x00FF) | ((byte as u16) << 8);
+            self.dma_ch2_current_count =
+                (self.dma_ch2_current_count & 0x00FF) | ((byte as u16) << 8);
         }
         self.dma_flip_flop_low = !self.dma_flip_flop_low;
     }
@@ -1932,14 +1931,17 @@ impl Ao486Extension {
         let dma_capacity = (self.dma_ch2_current_count as usize).saturating_add(1);
         let requested_len = sectors_to_transfer.saturating_mul(sector_size);
         let transfer_len = requested_len.min(dma_capacity);
-        let start_lba =
-            ((cylinder * FLOPPY_HEADS + head) * FLOPPY_SECTORS_PER_TRACK).saturating_add(sector.saturating_sub(1));
+        let start_lba = ((cylinder * FLOPPY_HEADS + head) * FLOPPY_SECTORS_PER_TRACK)
+            .saturating_add(sector.saturating_sub(1));
         let disk_offset = start_lba.saturating_mul(FLOPPY_BYTES_PER_SECTOR);
         let mut dma_address = self.dma_address();
 
         if !self.dma_ch2_masked {
             for index in 0..transfer_len {
-                let value = *self.disk.get(&(disk_offset as u64 + index as u64)).unwrap_or(&0);
+                let value = *self
+                    .disk
+                    .get(&(disk_offset as u64 + index as u64))
+                    .unwrap_or(&0);
                 self.memory.insert(dma_address, value);
                 dma_address = dma_address.wrapping_add(1);
             }
@@ -2037,16 +2039,12 @@ impl Ao486Extension {
     }
 
     fn signal(&self, core: &CoreSimulator, idx: usize) -> u128 {
-        if idx < core.signals.len() {
-            core.signals[idx]
-        } else {
-            0
-        }
+        core.signals.get(idx).copied().unwrap_or(0).into()
     }
 
     fn set_signal(&self, core: &mut CoreSimulator, idx: usize, value: u128) {
         if idx < core.signals.len() {
-            core.signals[idx] = value;
+            core.signals[idx] = value as _;
         }
     }
 }
@@ -2099,8 +2097,61 @@ fn fdc_command_length(opcode: u8) -> usize {
     }
 }
 
+// INT 1Ah and the RTC I/O ports read the same 24-hour BCD clock.
+// Match the HDL host by sampling UTC when creating the model.
+fn seed_rtc(cmos: &mut [u8; 128], unix_seconds: u64) {
+    fn bcd(value: u64) -> u8 {
+        (((value / 10) << 4) | (value % 10)) as u8
+    }
+    fn leap(year: u64) -> bool {
+        year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    }
+
+    let mut day = unix_seconds / 86_400;
+    // The BIOS shortcut freezes the sampled time. A permanent all-zero
+    // midnight reading makes DOS wait for the RTC to start indefinitely.
+    let seconds = (unix_seconds % 86_400).max(1);
+    cmos[0x00] = bcd(seconds % 60);
+    cmos[0x02] = bcd(seconds / 60 % 60);
+    cmos[0x04] = bcd(seconds / 3600);
+    cmos[0x06] = bcd((day + 3) % 7 + 1); // 1970-01-01 was Thursday.
+
+    let mut year = 1970;
+    loop {
+        let days = if leap(year) { 366 } else { 365 };
+        if day < days {
+            break;
+        }
+        day -= days;
+        year += 1;
+    }
+    let feb = if leap(year) { 29 } else { 28 };
+    for (month, days) in [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        .into_iter()
+        .enumerate()
+    {
+        if day < days {
+            cmos[0x07] = bcd(day + 1);
+            cmos[0x08] = bcd(month as u64 + 1);
+            break;
+        }
+        day -= days;
+    }
+    cmos[0x09] = bcd(year % 100);
+    cmos[0x32] = bcd(year / 100);
+}
+
 fn default_cmos() -> [u8; 128] {
     let mut cmos = [0u8; 128];
+    // wasm32-unknown-unknown has no host clock. Use the PC's default epoch.
+    #[cfg(target_arch = "wasm32")]
+    let unix_seconds = 946_684_800;
+    #[cfg(not(target_arch = "wasm32"))]
+    let unix_seconds = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs();
+    seed_rtc(&mut cmos, unix_seconds);
     cmos[0x0A] = 0x26;
     cmos[0x0B] = 0x02;
     cmos[0x0D] = 0x80;
@@ -2122,7 +2173,6 @@ fn default_cmos() -> [u8; 128] {
     cmos[0x2D] = 0x20;
     cmos[0x30] = 0x00;
     cmos[0x31] = 0xFC;
-    cmos[0x32] = 0x20;
     cmos[0x34] = 0x00;
     cmos[0x35] = 0x07;
     cmos[0x37] = 0x20;
@@ -2131,4 +2181,24 @@ fn default_cmos() -> [u8; 128] {
     cmos[0x5B] = 0x00;
     cmos[0x5C] = 0x07;
     cmos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seed_rtc;
+
+    #[test]
+    fn rtc_is_bcd_on_leap_day_and_has_a_live_time_at_midnight() {
+        let mut cmos = [0; 128];
+        seed_rtc(&mut cmos, 951_782_400); // 2000-02-29 at 00:00:00 UTC
+        assert_eq!(
+            [cmos[0x32], cmos[9], cmos[8], cmos[7]],
+            [0x20, 0x00, 0x02, 0x29]
+        );
+        assert_eq!([cmos[4], cmos[2], cmos[0]], [0, 0, 1]);
+        seed_rtc(&mut cmos, 951_782_400 + 86_399);
+        assert_eq!([cmos[4], cmos[2], cmos[0]], [0x23, 0x59, 0x59]);
+        seed_rtc(&mut cmos, 951_782_400 + 86_400);
+        assert_eq!([cmos[8], cmos[7]], [0x03, 0x01]);
+    }
 }

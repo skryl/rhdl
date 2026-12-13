@@ -31,6 +31,25 @@ module Ao486IntegrationSupport
     }
   end
 
+  def dos622_disk_path
+    File.expand_path('../../../../examples/ao486/software/bin/msdos622_boot.img', __dir__)
+  end
+
+  def boot_dos622(runner)
+    # The real CPU can still be echoing AUTOEXEC.BAT at eight million cycles.
+    # Wait for the prompt to stay visible across two observations.
+    state = runner.run(cycles: 8_000_000)
+    previous = nil
+    40.times do
+      display = runner.render_display
+      break if display == previous && runner.send(:shell_prompt_visible?, display)
+
+      previous = display
+      state = runner.run(cycles: 100_000)
+    end
+    state
+  end
+
   def build_text_buffer(rows: RHDL::Examples::AO486::DisplayAdapter::TEXT_ROWS,
                         cols: RHDL::Examples::AO486::DisplayAdapter::TEXT_COLUMNS)
     Array.new(rows * cols * 2, 0)

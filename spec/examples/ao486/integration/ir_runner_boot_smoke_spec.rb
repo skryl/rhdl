@@ -95,6 +95,9 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     expect(runner.read_bytes(0x0020, 4, mapped: false)).to eq([0xA5, 0xFE, 0x00, 0xF0])
     expect(runner.read_bytes(0x0040, 4, mapped: false)).to eq([0x65, 0xF0, 0x00, 0xF0])
     expect(runner.read_bytes(0x004C, 4, mapped: false)).to eq([0xFE, 0xE3, 0x00, 0xF0])
+    expect(runner.read_bytes(0x0054, 4, mapped: false)).to eq([0x59, 0xF8, 0x00, 0xF0])
+    expect(runner.read_bytes(0x00A8, 4, mapped: false)).to eq([0x53, 0xFF, 0x00, 0xF0])
+    expect(runner.read_bytes(0x00BC, 4, mapped: false)).to eq([0x53, 0xFF, 0x00, 0xF0])
     expect(runner.read_bytes(0x0058, 4, mapped: false)).to eq([0x2E, 0xE8, 0x00, 0xF0])
     expect(runner.read_bytes(0x005C, 4, mapped: false)).to eq([0xD2, 0xEF, 0x00, 0xF0])
     expect(runner.read_bytes(0x0060, 4, mapped: false)).to eq([0x66, 0x86, 0x00, 0xF0])
@@ -148,6 +151,39 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     expect(runner.read_bytes(described_class::BDA_BASE_MEMORY_WORD_ADDR, 2, mapped: false)).to eq([0x7F, 0x02])
     expect(runner.read_bytes(described_class::BDA_HARD_DISK_COUNT_ADDR, 1, mapped: false)).to eq([0x00])
     expect(runner.read_bytes(described_class::DOS_DISKETTE_PARAM_VECTOR_ADDR, 4, mapped: false)).to eq([0xDE, 0xEF, 0x00, 0xF0])
+  end
+
+  it 'keeps the mounted DOS service vectors when the CPU finishes POST' do
+    skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+    runner = described_class.new(backend: :compile, headless: true)
+    runner.load_bios
+    runner.load_dos
+    runner.run(cycles: 1500)
+
+    aggregate_failures do
+      {
+        0x15 => described_class::DOS_INT15_STUB_OFFSET,
+        0x2A => described_class::DOS_INT2A_STUB_OFFSET,
+        0x2F => described_class::DOS_INT2F_STUB_OFFSET
+      }.each do |vector, offset|
+        expect(runner.read_bytes(vector * 4, 4, mapped: false)).to eq([offset, 0xF000].pack('v2').bytes)
+      end
+    end
+  end
+
+  it 'restores the configured interrupt table on a warm CPU reset' do
+    skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+    runner = described_class.new(backend: :compile, headless: true)
+    runner.load_bios
+    runner.load_dos
+    runner.run(cycles: 1500)
+    runner.sim.runner_write_memory(0x15 * 4, [1, 2, 3, 4], mapped: false)
+    runner.reset
+    runner.run(cycles: 1500)
+    vector = [described_class::DOS_INT15_STUB_OFFSET, 0xF000].pack('v2').bytes
+    expect(runner.read_bytes(0x15 * 4, 4, mapped: false)).to eq(vector)
   end
 
   it 'starts the BIOS timer tick path during the DOS shortcut handoff', slow: true, timeout: 180 do

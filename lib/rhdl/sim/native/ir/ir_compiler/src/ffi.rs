@@ -824,6 +824,10 @@ unsafe fn runner_run_impl(
     }
 
     if let Some(ref mut ao486) = ctx.ao486 {
+        if !ctx.core.compiled {
+            write_runner_run_result(result_out, false, false, 0, 0, 0);
+            return 1;
+        }
         let result = ao486.run_cycles(&mut ctx.core, cycles, key_data, key_ready);
         write_runner_run_result(
             result_out,

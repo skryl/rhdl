@@ -9,6 +9,7 @@
 //! - ao486: AO486 CPU-top host simulation
 //! - sparc64: SPARC64 `s1_top` Wishbone host simulation
 
+#[path = "../../../common/ao486.rs"]
 pub mod ao486;
 pub mod apple2;
 pub mod cpu8bit;

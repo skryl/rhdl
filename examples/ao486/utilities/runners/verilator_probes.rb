@@ -150,77 +150,7 @@ module RHDL
           pipeline_inst__write_inst__write_string_inst__es_cache
           memory_inst__icache_inst__prefetchfifo_write_data
         ].freeze
-        # firtool may hoist aliases out of their original instance or fold
-        # a derived wire. Keep the debug names stable in either case.
-        ALIASES = {
-          'pipeline_inst__cr0_am' => 'ao486__DOT___pipeline_inst_cr0_am',
-          'pipeline_inst__wr_int' => 'ao486__DOT___pipeline_inst_wr_int',
-          'pipeline_inst__wr_int_soft_int' => 'ao486__DOT___pipeline_inst_wr_int_soft_int',
-          'pipeline_inst__wr_int_vector' => 'ao486__DOT___pipeline_inst_wr_int_vector',
-          'pipeline_inst__glob_param_1' => 'ao486__DOT___pipeline_inst_glob_param_1_value',
-          'pipeline_inst__glob_param_2' => 'ao486__DOT___pipeline_inst_glob_param_2_value',
-          'pipeline_inst__glob_param_3' => 'ao486__DOT___pipeline_inst_glob_param_3_value',
-          'global_regs_inst__glob_param_1' => 'ao486__DOT___global_regs_inst_glob_param_1',
-          'global_regs_inst__glob_param_2' => 'ao486__DOT___global_regs_inst_glob_param_2',
-          'global_regs_inst__glob_param_3' => 'ao486__DOT___global_regs_inst_glob_param_3',
-          'pipeline_inst__decode_inst__consume_count_local' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_count_local',
-          'pipeline_inst__decode_inst__consume_one' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_one',
-          'pipeline_inst__decode_inst__consume_one_one' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_one_one',
-          'pipeline_inst__decode_inst__consume_call_jmp_imm' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_call_jmp_imm',
-          'pipeline_inst__decode_inst__decoder_count' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__decoder_count',
-          'pipeline_inst__decode_inst__dec_ready_one_one' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_one_one',
-          'pipeline_inst__decode_inst__dec_ready_call_jmp_imm' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_call_jmp_imm',
-          'pipeline_inst__decode_inst__dec_exception_ud' => 'ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_commands_inst__DOT__dec_exception_ud',
-          'pipeline_inst__decode_inst__eip' => 'ao486__DOT___pipeline_inst_dec_eip',
-          'pipeline_inst__read_inst__rd_eip' => 'ao486__DOT___pipeline_inst_rd_eip',
-          'pipeline_inst__read_inst__rd_busy' => 'ao486__DOT__pipeline_inst__DOT___read_inst_rd_busy',
-          'pipeline_inst__read_inst__rd_ready' => 'ao486__DOT__pipeline_inst__DOT___read_inst_rd_ready',
-          'pipeline_inst__execute_inst__exe_eip' => 'ao486__DOT__pipeline_inst__DOT___execute_inst_exe_eip_final',
-          'memory_inst__read_ac_fault' => 'ao486__DOT___memory_inst_read_ac_fault',
-          'memory_inst__write_ac_fault' => 'ao486__DOT___memory_inst_write_ac_fault',
-          'memory_inst__icache_inst__l1_icache_inst__state' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__state_q',
-          'memory_inst__icache_inst__l1_icache_inst__fillcount' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__fillcount_q',
-          'memory_inst__icache_inst__l1_icache_inst__cache_mux' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__cache_mux_q',
-          'memory_inst__icache_inst__l1_icache_inst__memory_addr_a' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__memory_addr_a_q',
-          'memory_inst__icache_inst__l1_icache_inst__read_addr' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__read_addr_q',
-          'memory_inst__icache_inst__l1_icache_inst__tags_dirty_out' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___dirtyram_q',
-          'memory_inst__icache_inst__l1_icache_inst__LRU_addr' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_addr_q',
-          'memory_inst__icache_inst__l1_icache_inst__LRU_out_0' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_LRUram_q',
-          'memory_inst__icache_inst__l1_icache_inst__LRU_out_1' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_LRUram_q',
-          'memory_inst__icache_inst__l1_icache_inst__LRU_out_2' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_LRUram_q',
-          'memory_inst__icache_inst__l1_icache_inst__LRU_out_3' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_LRUram_q',
-          'memory_inst__icache_inst__l1_icache_inst__tags_read_0' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_tagram_q',
-          'memory_inst__icache_inst__l1_icache_inst__tags_read_1' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_tagram_q',
-          'memory_inst__icache_inst__l1_icache_inst__tags_read_2' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_tagram_q',
-          'memory_inst__icache_inst__l1_icache_inst__tags_read_3' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_tagram_q',
-          'memory_inst__icache_inst__l1_icache_inst__readdata_cache_0' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_ram_q_b',
-          'memory_inst__icache_inst__l1_icache_inst__readdata_cache_1' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_ram_q_b',
-          'memory_inst__icache_inst__l1_icache_inst__readdata_cache_2' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_ram_q_b',
-          'memory_inst__icache_inst__l1_icache_inst__readdata_cache_3' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_ram_q_b',
-          'memory_inst__icache_inst__l1_icache_inst__ram0_q_b' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_0_ram__DOT__q_b',
-          'memory_inst__icache_inst__l1_icache_inst__ram1_q_b' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_1_ram__DOT__q_b',
-          'memory_inst__icache_inst__l1_icache_inst__ram2_q_b' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_2_ram__DOT__q_b',
-          'memory_inst__icache_inst__l1_icache_inst__ram3_q_b' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_3_ram__DOT__q_b',
-          'memory_inst__icache_inst__l1_icache_inst__ram0_address_b_reg_clock0' => 'ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_0_ram__DOT__address_b_reg_clock0_q',
-          'exception_inst__exc_vector' => 'ao486__DOT___exception_inst_exc_vector',
-          'exception_inst__exc_eip' => 'ao486__DOT___exception_inst_exc_eip',
-          'pipeline_inst__write_inst__write_register_inst__es_cache' => 'ao486__DOT__pipeline_inst__DOT__write_inst__DOT___write_register_inst_es_cache'
-        }.freeze
-        COMPUTED = {
-          'pipeline_inst__decode_inst__decode_ready_inst__call_jmp_imm_len' => '{ const auto decoder = root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__decoder[0]; const bool op32 = root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_operand_32bit; if ((decoder & 3u) == 3u) return 2; if ((decoder & 2u) && op32) return 7; if (!(decoder & 2u) && !op32) return 3; return 5; }',
-          'pipeline_inst__decode_inst__decode_regs_inst__after_consume_count' => 'return (root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__decoder_count - root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__consume_count) & 0xfu;',
-          'pipeline_inst__decode_inst__decoder_w0' => 'return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[0];',
-          'pipeline_inst__decode_inst__decoder_w1' => 'return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[1];',
-          'pipeline_inst__decode_inst__decoder_w2' => 'return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[2];',
-          'pipeline_inst__decode_inst__cs_cache' => 'return dut->trace_cs_cache;',
-          'pipeline_inst__write_inst__write_commands_inst__exe_buffer_shifted_w0' => 'return root->ao486__DOT__pipeline_inst__DOT__write_inst__DOT__write_commands_inst__DOT__exe_buffer_shifted[0];',
-          'pipeline_inst__write_inst__write_commands_inst__exe_buffer_shifted_w1' => 'return root->ao486__DOT__pipeline_inst__DOT__write_inst__DOT__write_commands_inst__DOT__exe_buffer_shifted[1];',
-          'pipeline_inst__write_inst__write_commands_inst__exe_buffer_shifted_w2' => 'return root->ao486__DOT__pipeline_inst__DOT__write_inst__DOT__write_commands_inst__DOT__exe_buffer_shifted[2];',
-          'pipeline_inst__write_inst__write_commands_inst__exe_buffer_shifted_w3' => 'return root->ao486__DOT__pipeline_inst__DOT__write_inst__DOT__write_commands_inst__DOT__exe_buffer_shifted[3];',
-          'pipeline_inst__fetch_inst__prefetchfifo_accept_data' => '{ return static_cast<uint64_t>(root->ao486__DOT__pipeline_inst__DOT__fetch_inst__DOT__prefetchfifo_accept_data[0]) | (static_cast<uint64_t>(root->ao486__DOT__pipeline_inst__DOT__fetch_inst__DOT__prefetchfifo_accept_data[1]) << 32); }',
-          'pipeline_inst__fetch_inst__prefetchfifo_accept_tag' => '{ return static_cast<uint64_t>(root->ao486__DOT__pipeline_inst__DOT__fetch_inst__DOT__prefetchfifo_accept_data[2]) & 0xF; }',
-          'pipeline_inst__decode_inst__decoder_lo' => '{ return static_cast<uint64_t>(root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[0]) | (static_cast<uint64_t>(root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[1]) << 32); }'
-        }.freeze
+
         WRITABLE = %w[
           pipeline_inst__acflag
           pipeline_inst__write_inst__acflag
@@ -232,8 +162,99 @@ module RHDL
           memory_inst__tlb_inst__acflag
         ].freeze
 
+        def self.cache_aliases
+          cache = 'memory_inst__icache_inst__l1_icache_inst__'
+          aliases = %w[state fillcount cache_mux memory_addr_a read_addr].to_h do |name|
+            [cache + name, "#{cache}#{name}_q"]
+          end
+          aliases[cache + 'tags_dirty_out'] = "#{cache}_dirtyram_q"
+          aliases[cache + 'LRU_addr'] = "#{cache}LRU_addr_q"
+          { LRU_out: 'LRUram_q', tags_read: 'tagram_q', readdata_cache: 'ram_q_b' }.each do |name, suffix|
+            4.times { |i| aliases["#{cache}#{name}_#{i}"] = "#{cache}_gcache_#{i}_#{suffix}" }
+          end
+          4.times { |i| aliases["#{cache}ram#{i}_q_b"] = "#{cache}gcache_#{i}_ram__q_b" }
+          aliases[cache + 'ram0_address_b_reg_clock0'] = "#{cache}gcache_0_ram__address_b_reg_clock0_q"
+          aliases
+        end
+
+        # firtool may hoist aliases out of their original instance or fold
+        # a derived wire. Keep the debug names stable in either case.
+        ALIASES = {
+          'pipeline_inst__cr0_am' => '_pipeline_inst_cr0_am',
+          'pipeline_inst__wr_int' => '_pipeline_inst_wr_int',
+          'pipeline_inst__wr_int_soft_int' => '_pipeline_inst_wr_int_soft_int',
+          'pipeline_inst__wr_int_vector' => '_pipeline_inst_wr_int_vector',
+          'pipeline_inst__glob_param_1' => '_pipeline_inst_glob_param_1_value',
+          'pipeline_inst__glob_param_2' => '_pipeline_inst_glob_param_2_value',
+          'pipeline_inst__glob_param_3' => '_pipeline_inst_glob_param_3_value',
+          'global_regs_inst__glob_param_1' => '_global_regs_inst_glob_param_1',
+          'global_regs_inst__glob_param_2' => '_global_regs_inst_glob_param_2',
+          'global_regs_inst__glob_param_3' => '_global_regs_inst_glob_param_3',
+          'pipeline_inst__decode_inst__consume_count_local' => 'pipeline_inst__decode_inst__decode_ready_inst__consume_count_local',
+          'pipeline_inst__decode_inst__consume_one' => 'pipeline_inst__decode_inst__decode_ready_inst__consume_one',
+          'pipeline_inst__decode_inst__consume_one_one' => 'pipeline_inst__decode_inst__decode_ready_inst__consume_one_one',
+          'pipeline_inst__decode_inst__consume_call_jmp_imm' => 'pipeline_inst__decode_inst__decode_ready_inst__consume_call_jmp_imm',
+          'pipeline_inst__decode_inst__decoder_count' => 'pipeline_inst__decode_inst__decode_regs_inst__decoder_count',
+          'pipeline_inst__decode_inst__dec_ready_one_one' => 'pipeline_inst__decode_inst__decode_ready_inst__dec_ready_one_one',
+          'pipeline_inst__decode_inst__dec_ready_call_jmp_imm' => 'pipeline_inst__decode_inst__decode_ready_inst__dec_ready_call_jmp_imm',
+          'pipeline_inst__decode_inst__dec_exception_ud' => 'pipeline_inst__decode_inst__decode_commands_inst__dec_exception_ud',
+          'pipeline_inst__decode_inst__eip' => '_pipeline_inst_dec_eip',
+          'pipeline_inst__read_inst__rd_eip' => '_pipeline_inst_rd_eip',
+          'pipeline_inst__read_inst__rd_busy' => 'pipeline_inst___read_inst_rd_busy',
+          'pipeline_inst__read_inst__rd_ready' => 'pipeline_inst___read_inst_rd_ready',
+          'pipeline_inst__execute_inst__exe_eip' => 'pipeline_inst___execute_inst_exe_eip_final',
+          'memory_inst__read_ac_fault' => '_memory_inst_read_ac_fault',
+          'memory_inst__write_ac_fault' => '_memory_inst_write_ac_fault',
+          **cache_aliases,
+          'exception_inst__exc_vector' => '_exception_inst_exc_vector',
+          'exception_inst__exc_eip' => '_exception_inst_exc_eip',
+          'pipeline_inst__write_inst__write_register_inst__es_cache' => 'pipeline_inst__write_inst___write_register_inst_es_cache'
+        }.freeze
+
+        def self.field(name)
+          "ao486__DOT__#{name.gsub('__', '__DOT__')}"
+        end
+
         def self.fields
-          DIRECT.to_h { |name| [name, "ao486__DOT__#{name.gsub('__', '__DOT__')}"] }.merge(ALIASES)
+          result = DIRECT.to_h { |name| [name, field(name)] }
+          ALIASES.each { |name, source| result[name] = field(source) }
+          result
+        end
+
+        # Verilator represents the wide buses as little-endian 32-bit words.
+        def self.low_word_pair(bus)
+          "{ return static_cast<uint64_t>(#{bus}[0]) | (static_cast<uint64_t>(#{bus}[1]) << 32); }"
+        end
+
+        def self.computed
+          decode = 'pipeline_inst__decode_inst'
+          ready = "root->#{field(decode)}__DOT__decode_ready_inst"
+          regs = "root->#{field(decode)}__DOT__decode_regs_inst"
+          decoder = "root->#{field(decode)}__DOT__decoder"
+          write = 'pipeline_inst__write_inst__write_commands_inst__exe_buffer_shifted'
+          fifo = 'pipeline_inst__fetch_inst__prefetchfifo_accept'
+          data = "root->#{field(fifo)}_data"
+
+          result = {}
+          result["#{decode}__decode_ready_inst__call_jmp_imm_len"] = <<~CPP.gsub(/\s+/, ' ').strip
+            {
+              const auto decoder = #{ready}__DOT__decoder[0];
+              const bool op32 = #{ready}__DOT__dec_operand_32bit;
+              if ((decoder & 3u) == 3u) return 2;
+              if ((decoder & 2u) && op32) return 7;
+              if (!(decoder & 2u) && !op32) return 3;
+              return 5;
+            }
+          CPP
+          result["#{decode}__decode_regs_inst__after_consume_count"] =
+            "return (#{regs}__DOT__decoder_count - #{regs}__DOT__consume_count) & 0xfu;"
+          3.times { |i| result["#{decode}__decoder_w#{i}"] = "return #{decoder}[#{i}];" }
+          result["#{decode}__cs_cache"] = 'return dut->trace_cs_cache;'
+          4.times { |i| result["#{write}_w#{i}"] = "return root->#{field(write)}[#{i}];" }
+          result["#{fifo}_data"] = low_word_pair(data)
+          result["#{fifo}_tag"] = "{ return static_cast<uint64_t>(#{data}[2]) & 0xF; }"
+          result["#{decode}__decoder_lo"] = low_word_pair(decoder)
+          result
         end
       end
     end

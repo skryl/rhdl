@@ -2216,6 +2216,25 @@ RSpec.describe 'IR compiler AO486 runner extension' do
     expect(sim.peek('observed_flags')).to eq(0x01)
   end
 
+  it 'provides a valid RTC to DOS time and date requests on each native engine' do
+    %i[interpreter jit compiler].each do |backend|
+      read_clock = lambda do |request|
+        sim = RHDL::Sim::Native::IR::Simulator.new(dos_int1a_harness_json(ax: request), backend: backend)
+        sim.runner_run_cycles(24)
+        expect(sim.peek('observed_flags')).to eq(0)
+        [sim.peek('observed_cx'), sim.peek('observed_dx')].pack('n2').unpack1('H*')
+      ensure
+        sim&.close if sim.respond_to?(:close)
+      end
+
+      time = read_clock.call(0x0200)
+      expect(time).to match(/\A(?:[01]\d|2[0-3])[0-5]\d[0-5]\d00\z/)
+      expect(time).not_to eq('00000000')
+      date = read_clock.call(0x0400)
+      expect(date).to match(/\A\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\z/)
+    end
+  end
+
   it 'returns BIOS tick state through the DOS INT 1Ah runner bridge' do
     sim = RHDL::Sim::Native::IR::Simulator.new(
       dos_int1a_harness_json(ax: 0x0000),

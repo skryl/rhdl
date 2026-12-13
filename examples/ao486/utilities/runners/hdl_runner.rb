@@ -52,46 +52,7 @@ module RHDL
             cylinders: 80,
             drive_type: 4
           }.freeze
-          GENERIC_DOS_STAGE_CHS_HELPER_OFFSET = 0x0332
-          GENERIC_DOS_STAGE_CHS_HELPER_ORIGINAL = [
-            0x2E, 0x8B, 0x16, 0x8D, 0x00, 0x50, 0x8B, 0xC2,
-            0x33, 0xD2, 0x2E, 0xF7, 0x36, 0x85, 0x00, 0x2E,
-            0xA3, 0x8D, 0x00, 0x58, 0x2E, 0xF7, 0x36, 0x85,
-            0x00, 0x8A, 0xF2, 0xB1, 0x06, 0xD2, 0xE4, 0x0A,
-            0xE3, 0x8A, 0xE8, 0x8A, 0xCC, 0x8B, 0xDF, 0x2E,
-            0x8A, 0x16, 0xAD, 0x00, 0x8B, 0xC6, 0xB4, 0x02
-          ].freeze
-          GENERIC_DOS_STAGE_CHS_HELPER_PATCH = (
-            [
-              0x31, 0xD2,
-              0x2E, 0xF7, 0x36, 0x85, 0x00,
-              0x8A, 0xF2,
-              0x88, 0xC5,
-              0x88, 0xD9,
-              0x8B, 0xDF,
-              0x2E, 0x8A, 0x16, 0xAD, 0x00,
-              0x8B, 0xC6,
-              0xB4, 0x02
-            ] + Array.new(GENERIC_DOS_STAGE_CHS_HELPER_ORIGINAL.length - 24, 0x90)
-          ).freeze
-          DOS_INT2F_VECTOR = 0x2F
-          DOS_INT2A_LATE_FALLBACK_AFTER_CYCLES = 4_000_000
-          DOS_INT2A_LATE_FALLBACK_SEGMENT = 0x000F
-          DOS_INT2A_LATE_FALLBACK_OFFSET = 0x40D2
-          DOS_INT2F_WRAPPER_SEGMENT = 0x7000
-          DOS_INT2F_WRAPPER_OFFSET = 0x0000
-          DOS_INT2F_BOOTSTRAP_DOS_SEGMENT = 0x0070
-          DOS_INT2F_BOOTSTRAP_DOS_OFFSET = 0x1CAF
-          DOS_INT2F_LATE_FALLBACK_AFTER_CYCLES = 4_500_000
-          DOS_INT2F_LATE_FALLBACK_AFTER_LBA = 226
-          DOS_INT2F_LATE_FALLBACK_AX = [
-            0x1902, 0x1123, 0x1116, 0xAE00, 0x1119, 0x122E, 0x1125
-          ].freeze
-          DOS_INT12_WRAPPER_SEGMENT = 0x0070
-          DOS_INT12_WRAPPER_OFFSET = 0x03CD
-          DOS_INT12_WRAPPER_SAVED_VECTOR_OFFSET = DOS_INT12_WRAPPER_OFFSET - 4
-          DOS_INT12_BIOS_SEGMENT = 0xF000
-          DOS_INT12_BIOS_OFFSET = 0xF841
+          INT12_VECTOR = 0x12 * 4
           DOS_INT13_RESULT_PORTS = {
             0x0EDC => [:dos_int13_result_ax, 0],
             0x0EDD => [:dos_int13_result_ax, 8],
@@ -236,6 +197,10 @@ module RHDL
             @text_dirty = false
             key_cleared = key_ready ? enqueue_keyboard_byte(key_data.to_i & 0xFF) : false
 
+            if n.positive? && @reset_cycles_remaining.positive? && @memory.key?(0)
+              @post_init_ivt = Array.new(0x400) { |address| @memory[address] }
+            end
+
             n.times do
               committed_writes = nil
               reset_active = @reset_cycles_remaining.positive?
@@ -271,10 +236,6 @@ module RHDL
               unless reset_active
                 record_pc_history if high.anybits?(HIGH_TRACE_CHANGE) || @pc_history.empty?
                 commit_memory_write(committed_writes) if high.anybits?(MEMORY_WRITE)
-                maybe_repair_generic_dos_stage_vars
-                maybe_repair_dos_int12_wrapper_chain
-                maybe_install_late_dos_int2a_fallback
-                maybe_install_late_dos_int2f_fallback
                 handle_interrupt_ack if high.anybits?(HIGH_IRQ_DONE)
                 maybe_seed_post_init_ivt
                 advance_timers
@@ -394,7 +355,7 @@ module RHDL
             @pending_read_burst = nil
             @pending_io_read_data = nil
             @pending_io_write_ack = false
-            @post_init_ivt_seeded = false
+            @post_init_ivt = nil
             @dos_int13_ax = @dos_int13_bx = @dos_int13_cx = @dos_int13_dx = @dos_int13_es = 0
             @dos_int13_result_ax = @dos_int13_result_bx = @dos_int13_result_cx = @dos_int13_result_dx = 0
             @dos_int13_result_flags = 0
@@ -404,8 +365,6 @@ module RHDL
             @dos_int16_ax = @dos_int16_result_ax = @dos_int16_result_flags = 0
             @dos_int1a_ax = @dos_int1a_cx = @dos_int1a_dx = 0
             @dos_int1a_result_ax = @dos_int1a_result_cx = @dos_int1a_result_dx = @dos_int1a_result_flags = 0
-            @generic_dos_stage_vars_repaired = false
-            @generic_dos_stage_bases = [0x0700]
             @keyboard_queue = []
             @keyboard_scan_queue = []
             @serial_output = +''
@@ -417,8 +376,6 @@ module RHDL
             @last_irq_vector = nil
             @pc_history = []
             @host_cycles_total = 0
-            @dos_int2a_fallback_installed = false
-            @dos_int2f_wrapper_installed = false
             write_bios_tick_count(0)
             @memory[0x0470] = 0
             @reset_cycles_remaining = 1
@@ -466,6 +423,25 @@ module RHDL
               byte_addr = addr + index
               @memory[byte_addr] = byte_val
             end
+            check_int12_chain if addr == INT12_VECTOR
+          end
+
+          # A DOS loader can hook the base-memory service with a far jump
+          # through its saved vector. Only repair a proven jump to itself,
+          # at installation time. Never rewrite a valid guest hook.
+          def check_int12_chain
+            vector = runner_read_memory(INT12_VECTOR, 4, mapped: false)
+            offset, segment = vector.pack('C*').unpack('v2')
+            return if offset < 4
+
+            address = (segment << 4) + offset
+            # jmp far cs:[offset - 4]
+            jump = [0x2E, 0xFF, 0x2E] + [offset - 4].pack('v').bytes
+            return unless runner_read_memory(address, 5, mapped: false) == jump
+            return unless runner_read_memory(address - 4, 4, mapped: false) == vector
+
+            bios = [IrRunner::POST_INIT_IVT_SPECIAL_VECTORS.fetch(0x12), IrRunner::POST_INIT_IVT_DEFAULT_SEGMENT]
+            runner_write_memory(address - 4, bios.pack('v2'), mapped: false)
           end
 
           def arm_read_burst_if_needed
@@ -547,48 +523,19 @@ module RHDL
           end
 
           def maybe_seed_post_init_ivt
-            return if @post_init_ivt_seeded
+            return unless @post_init_ivt
 
             helper_active = @pc_history.last.values_at(:trace, :decode).any? do |value|
               (0x8BF3..0x8C03).cover?(value) || (0xE0CC..0xE0D4).cover?(value) || (0x1080..0x10EE).cover?(value)
             end
             return unless helper_active
 
-            120.times { |vector| write_interrupt_vector(vector, 0xF000, 0xFF53) }
-            (0x08..0x0F).each { |vector| write_interrupt_vector(vector, 0xF000, 0xE9E6) }
-            (0x70..0x77).each { |vector| write_interrupt_vector(vector, 0xF000, 0xE9EC) }
-            write_interrupt_vector(0x11, 0xF000, 0xF84D)
-            write_interrupt_vector(0x12, 0xF000, 0xF841)
-            write_interrupt_vector(0x15, 0xF000, IrRunner::DOS_INT15_STUB_OFFSET)
-            write_interrupt_vector(0x2A, 0xF000, IrRunner::DOS_INT2A_STUB_OFFSET)
-            write_interrupt_vector(0x2F, 0xF000, IrRunner::DOS_INT2F_STUB_OFFSET)
-            write_interrupt_vector(0x17, 0xF000, 0xEFD2)
-            write_interrupt_vector(0x18, 0xF000, 0x8666)
-            {
-              0x08 => 0xFEA5, 0x09 => 0xE987, 0x0E => 0xEF57, 0x10 => 0xF065,
-              0x13 => 0xE3FE, 0x14 => 0xE739, 0x16 => 0xE82E, 0x1A => 0xFE6E,
-              0x40 => 0xEC59, 0x70 => 0xFE6E, 0x71 => 0xE987, 0x75 => 0xE2C3
-            }.each { |vector, offset| write_interrupt_vector(vector, 0xF000, offset) }
-            boot_drive_empty = disk_store_for_drive(0).empty?
-            write_interrupt_vector(0x19, boot_drive_empty ? 0xF000 : 0x0000, boot_drive_empty ? 0xE6F2 : IrRunner::DOS_INT19_STUB_ADDR)
-            [0x1D, 0x1F, *(0x60..0x67), *(0x78..0xFF)].each { |vector| clear_interrupt_vector(vector) }
+            load_store!(@memory, @post_init_ivt, 0)
+            @post_init_ivt = nil
             @pic_master_base = 0x08
             @pic_master_mask = 0xB8
             @pit_reload = 65_536
             @pit_counter = 65_536
-            @post_init_ivt_seeded = true
-          end
-
-          def write_interrupt_vector(vector, segment, offset)
-            base = vector * 4
-            @memory[base] = offset & 0xFF
-            @memory[base + 1] = (offset >> 8) & 0xFF
-            @memory[base + 2] = segment & 0xFF
-            @memory[base + 3] = (segment >> 8) & 0xFF
-          end
-
-          def clear_interrupt_vector(vector)
-            write_interrupt_vector(vector, 0, 0)
           end
 
           def read_io_value(address, length)
@@ -928,191 +875,6 @@ module RHDL
               exception_vector: vector, exception_eip: eip
             }
             @pc_history.shift if @pc_history.length > 2048
-          end
-
-          def maybe_repair_generic_dos_stage_vars
-
-            bytes_per_sector = memory_u16(0x7C0B)
-            sectors_per_cluster = @memory.fetch(0x7C0D, 0)
-            reserved_sectors = memory_u16(0x7C0E)
-            fats = @memory.fetch(0x7C10, 0)
-            root_entries = memory_u16(0x7C11)
-            total_sectors_low = memory_u16(0x7C13)
-            sectors_per_fat = memory_u16(0x7C16)
-            sectors_per_track = memory_u16(0x7C18)
-            heads = memory_u16(0x7C1A)
-            hidden_sectors = memory_u32(0x7C1C)
-            total_sectors = if total_sectors_low.zero?
-              memory_u32(0x7C20)
-            else
-              total_sectors_low
-            end
-            return if bytes_per_sector.zero? || sectors_per_cluster.zero?
-
-            root_dir_sectors = ((root_entries * 32) + (bytes_per_sector - 1)) / bytes_per_sector
-            data_start_sector = reserved_sectors + (fats * sectors_per_fat) + root_dir_sectors
-            data_sectors = total_sectors - data_start_sector
-            cluster_count = data_sectors / sectors_per_cluster
-            fat_mode = cluster_count >= 0x0FF6 ? 0x04 : 0x01
-
-            expected = {
-              heads: heads,
-              sectors_per_fat: sectors_per_fat,
-              hidden_sectors: hidden_sectors,
-              bytes_per_sector: bytes_per_sector,
-              reserved_sectors: reserved_sectors,
-              data_start_sector: data_start_sector,
-              total_sectors: total_sectors,
-              sectors_per_track: sectors_per_track,
-              fat_mode: fat_mode,
-              sectors_per_cluster: sectors_per_cluster
-            }
-
-            candidate_bases = @generic_dos_stage_bases.dup
-            current_base = current_stage_cs_base
-            if current_base && generic_dos_stage_header_at?(current_base)
-              @generic_dos_stage_bases << current_base unless @generic_dos_stage_bases.include?(current_base)
-              candidate_bases << current_base
-            end
-
-            candidate_bases.each do |base|
-              next unless generic_dos_stage_header_at?(base)
-
-              repair_generic_dos_stage_vars_at(base, expected)
-              repair_generic_dos_stage_chs_helper_at(base)
-            end
-          end
-
-          def current_stage_cs_base
-            cache = @pc_history.last.fetch(:cs_cache)
-            base_high = (cache >> 56) & 0xFF
-            base_low = (cache >> 16) & 0xFFFFFF
-            (base_high << 24) | base_low
-          end
-
-          def generic_dos_stage_header_at?(base)
-            @memory.fetch(base, 0) == 0xE9 && @memory.fetch(base + 1, 0) == 0xB5
-          end
-
-          def repair_generic_dos_stage_vars_at(base, expected)
-            write_u16(base + 0x85, expected.fetch(:heads)) if memory_u16(base + 0x85).zero?
-            write_u16(base + 0x95, expected.fetch(:sectors_per_fat)) if memory_u16(base + 0x95).zero?
-
-            hidden = expected.fetch(:hidden_sectors)
-            write_u16(base + 0x97, hidden & 0xFFFF) if memory_u16(base + 0x97) != (hidden & 0xFFFF)
-            write_u16(base + 0x99, (hidden >> 16) & 0xFFFF) if memory_u16(base + 0x99) != ((hidden >> 16) & 0xFFFF)
-
-            write_u16(base + 0x9B, expected.fetch(:bytes_per_sector)) if memory_u16(base + 0x9B).zero?
-            write_u16(base + 0x9D, expected.fetch(:reserved_sectors)) if memory_u16(base + 0x9D).zero?
-
-            data_start = expected.fetch(:data_start_sector)
-            write_u16(base + 0xA3, data_start & 0xFFFF) if memory_u16(base + 0xA3).zero? || memory_u16(base + 0xA5) != ((data_start >> 16) & 0xFFFF)
-            write_u16(base + 0xA5, (data_start >> 16) & 0xFFFF) if memory_u16(base + 0xA5) != ((data_start >> 16) & 0xFFFF)
-
-            total = expected.fetch(:total_sectors)
-            write_u16(base + 0xA7, total & 0xFFFF) if memory_u16(base + 0xA7).zero?
-            write_u16(base + 0xA9, (total >> 16) & 0xFFFF) if memory_u16(base + 0xA9) != ((total >> 16) & 0xFFFF)
-
-            write_u16(base + 0xAB, expected.fetch(:sectors_per_track)) if memory_u16(base + 0xAB).zero?
-            @memory[base + 0xAE] = expected.fetch(:fat_mode) & 0xFF if @memory.fetch(base + 0xAE, 0).zero?
-            @memory[base + 0xB7] = expected.fetch(:sectors_per_cluster) & 0xFF if @memory.fetch(base + 0xB7, 0).zero?
-          end
-
-          def repair_generic_dos_stage_chs_helper_at(base)
-            helper_base = base + GENERIC_DOS_STAGE_CHS_HELPER_OFFSET
-            current = read_store(@memory, helper_base, GENERIC_DOS_STAGE_CHS_HELPER_ORIGINAL.length, mapped: false)
-            return if current == GENERIC_DOS_STAGE_CHS_HELPER_PATCH
-            return unless current == GENERIC_DOS_STAGE_CHS_HELPER_ORIGINAL
-
-            load_store!(@memory, GENERIC_DOS_STAGE_CHS_HELPER_PATCH, helper_base)
-          end
-
-          def maybe_repair_dos_int12_wrapper_chain
-            return unless memory_u16(0x12 * 4) == DOS_INT12_WRAPPER_OFFSET
-            return unless memory_u16((0x12 * 4) + 2) == DOS_INT12_WRAPPER_SEGMENT
-
-            wrapper_base = DOS_INT12_WRAPPER_SEGMENT << 4
-            saved_vector_addr = wrapper_base + DOS_INT12_WRAPPER_SAVED_VECTOR_OFFSET
-            return if memory_u16(saved_vector_addr) == DOS_INT12_BIOS_OFFSET &&
-                      memory_u16(saved_vector_addr + 2) == DOS_INT12_BIOS_SEGMENT
-
-            write_u16(saved_vector_addr, DOS_INT12_BIOS_OFFSET)
-            write_u16(saved_vector_addr + 2, DOS_INT12_BIOS_SEGMENT)
-          end
-
-          def maybe_install_late_dos_int2f_fallback
-            return if @dos_int2f_wrapper_installed
-            return unless @host_cycles_total >= DOS_INT2F_LATE_FALLBACK_AFTER_CYCLES
-            return unless @dos_int13_history.any? { |entry| entry[:lba] == DOS_INT2F_LATE_FALLBACK_AFTER_LBA }
-
-            current_offset = memory_u16(DOS_INT2F_VECTOR * 4)
-            current_segment = memory_u16((DOS_INT2F_VECTOR * 4) + 2)
-            if current_offset == DOS_INT2F_WRAPPER_OFFSET &&
-               current_segment == DOS_INT2F_WRAPPER_SEGMENT
-              @dos_int2f_wrapper_installed = true
-              return
-            end
-
-            return unless current_offset == DOS_INT2F_BOOTSTRAP_DOS_OFFSET
-            return unless current_segment == DOS_INT2F_BOOTSTRAP_DOS_SEGMENT
-
-            load_store!(
-              @memory,
-              dos_int2f_late_fallback_wrapper_bytes(current_offset, current_segment),
-              (DOS_INT2F_WRAPPER_SEGMENT << 4) + DOS_INT2F_WRAPPER_OFFSET
-            )
-            write_interrupt_vector(DOS_INT2F_VECTOR, DOS_INT2F_WRAPPER_SEGMENT, DOS_INT2F_WRAPPER_OFFSET)
-            @dos_int2f_wrapper_installed = true
-          end
-
-          def maybe_install_late_dos_int2a_fallback
-            return if @dos_int2a_fallback_installed
-            return unless @host_cycles_total >= DOS_INT2A_LATE_FALLBACK_AFTER_CYCLES
-
-            current_offset = memory_u16(0x2A * 4)
-            current_segment = memory_u16((0x2A * 4) + 2)
-            if current_offset == IrRunner::DOS_INT2A_STUB_OFFSET &&
-               current_segment == IrRunner::DOS_INT2A_STUB_SEGMENT
-              @dos_int2a_fallback_installed = true
-              return
-            end
-
-            return unless current_offset == DOS_INT2A_LATE_FALLBACK_OFFSET
-            return unless current_segment == DOS_INT2A_LATE_FALLBACK_SEGMENT
-
-            write_interrupt_vector(0x2A, IrRunner::DOS_INT2A_STUB_SEGMENT, IrRunner::DOS_INT2A_STUB_OFFSET)
-            @dos_int2a_fallback_installed = true
-          end
-
-          def dos_int2f_late_fallback_wrapper_bytes(old_offset, old_segment)
-            bytes = []
-            DOS_INT2F_LATE_FALLBACK_AX.each do |value|
-              bytes.concat(
-                [
-                  0x9C,
-                  0x3D, value & 0xFF, (value >> 8) & 0xFF,
-                  0x75, 0x02,
-                  0x9D,
-                  0xCF,
-                  0x9D
-                ]
-              )
-            end
-            bytes.concat([0xEA, old_offset & 0xFF, (old_offset >> 8) & 0xFF, old_segment & 0xFF, (old_segment >> 8) & 0xFF])
-            bytes
-          end
-
-          def memory_u16(addr)
-            @memory.fetch(addr, 0) | (@memory.fetch(addr + 1, 0) << 8)
-          end
-
-          def memory_u32(addr)
-            memory_u16(addr) | (memory_u16(addr + 2) << 16)
-          end
-
-          def write_u16(addr, value)
-            @memory[addr] = value & 0xFF
-            @memory[addr + 1] = (value >> 8) & 0xFF
           end
 
           def execute_dos_int10_request
@@ -1638,7 +1400,7 @@ module RHDL
             end
           end
 
-          def seed_cmos_datetime!(cmos, time = Time.now.getlocal)
+          def seed_cmos_datetime!(cmos, time = Time.now.utc)
             seconds = time.sec
             seconds = 1 if time.hour.zero? && time.min.zero? && seconds.zero?
 

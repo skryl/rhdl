@@ -8,6 +8,7 @@
 //! - riscv: RISC-V CPU + MMIO system simulation
 //! - ao486: AO486 CPU-top host simulation
 
+#[path = "../../../common/ao486.rs"]
 pub mod ao486;
 pub mod apple2;
 pub mod cpu8bit;

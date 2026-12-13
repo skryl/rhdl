@@ -125,12 +125,15 @@ module RHDL
         POST_INIT_IVT_SPECIAL_VECTORS = {
           0x11 => 0xF84D,
           0x12 => 0xF841,
-          0x15 => DOS_INT15_STUB_OFFSET,
-          0x2A => DOS_INT2A_STUB_OFFSET,
-          0x2F => DOS_INT2F_STUB_OFFSET,
+          0x15 => 0xF859,
           0x17 => 0xEFD2,
           0x18 => 0x8666,
           0x19 => 0xE6F2
+        }.freeze
+        DOS_SERVICE_VECTORS = {
+          0x15 => DOS_INT15_STUB_OFFSET,
+          0x2A => DOS_INT2A_STUB_OFFSET,
+          0x2F => DOS_INT2F_STUB_OFFSET
         }.freeze
         StepEvent = Struct.new(:cycle, :eip, :consumed, :bytes, keyword_init: true)
         FetchWordEvent = Struct.new(:cycle, :address, :word, keyword_init: true)
@@ -303,6 +306,10 @@ module RHDL
           return self unless @sim
 
           @sim.reset
+          # A previous guest can have replaced the BIOS vectors.
+          if memory_store.key?(0)
+            @sim.runner_load_memory(Array.new(0x400) { |i| memory_store.fetch(i, 0) }, 0, false)
+          end
           sync_runtime_windows!
           self
         end
@@ -840,6 +847,9 @@ module RHDL
         end
 
         def seed_dos_int19_stub_memory!
+          DOS_SERVICE_VECTORS.each do |vector, offset|
+            load_bytes(vector * 4, [offset, POST_INIT_IVT_DEFAULT_SEGMENT].pack('v2').bytes)
+          end
           load_bytes(DOS_INT19_STUB_ADDR, dos_bootstrap_bytes)
           load_bytes(DOS_INT19_VECTOR_ADDR, [DOS_INT19_STUB_ADDR & 0xFF, (DOS_INT19_STUB_ADDR >> 8) & 0xFF, 0x00, 0x00])
         end

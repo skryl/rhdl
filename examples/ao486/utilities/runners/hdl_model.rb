@@ -136,7 +136,7 @@ module RHDL
             reads[name] = "return root->#{path};"
             writes[name] = "root->#{path} = value;" if VerilatorProbes::WRITABLE.include?(name)
           end
-          reads.merge!(VerilatorProbes::COMPUTED)
+          reads.merge!(VerilatorProbes.computed)
           declarations = <<~CPP
             #include "Vao486.h"
             #include "Vao486___024root.h"

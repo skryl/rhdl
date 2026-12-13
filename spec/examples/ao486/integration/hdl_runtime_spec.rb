@@ -5,6 +5,8 @@ require 'rhdl/sim/native/abi'
 require_relative 'support'
 
 RSpec.describe 'AO486 native HDL runtime', timeout: 420 do
+  include Ao486IntegrationSupport
+
   { circt: :arcilator, verilog: :verilator }.each do |mode, backend|
     it "executes the reset vector and BIOS on #{backend} through the headless ABI" do
       skip 'Arcilator unavailable' if mode == :circt && !HdlToolchain.arcilator_available?
@@ -40,6 +42,52 @@ RSpec.describe 'AO486 native HDL runtime', timeout: 420 do
       expect(sim.trace_to_vcd).to include('$timescale', 'trace_wr_eip', '#')
     ensure
       sim&.close if sim&.respond_to?(:close)
+    end
+  end
+
+  it 'leaves guest interrupt handlers and loader data alone after POST' do
+    skip 'Arcilator unavailable' unless HdlToolchain.arcilator_available?
+
+    runner = RHDL::Examples::AO486::ArcilatorRunner.new(headless: true)
+    runner.load_bios
+    runner.load_dos
+    runner.run(cycles: 1_500)
+    sim = runner.sim
+
+    # Reproduce the loader hooking INT 12h. The four bytes preceding its
+    # handler belong to the guest, even when it chains to a different BIOS.
+    vector = [0x03CD, 0x0070].pack('v2').bytes
+    chain = [0x2000, 0xF000].pack('v2').bytes
+    sim.runner_write_memory(0x12 * 4, vector, mapped: false)
+    sim.runner_write_memory(0x0AC9, chain, mapped: false)
+    sim.runner_run_cycles(1)
+    expect(sim.runner_read_memory(0x0AC9, 4, mapped: false)).to eq(chain)
+  ensure
+    runner&.close
+  end
+
+  { arcilator: 1_800, ir: 7_200 }.each do |backend, timeout|
+    it "boots DOS and processes keyboard input on #{backend}", slow: true, timeout: timeout do
+      skip 'Arcilator unavailable' if backend == :arcilator && !HdlToolchain.arcilator_available?
+      skip 'IR compiler unavailable' if backend == :ir && !RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+      options = { headless: true }
+      options[:backend] = :compiler if backend == :ir
+      runner = ao486_runner_classes.fetch(backend).new(**options)
+      runner.load_bios
+      runner.load_dos(path: dos622_disk_path)
+      state = boot_dos622(runner)
+      expect(state[:shell_prompt_detected]).to be(true), runner.render_display
+      expect(runner.render_display).to include('Booting MS-DOS 6.22')
+      expect(runner.read_bytes(0x2A * 4, 4, mapped: false)).to eq([0xD2, 0x40, 0x0F, 0x00])
+
+      runner.send_keys("VER\r")
+      runner.run(cycles: 1_000_000)
+      display = runner.render_display
+      expect(display).to include('A:\\>VER', 'MS-DOS Version 6.22')
+      expect(display).not_to include('Divide overflow')
+    ensure
+      runner&.close if runner.respond_to?(:close)
     end
   end
 end

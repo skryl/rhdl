@@ -1,27 +1,10 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/ao486/utilities/runners/verilator_runner'
+require_relative 'support'
 
 RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
-  def dos622_disk_path
-    File.expand_path('../../../../examples/ao486/software/bin/msdos622_boot.img', __dir__)
-  end
-
-  def boot_dos622(runner)
-    # The real CPU can still be echoing AUTOEXEC.BAT at eight million cycles.
-    # Wait for a stable prompt, not the prefix of a command being echoed.
-    state = runner.run(cycles: 8_000_000)
-    previous = nil
-    40.times do
-      display = runner.render_display
-      break if display == previous && runner.send(:shell_prompt_visible?, display)
-
-      previous = display
-      state = runner.run(cycles: 100_000)
-    end
-    state
-  end
+  include Ao486IntegrationSupport
 
   it 'distinguishes an interactive DOS prompt from an echoed startup command' do
     runner = described_class.new(headless: true)
@@ -556,7 +539,8 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
       "vector_2f=#{vector_2f.inspect}",
       final_display
     ].join("\n")
-    expect(vector_2a).to eq([0x00, 0x8D, 0x00, 0xF0])
+    # The live DOS handler must survive the boot, including late disk reads.
+    expect(vector_2a).to eq([0xD2, 0x40, 0x0F, 0x00])
     expect(final_display).to include('Booting MS-DOS 6.22')
     expect(final_display).to include('A:\\>')
   end
