@@ -12,8 +12,7 @@ impl GbModel for CoreSimulator {
     }
 
     #[inline]
-    fn rise(&mut self, clock: usize) {
-        self.signals[clock] = 1;
+    fn edge(&mut self) {
         self.tick();
     }
 }

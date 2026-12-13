@@ -335,8 +335,8 @@ module RHDL
 
       def run_clock_cycle
         poke_if_available('clk_sys', 0)
-        drive_clock_enable_inputs(falling_edge: false)
-        @sim.evaluate
+        drive_clock_enable_inputs(falling_edge: true)
+        @sim.tick
         update_joypad_input
 
         # Handle memory access

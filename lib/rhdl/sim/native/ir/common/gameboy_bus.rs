@@ -107,7 +107,7 @@ pub trait GbModel {
     type Word: Copy + Into<u128> + From<u8>;
     fn signals(&mut self) -> &mut [Self::Word];
     fn settle(&mut self);
-    fn rise(&mut self, clock: usize);
+    fn edge(&mut self);
 }
 
 pub struct GbBus<'a> {
@@ -222,10 +222,14 @@ impl GbBus<'_> {
             drive(signals, ports.ce_n, u8::from(phase == 4));
             drive(signals, ports.ce_2x, u8::from((phase & 3) == 0));
             self.state.clock_phase = (phase + 1) & 7;
-            model.settle();
+            // The imported PPU clocks LCDC and LYC from !clk_sys. Evaluating
+            // combinational logic alone here would consume that edge without
+            // sampling either register.
+            model.edge();
             self.respond(model.signals(), ports, true);
             self.mirror_writes(model.signals(), ports);
-            model.rise(clock);
+            model.signals()[clock] = M::Word::from(1);
+            model.edge();
             self.sample_lcd(model.signals(), ports);
         }
         // Expose the current address response to probes between batches.

@@ -368,9 +368,11 @@ impl CoreSimulator {
             .enumerate()
             .map(|(slot, &clk_idx)| (clk_idx, slot))
             .collect();
-        let prev_clock_values = vec![0u128; clock_indices.len()];
-        let clock_domain_count = prev_clock_values.len();
-        let next_regs = vec![0u128; seq_targets.len()];
+        // The generated tick ABI uses fixed arrays, including a single
+        // scratch element for a design without clocks or registers.
+        let clock_domain_count = clock_indices.len();
+        let prev_clock_values = vec![0u128; clock_domain_count.max(1)];
+        let next_regs = vec![0u128; seq_targets.len().max(1)];
         let wide_next_reg_words = seq_targets
             .iter()
             .map(|&target_idx| {
@@ -1099,18 +1101,14 @@ impl CoreSimulator {
 
         self.clock_domain_assigns.clear();
         self.clock_domain_assigns.shrink_to_fit();
-        self.next_regs.clear();
-        self.next_regs.shrink_to_fit();
+        // The compiled model still uses next_regs and prev_clock_values on
+        // every edge, and evaluate() still needs the clock index mapping.
         self.seq_exprs.clear();
         self.seq_exprs.shrink_to_fit();
         self.seq_targets.clear();
         self.seq_targets.shrink_to_fit();
         self.seq_clocks.clear();
         self.seq_clocks.shrink_to_fit();
-        self.clock_indices.clear();
-        self.clock_indices.shrink_to_fit();
-        self.prev_clock_values.clear();
-        self.prev_clock_values.shrink_to_fit();
 
         self.ir.exprs.clear();
         self.ir.exprs.shrink_to_fit();

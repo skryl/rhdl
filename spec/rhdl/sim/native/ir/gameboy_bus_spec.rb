@@ -77,6 +77,44 @@ RSpec.describe 'Game Boy CIRCT cartridge interface' do
   end
 
   %i[interpreter jit compiler].each do |backend|
+    it "commits falling-edge LCD control writes across batch boundaries on #{backend}" do
+      component = stub_const('FallingGameBoyClock', Class.new(RHDL::Sim::Component))
+      component.include(RHDL::DSL::Sequential)
+      component.input :clk_sys
+      component.input :ce
+      component.input :pixel, width: 8
+      component.output :lcd_clkena
+      component.output :lcd_data_gb, width: 2
+      component.output :lcdc, width: 8
+      component.output :falling_count, width: 8
+      component.wire :clk_n
+      component.behavior do
+        clk_n <= ~clk_sys
+        lcd_clkena <= ce
+        lcd_data_gb <= lcdc[1..0]
+      end
+      component.sequential clock: :clk_n do
+        lcdc <= pixel
+        falling_count <= falling_count + lit(1, width: 8)
+      end
+
+      sim = RHDL::Sim::Native::IR::Simulator.new(
+        component.to_circt_design, backend: backend, trim_batched_gameboy_state: backend == :compiler
+      )
+      expect(sim.gameboy_mode?).to be(true)
+      sim.run_gb_cycles(1)
+      before = sim.peek('falling_count')
+      sim.poke('pixel', 0x91)
+      sim.run_gb_cycles(1)
+      expect(sim.peek('lcdc')).to eq(0x91)
+      sim.poke('pixel', 0x83)
+      sim.run_gb_cycles(5)
+      expect(sim.peek('lcdc')).to eq(0x83)
+      expect(sim.peek('falling_count')).to eq(before + 6)
+    ensure
+      sim&.close
+    end
+
     it "keeps the imported 8-phase clock enables across batch boundaries on #{backend}" do
       design = RHDL::SpecFixtures::ImportedGameBoyClock.to_circt_design
       sim = RHDL::Sim::Native::IR::Simulator.new(design.runtime_json, backend: backend)

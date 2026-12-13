@@ -122,8 +122,8 @@ pub unsafe extern "C" fn run_gb_cycles(
     signals: *mut u128,
     signals_len: usize,
     n: usize,
-    _old_clocks: *mut u128,
-    _next_regs: *mut u128,
+    old_clocks: *mut u128,
+    next_regs: *mut u128,
     framebuffer: *mut u8,
     state: *mut GbState,
     rom: *const u8,
@@ -140,8 +140,8 @@ pub unsafe extern "C" fn run_gb_cycles(
     use gb_bus::{{GbBus, GbModel, GbPorts}};
     struct Compiled<'a> {{
         signals: &'a mut [u128],
-        old_clocks: [u128; {num_clocks}],
-        next_regs: [u128; {num_regs}],
+        old_clocks: &'a mut [u128; {num_clocks}],
+        next_regs: &'a mut [u128; {num_regs}],
     }}
 
     impl GbModel for Compiled<'_> {{
@@ -160,16 +160,18 @@ pub unsafe extern "C" fn run_gb_cycles(
         }}
 
         #[inline(always)]
-        fn rise(&mut self, clock: usize) {{
-            self.signals[clock] = 1;
-            unsafe {{ tick_inline(self.signals, &mut self.old_clocks, &mut self.next_regs) }};
+        fn edge(&mut self) {{
+            unsafe {{
+                tick(self.signals.as_mut_ptr(), self.signals.len(), self.old_clocks.as_mut_ptr(),
+                     self.next_regs.as_mut_ptr(), false);
+            }}
         }}
     }}
 
     let mut model = Compiled {{
         signals: std::slice::from_raw_parts_mut(signals, signals_len),
-        old_clocks: [0; {num_clocks}],
-        next_regs: [0; {num_regs}],
+        old_clocks: &mut *(old_clocks as *mut [u128; {num_clocks}]),
+        next_regs: &mut *(next_regs as *mut [u128; {num_regs}]),
     }};
     let mut bus = GbBus {{
         rom: std::slice::from_raw_parts(rom, rom_len),

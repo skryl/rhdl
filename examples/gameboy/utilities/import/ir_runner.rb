@@ -202,8 +202,8 @@ module RHDL
 
           def run_clock_cycle
             poke(%w[clk_sys], 0)
-            drive_clock_enable_inputs(falling_edge: false)
-            @sim.evaluate
+            drive_clock_enable_inputs(falling_edge: true)
+            @sim.tick
             handle_memory_access
 
             drive_clock_enable_inputs(falling_edge: false)
