@@ -80,9 +80,9 @@ module Sparc64ParityHelper
 
   module_function
 
-  MAX_COMPILER_RUNTIME_SIGNAL_WIDTH = 128
-  MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH = 128
-  COMPILER_RUNTIME_EXPORT_TIMEOUT = ENV.fetch('SPARC64_COMPILER_RUNTIME_EXPORT_TIMEOUT', 60).to_f
+  LARGE_VECTOR_DESIGN_BYTES = 8 * 1024 * 1024
+  # The complete S1 with real SRAMs takes about 100s to flatten and export.
+  COMPILER_RUNTIME_EXPORT_TIMEOUT = ENV.fetch('SPARC64_COMPILER_RUNTIME_EXPORT_TIMEOUT', 240).to_f
 
   def diagnostic_messages(diagnostics)
     Array(diagnostics).map do |diag|
@@ -242,21 +242,13 @@ module Sparc64ParityHelper
   end
 
   def ir_runtime_report(component_class:, vector_plan:)
-    if (reason = compiler_parity_skip_reason(component_class: component_class))
-      return {
-        success: false,
-        error: reason,
-        fallback_allowed: true
-      }
+    unless native_ir_available?
+      return { success: false, error: 'IR native parity backend unavailable', fallback_allowed: true }
     end
 
     runtime_probe = compiler_runtime_probe(component_class)
     unless runtime_probe[:success]
-      return {
-        success: false,
-        error: "IR compiler runtime export failed: #{runtime_probe[:error]}",
-        fallback_allowed: true
-      }
+      return { success: false, error: "IR compiler runtime export failed: #{runtime_probe[:error]}" }
     end
 
     backend = ir_runtime_backend(component_class: component_class, runtime_json: runtime_probe.fetch(:runtime_json))
@@ -301,6 +293,7 @@ module Sparc64ParityHelper
     backend_label =
       case backend
       when :jit then 'IR JIT'
+      when :interpreter then 'IR interpreter'
       else 'IR compiler'
       end
 
@@ -515,128 +508,32 @@ module Sparc64ParityHelper
     nil
   end
 
+  def native_ir_available?
+    RHDL::Sim::Native::IR::COMPILER_AVAILABLE || RHDL::Sim::Native::IR::JIT_AVAILABLE ||
+      RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+  end
+
   def compiler_parity_skip_reason(component_class:)
-    unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE || RHDL::Sim::Native::IR::JIT_AVAILABLE
-      return 'IR native parity backend unavailable'
-    end
+    return 'IR native parity backend unavailable' unless native_ir_available?
 
-    # A full hierarchy export can take minutes. Check declared widths before
-    # flattening, then check the generated nets, registers and memories too.
-    unsupported_ports = unsupported_ir_ports(component_class, max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH)
-    unless unsupported_ports.empty?
-      port_list = unsupported_ports.first(8).map do |port|
-        "#{port[:name]}(#{port[:width]})"
-      end.join(', ')
-      suffix = unsupported_ports.length > 8 ? ', ...' : ''
-      max_width = unsupported_ports.map { |port| port[:width].to_i }.max.to_i
+    probe = compiler_runtime_probe(component_class)
+    return if probe[:success]
 
-      return "IR native parity currently supports inspected component ports up to #{MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH} bits; " \
-             "#{component_class} exposes #{port_list}#{suffix} (max #{max_width})"
-    end
-
-    unsupported_signals = component_class._signals.filter_map do |signal|
-      { name: signal.name, width: signal.width } if signal.width.to_i > MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
-    end
-    if unsupported_signals.empty?
-      runtime_probe = compiler_runtime_probe(component_class)
-      unless runtime_probe[:success]
-        return "IR native parity runtime export is not available for #{component_class}: #{runtime_probe[:error]}"
-      end
-
-      runtime_json = runtime_probe[:runtime_json]
-
-      unsupported_signals = unsupported_ir_internal_signals(
-        runtime_json: runtime_json,
-        max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
-      )
-    end
-    unless unsupported_signals.empty?
-      signal_list = unsupported_signals.first(8).map do |signal|
-        "#{signal[:name]}(#{signal[:width]})"
-      end.join(', ')
-      suffix = unsupported_signals.length > 8 ? ', ...' : ''
-      max_width = unsupported_signals.map { |signal| signal[:width].to_i }.max.to_i
-
-      return "IR native parity currently supports flattened internal signals up to #{MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH} bits; " \
-             "#{component_class} exposes #{signal_list}#{suffix} (max #{max_width})"
-    end
-
-    backend = ir_runtime_backend(component_class: component_class, runtime_json: runtime_json)
-    return nil if backend == :compiler || backend == :jit
-
-    case backend
-    when :jit_required_for_ports
-      unsupported_ports = unsupported_ir_ports(component_class)
-      port_list = unsupported_ports.first(8).map do |port|
-        "#{port[:name]}(#{port[:width]})"
-      end.join(', ')
-      suffix = unsupported_ports.length > 8 ? ', ...' : ''
-      max_width = unsupported_ports.map { |port| port[:width].to_i }.max.to_i
-
-      "IR native parity requires the IR JIT backend for inspected component ports wider than #{MAX_COMPILER_RUNTIME_SIGNAL_WIDTH} bits; " \
-        "#{component_class} exposes #{port_list}#{suffix} (max #{max_width})"
-    when :jit_required_for_internal_signals
-      unsupported_signals = unsupported_ir_internal_signals(runtime_json: runtime_json)
-      signal_list = unsupported_signals.first(8).map do |signal|
-        "#{signal[:name]}(#{signal[:width]})"
-      end.join(', ')
-      suffix = unsupported_signals.length > 8 ? ', ...' : ''
-      max_width = unsupported_signals.map { |signal| signal[:width].to_i }.max.to_i
-
-      "IR native parity requires the IR JIT backend for flattened internal signals wider than #{MAX_COMPILER_RUNTIME_SIGNAL_WIDTH} bits; " \
-        "#{component_class} exposes #{signal_list}#{suffix} (max #{max_width})"
-    else
-      'IR native parity backend unavailable'
-    end
-
-  rescue StandardError => e
-    port_max_width = component_ports(component_class).map { |port| port[:width].to_i }.max.to_i
-    if port_max_width > MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH
-      "IR native parity currently supports inspected component ports up to #{MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH} bits; " \
-        "#{component_class} exposes ports up to #{port_max_width} bits"
-    else
-      "IR native parity runtime export is not available for #{component_class}: #{e.message}"
-    end
+    "IR native parity runtime export is not available for #{component_class}: #{probe[:error]}"
   end
 
   def ir_runtime_backend(component_class:, runtime_json:)
-    compiler_unsupported_ports = unsupported_ir_ports(component_class)
-    compiler_unsupported_signals = unsupported_ir_internal_signals(runtime_json: runtime_json)
-
-    if compiler_unsupported_ports.empty? && compiler_unsupported_signals.empty?
-      return :compiler if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-      return :jit if RHDL::Sim::Native::IR::JIT_AVAILABLE
-
-      return :backend_unavailable
+    # Each unit runs just a handful of vectors. Avoid a several-minute rustc
+    # build for full CPUs. Long program comparisons exercise the compiler.
+    if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE && runtime_json.is_a?(String) &&
+       runtime_json.bytesize >= LARGE_VECTOR_DESIGN_BYTES
+      return :interpreter
     end
-
-    return :jit if RHDL::Sim::Native::IR::JIT_AVAILABLE && native_ir_supported?(component_class: component_class, runtime_json: runtime_json)
-    return :jit_required_for_ports unless compiler_unsupported_ports.empty?
-    return :jit_required_for_internal_signals unless compiler_unsupported_signals.empty?
+    return :compiler if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+    return :jit if RHDL::Sim::Native::IR::JIT_AVAILABLE
+    return :interpreter if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
     :backend_unavailable
-  end
-
-  def native_ir_supported?(component_class:, runtime_json:)
-    unsupported_ir_ports(component_class, max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH).empty? &&
-      unsupported_ir_internal_signals(runtime_json: runtime_json, max_width: MAX_NATIVE_IR_RUNTIME_SIGNAL_WIDTH).empty?
-  end
-
-  def unsupported_ir_ports(component_class, max_width: MAX_COMPILER_RUNTIME_SIGNAL_WIDTH)
-    component_ports(component_class).select { |port| port[:width].to_i > max_width.to_i }
-  end
-
-  def unsupported_ir_internal_signals(runtime_json:, max_width: MAX_COMPILER_RUNTIME_SIGNAL_WIDTH)
-    runtime_internal_signals(runtime_json).select { |signal| signal[:width].to_i > max_width.to_i }
-  end
-
-  def runtime_internal_signals(runtime_json)
-    runtime_module = first_runtime_module(runtime_json)
-    [
-      *runtime_signal_entries(runtime_module['nets']),
-      *runtime_signal_entries(runtime_module['regs']),
-      *runtime_memory_entries(runtime_module['memories'])
-    ].uniq { |signal| signal[:name] }
   end
 
   def first_runtime_module(runtime_json)
@@ -654,30 +551,6 @@ module Sparc64ParityHelper
         []
       end
     Array(modules).first || {}
-  end
-
-  def runtime_signal_entries(entries)
-    Array(entries).filter_map do |entry|
-      width = (entry['width'] || entry[:width]).to_i
-      next if width <= 0
-
-      {
-        name: (entry['name'] || entry[:name]).to_s,
-        width: width
-      }
-    end
-  end
-
-  def runtime_memory_entries(entries)
-    Array(entries).filter_map do |entry|
-      width = (entry['width'] || entry[:width]).to_i
-      next if width <= 0
-
-      {
-        name: (entry['name'] || entry[:name]).to_s,
-        width: width
-      }
-    end
   end
 
   def sequential_component?(component_class, seen = Set.new)

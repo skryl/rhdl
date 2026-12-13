@@ -1265,88 +1265,38 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
-  it 'uses native IR parity up to 128 bits and skips only truly over-wide modules' do
-    wide_reason = described_class.compiler_parity_skip_reason(component_class: wide_port_component_class)
-    narrow_reason = described_class.compiler_parity_skip_reason(
-      component_class: narrow_port_wide_internal_component_class
-    )
-    too_wide_reason = described_class.compiler_parity_skip_reason(component_class: too_wide_port_component_class)
-
-    allow(described_class).to receive(:compiler_runtime_probe)
-      .with(narrow_port_too_wide_internal_component_class)
-      .and_return(
-        success: true,
-        runtime_json: {
-          'modules' => [
-            {
-              'nets' => [{ 'name' => 'wide_state', 'width' => 160 }],
-              'regs' => [],
-              'memories' => []
-            }
-          ]
-        }
-      )
-
-    too_wide_internal_reason = described_class.compiler_parity_skip_reason(
-      component_class: narrow_port_too_wide_internal_component_class
-    )
-
-    aggregate_failures do
-      if RHDL::Sim::Native::IR::COMPILER_AVAILABLE || RHDL::Sim::Native::IR::JIT_AVAILABLE
-        expect(wide_reason).to be_nil
-        expect(narrow_reason).to be_nil
-      else
-        expect(wide_reason).to eq('IR native parity backend unavailable')
-        expect(narrow_reason).to eq('IR native parity backend unavailable')
-      end
-
-      expect(too_wide_reason).to include('din(160)', 'dout(160)', '128 bits')
-      expect(too_wide_internal_reason).to include('wide_state(160)', '128 bits')
-    end
-  end
-
-  it 'detects over-wide ports and wires before exporting a flattened native runtime' do
+  it 'uses the native engine for both 128-bit and 160-bit ports and internal nets' do
     require_native_ir_parity_backends!
-    expect(described_class).not_to receive(:compiler_runtime_probe)
-
-    expect(described_class.compiler_parity_skip_reason(component_class: too_wide_port_component_class))
-      .to include('din(160)', 'dout(160)')
-    expect(described_class.compiler_parity_skip_reason(component_class: narrow_port_too_wide_internal_component_class))
-      .to include('wide_state(160)')
+    [wide_port_component_class, narrow_port_wide_internal_component_class,
+     too_wide_port_component_class, narrow_port_too_wide_internal_component_class].each do |component|
+      expect(described_class.compiler_parity_skip_reason(component_class: component)).to be_nil
+      probe = described_class.send(:compiler_runtime_probe, component)
+      expect(probe.fetch(:success)).to be(true)
+      backend = described_class.ir_runtime_backend(
+        component_class: component, runtime_json: probe.fetch(:runtime_json)
+      )
+      expect(backend).to eq(RHDL::Sim::Native::IR::COMPILER_AVAILABLE ? :compiler : :jit)
+    end
   end
 
-  it 'routes 128-bit parity through the compiler backend and reserves JIT for truly over-wide modules' do
-    runtime_probe = described_class.send(:compiler_runtime_probe, wide_port_component_class)
-
-    skip runtime_probe[:error] unless runtime_probe[:success]
-    expect(runtime_probe[:runtime_json]).to be_a(String)
-    expect(JSON.parse(runtime_probe[:runtime_json], max_nesting: false)).to include('circt_json_version' => 1)
-
-    backend = described_class.ir_runtime_backend(
-      component_class: wide_port_component_class,
-      runtime_json: runtime_probe[:runtime_json]
-    )
-    narrow_backend = described_class.ir_runtime_backend(
-      component_class: wide_component_class,
-      runtime_json: described_class.send(:compiler_runtime_probe, wide_component_class).fetch(:runtime_json)
-    )
-    too_wide_backend = described_class.ir_runtime_backend(
+  it 'reads all bits of a 160-bit pin through the native simulation ABI' do
+    require_native_ir_parity_backends!
+    word = (1 << 159) | (1 << 96) | 0xAB
+    report = described_class.ir_runtime_report(
       component_class: too_wide_port_component_class,
-      runtime_json: described_class.send(:compiler_runtime_probe, too_wide_port_component_class).fetch(:runtime_json)
+      vector_plan: { steps: [{ inputs: { din: word } }], sequential: false }
     )
+    expect(report[:success]).to be(true), report[:error]
+    expect(report[:results]).to eq([{ dout: word }])
+  end
 
-    aggregate_failures do
-      expected_narrow_backend = if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-                                  :compiler
-                                elsif RHDL::Sim::Native::IR::JIT_AVAILABLE
-                                  :jit
-                                else
-                                  :backend_unavailable
-                                end
-      expect(backend).to eq(expected_narrow_backend)
-      expect(narrow_backend).to eq(expected_narrow_backend)
-      expect(too_wide_backend).to eq(:jit_required_for_ports)
-    end
+  it 'keeps full-system vector checks on a native backend without a large dynamic compilation' do
+    skip 'IR interpreter unavailable' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+
+    expect(described_class.ir_runtime_backend(
+      component_class: narrow_port_too_wide_internal_component_class,
+      runtime_json: ' ' * (8 * 1024 * 1024)
+    )).to eq(:interpreter)
   end
 
   it 'returns a principled compiler parity skip when runtime export itself fails' do
@@ -1416,10 +1366,10 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
-  it 'falls back to Ruby parity when native IR rejects over-wide ports', timeout: 180 do
-    skip 'verilator not available' unless HdlToolchain.verilator_available?
+  it 'matches 160-bit native port values against Verilator', timeout: 180 do
+    require_native_ir_parity_backends!
 
-    Dir.mktmpdir('sparc64_parity_helper_ruby_port_fallback') do |dir|
+    Dir.mktmpdir('sparc64_parity_helper_native_port') do |dir|
       module_path = write(File.join(dir, 'rtl', 'too_wide_port_probe.v'), too_wide_port_verilog)
 
       report = described_class.parity_report(
@@ -1432,32 +1382,17 @@ RSpec.describe Sparc64ParityHelper do
 
       aggregate_failures do
         expect(report[:match]).to be(true), report[:mismatch] || report[:error] || report.inspect
-        expect(report[:runtime_backend]).to eq(:ruby)
-        expect(report[:native_ir_error]).to include('din(160)', 'dout(160)', '128 bits')
+        expect(report[:runtime_backend]).to satisfy { |backend| %i[compiler jit].include?(backend) }
+        expect(report[:native_ir_error]).to be_nil
         expect(report[:ir_results]).to eq(report[:runtime_results])
       end
     end
   end
 
-  it 'falls back to Ruby parity when native IR rejects over-wide internal signals', timeout: 180 do
-    skip 'verilator not available' unless HdlToolchain.verilator_available?
+  it 'matches 160-bit native internal nets against Verilator', timeout: 180 do
+    require_native_ir_parity_backends!
 
-    allow(described_class).to receive(:compiler_runtime_probe)
-      .with(narrow_port_too_wide_internal_component_class)
-      .and_return(
-        success: true,
-        runtime_json: {
-          'modules' => [
-            {
-              'nets' => [{ 'name' => 'wide_state', 'width' => 160 }],
-              'regs' => [],
-              'memories' => []
-            }
-          ]
-        }
-      )
-
-    Dir.mktmpdir('sparc64_parity_helper_ruby_internal_fallback') do |dir|
+    Dir.mktmpdir('sparc64_parity_helper_native_internal') do |dir|
       module_path = write(
         File.join(dir, 'rtl', 'narrow_ports_too_wide_internal.v'),
         narrow_port_too_wide_internal_verilog
@@ -1473,13 +1408,27 @@ RSpec.describe Sparc64ParityHelper do
 
       aggregate_failures do
         expect(report[:match]).to be(true), report[:mismatch] || report[:error] || report.inspect
-        expect(report[:runtime_backend]).to eq(:ruby)
-        expect(report[:native_ir_error]).to include('wide_state(160)', '128 bits')
+        expect(report[:runtime_backend]).to satisfy { |backend| %i[compiler jit].include?(backend) }
+        expect(report[:native_ir_error]).to be_nil
       end
     end
   end
 
-  it 'falls back to Ruby parity when native IR runtime export is unavailable', timeout: 180 do
+  it 'reports a failed native export even if Ruby can simulate the design' do
+    require_native_ir_parity_backends!
+    component = too_wide_port_component_class
+    allow(described_class).to receive(:compiler_runtime_probe).with(component).and_return(
+      success: false, error: 'Timeout::Error: compiler runtime export exceeded timeout'
+    )
+    report = described_class.parity_runtime_report(
+      component_class: component, vector_plan: { steps: [{ inputs: { din: 123 } }], sequential: false }
+    )
+
+    expect(report[:success]).to be(false)
+    expect(report[:error]).to include('Timeout::Error')
+  end
+
+  it 'falls back to Ruby parity when the native engines are not installed', timeout: 180 do
     skip 'verilator not available' unless HdlToolchain.verilator_available?
 
     ruby_fallback_component_class = stub_const('Sparc64ParityRubyFallbackFixture', Class.new(RHDL::Sim::Component) do
@@ -1495,12 +1444,9 @@ RSpec.describe Sparc64ParityHelper do
       end
     end)
 
-    allow(described_class).to receive(:compiler_runtime_probe)
-      .with(ruby_fallback_component_class)
-      .and_return(
-        success: false,
-        error: 'Timeout::Error: compiler runtime export exceeded 60.0 second timeout'
-      )
+    %w[COMPILER JIT INTERPRETER].each do |backend|
+      stub_const("RHDL::Sim::Native::IR::#{backend}_AVAILABLE", false)
+    end
 
     Dir.mktmpdir('sparc64_parity_helper_ruby_runtime_export_fallback') do |dir|
       module_path = write(File.join(dir, 'rtl', 'ruby_fallback_probe.v'), simple_passthrough_verilog)
@@ -1516,10 +1462,7 @@ RSpec.describe Sparc64ParityHelper do
       aggregate_failures do
         expect(report[:match]).to be(true), report[:mismatch] || report[:error] || report.inspect
         expect(report[:runtime_backend]).to eq(:ruby)
-        expect(report[:native_ir_error]).to include(
-          'IR native parity runtime export is not available',
-          'Timeout::Error'
-        )
+        expect(report[:native_ir_error]).to include('IR native parity backend unavailable')
       end
     end
   end
