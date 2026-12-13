@@ -7,7 +7,9 @@ require_relative '../../../../examples/gameboy/utilities/runners/verilator_runne
 require_relative '../../../../examples/gameboy/utilities/clock_enable_waveform'
 
 RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
-  let(:runner) { described_class.allocate }
+  let(:runner) do
+    described_class.allocate.tap { |instance| instance.instance_variable_set(:@component_ports, []) }
+  end
   let(:minimal_gb_module) do
     <<~VERILOG
       module gb(
@@ -748,16 +750,10 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
 
   describe '#c_cart_feed_lines' do
     before do
-      allow(runner).to receive(:resolve_port_name).with('ext_bus_addr').and_return('ext_bus_addr')
-      allow(runner).to receive(:resolve_port_name).with('ext_bus_a15').and_return('ext_bus_a15')
-      allow(runner).to receive(:resolve_port_name).with('cart_do').and_return('cart_do')
-      allow(runner).to receive(:resolve_port_name).with('cart_oe').and_return('cart_oe')
-      allow(runner).to receive(:resolve_port_name).with('cart_wr').and_return('cart_wr')
-      allow(runner).to receive(:resolve_port_name).with('cart_di').and_return('cart_di')
-      allow(runner).to receive(:resolve_port_name).with('cart_rd').and_return('cart_rd')
+      runner.instance_variable_set(:@component_ports, %w[ext_bus_addr ext_bus_a15 cart_do cart_oe cart_wr cart_di cart_rd])
     end
 
-    it 'keeps the delayed cartridge pipeline for direct verilog runs' do
+    it 'drives cartridge data immediately for direct Verilog runs' do
       runner.instance_variable_set(:@direct_verilog_source_plan, { resolved_root: '/tmp/import' })
 
       lines = runner.send(:c_cart_feed_lines, indent: '  ')
@@ -768,7 +764,14 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       expect(lines).not_to include('ctx->dut->cart_do = ctx->cart_do_latched;')
     end
 
-    it 'drives the delayed cartridge latch for generated HDL runs' do
+    it 'drives cartridge data immediately for the DMG top in single-step mode' do
+      runner.instance_variable_get(:@component_ports).concat(%w[speedup debug_pc])
+      lines = runner.send(:c_cart_feed_lines, indent: '  ')
+      expect(lines).to include('ctx->dut->cart_do = read_active ? cart_read_byte(ctx, full_addr) : 0xFFu;')
+      expect(lines).not_to include('ctx->dut->cart_do = ctx->cart_do_latched;')
+    end
+
+    it 'drives the delayed cartridge latch for generated HDL without single-step mode' do
       runner.instance_variable_set(:@direct_verilog_source_plan, nil)
 
       lines = runner.send(:c_cart_feed_lines, indent: '  ')
@@ -1039,10 +1042,18 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
   describe '#cpu_state' do
     before do
       allow(runner).to receive(:verilator_peek).and_return(0)
+      allow(runner).to receive(:debug_port_available?).with('debug_halt_n').and_return(false)
       allow(runner).to receive(:debug_port_available?).with('debug_pc').and_return(true)
       allow(runner).to receive(:simulator_type).and_return(:hdl_verilator)
       runner.instance_variable_set(:@cycles, 500)
       runner.instance_variable_set(:@halted, false)
+    end
+
+    it 'reports the active-low CPU HALT output when available' do
+      allow(runner).to receive(:debug_port_available?).with('debug_halt_n').and_return(true)
+      allow(runner).to receive(:verilator_peek).with('debug_halt_n').and_return(0, 1)
+      expect(runner.cpu_state[:halted]).to be(true)
+      expect(runner.halted?).to be(false)
     end
 
     it 'falls back to bus pc when debug pc is zero' do

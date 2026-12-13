@@ -14,8 +14,6 @@ require_relative '../../../../examples/gameboy/utilities/clock_enable_waveform'
 # - ce:    4MHz clock enable
 # - ce_n:  4MHz inverted clock enable (180 degrees out of phase)
 # - ce_2x: 8MHz clock enable for GBC double speed mode
-#
-# In IR simulation, ce is always ~pause (no clock division).
 
 RSpec.describe 'GameBoy SpeedControl' do
   def clock_cycle(component)
@@ -142,6 +140,28 @@ RSpec.describe 'GameBoy SpeedControl' do
         expect(sequence).to eq(
           8.times.map { |phase| RHDL::Examples::GameBoy::ClockEnableWaveform.values_for_phase(phase) }
         )
+      end
+
+      it 'runs one DMG clock per step in speedup mode and still respects pause' do
+        4.times { clock_cycle(speed_ctrl) }
+        speed_ctrl.set_input(:speedup, 1)
+        speed_ctrl.propagate
+        enables = -> { %i[ce ce_n ce_2x].map { |pin| speed_ctrl.get_output(pin) } }
+
+        9.times do
+          expect(enables.call).to eq([1, 0, 1])
+          clock_cycle(speed_ctrl)
+        end
+
+        speed_ctrl.set_input(:pause, 1)
+        speed_ctrl.propagate
+        expect(enables.call).to eq([0, 0, 0])
+        speed_ctrl.set_input(:speedup, 0)
+        speed_ctrl.set_input(:pause, 0)
+        speed_ctrl.propagate
+        expect(enables.call).to eq([1, 0, 1])
+        clock_cycle(speed_ctrl)
+        expect(enables.call).to eq([0, 0, 0])
       end
 
       it 'suppresses all clock enables while paused' do

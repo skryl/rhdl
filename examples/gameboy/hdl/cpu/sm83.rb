@@ -126,6 +126,7 @@ module RHDL
     # Help registers
     wire :ir, width: 8          # Instruction register
     wire :wz, width: 16         # Temporary address register (WZ/TmpAddr)
+    wire :incdec_result, width: 8
     wire :di_reg, width: 8      # Data input latch
 
     # State machine
@@ -891,8 +892,8 @@ module RHDL
       # Explicit conditions for each instruction type that reads operands from PC
       # IMPORTANT: All conditions are gated by ~int_cycle to prevent PC changes during interrupt handling
       inc_pc <= ~int_cycle & (
-                # M1: opcode fetch increments PC
-                ((m_cycle == lit(1, width: 3)) & ~halt) |
+                # Fetch HALT once. Hold the following address while injecting idle NOPs.
+                ((m_cycle == lit(1, width: 3)) & ~halt_ff) |
                 # LD r, n (0x06, 0x0E, 0x16, 0x1E, 0x26, 0x2E, 0x3E) - M2 reads immediate
                 (is_ld_r_n & (m_cycle == lit(2, width: 3))) |
                 # LD (HL), n (0x36) - M2 reads immediate
@@ -948,23 +949,21 @@ module RHDL
       # N flag (bit 6) - set for sub ops
       n_bit = mux((alu_op == lit(2, width: 4)) | (alu_op == lit(3, width: 4)) | (alu_op == lit(7, width: 4)),
                   lit(0x40, width: 8), lit(0, width: 8))
-      # H flag (bit 5) - Half-carry for 8-bit ALU ops
-      # ADD/ADC: H set when carry from bit 3 to bit 4 (low nibble overflow)
-      # SUB/SBC/CP: H set when borrow from bit 4 (low nibble underflow)
-      h_add_sum = cat(lit(0, width: 1), bus_a[3..0]) + cat(lit(0, width: 1), bus_b[3..0])
-      h_add = h_add_sum[4]  # Carry out of bit 3
-      h_sub = bus_a[3..0] < bus_b[3..0]  # Borrow for subtraction
-      h_bit = mux((alu_op == lit(0, width: 4)) | (alu_op == lit(1, width: 4)),
-                  mux(h_add, lit(0x20, width: 8), lit(0, width: 8)),  # ADD/ADC half-carry
-                  mux((alu_op == lit(2, width: 4)) | (alu_op == lit(3, width: 4)) | (alu_op == lit(7, width: 4)),
-                      mux(h_sub, lit(0x20, width: 8), lit(0, width: 8)),  # SUB/SBC/CP half-borrow
-                      lit(0, width: 8)))
-      # C flag (bit 4)
-      c_bit = mux((alu_op == lit(0, width: 4)) | (alu_op == lit(1, width: 4)),
-                  mux((bus_a + bus_b)[8], lit(0x10, width: 8), lit(0, width: 8)),
-                  mux((alu_op == lit(2, width: 4)) | (alu_op == lit(3, width: 4)) | (alu_op == lit(7, width: 4)),
-                      mux(bus_b > bus_a, lit(0x10, width: 8), lit(0, width: 8)),
-                      lit(0, width: 8)))
+      # The half carry/borrow into bit 4 is the XOR of the input bits
+      # and the result bit. This includes any carry-in for ADC and SBC.
+      add_op = (alu_op == lit(0, width: 4)) | (alu_op == lit(1, width: 4))
+      sub_op = (alu_op == lit(2, width: 4)) | (alu_op == lit(3, width: 4)) | (alu_op == lit(7, width: 4))
+      half = (bus_a ^ bus_b ^ alu_result)[4]
+      h_flag = ((add_op | sub_op) & half) | (alu_op == lit(4, width: 4))  # AND sets H
+      h_bit = mux(h_flag, lit(0x20, width: 8), lit(0, width: 8))
+
+      # Widen before adding carry-in so that 0xFF + 1 cannot wrap.
+      use_carry = (alu_op == lit(1, width: 4)) | (alu_op == lit(3, width: 4))
+      rhs = cat(lit(0, width: 1), bus_b) + (use_carry & f_reg[FLAG_C])
+      carry = (add_op & (bus_a + rhs)[8]) | (sub_op & (rhs > bus_a))
+      c_bit = mux(carry, lit(0x10, width: 8), lit(0, width: 8))
+      # INC/DEC affect Z, N and H but leave the carry bit unchanged.
+      c_bit = mux(is_inc_r | is_dec_r, f_reg & lit(0x10, width: 8), c_bit)
       alu_flags <= (z_bit | n_bit | h_bit | c_bit)
 
       # -----------------------------------------------------------------------
@@ -1118,7 +1117,7 @@ module RHDL
                   mux(is_ld_hl_r, bus_b,
                   mux((ir == lit(0x36, width: 8)) & (m_cycle == lit(3, width: 3)), wz[7..0],
                   mux(((ir == lit(0x34, width: 8)) | (ir == lit(0x35, width: 8))) & (m_cycle == lit(3, width: 3)),
-                      alu_result,  # INC/DEC (HL) - write ALU result back
+                      incdec_result,  # INC/DEC (HL) - write back the M2 result
                   mux(is_ld_nn_sp_m4, sp[7..0],  # LD (nn),SP M4: SP low byte
                   mux(is_ld_nn_sp_m5, sp[15..8], # LD (nn),SP M5: SP high byte
                       acc)))))))))))))
@@ -1267,6 +1266,7 @@ module RHDL
 
       # Bus control
       m1_n: 1, mreq_n: 1, rd_n: 1, wr_n: 1,
+      incdec_result: 0x00,
       di_reg: 0x00
     } do
 
@@ -1474,6 +1474,11 @@ module RHDL
       is_cb_res_seq = cb_prefix & (cb_op_type_seq == lit(2, width: 2))  # RES
       is_cb_write_seq = is_cb_rot_seq | is_cb_set_seq | is_cb_res_seq
       is_cb_write_m2_seq = is_cb_write_seq & ~cb_is_hl_operand_seq & (m_cycle == lit(2, width: 3))
+
+      # The read and write phases of INC/DEC (HL) use different ALU inputs.
+      incdec_hl = (is_inc_r | is_dec_r) & (ir[5..3] == lit(6, width: 3))
+      incdec_result <= mux(clken & incdec_hl & (m_cycle == lit(2, width: 3)) & (t_state == lit(3, width: 3)),
+                           alu_result, incdec_result)
 
       # Combined f_reg update - all conditions in priority order
       # POP AF loads F from memory at M2 (low byte, with lower 4 bits masked to 0)
@@ -1842,13 +1847,14 @@ module RHDL
       # 5. read_to_reg with write_reg==7 - LD A,r / INC A / DEC A
       # 6. rot_akku - Rotate accumulator (RLCA/RLA/RRCA/RRA)
       # 7. cpl_op - Complement A
-      # Note: CP (alu_op==7) tests but doesn't store result
+      # INC/DEC are written through the selected register or memory port.
+      writes_acc = save_alu & ~is_inc_r & ~is_dec_r & (alu_op != lit(7, width: 4))
       acc <= mux(clken & is_pop_af_seq & is_pop_m3_seq & (t_state == lit(3, width: 3)),
                  di_reg,  # POP AF - high byte (A) at M3
              mux(clken & is_cb_write_m2_seq & (cb_dest_reg == lit(7, width: 3)) & (t_state == lit(3, width: 3)),
                  cb_result,  # CB rot/set/res A at M2
-             mux(clken & save_alu & (t_state == lit(3, width: 3)) & (alu_op != lit(7, width: 4)),
-                 alu_result,  # Save ALU result (ADD/SUB/AND/OR/XOR/INC/DEC, but not CP)
+             mux(clken & writes_acc & (t_state == lit(3, width: 3)),
+                 alu_result,
              mux(clken & read_to_acc & (t_state == lit(3, width: 3)),
                  di_reg,  # Load from memory
              mux(clken & read_to_reg & (write_reg == lit(7, width: 3)) & (t_state == lit(3, width: 3)),

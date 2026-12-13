@@ -440,13 +440,13 @@ module RHDL
           l: verilator_peek('debug_l') || 0,
           sp: sp_reg || 0,
           cycles: @cycles,
-          halted: @halted,
+          halted: halted?,
           simulator_type: simulator_type
         }
       end
 
       def halted?
-        @halted
+        debug_port_available?('debug_halt_n') ? verilator_peek('debug_halt_n').zero? : @halted
       end
 
       def cycle_count
@@ -1022,6 +1022,7 @@ module RHDL
           'lcd_vsync' => resolve_port_name('lcd_vsync'),
           'lcd_on' => resolve_port_name('lcd_on'),
           'joystick' => resolve_port_name('joystick'),
+          'debug_halt_n' => resolve_port_name('debug_halt_n'),
           'debug_pc' => resolve_port_name('debug_pc', 'debug_cpu_pc'),
           'debug_acc' => resolve_port_name('debug_acc', 'debug_cpu_acc'),
           'debug_f' => resolve_port_name('debug_f'),
@@ -1494,8 +1495,12 @@ module RHDL
         File.basename(@direct_verilog_source_plan[:source_verilog_path].to_s) == 'gameboy.v'
       end
 
+      def dmg_step?
+        resolve_port_name('speedup') && resolve_port_name('debug_pc')
+      end
+
       def immediate_cartridge_response?
-        direct_verilog_mode?
+        direct_verilog_mode? || dmg_step?
       end
 
       def selected_verilog_source_path
@@ -1791,6 +1796,8 @@ module RHDL
         write_watch = c_cpu_write_watch_lines(indent: '        ')
         cart_feed = c_cart_feed_lines(indent: '        ')
         joypad_feed = c_joypad_drive_lines(indent: '        ')
+        # The hand-written DMG top and native runner start at the first instruction.
+        # Imported systems still need their external reset and download sequence.
         ce_feed_low = c_ce_drive_lines(indent: '        ')
         ce_feed_high = c_ce_drive_lines(indent: '        ')
         reset_cycle_advance = '              ctx->clk_counter++;'
@@ -2208,9 +2215,9 @@ module RHDL
               ctx->ff40_write_count = 0;
               ctx->ff50_write_count = 0;
       #{constant_tieoffs}
-              // Hold reset high and clock a few times to properly reset sequential logic
+              // Assert reset before the first active clock edge.
               ctx->dut->reset = 1;
-              for (int i = 0; i < 10; i++) {
+              for (int i = 0; i < #{dmg_step? ? 1 : 10}; i++) {
                   ctx->dut->clk_sys = 0;
           #{ce_feed_low}
                   ctx->dut->eval();
@@ -2262,7 +2269,7 @@ module RHDL
           end}
               // Release reset and clock to let the system initialize
               ctx->dut->reset = 0;
-              for (int i = 0; i < 100; i++) {
+              for (int i = 0; i < #{dmg_step? ? 0 : 100}; i++) {
                   ctx->dut->clk_sys = 0;
           #{ce_feed_low}
                   ctx->dut->eval();
@@ -2513,9 +2520,8 @@ module RHDL
               }
           }
 
-          // Batch cycle execution - runs until n_cycles CPU cycles completed
-          // CPU cycles occur every 8 system clocks (SpeedControl divider)
-          // This aligns with IR Compiler which counts effective CPU cycles
+          // Count system clock edges. The DMG top in speedup mode advances
+          // one CPU clock on each edge. Imported tops provide their own enables.
           void sim_run_cycles(void* sim, unsigned int n_cycles, struct GbCycleResult* result) {
               SimContext* ctx = static_cast<SimContext*>(sim);
               result->cycles_run = 0;
@@ -2542,7 +2548,7 @@ module RHDL
           #{write_watch}
                   ctx->dut->eval();
 
-                  // Count every system clock as a CPU cycle
+                  // Count the completed system clock.
                   ctx->clk_counter++;
                   result->cycles_run++;
 
@@ -2798,6 +2804,7 @@ module RHDL
         @clock_enable_phase = 0
         verilator_poke('clk_sys', 0)
         verilator_poke('reset', 0)
+        poke_if_available('speedup', 1) if dmg_step?
         drive_clock_enable_inputs(falling_edge: false)
         poke_if_available('joystick', 0xFF)  # All buttons released
         @joystick_state = 0xFF

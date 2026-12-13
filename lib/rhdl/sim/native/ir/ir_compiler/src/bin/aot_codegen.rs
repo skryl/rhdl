@@ -43,22 +43,7 @@ pub unsafe extern "C" fn run_cpu_cycles(
     if !has_gameboy {
         code.push_str(
             r#"
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct GbLcdState {
-    pub x: u32,
-    pub y: u32,
-    pub prev_clkena: u32,
-    pub prev_vsync: u32,
-    pub frame_count: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct GbCycleResult {
-    pub cycles_run: usize,
-    pub frames_completed: u32,
-}
+pub use crate::extensions::gameboy::{GbCycleResult, GbState};
 
 #[no_mangle]
 pub unsafe extern "C" fn run_gb_cycles(
@@ -68,7 +53,7 @@ pub unsafe extern "C" fn run_gb_cycles(
     _old_clocks: *mut u128,
     _next_regs: *mut u128,
     _framebuffer: *mut u8,
-    _lcd_state: *mut GbLcdState,
+    _state: *mut GbState,
     _rom: *const u8,
     _rom_len: usize,
     _vram: *mut u8,

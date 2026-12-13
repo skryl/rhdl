@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+module RHDL::SpecFixtures
+  class GameBoyBus < RHDL::HDL::SequentialComponent
+    include RHDL::DSL::Behavior
+    include RHDL::DSL::Sequential
+
+    input :clk_sys
+    input :reset
+    input :speedup
+    input :cart_do, width: 8
+    input :address, width: 15
+    input :write
+    input :data, width: 8
+    output :ext_bus_addr, width: 15
+    output :ext_bus_a15
+    output :cart_rd
+    output :cart_wr
+    output :cart_di, width: 8
+    output :sample, width: 8
+    output :lcd_clkena
+    output :lcd_data_gb, width: 2
+    output :divider, width: 3
+    output :ce
+    wire :speed_ctrl__clkdiv, width: 3
+
+    behavior do
+      ce <= speedup
+      lcd_clkena <= ce
+      lcd_data_gb <= cart_do[1..0]
+      ext_bus_a15 <= lit(0, width: 1)
+      ext_bus_addr <= address
+      cart_rd <= ~write
+      cart_wr <= write
+      cart_di <= data
+      divider <= speed_ctrl__clkdiv
+    end
+
+    sequential clock: :clk_sys, reset: :reset, reset_values: { sample: 0, speed_ctrl__clkdiv: 0 } do
+      sample <= cart_do
+      speed_ctrl__clkdiv <= speed_ctrl__clkdiv + lit(1, width: 3)
+    end
+  end
+end
+
+RSpec.describe 'Game Boy CIRCT cartridge interface' do
+  def step(sim, addr, value = nil)
+    sim.poke('address', addr)
+    sim.poke('write', value ? 1 : 0)
+    sim.poke('data', value || 0)
+    sim.run_gb_cycles(1)
+    sim.peek('sample')
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "retains MBC1 banks across batches without modifying internal registers on #{backend}" do
+      sim = RHDL::Sim::Native::IR::Simulator.new(RHDL::SpecFixtures::GameBoyBus.to_circt_runtime_json, backend: backend)
+      expect(sim.gameboy_mode?).to be(true)
+      # Eight banks with distinct bytes at the same offset in each bank.
+      rom = Array.new(8 * 0x4000, 0)
+      rom[0x147] = 1
+      rom[0x148] = 2
+      8.times { |i| rom[i * 0x4000 + 0x239f] = i + 0x40 }
+      sim.load_rom(rom)
+      sim.poke('reset', 1)
+      sim.run_gb_cycles(1)
+      sim.poke('reset', 0)
+      expect(step(sim, 0x639f)).to eq(0x41)
+      step(sim, 0x2000, 2)
+      expect(step(sim, 0x639f)).to eq(0x42)
+      expect(sim.runner_read_memory(0x639f, 1)).to eq([0x42])
+      expect(sim.runner_read_memory(0x239f, 1)).to eq([0x40])
+      expect(sim.runner_write_memory(0xC142, [3, 4])).to eq(2)
+      expect(sim.read_wram(0x142)).to eq(3)
+      expect(sim.runner_read_memory(0xE142, 2)).to eq([3, 4])
+      expect(sim.runner_load_memory([55], 0xFF80)).to be(true)
+      expect(sim.read_zpram(0)).to eq(55)
+      expect(step(sim, 0x239f)).to eq(0x40)
+      expect(sim.peek('divider')).to eq(4)
+      step(sim, 0x2000, 0)
+      expect(step(sim, 0x639f)).to eq(0x41)
+      step(sim, 0x2000, 7)
+      expect(step(sim, 0x639f)).to eq(0x47)
+      sim.poke('reset', 1)
+      sim.run_gb_cycles(1)
+      sim.poke('reset', 0)
+      expect(step(sim, 0x639f)).to eq(0x41)
+    ensure
+      sim&.close
+    end
+  end
+end

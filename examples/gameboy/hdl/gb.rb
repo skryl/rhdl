@@ -133,6 +133,7 @@ module RHDL
     input :rewind_active
 
     # Debug outputs (for Verilator simulation visibility)
+    output :debug_halt_n
     output :debug_cpu_pc, width: 16    # CPU Program counter
     output :debug_cpu_acc, width: 8    # CPU Accumulator
     output :debug_f, width: 8          # CPU Flags register
@@ -331,6 +332,7 @@ module RHDL
     port :irq_n => [:cpu, :int_n]
     port :is_gbc => [:cpu, :is_gbc]
     port :reset_n => [:cpu, :reset_n]
+    port [:cpu, :halt_n] => :debug_halt_n
     port [:cpu, :debug_pc] => :debug_cpu_pc
     port [:cpu, :debug_acc] => :debug_cpu_acc
     port [:cpu, :debug_f] => :debug_f

@@ -159,6 +159,7 @@ module RHDL
         @clock_enable_phase = 0
         poke_if_available('reset', 0)
         poke_if_available('clk_sys', 0)
+        poke_if_available('speedup', 1) if input_names.include?('speedup')
         drive_clock_enable_inputs(falling_edge: false)
         poke_if_available('joystick', 0xFF)
         @joystick_state = 0xFF
@@ -368,7 +369,9 @@ module RHDL
       def read(addr)
         addr &= 0xFFFF
 
-        if addr <= ROM_BANK_N_END
+        if @use_batched && @sim.gameboy_mode?
+          @sim.runner_read_memory(addr, 1).first || 0xFF
+        elsif addr <= ROM_BANK_N_END
           @rom[addr] || 0
         elsif @use_batched
           data = @sim.runner_read_memory(addr, 1)
@@ -454,6 +457,8 @@ module RHDL
       end
 
       def drive_clock_enable_inputs(falling_edge:)
+        return unless requires_manual_clock_enable_drive?
+
         values = ClockEnableWaveform.values_for_phase(@clock_enable_phase)
         poke_if_available('ce', values[:ce])
         poke_if_available('ce_n', values[:ce_n])
@@ -485,15 +490,16 @@ module RHDL
         @signal_presence[name] = false
       end
 
-      def requires_manual_clock_enable_drive?
-        return false unless @component_class.respond_to?(:_ports)
+      def input_names
+        return [] unless @component_class.respond_to?(:_ports)
 
-        input_names = @component_class._ports
+        @input_names ||= @component_class._ports
           .select { |port| port.direction == :in }
           .map { |port| port.name.to_s }
-        input_names.include?('ce_n') || input_names.include?('ce_2x')
-      rescue StandardError
-        false
+      end
+
+      def requires_manual_clock_enable_drive?
+        input_names.include?('ce') || input_names.include?('ce_n') || input_names.include?('ce_2x')
       end
 
       def cpu_state
@@ -528,17 +534,25 @@ module RHDL
           l: safe_peek('gb_core__cpu__debug_l'),
           sp: safe_peek('gb_core__cpu__debug_sp'),
           cycles: @cycles,
-          halted: @halted,
+          halted: halted?,
           simulator_type: simulator_type
         }
       end
 
       def halted?
-        @halted
+        signal_available?('debug_halt_n') ? safe_peek('debug_halt_n').zero? : @halted
       end
 
       def cycle_count
         @cycles
+      end
+
+      def frame_count
+        @sim.frame_count
+      end
+
+      def close
+        @sim.close
       end
 
       def speaker

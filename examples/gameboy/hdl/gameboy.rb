@@ -36,6 +36,7 @@ module RHDL
     # Clock and reset
     input :reset
     input :clk_sys
+    input :speedup, default: 0  # One DMG cycle per system clock when driven high
 
     # Configuration
     input :joystick, width: 8
@@ -63,6 +64,7 @@ module RHDL
     output :audio_r, width: 16
 
     # Debug outputs (for Verilator simulation visibility)
+    output :debug_halt_n
     output :debug_pc, width: 16    # CPU Program counter
     output :debug_acc, width: 8    # CPU Accumulator
     output :debug_f, width: 8      # CPU Flags register
@@ -119,7 +121,7 @@ module RHDL
     port :clk_sys => [:speed_ctrl, :clk_sys]
     port :reset => [:speed_ctrl, :reset]
     port :const_zero => [:speed_ctrl, :pause]
-    port :const_zero => [:speed_ctrl, :speedup]
+    port :speedup => [:speed_ctrl, :speedup]
     port :cart_act => [:speed_ctrl, :cart_act]
     port :const_zero => [:speed_ctrl, :dma_on]
 
@@ -165,6 +167,7 @@ module RHDL
     port :const_zero => [:gb_core, :audio_no_pops]
 
     # Debug outputs
+    port [:gb_core, :debug_halt_n] => :debug_halt_n
     port [:gb_core, :debug_cpu_pc] => :debug_pc
     port [:gb_core, :debug_cpu_acc] => :debug_acc
     port [:gb_core, :debug_f] => :debug_f

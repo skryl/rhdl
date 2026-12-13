@@ -35,20 +35,17 @@ module RHDL
       # Mirror the MiSTer reference speedcontrol.vhd clock enable logic:
       # ce pulses when clkdiv==0, ce_n when clkdiv==4,
       # ce_2x on both half-rate phases (clkdiv==0 and clkdiv==4).
-      # All outputs suppressed when paused.
-      ce   <= (~pause) & (clkdiv == lit(0, width: 3))
-      ce_n <= (~pause) & (clkdiv == lit(4, width: 3))
-      ce_2x <= (~pause) & ((clkdiv & lit(3, width: 3)) == lit(0, width: 3))
+      # In speedup mode every step is phase zero. Pause still gates all outputs.
+      ce   <= (~pause) & (speedup | (clkdiv == lit(0, width: 3)))
+      ce_n <= (~pause) & (~speedup) & (clkdiv == lit(4, width: 3))
+      ce_2x <= (~pause) & (speedup | ((clkdiv & lit(3, width: 3)) == lit(0, width: 3)))
     end
 
     sequential clock: :clk_sys, reset: :reset, reset_values: {
       clkdiv: 0
     } do
-      # Simple clock divider - increment each cycle
-      # When not paused, just count 0-7 continuously
-      clkdiv <= mux(pause,
-                    clkdiv,  # Hold when paused
-                    (clkdiv + lit(1, width: 3)) & lit(7, width: 3))
+      next_phase = mux(speedup, lit(0, width: 3), (clkdiv + lit(1, width: 3)) & lit(7, width: 3))
+      clkdiv <= mux(pause, clkdiv, next_phase)
     end
       end
     end

@@ -741,537 +741,86 @@ RSpec.describe 'GameBoy RHDL Implementation' do
   describe 'Backend Comparison (IR Compiler vs Verilator)', :slow do
     let(:test_rom_path) { File.expand_path('../../../examples/gameboy/software/roms/pop.gb', __dir__) }
 
-    # Constants for boot ROM testing
-    CYCLES_PER_FRAME = 70224  # 154 scanlines * 456 dots
-    BOOT_ROM_COMPLETE_PC = 0x0100
-    MAX_BOOT_CYCLES = 500_000  # Safety limit for boot ROM
+    let(:rom_data) { File.binread(test_rom_path) }
+    let(:runners) { {} }
+    let(:cycles_per_frame) { 154 * 456 }
 
     before do
       skip 'pop.gb ROM not found' unless File.exist?(test_rom_path)
       skip 'Verilator not available' unless HdlToolchain.verilator_available?
-
-      begin
-        require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
-        require_relative '../../../examples/gameboy/utilities/runners/verilator_runner'
-
-        # Verify both runners can be instantiated
-        test_ir = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-        test_ir = nil
-      rescue LoadError, RuntimeError => e
-        skip "Runners not available: #{e.message}"
-      end
+      require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
+      require_relative '../../../examples/gameboy/utilities/runners/verilator_runner'
     end
 
-    it 'completes boot ROM at the same cycle on both backends', timeout: 120 do
-      rom_data = File.binread(test_rom_path)
-
-      puts "\n  Boot ROM Completion Test"
-      puts "  " + "=" * 50
-
-      # Initialize both runners
-      ir_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-      verilator_runner = RHDL::Examples::GameBoy::VerilogRunner.new
-
-      # Load ROM into both
-      ir_runner.load_rom(rom_data)
-      verilator_runner.load_rom(rom_data)
-
-      # Reset both
-      ir_runner.reset
-      verilator_runner.reset
-
-      # --- IR Compiler Boot ---
-      puts "  IR Compiler:"
-      ir_start = Time.now
-      ir_boot_cycle = nil
-      ir_snapshots = []
-      batch_size = 10_000
-      cycles_run = 0
-
-      while cycles_run < MAX_BOOT_CYCLES
-        ir_runner.run_steps(batch_size)
-        cycles_run += batch_size
-        pc = ir_runner.cpu_state[:pc]
-
-        if cycles_run % 50_000 == 0
-          ir_snapshots << { cycle: cycles_run, pc: pc }
-        end
-
-        if pc >= BOOT_ROM_COMPLETE_PC
-          ir_boot_cycle = cycles_run
-          break
-        end
-      end
-
-      ir_elapsed = Time.now - ir_start
-      puts "    Boot completed at cycle #{ir_boot_cycle} (#{'%.3f' % ir_elapsed}s)"
-
-      # --- Verilator Boot ---
-      puts "  Verilator:"
-      vl_start = Time.now
-      vl_boot_cycle = nil
-      vl_snapshots = []
-      cycles_run = 0
-
-      while cycles_run < MAX_BOOT_CYCLES
-        verilator_runner.run_steps(batch_size)
-        cycles_run += batch_size
-        pc = verilator_runner.cpu_state[:pc]
-
-        if cycles_run % 50_000 == 0
-          vl_snapshots << { cycle: cycles_run, pc: pc }
-        end
-
-        if pc >= BOOT_ROM_COMPLETE_PC
-          vl_boot_cycle = cycles_run
-          break
-        end
-      end
-
-      vl_elapsed = Time.now - vl_start
-      puts "    Boot completed at cycle #{vl_boot_cycle} (#{'%.3f' % vl_elapsed}s)"
-
-      # --- Comparison ---
-      puts ""
-      puts "  Comparison:"
-      if ir_boot_cycle && vl_boot_cycle
-        cycle_diff = (ir_boot_cycle - vl_boot_cycle).abs
-        puts "    IR Compiler: #{ir_boot_cycle} cycles"
-        puts "    Verilator:   #{vl_boot_cycle} cycles"
-        puts "    Difference:  #{cycle_diff} cycles"
-
-        # Verify PC snapshots match
-        mismatch_count = 0
-        [ir_snapshots.size, vl_snapshots.size].min.times do |i|
-          if ir_snapshots[i][:pc] != vl_snapshots[i][:pc]
-            mismatch_count += 1
-          end
-        end
-        puts "    PC mismatches: #{mismatch_count}/#{[ir_snapshots.size, vl_snapshots.size].min}"
-
-        expect(cycle_diff).to be < 10_000, "Boot cycle difference too large: #{cycle_diff}"
-        expect(mismatch_count).to eq(0), "PC values diverged during boot"
-      end
-
-      expect(ir_boot_cycle).not_to be_nil, "IR Compiler failed to complete boot ROM"
-      expect(vl_boot_cycle).not_to be_nil, "Verilator failed to complete boot ROM"
+    after do
+      runners.each_value(&:close)
     end
 
-    # Helper to check if a framebuffer is blank (all same value)
-    def framebuffer_blank?(fb)
-      return true if fb.nil? || fb.empty?
-      first_val = fb.flatten.first
-      fb.flatten.all? { |v| v == first_val }
-    end
-
-    # Helper to count non-zero pixels in framebuffer
-    def non_zero_pixel_count(fb)
-      return 0 if fb.nil? || fb.empty?
-      fb.flatten.count { |v| v != 0 }
-    end
-
-    # Helper to count unique pixel values in framebuffer
-    def unique_pixel_values(fb)
-      return [] if fb.nil? || fb.empty?
-      fb.flatten.uniq.sort
-    end
-
-    # Helper to compute framebuffer hash for comparison
-    def framebuffer_hash(fb)
-      return nil if fb.nil? || fb.empty?
-      fb.flatten.hash
-    end
-
-    it 'compares 1000 frames between IR Compiler and Verilator backends', timeout: 600 do
-      rom_data = File.binread(test_rom_path)
-
-      # Initialize both runners
-      puts "\n  Initializing runners..."
-      ir_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-      verilator_runner = RHDL::Examples::GameBoy::VerilogRunner.new
-
-      # Load ROM into both
-      ir_runner.load_rom(rom_data)
-      verilator_runner.load_rom(rom_data)
-
-      # Reset both
-      ir_runner.reset
-      verilator_runner.reset
-
-      # Run configuration
-      target_frames = 1000
-      snapshot_interval = 100  # Take snapshot every 100 frames
-      cycles_per_frame = 70224  # 154 scanlines * 456 dots
-
-      # Snapshot storage
-      ir_snapshots = []
-      verilator_snapshots = []
-
-      # Track blank frames
-      ir_blank_frames = 0
-      ir_total_sampled = 0
-      verilator_blank_frames = 0
-      verilator_total_sampled = 0
-
-      puts "  Running #{target_frames} frames on each backend..."
-      puts ""
-
-      # Run IR Compiler (use cycle count to approximate frames)
-      puts "  IR Compiler (Rust):"
-      ir_start = Time.now
-      target_cycles = target_frames * cycles_per_frame
-      cycles_per_snapshot = snapshot_interval * cycles_per_frame
-
-      (target_frames / snapshot_interval).times do |i|
-        ir_runner.run_steps(cycles_per_snapshot)
-        ir_frames = ir_runner.cycle_count / cycles_per_frame
-        fb = ir_runner.read_framebuffer
-        is_blank = framebuffer_blank?(fb)
-        ir_blank_frames += 1 if is_blank
-        ir_total_sampled += 1
-
-        ir_snapshots << {
-          frame: ir_frames,
-          cycle: ir_runner.cycle_count,
-          pc: ir_runner.cpu_state[:pc],
-          a: ir_runner.cpu_state[:a],
-          elapsed: Time.now - ir_start,
-          fb_blank: is_blank,
-          fb_pixels: non_zero_pixel_count(fb),
-          fb_hash: framebuffer_hash(fb),
-          fb_unique: unique_pixel_values(fb)
-        }
-      end
-      ir_elapsed = Time.now - ir_start
-      ir_total_frames = ir_runner.cycle_count / cycles_per_frame
-      ir_speed = ir_runner.cycle_count / ir_elapsed / 1_000_000.0
-
-      puts "    Completed #{ir_total_frames} frames in #{'%.2f' % ir_elapsed}s"
-      puts "    Speed: #{'%.2f' % ir_speed} MHz (#{'%.1f' % (ir_speed / 4.19 * 100)}% of real GB)"
-      puts "    Non-blank snapshots: #{ir_total_sampled - ir_blank_frames}/#{ir_total_sampled} (#{'%.1f' % ((ir_total_sampled - ir_blank_frames) * 100.0 / ir_total_sampled)}%)"
-      puts ""
-
-      # Run Verilator (use actual frame count)
-      puts "  Verilator (RTL):"
-      verilator_start = Time.now
-      last_snapshot_frame = 0
-
-      while verilator_runner.frame_count < target_frames
-        verilator_runner.run_steps(cycles_per_frame)  # Run ~1 frame worth of cycles
-
-        # Take snapshot every snapshot_interval frames
-        current_frame = verilator_runner.frame_count
-        if current_frame >= last_snapshot_frame + snapshot_interval
-          fb = verilator_runner.read_framebuffer
-          is_blank = framebuffer_blank?(fb)
-          verilator_blank_frames += 1 if is_blank
-          verilator_total_sampled += 1
-
-          verilator_snapshots << {
-            frame: current_frame,
-            cycle: verilator_runner.cycle_count,
-            pc: verilator_runner.cpu_state[:pc],
-            a: verilator_runner.cpu_state[:a],
-            elapsed: Time.now - verilator_start,
-            fb_blank: is_blank,
-            fb_pixels: non_zero_pixel_count(fb),
-            fb_hash: framebuffer_hash(fb),
-            fb_unique: unique_pixel_values(fb)
-          }
-          last_snapshot_frame = current_frame
-        end
-      end
-      verilator_elapsed = Time.now - verilator_start
-      verilator_speed = verilator_runner.cycle_count / verilator_elapsed / 1_000_000.0
-
-      puts "    Completed #{verilator_runner.frame_count} frames in #{'%.2f' % verilator_elapsed}s"
-      puts "    Speed: #{'%.2f' % verilator_speed} MHz (#{'%.1f' % (verilator_speed / 4.19 * 100)}% of real GB)"
-      puts "    Non-blank snapshots: #{verilator_total_sampled - verilator_blank_frames}/#{verilator_total_sampled} (#{'%.1f' % ((verilator_total_sampled - verilator_blank_frames) * 100.0 / verilator_total_sampled)}%)"
-      puts ""
-
-      # Compare results
-      puts "  CPU State & Framebuffer Comparison (every #{snapshot_interval} frames):"
-      puts "  " + "-" * 115
-      puts "  #{'Frame'.ljust(8)} | #{'IR PC'.ljust(8)} | #{'VL PC'.ljust(8)} | #{'IR A'.ljust(5)} | #{'VL A'.ljust(5)} | #{'IR px'.ljust(7)} | #{'VL px'.ljust(7)} | #{'IR uniq'.ljust(10)} | #{'Match'.ljust(5)}"
-      puts "  " + "-" * 115
-
-      mismatches = 0
-      fb_mismatches = 0
-      num_comparisons = [ir_snapshots.size, verilator_snapshots.size].min
-      num_comparisons.times do |i|
-        ir_snap = ir_snapshots[i]
-        vl_snap = verilator_snapshots[i]
-
-        pc_match = ir_snap[:pc] == vl_snap[:pc]
-        a_match = ir_snap[:a] == vl_snap[:a]
-        fb_match = ir_snap[:fb_hash] == vl_snap[:fb_hash]
-        all_match = pc_match && a_match
-
-        mismatches += 1 unless all_match
-        fb_mismatches += 1 unless fb_match
-
-        frame_str = "#{ir_snap[:frame]}".ljust(8)
-        ir_pc_str = ("0x%04X" % ir_snap[:pc]).ljust(8)
-        vl_pc_str = ("0x%04X" % vl_snap[:pc]).ljust(8)
-        ir_a_str = ("0x%02X" % ir_snap[:a]).ljust(5)
-        vl_a_str = ("0x%02X" % vl_snap[:a]).ljust(5)
-        ir_px_str = ir_snap[:fb_pixels].to_s.ljust(7)
-        vl_px_str = vl_snap[:fb_pixels].to_s.ljust(7)
-        ir_uniq_str = ir_snap[:fb_unique].inspect.ljust(10)
-        match_str = all_match ? (fb_match ? "YES" : "cpu") : "NO"
-
-        puts "  #{frame_str} | #{ir_pc_str} | #{vl_pc_str} | #{ir_a_str} | #{vl_a_str} | #{ir_px_str} | #{vl_px_str} | #{ir_uniq_str} | #{match_str}"
-      end
-
-      puts "  " + "-" * 115
-      puts ""
-
-      # Speed comparison
-      speedup = verilator_speed / ir_speed
-      puts "  Speed Comparison:"
-      puts "    IR Compiler:  #{'%.2f' % ir_speed} MHz"
-      puts "    Verilator:    #{'%.2f' % verilator_speed} MHz"
-      puts "    Verilator is #{'%.1f' % speedup}x faster"
-      puts ""
-
-      # Summary
-      puts "  Final State:"
-      puts "    IR Compiler - Cycles: #{ir_runner.cycle_count}, Frames: #{ir_total_frames}, PC: 0x#{'%04X' % ir_runner.cpu_state[:pc]}"
-      puts "    Verilator   - Cycles: #{verilator_runner.cycle_count}, Frames: #{verilator_runner.frame_count}, PC: 0x#{'%04X' % verilator_runner.cpu_state[:pc]}"
-      puts ""
-
-      puts "  Verification:"
-      puts "    IR frames (calculated): #{ir_total_frames}"
-      puts "    Verilator frames (actual): #{verilator_runner.frame_count}"
-      if mismatches > 0
-        puts "    CPU state mismatches: #{mismatches}/#{num_comparisons}"
-      else
-        puts "    CPU state: All #{num_comparisons} snapshots matched"
-      end
-      puts "    Framebuffer mismatches: #{fb_mismatches}/#{num_comparisons}"
-      puts ""
-
-      # Blank frame analysis
-      ir_non_blank_pct = (ir_total_sampled - ir_blank_frames) * 100.0 / ir_total_sampled
-      vl_non_blank_pct = (verilator_total_sampled - verilator_blank_frames) * 100.0 / verilator_total_sampled
-      puts "  Blank Frame Analysis:"
-      puts "    IR Compiler:  #{'%.1f' % ir_non_blank_pct}% non-blank (#{ir_total_sampled - ir_blank_frames}/#{ir_total_sampled})"
-      puts "    Verilator:    #{'%.1f' % vl_non_blank_pct}% non-blank (#{verilator_total_sampled - verilator_blank_frames}/#{verilator_total_sampled})"
-
-      # Assertions - both should reach target frames
-      expect(ir_total_frames).to be >= target_frames
-      expect(verilator_runner.frame_count).to be >= target_frames
-      expect(ir_runner.native?).to eq(true)
-      expect(verilator_runner.native?).to eq(true)
-
-      # Assert that we're not just comparing blank frames
-      # At least 50% of snapshots should have non-blank content
-      expect(ir_non_blank_pct).to be > 50, "IR Compiler has too many blank frames (#{ir_blank_frames}/#{ir_total_sampled})"
-      expect(vl_non_blank_pct).to be > 50, "Verilator has too many blank frames (#{verilator_blank_frames}/#{verilator_total_sampled})"
-    end
-
-    it 'compares available backends: IR Compiler, IR JIT, IR Interpreter, and Verilator', timeout: 600 do
-      rom_data = File.binread(test_rom_path)
-
-      puts "\n  Multi-Backend Comparison Test"
-      puts "  " + "=" * 60
-
-      # Initialize all runners
-      runners = {}
-      backends = []
-
-      # IR Compiler
-      begin
-        require_relative '../../../lib/rhdl/sim/native/ir/simulator'
-        if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-          runners[:compiler] = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-          backends << :compiler
-        end
-      rescue LoadError, RuntimeError => e
-        puts "  Skipping IR Compiler: #{e.message}"
-      end
-
-      # IR JIT (may have issues, validate before including)
-      begin
-        require_relative '../../../lib/rhdl/sim/native/ir/simulator'
-        if RHDL::Sim::Native::IR::JIT_AVAILABLE
-          jit_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :jit)
-          # Quick validation: run a few cycles and check if PC changes
-          jit_runner.load_rom(rom_data)
-          jit_runner.reset
-          jit_runner.run_steps(1000)
-          if jit_runner.cpu_state[:pc] != 0
-            runners[:jit] = jit_runner
-            backends << :jit
-          else
-            puts "  Skipping IR JIT: simulation not executing (PC stuck at 0)"
-          end
-        end
-      rescue LoadError, RuntimeError => e
-        puts "  Skipping IR JIT: #{e.message}"
-      end
-
-      # IR Interpreter (native extension may not be available)
-      begin
-        require_relative '../../../lib/rhdl/sim/native/ir/simulator'
-        # Interpreter backend may be unavailable when native extension loading fails.
-        interp_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :interpret)
-        # Quick validation
-        interp_runner.load_rom(rom_data)
-        interp_runner.reset
-        interp_runner.run_steps(1000)
-        if interp_runner.cpu_state[:pc] != 0
-          runners[:interpreter] = interp_runner
-          backends << :interpreter
-        else
-          puts "  Skipping IR Interpreter: simulation not executing (PC stuck at 0)"
-        end
-      rescue LoadError, RuntimeError => e
-        puts "  Skipping IR Interpreter: #{e.message}"
-      end
-
-      # Verilator
-      begin
-        runners[:verilator] = RHDL::Examples::GameBoy::VerilogRunner.new
-        backends << :verilator
-      rescue LoadError, RuntimeError => e
-        puts "  Skipping Verilator: #{e.message}"
-      end
-
-      # Need at least 2 backends to compare
-      skip "Need at least 2 backends available for comparison" if backends.size < 2
-
-      puts "  Available backends: #{backends.join(', ')}"
-      puts ""
-
-      # Reload ROM and reset all runners (JIT/Interpreter may have been tested above)
-      runners.each do |name, runner|
+    def start_runners(*backends)
+      backends.each do |backend|
+        runner = if backend == :verilator
+                   RHDL::Examples::GameBoy::VerilogRunner.new
+                 else
+                   RHDL::Examples::GameBoy::IrRunner.new(backend: backend)
+                 end
+        runners[backend] = runner
+        expect(runner.native?).to be(true)
         runner.load_rom(rom_data)
         runner.reset
       end
+    end
 
-      # Run configuration - shorter for multi-backend test
-      target_frames = 100
-      snapshot_interval = 20
-      cycles_per_frame = 70224
+    def compare_state
+      states = runners.transform_values do |runner|
+        runner.cpu_state.slice(:pc, :a, :f, :b, :c, :d, :e, :h, :l, :sp, :cycles)
+      end
+      expect(states.values.uniq.length).to eq(1), "CPU states diverged at #{states.inspect}"
+      states.fetch(:compile)
+    end
 
-      # Storage for results
-      results = {}
+    it 'completes boot ROM at the same cycle on both backends', timeout: 180 do
+      start_runners(:compile, :verilator)
+      expect(compare_state[:pc]).to eq(0)
+      # Compare the complete register file every thousand clocks during boot.
+      500.times do
+        runners.each_value { |runner| runner.run_steps(1000) }
+        break if compare_state[:pc] >= 0x100
+      end
+      expect(compare_state[:pc]).to be >= 0x100
+      expect(runners.fetch(:compile).cycle_count).to be <= 500_000
+    end
 
-      # Run each backend
-      backends.each do |backend|
-        runner = runners[backend]
-        results[backend] = {
-          snapshots: [],
-          elapsed: 0,
-          total_cycles: 0,
-          total_frames: 0,
-          speed_mhz: 0
-        }
+    def compare_frames(count, interval)
+      visible = 0
+      (count / interval).times do |sample|
+        runners.each_value { |runner| runner.run_steps(interval * cycles_per_frame) }
+        cycle = (sample + 1) * interval * cycles_per_frame
+        expect(compare_state[:cycles]).to eq(cycle)
+        frames = runners.transform_values(&:frame_count)
+        expect(frames.values.uniq.length).to eq(1), "VSync counts at cycle #{cycle}: #{frames.inspect}"
+        expected = runners.fetch(:compile).read_framebuffer
+        expect(expected.size).to eq(144)
+        expect(expected.map(&:length).uniq).to eq([160])
+        runners.each do |name, runner|
+          next if name == :compile
 
-        puts "  Running #{backend.to_s.capitalize}..."
-        start_time = Time.now
-        target_cycles = target_frames * cycles_per_frame
-        cycles_per_snapshot = snapshot_interval * cycles_per_frame
-
-        (target_frames / snapshot_interval).times do |i|
-          runner.run_steps(cycles_per_snapshot)
-          frames = runner.cycle_count / cycles_per_frame
-          state = runner.cpu_state
-
-          results[backend][:snapshots] << {
-            frame: frames,
-            cycle: runner.cycle_count,
-            pc: state[:pc],
-            a: state[:a],
-            f: state[:f],
-            sp: state[:sp]
-          }
+          expect(runner.read_framebuffer == expected).to be(true), "#{name} pixels diverged at cycle #{cycle}"
         end
-
-        elapsed = Time.now - start_time
-        results[backend][:elapsed] = elapsed
-        results[backend][:total_cycles] = runner.cycle_count
-        results[backend][:total_frames] = runner.cycle_count / cycles_per_frame
-        results[backend][:speed_mhz] = runner.cycle_count / elapsed / 1_000_000.0
-
-        puts "    #{results[backend][:total_frames]} frames in #{'%.2f' % elapsed}s (#{'%.2f' % results[backend][:speed_mhz]} MHz)"
+        visible += 1 if expected.any? { |row| row.any?(&:nonzero?) }
       end
+      # Both a stalled LCD and two identically empty screens must fail.
+      expect(runners.fetch(:compile).frame_count).to be >= count
+      expect(visible * 2).to be > count / interval
+    end
 
-      puts ""
+    it 'compares 1000 frames between IR Compiler and Verilator backends', timeout: 1800 do
+      start_runners(:compile, :verilator)
+      compare_frames(1000, 100)
+    end
 
-      # Compare all backends
-      puts "  CPU State Comparison (every #{snapshot_interval} frames):"
-      puts "  " + "-" * 100
-
-      # Header
-      header = "Frame".ljust(8)
-      backends.each do |b|
-        header += " | #{b.to_s[0..7].ljust(8)}"
-      end
-      header += " | Match"
-      puts "  #{header}"
-      puts "  " + "-" * 100
-
-      # Compare snapshots
-      num_snapshots = results.values.map { |r| r[:snapshots].size }.min
-      mismatches = 0
-
-      num_snapshots.times do |i|
-        # Get PC from each backend
-        pcs = backends.map { |b| results[b][:snapshots][i][:pc] }
-        all_match = pcs.uniq.size == 1
-
-        mismatches += 1 unless all_match
-
-        frame = results[backends.first][:snapshots][i][:frame]
-        row = "#{frame}".ljust(8)
-        backends.each_with_index do |b, idx|
-          pc = results[b][:snapshots][i][:pc]
-          row += " | #{'%04X' % pc}".ljust(11)
-        end
-        row += " | #{all_match ? 'YES' : 'NO'}"
-        puts "  #{row}"
-      end
-
-      puts "  " + "-" * 100
-      puts ""
-
-      # Speed comparison table
-      puts "  Speed Comparison:"
-      puts "  " + "-" * 50
-      base_speed = results[backends.first][:speed_mhz]
-      backends.each do |b|
-        speed = results[b][:speed_mhz]
-        rel_speed = speed / base_speed
-        pct_real = speed / 4.19 * 100
-        puts "    #{b.to_s.capitalize.ljust(12)}: #{'%.2f' % speed} MHz (#{'%.1f' % pct_real}% of real GB, #{'%.2f' % rel_speed}x vs #{backends.first})"
-      end
-      puts ""
-
-      # Final state comparison
-      puts "  Final State:"
-      backends.each do |b|
-        state = runners[b].cpu_state
-        puts "    #{b.to_s.capitalize.ljust(12)}: PC=0x#{'%04X' % state[:pc]} A=0x#{'%02X' % state[:a]} F=0x#{'%02X' % state[:f]} SP=0x#{'%04X' % state[:sp]}"
-      end
-      puts ""
-
-      # Summary
-      puts "  Summary:"
-      puts "    Backends tested: #{backends.size}"
-      puts "    Snapshots compared: #{num_snapshots}"
-      puts "    CPU state mismatches: #{mismatches}"
-      puts ""
-
-      # Assertions
-      expect(backends.size).to be >= 2, "Need at least 2 backends for comparison"
-      expect(mismatches).to eq(0), "All #{backends.size} backends should produce identical CPU state at each snapshot"
-
-      # All backends should reach target frames
-      backends.each do |b|
-        expect(results[b][:total_frames]).to be >= target_frames, "#{b} failed to reach #{target_frames} frames"
-      end
+    it 'compares IR Compiler, IR JIT, IR Interpreter and Verilator over 100 frames', timeout: 3600 do
+      start_runners(:compile, :jit, :interpret, :verilator)
+      compare_frames(100, 20)
     end
   end
 

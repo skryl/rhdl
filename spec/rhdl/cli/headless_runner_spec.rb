@@ -328,10 +328,13 @@ RSpec.describe 'Headless Runners', :slow do
         expect(RHDL::Examples::GameBoy::ArcilatorRunner).to have_received(:new).with(
           hdl_dir: '/tmp/gameboy_import',
           top: nil,
+          use_staged_verilog: true,
+          use_normalized_verilog: false,
+          use_rhdl_source: false,
           jit: false
         )
         expect(runner.mode).to eq(:circt)
-        expect(runner.backend).to be_nil
+        expect(runner.backend).to eq(:compile)
         expect(runner.simulator_type).to eq(:hdl_arcilator)
       end
     end

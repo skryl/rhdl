@@ -332,19 +332,6 @@ unsafe fn runner_load_main_impl(
         return len.min(0x10000usize.saturating_sub(offset));
     }
 
-    if let Some(ref mut gameboy) = ctx.gameboy {
-        if !is_rom || offset >= gameboy.rom.len() {
-            return 0;
-        }
-        let end = (offset + len).min(gameboy.rom.len());
-        let copy_len = end.saturating_sub(offset);
-        if copy_len == 0 {
-            return 0;
-        }
-        gameboy.rom[offset..end].copy_from_slice(&bytes[..copy_len]);
-        return copy_len;
-    }
-
     if let Some(ref mut riscv) = ctx.riscv {
         return riscv.load_main(bytes, offset, is_rom);
     }
@@ -530,19 +517,6 @@ unsafe fn runner_read_rom_impl(
         return copy_len;
     }
 
-    if let Some(ref gameboy) = ctx.gameboy {
-        if start >= gameboy.rom.len() {
-            return 0;
-        }
-        let end = (start + len).min(gameboy.rom.len());
-        let copy_len = end.saturating_sub(start);
-        if copy_len == 0 {
-            return 0;
-        }
-        ptr::copy_nonoverlapping(gameboy.rom[start..].as_ptr(), out_data, copy_len);
-        return copy_len;
-    }
-
     if let Some(ref riscv) = ctx.riscv {
         let out = slice::from_raw_parts_mut(out_data, len);
         return riscv.read_rom(start, out);
@@ -561,178 +535,7 @@ unsafe fn runner_read_rom_impl(
     0
 }
 
-unsafe fn runner_read_boot_rom_impl(
-    ctx: *const IrSimContext,
-    start: usize,
-    out_data: *mut u8,
-    len: usize,
-) -> usize {
-    if ctx.is_null() || out_data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &*ctx;
-    if let Some(ref gameboy) = ctx.gameboy {
-        if start >= gameboy.boot_rom.len() {
-            return 0;
-        }
-        let end = (start + len).min(gameboy.boot_rom.len());
-        let copy_len = end.saturating_sub(start);
-        if copy_len == 0 {
-            return 0;
-        }
-        ptr::copy_nonoverlapping(gameboy.boot_rom[start..].as_ptr(), out_data, copy_len);
-        return copy_len;
-    }
-    0
-}
-
-unsafe fn runner_load_boot_rom_impl(ctx: *mut IrSimContext, data: *const u8, len: usize) -> usize {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &mut *ctx;
-    if let Some(ref mut ext) = ctx.gameboy {
-        let bytes = slice::from_raw_parts(data, len);
-        ext.load_boot_rom(bytes);
-        return len;
-    }
-    0
-}
-
-unsafe fn runner_read_vram_impl(ctx: *const IrSimContext, start: usize, out_data: *mut u8, len: usize) -> usize {
-    if ctx.is_null() || out_data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &*ctx;
-    if let Some(ref ext) = ctx.gameboy {
-        let mut copied = 0usize;
-        for i in 0..len {
-            let addr = start + i;
-            if addr >= ext.vram.len() {
-                break;
-            }
-            *out_data.add(i) = ext.read_vram(addr);
-            copied += 1;
-        }
-        return copied;
-    }
-    0
-}
-
-unsafe fn runner_write_vram_impl(ctx: *mut IrSimContext, start: usize, data: *const u8, len: usize) -> usize {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &mut *ctx;
-    if let Some(ref mut ext) = ctx.gameboy {
-        let bytes = slice::from_raw_parts(data, len);
-        let mut written = 0usize;
-        for (i, value) in bytes.iter().enumerate() {
-            let addr = start + i;
-            if addr >= ext.vram.len() {
-                break;
-            }
-            ext.write_vram(addr, *value);
-            written += 1;
-        }
-        return written;
-    }
-    0
-}
-
-unsafe fn runner_read_zpram_impl(
-    ctx: *const IrSimContext,
-    start: usize,
-    out_data: *mut u8,
-    len: usize,
-) -> usize {
-    if ctx.is_null() || out_data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &*ctx;
-    if let Some(ref ext) = ctx.gameboy {
-        let mut copied = 0usize;
-        for i in 0..len {
-            let addr = start + i;
-            if addr >= ext.zpram.len() {
-                break;
-            }
-            *out_data.add(i) = ext.read_zpram(addr);
-            copied += 1;
-        }
-        return copied;
-    }
-    0
-}
-
-unsafe fn runner_write_zpram_impl(
-    ctx: *mut IrSimContext,
-    start: usize,
-    data: *const u8,
-    len: usize,
-) -> usize {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &mut *ctx;
-    if let Some(ref mut ext) = ctx.gameboy {
-        let bytes = slice::from_raw_parts(data, len);
-        let mut written = 0usize;
-        for (i, value) in bytes.iter().enumerate() {
-            let addr = start + i;
-            if addr >= ext.zpram.len() {
-                break;
-            }
-            ext.write_zpram(addr, *value);
-            written += 1;
-        }
-        return written;
-    }
-    0
-}
-
-unsafe fn runner_read_wram_impl(
-    _ctx: *const IrSimContext,
-    _start: usize,
-    _out_data: *mut u8,
-    _len: usize,
-) -> usize {
-    0
-}
-
-unsafe fn runner_write_wram_impl(
-    _ctx: *mut IrSimContext,
-    _start: usize,
-    _data: *const u8,
-    _len: usize,
-) -> usize {
-    0
-}
-
-unsafe fn runner_read_framebuffer_impl(
-    ctx: *const IrSimContext,
-    start: usize,
-    out_data: *mut u8,
-    len: usize,
-) -> usize {
-    if ctx.is_null() || out_data.is_null() || len == 0 {
-        return 0;
-    }
-    let ctx = &*ctx;
-    if let Some(ref ext) = ctx.gameboy {
-        if start >= ext.framebuffer.len() {
-            return 0;
-        }
-        let end = (start + len).min(ext.framebuffer.len());
-        let copy_len = end.saturating_sub(start);
-        if copy_len == 0 {
-            return 0;
-        }
-        ptr::copy_nonoverlapping(ext.framebuffer[start..].as_ptr(), out_data, copy_len);
-        return copy_len;
-    }
-    0
-}
+include!("../../common/gameboy_memory.rs");
 
 unsafe fn runner_read_disk_impl(
     ctx: *const IrSimContext,
@@ -969,6 +772,7 @@ pub unsafe extern "C" fn runner_get_caps(
         mem_spaces |= bit(RUNNER_MEM_SPACE_BOOT_ROM)
             | bit(RUNNER_MEM_SPACE_VRAM)
             | bit(RUNNER_MEM_SPACE_ZPRAM)
+            | bit(RUNNER_MEM_SPACE_WRAM)
             | bit(RUNNER_MEM_SPACE_FRAMEBUFFER);
     }
     if kind == RUNNER_KIND_RISCV || kind == RUNNER_KIND_AO486 {
@@ -1040,6 +844,13 @@ pub unsafe extern "C" fn runner_mem(
         return 0;
     }
 
+    if !ctx.is_null() && space != RUNNER_MEM_SPACE_DESIGN {
+        let sim = &mut *ctx;
+        if let Some(gb) = sim.gameboy.as_mut() {
+            return runner_gameboy_mem(&mut sim.core, gb, op, space, offset, data, len);
+        }
+    }
+
     match (op, space) {
         // For named design memories the flags slot carries the index
         // returned by SIM_SIGNAL_MEMORY_INDEX, independent of runner kind.
@@ -1056,19 +867,6 @@ pub unsafe extern "C" fn runner_mem(
         }
         (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ROM) => {
             runner_load_main_impl(ctx, data as *const u8, len, offset, true)
-        }
-        (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_BOOT_ROM) => {
-            runner_load_boot_rom_impl(ctx, data as *const u8, len)
-        }
-        (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_VRAM) | (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_VRAM) => {
-            runner_write_vram_impl(ctx, offset, data as *const u8, len)
-        }
-        (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ZPRAM)
-        | (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_ZPRAM) => {
-            runner_write_zpram_impl(ctx, offset, data as *const u8, len)
-        }
-        (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_WRAM) | (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_WRAM) => {
-            runner_write_wram_impl(ctx, offset, data as *const u8, len)
         }
         (RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_DISK) | (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_DISK) => {
             runner_write_disk_impl(ctx, offset, data as *const u8, len)
@@ -1088,21 +886,6 @@ pub unsafe extern "C" fn runner_mem(
         }
         (RUNNER_MEM_OP_WRITE, RUNNER_MEM_SPACE_ROM) => {
             runner_load_main_impl(ctx, data as *const u8, len, offset, true)
-        }
-        (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_BOOT_ROM) => {
-            runner_read_boot_rom_impl(ctx as *const IrSimContext, offset, data, len)
-        }
-        (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_VRAM) => {
-            runner_read_vram_impl(ctx as *const IrSimContext, offset, data, len)
-        }
-        (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_ZPRAM) => {
-            runner_read_zpram_impl(ctx as *const IrSimContext, offset, data, len)
-        }
-        (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_WRAM) => {
-            runner_read_wram_impl(ctx as *const IrSimContext, offset, data, len)
-        }
-        (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_FRAMEBUFFER) => {
-            runner_read_framebuffer_impl(ctx as *const IrSimContext, offset, data, len)
         }
         (RUNNER_MEM_OP_READ, RUNNER_MEM_SPACE_DISK) => {
             runner_read_disk_impl(ctx as *const IrSimContext, offset, data, len)
@@ -1307,27 +1090,27 @@ pub unsafe extern "C" fn runner_probe(ctx: *const IrSimContext, op: c_uint, arg0
         RUNNER_PROBE_LCD_X => ctx_ref
             .gameboy
             .as_ref()
-            .map(|ext| ext.lcd_state.x as u64)
+            .map(|ext| ext.state.lcd.x as u64)
             .unwrap_or(0),
         RUNNER_PROBE_LCD_Y => ctx_ref
             .gameboy
             .as_ref()
-            .map(|ext| ext.lcd_state.y as u64)
+            .map(|ext| ext.state.lcd.y as u64)
             .unwrap_or(0),
         RUNNER_PROBE_LCD_PREV_CLKENA => ctx_ref
             .gameboy
             .as_ref()
-            .map(|ext| ext.lcd_state.prev_clkena as u64)
+            .map(|ext| ext.state.lcd.prev_clkena as u64)
             .unwrap_or(0),
         RUNNER_PROBE_LCD_PREV_VSYNC => ctx_ref
             .gameboy
             .as_ref()
-            .map(|ext| ext.lcd_state.prev_vsync as u64)
+            .map(|ext| ext.state.lcd.prev_vsync as u64)
             .unwrap_or(0),
         RUNNER_PROBE_LCD_FRAME_COUNT => ctx_ref
             .gameboy
             .as_ref()
-            .map(|ext| ext.lcd_state.frame_count)
+            .map(|ext| ext.state.lcd.frame_count)
             .unwrap_or(0),
         RUNNER_PROBE_RISCV_UART_TX_LEN => ctx_ref
             .riscv
