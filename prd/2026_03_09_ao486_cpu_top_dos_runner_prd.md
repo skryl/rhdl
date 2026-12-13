@@ -51,9 +51,9 @@ The software artifacts must already live under `examples/ao486/software`:
 ## Public Interface / API Additions
 
 1. Default AO486 run invocation:
-   - `bundle exec rhdl examples ao486 --bios --dos`
+   - `bundle exec exe/rhdl examples ao486 --bios --dos`
 2. Explicit AO486 import invocation:
-   - `bundle exec rhdl examples ao486 import --out examples/ao486/import`
+   - `bundle exec exe/rhdl examples ao486 import --out examples/ao486/import`
 3. Run-mode options:
    - `--mode ir|verilator|arcilator`
    - `--sim compile`
@@ -181,9 +181,9 @@ The software artifacts must already live under `examples/ao486/software`:
 
 ## Acceptance Criteria
 
-1. `bundle exec rhdl examples ao486 --bios --dos --mode ir --sim compile --headless` reaches an `A:\>` prompt.
-2. `bundle exec rhdl examples ao486 --bios --dos --mode verilator --headless` reaches the same prompt.
-3. `bundle exec rhdl examples ao486 --bios --dos --mode arcilator --headless` reaches the same prompt.
+1. `bundle exec exe/rhdl examples ao486 --bios --dos --mode ir --sim compile --headless` reaches an `A:\>` prompt.
+2. `bundle exec exe/rhdl examples ao486 --bios --dos --mode verilator --headless` reaches the same prompt.
+3. `bundle exec exe/rhdl examples ao486 --bios --dos --mode arcilator --headless` reaches the same prompt.
 4. Interactive mode honors `--speed` and renders debug output below the display when `-d` is set.
 5. CLI parsing/help coverage is green in `spec/rhdl/cli/ao486_spec.rb`.
 6. Runner parity/correctness/behavior coverage is green in `spec/examples/ao486/integration`.

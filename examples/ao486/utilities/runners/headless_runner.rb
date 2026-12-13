@@ -93,9 +93,10 @@ module RHDL
         end
 
         def dos_path(slot = 0)
-          return @runner.dos_path if slot.to_i.zero?
+          index = Integer(slot)
+          raise ArgumentError, "AO486 DOS slot must be 0 or 1, got #{slot.inspect}" unless [0, 1].include?(index)
 
-          software_path('bin', "dos_slot#{slot}.img")
+          @runner.state.dig(:floppy_slots, index, :path) || (index.zero? ? @runner.dos_path : dos_disk2_path)
         end
 
         def dos_disk2_path
@@ -195,10 +196,10 @@ module RHDL
           end
         end
 
-        def run(max_cycles: nil)
+        def run(max_cycles: nil, &on_chunk)
           return @runner.run(max_cycles: max_cycles) if !max_cycles.nil? && @runner.respond_to?(:run)
 
-          headless ? run_headless : run_interactive
+          headless ? run_headless(&on_chunk) : run_interactive
         end
 
         def run_fetch_words(max_cycles:)
@@ -294,17 +295,25 @@ module RHDL
         end
 
         def run_headless
+          unlimited = resolved_run_limit == UNLIMITED_CYCLES
           running = true
-          trap('INT') { running = false }
-          trap('TERM') { running = false }
+          if unlimited
+            previous_int = trap('INT') { running = false }
+            previous_term = trap('TERM') { running = false }
+          end
 
-          if resolved_run_limit == UNLIMITED_CYCLES
-            @runner.run(cycles: cycles, speed: speed, headless: headless) while running
-          else
-            @runner.run(cycles: cycles, speed: speed, headless: headless)
+          while running
+            snapshot = @runner.run(cycles: cycles, speed: speed, headless: headless)
+            yield snapshot if block_given?
+            break unless unlimited
           end
 
           state.merge(cycles: @runner.cycles_run)
+        ensure
+          if unlimited
+            trap('INT', previous_int)
+            trap('TERM', previous_term)
+          end
         end
 
         def run_interactive

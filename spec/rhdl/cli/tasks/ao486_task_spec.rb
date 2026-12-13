@@ -95,6 +95,21 @@ RSpec.describe RHDL::CLI::Tasks::AO486Task do
     FakeHeadlessRunner.instance = nil
   end
 
+  it 'prints the guest display once when headless DOS reaches its prompt' do
+    output = StringIO.new
+    runner = double('runner', load_bios: true, load_dos: true, render_display: 'A:\>', close: true)
+    klass = double('runner class', new: runner)
+    allow(runner).to receive(:run).and_yield(shell_prompt_detected: false)
+                                  .and_yield(shell_prompt_detected: true)
+                                  .and_yield(shell_prompt_detected: true)
+                                  .and_return(:done)
+    task = described_class.new(action: :run, headless: true, bios: true, dos: true,
+                               headless_runner_class: klass, output: output)
+    expect(task.run).to eq(:done)
+    expect(output.string.lines.map(&:chomp)).to eq(['A:\>'])
+    expect(runner).to have_received(:close).once
+  end
+
   it 'runs default action through the AO486 headless runner surface using the DOS 6.22 default only' do
     task = described_class.new(
       action: :run,

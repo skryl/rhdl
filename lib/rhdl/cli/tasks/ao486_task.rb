@@ -61,7 +61,17 @@ module RHDL
             hdd_path = hdd_opt.is_a?(String) ? hdd_opt : runner.hdd_path
             runner.load_hdd(path: hdd_path)
           end
-          runner.run
+          displayed = false
+          runner.run do |snapshot|
+            next if displayed || !snapshot[:shell_prompt_detected]
+
+            output = options.fetch(:output, $stdout)
+            output.puts runner.render_display.rstrip
+            output.flush
+            displayed = true
+          end
+        ensure
+          runner.close if runner.respond_to?(:close)
         end
 
         def run_import

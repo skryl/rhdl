@@ -700,25 +700,26 @@ bundle exec rake native:build          # Build native extensions
 bundle exec rake native:check          # Check extension availability
 
 # AO486 import/parity workflow (CLI)
-bundle exec rhdl examples ao486 -m verilog --bios --dos --headless --cycles 100000 # Run AO486 on the Verilator-backed path using the shared mode naming
-bundle exec rhdl examples ao486 -m circt --bios --dos -d -s 5000 # Run AO486 on the Arcilator-backed path with boxed debug output
-bundle exec rhdl examples ao486 -m verilog --bios --dos-disk1 examples/ao486/software/bin/msdos622_boot.img --headless --cycles 100000 # Run the patched verbose MS-DOS 6.22 boot disk explicitly
-bundle exec rhdl examples ao486 import --out examples/ao486/import # Import rtl/ao486/ao486.v via CIRCT and regenerate examples/ao486/import
-bundle exec rhdl examples ao486 import --out examples/ao486/import --strategy stubbed # Force a stubbed CPU-top baseline import
-bundle exec rhdl examples ao486 import --out examples/ao486/import --report tmp/ao486_import_report.json # Emit AO486 import report JSON for the default CPU-top tree import
-bundle exec rhdl examples ao486 import --out examples/ao486/import --no-keep-structure # Keep flat output layout
-bundle exec rhdl examples ao486 import --out examples/ao486/import --strict # Require the AO486 strict gate to pass
-bundle exec rhdl examples ao486 parity # Run bounded Verilog (Verilator) vs raised RHDL (IR) parity harness
-bundle exec rhdl examples ao486 verify # Run AO486 importer + parity + import-path verification specs
+bundle exec exe/rhdl examples ao486 --bios --dos --headless # Print the first DOS prompt and continue until Ctrl+C
+bundle exec exe/rhdl examples ao486 -m verilog --bios --dos --headless --cycles 100000 # Run AO486 on the Verilator-backed path using the shared mode naming
+bundle exec exe/rhdl examples ao486 -m circt --bios --dos -d -s 5000 # Run AO486 on the Arcilator-backed path with boxed debug output
+bundle exec exe/rhdl examples ao486 -m verilog --bios --dos-disk1 examples/ao486/software/bin/msdos622_boot.img --headless --cycles 100000 # Run the patched verbose MS-DOS 6.22 boot disk explicitly
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import # Import rtl/ao486/ao486.v via CIRCT and regenerate examples/ao486/import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --strategy stubbed # Force a stubbed CPU-top baseline import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --report tmp/ao486_import_report.json # Emit AO486 import report JSON for the default CPU-top tree import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --no-keep-structure # Keep flat output layout
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --strict # Require the AO486 strict gate to pass
+bundle exec exe/rhdl examples ao486 parity # Run bounded Verilog (Verilator) vs raised RHDL (IR) parity harness
+bundle exec exe/rhdl examples ao486 verify # Run AO486 importer + parity + import-path verification specs
 
 # SPARC64 import workflow (CLI)
-bundle exec rhdl examples sparc64 import # Import the SPARC64 top-level baseline and regenerate examples/sparc64/import
-bundle exec rhdl examples sparc64 import --workspace tmp/sparc64_ws --keep-workspace # Keep staged import artifacts for debugging
-bundle exec rhdl examples sparc64 import --top sparc --top-file examples/sparc64/reference/T1-CPU/rtl/sparc.v # Import the core top instead of the default board-level W1 top
+bundle exec exe/rhdl examples sparc64 import # Import the SPARC64 top-level baseline and regenerate examples/sparc64/import
+bundle exec exe/rhdl examples sparc64 import --workspace tmp/sparc64_ws --keep-workspace # Keep staged import artifacts for debugging
+bundle exec exe/rhdl examples sparc64 import --top sparc --top-file examples/sparc64/reference/T1-CPU/rtl/sparc.v # Import the core top instead of the default board-level W1 top
 
 # Game Boy import workflow
-bundle exec rhdl examples gameboy import # Import the Game Boy reference HDL and regenerate examples/gameboy/import
-bundle exec rhdl examples gameboy import --auto-stub-modules # Import with simulation-safe stubs for wrapper-disabled subsystems
+bundle exec exe/rhdl examples gameboy import # Import the Game Boy reference HDL and regenerate examples/gameboy/import
+bundle exec exe/rhdl examples gameboy import --auto-stub-modules # Import with simulation-safe stubs for wrapper-disabled subsystems
 bundle exec ruby examples/gameboy/bin/gb import --workspace tmp/gameboy_ws --keep-workspace --no-strict # Keep import artifacts for debugging and allow non-strict import
 
 # Web simulator

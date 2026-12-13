@@ -192,7 +192,7 @@ module RHDL
             opts.on('--hdd [FILE]', String, 'Mount hard disk image (default: fs.img when FILE is omitted)') do |v|
               options[:hdd] = v || true
             end
-            opts.on('--headless', 'Run once without the interactive terminal loop') do
+            opts.on('--headless', 'Run without the terminal UI and print the first DOS prompt') do
               options[:headless] = true
             end
             opts.on('--cycles N', Integer, 'Headless cycle count override (defaults to unlimited)') do |v|
@@ -220,7 +220,7 @@ module RHDL
             return 1
           end
 
-          task_class.new(options).run
+          task_class.new(options.merge(output: out)).run
           0
         rescue OptionParser::ParseError => e
           err.puts "Error: #{e.message}"

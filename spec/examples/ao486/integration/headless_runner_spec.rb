@@ -6,6 +6,17 @@ require_relative '../../../../examples/ao486/utilities/runners/headless_runner'
 RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
   let(:text_base) { RHDL::Examples::AO486::DisplayAdapter::TEXT_BASE }
 
+  it 'publishes each headless result without changing an explicit cycle limit' do
+    backend = double('headless backend', state: {}, cycles_run: 100, last_run_stats: nil)
+    expect(backend).to receive(:run).once.with(cycles: 100, speed: nil, headless: true)
+                                    .and_return({ cycles_run: 100, shell_prompt_detected: true })
+    runner = described_class.new(headless: true, cycles: 100, runner: backend)
+    results = []
+    state = runner.run { |step| results << step }
+    expect(results).to eq([{ cycles_run: 100, shell_prompt_detected: true }])
+    expect(state[:cycles]).to eq(100)
+  end
+
   it 'defaults to compiler-backed IR mode' do
     runner = described_class.new(headless: true)
 
@@ -31,6 +42,7 @@ RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
   it 'loads the persistent DOS floppy image from examples/ao486/software/bin' do
     runner = described_class.new(headless: true)
 
+    expect(runner.dos_path(1)).to eq(runner.dos_disk2_path)
     runner.load_dos
 
     expect(runner.state[:dos_loaded]).to be(true)
@@ -69,6 +81,9 @@ RSpec.describe RHDL::Examples::AO486::HeadlessRunner do
     expect(backend).to have_received(:load_dos).with(path: '/tmp/disk2.img', slot: 1, activate: false)
     expect(backend).to have_received(:swap_dos).with(1)
     expect(runner.state[:active_floppy_slot]).to eq(1)
+    expect(runner.dos_path(0)).to eq('/tmp/disk1.img')
+    expect(runner.dos_path(1)).to eq('/tmp/disk2.img')
+    expect { runner.dos_path(2) }.to raise_error(ArgumentError, /slot/)
     expect(runner.state[:floppy_slots]).to eq(
       0 => { path: '/tmp/disk1.img', size: 368_640 },
       1 => { path: '/tmp/disk2.img', size: 368_640 }
