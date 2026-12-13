@@ -6,10 +6,13 @@ require 'set'
 require 'tmpdir'
 require 'rhdl/codegen/source/component_tree'
 
+require_relative '../shared_runtime_import'
 require_relative '../../../examples/sparc64/utilities/import/system_importer'
 
 module Sparc64UnitSupport
   class RuntimeImportSession
+    include SharedRuntimeImport
+
     ModuleRecord = Struct.new(
       :module_name,
       :class_name,
@@ -69,10 +72,6 @@ module Sparc64UnitSupport
       @import_run_count = 0
     end
 
-    def prepared?
-      !@import_result.nil?
-    end
-
     def cleanup_complete?
       @cleanup_complete
     end
@@ -89,9 +88,7 @@ module Sparc64UnitSupport
       import_result&.report_path
     end
 
-    def prepare!
-      return self if prepared?
-
+    def prepare_inventory!
       FileUtils.mkdir_p(temp_root)
 
       importer = @importer_class.new(
@@ -147,8 +144,8 @@ module Sparc64UnitSupport
 
       load_generated_tree!
       build_inventory(selected_records)
-      self
     end
+    private :prepare_inventory!
 
     def cleanup!
       return if cleanup_complete?

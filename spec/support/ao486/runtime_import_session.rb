@@ -5,10 +5,13 @@ require 'pathname'
 require 'set'
 require 'tmpdir'
 
+require_relative '../shared_runtime_import'
 require_relative '../../../examples/ao486/utilities/import/cpu_importer'
 
 module AO486UnitSupport
   class RuntimeImportSession
+    include SharedRuntimeImport
+
     ModuleRecord = Struct.new(
       :module_name,
       :class_name,
@@ -77,10 +80,6 @@ module AO486UnitSupport
       @raised_components_by_module_name = {}
     end
 
-    def prepared?
-      !@import_result.nil?
-    end
-
     def cleanup_complete?
       @cleanup_complete
     end
@@ -113,9 +112,7 @@ module AO486UnitSupport
       Array(import_result.closure_modules).uniq.sort.freeze
     end
 
-    def prepare!
-      return self if prepared?
-
+    def prepare_inventory!
       FileUtils.mkdir_p(temp_root)
 
       importer = @importer_class.new(
@@ -161,8 +158,8 @@ module AO486UnitSupport
       )
 
       build_inventory(selected_records)
-      self
     end
+    private :prepare_inventory!
 
     def cleanup!
       return if cleanup_complete?

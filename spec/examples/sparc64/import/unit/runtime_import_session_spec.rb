@@ -27,6 +27,20 @@ RSpec.describe Sparc64UnitSupport::RuntimeImportSession do
     end
   end
 
+  it 'retains a failed import diagnostic instead of exposing an empty inventory' do
+    failure = double('result', success?: false, diagnostics: ['invalid SRAM'], raise_diagnostics: [])
+    importer = double('importer')
+    session = described_class.new(importer_class: double('importer class', new: importer))
+    allow(session).to receive(:reference_module_files).and_return([])
+    allow(importer).to receive_messages(resolve_sources: { module_files: [] }, module_reference_graph: {}, module_index: {})
+    expect(importer).to receive(:run).once.and_return(failure)
+    expect { session.prepare! }.to raise_error(RuntimeError, /invalid SRAM/)
+    expect(session).not_to be_prepared
+    expect { session.module_record('missing') }.to raise_error(RuntimeError, /invalid SRAM/)
+  ensure
+    session&.cleanup!
+  end
+
   describe '.current' do
     it 'imports W1 once per process and reuses the prepared session', timeout: 480 do
       require_reference_tree!
