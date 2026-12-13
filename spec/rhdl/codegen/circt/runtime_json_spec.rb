@@ -675,6 +675,35 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
     expect(runtime_mod.nets).to all(satisfy { |net| net.width.to_i <= 128 })
   end
 
+  it 'shares narrow logic downstream of a wide bus instead of copying it into every fanout path' do
+    mod = build_hierarchical_probe_runtime_module
+    probe = ir::Signal.new(name: :'u__probe', width: 1)
+    sel = ir::Signal.new(name: :choose, width: 1)
+    logic = ir::BinaryOp.new(op: :^, left: probe, right: sel, width: 1)
+    second = ir::BinaryOp.new(op: :&, left: probe, right: sel, width: 1)
+    branches = %i[branch_a branch_b].map { |name| ir::Signal.new(name: name, width: 1) }
+    joined = ir::BinaryOp.new(op: :|, left: branches.first, right: branches.last, width: 1)
+    mod = ir::ModuleOp.new(
+      name: mod.name, ports: mod.ports, regs: [], processes: [],
+      nets: mod.nets + branches.map { |ref| ir::Net.new(name: ref.name, width: 1) },
+      assigns: mod.assigns[0...-1] + [
+        ir::Assign.new(target: :branch_a, expr: logic),
+        ir::Assign.new(target: :branch_b, expr: second),
+        ir::Assign.new(target: :y, expr: joined)
+      ]
+    )
+    normalized = described_class.normalize_modules_for_runtime([mod]).first
+    expressions = normalized.assigns.to_h { |assign| [assign.target.to_s, assign.expr] }
+    expect(expr_signal_names(expressions.fetch('y'))).to match_array(%w[branch_a branch_b])
+    expect(expr_signal_names(expressions.fetch('branch_a'))).to include('u__probe')
+    expect(expr_signal_names(expressions.fetch('branch_b'))).to include('u__probe')
+  end
+
+  it 'keeps the upper bits of a literal slice wider than 128 bits' do
+    word = (1 << 178) | (1 << 159) | 21
+    expect(described_class.send(:extract_literal_slice, word, 2, 170)).to eq((1 << 157) | 5)
+  end
+
   it 'treats 128-bit passthrough signals as runtime-safe and only flags truly over-wide signals' do
     assign_map = {
       'fit' => ir::Signal.new(name: :fit_in, width: 128),

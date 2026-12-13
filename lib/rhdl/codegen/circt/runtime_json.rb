@@ -61,7 +61,7 @@ module RHDL
           Array(modules).map do |mod|
             mod = materialize_clocked_seq_targets(mod)
             assign_map = build_assign_map(mod.assigns)
-            inlineable_names = Array(mod.nets).to_set { |net| runtime_name(net.name) }
+            inlineable_names = wide_net_names(mod)
             signal_widths = build_signal_width_map(mod)
             runtime_sensitive_names = runtime_sensitive_signal_names(
               assign_map: assign_map,
@@ -223,7 +223,7 @@ module RHDL
           temp_counter = 0
           extra_nets = []
           extra_assigns = []
-          inlineable_names ||= Array(mod.nets).to_set { |net| runtime_name(net.name) }
+          inlineable_names ||= wide_net_names(mod)
           simplification_needed_cache = needs_cache || {}
           simplification_cache = simplify_cache || {}
           assign_map ||= build_assign_map(mod.assigns)
@@ -1592,168 +1592,24 @@ module RHDL
           signal_widths
         end
 
-        def runtime_sensitive_signal_names(assign_map:, signal_widths:)
-          signal_cache = {}
-          expr_cache = {}
-          # Recursive calls remove their entries on return. Reuse the same
-          # stack across roots instead of allocating a Set per assignment.
-          visiting = Set.new
-
-          assign_map.each_key.each_with_object(Set.new) do |name, result|
-            next unless signal_requires_runtime_simplification?(
-              name,
-              assign_map: assign_map,
-              signal_widths: signal_widths,
-              signal_cache: signal_cache,
-              expr_cache: expr_cache,
-              visiting: visiting
-            )
-
-            result.add(name.to_s)
+        # A narrow net already materializes its driver's result at the desired
+        # width. Inline only wide intermediates, e.g. to select a byte from a
+        # packed bus. Following every downstream consumer duplicates shared
+        # logic once per path through the graph and can grow exponentially.
+        def wide_net_names(mod)
+          Array(mod.nets).each_with_object(Set.new) do |net, names|
+            names.add(runtime_name(net.name)) if net.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH
           end
         end
 
-        def signal_requires_runtime_simplification?(name, assign_map:, signal_widths:, signal_cache:, expr_cache:, visiting:)
-          signal_name = name.to_s
-          return signal_cache[signal_name] if signal_cache.key?(signal_name)
-          return signal_cache[signal_name] = true if signal_widths[signal_name].to_i > MAX_RUNTIME_SIGNAL_WIDTH
-
-          assigned_expr = assign_map[signal_name]
-          return signal_cache[signal_name] = false unless assigned_expr
-          return false if visiting.include?(signal_name)
-
-          visiting.add(signal_name)
-          result = expr_requires_runtime_simplification?(
-            assigned_expr,
-            assign_map: assign_map,
-            signal_widths: signal_widths,
-            signal_cache: signal_cache,
-            expr_cache: expr_cache,
-            visiting: visiting
-          )
-          visiting.delete(signal_name)
-          signal_cache[signal_name] = result
-        end
-
-        def expr_requires_runtime_simplification?(expr, assign_map:, signal_widths:, signal_cache:, expr_cache:, visiting:)
-          return false if expr.nil?
-
-          cache_key = expr.object_id
-          return expr_cache[cache_key] if expr_cache.key?(cache_key)
-
-          expr_cache[cache_key] = case expr
-                                  when IR::Signal
-                                    expr.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH || signal_requires_runtime_simplification?(
-                                      expr.name,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    )
-                                  when IR::Slice
-                                    (expr.base.respond_to?(:width) && expr.base.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH) ||
-                                      expr_requires_runtime_simplification?(
-                                        expr.base,
-                                        assign_map: assign_map,
-                                        signal_widths: signal_widths,
-                                        signal_cache: signal_cache,
-                                        expr_cache: expr_cache,
-                                        visiting: visiting
-                                      )
-                                  when IR::Concat
-                                    expr.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH || expr.parts.any? do |part|
-                                      expr_requires_runtime_simplification?(
-                                        part,
-                                        assign_map: assign_map,
-                                        signal_widths: signal_widths,
-                                        signal_cache: signal_cache,
-                                        expr_cache: expr_cache,
-                                        visiting: visiting
-                                      )
-                                    end
-                                  when IR::Mux
-                                    expr.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH || [expr.condition, expr.when_true, expr.when_false].compact.any? do |part|
-                                      expr_requires_runtime_simplification?(
-                                        part,
-                                        assign_map: assign_map,
-                                        signal_widths: signal_widths,
-                                        signal_cache: signal_cache,
-                                        expr_cache: expr_cache,
-                                        visiting: visiting
-                                      )
-                                    end
-                                  when IR::Resize
-                                    expr.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH || expr_requires_runtime_simplification?(
-                                      expr.expr,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    )
-                                  when IR::UnaryOp
-                                    expr_requires_runtime_simplification?(
-                                      expr.operand,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    )
-                                  when IR::BinaryOp
-                                    expr_requires_runtime_simplification?(
-                                      expr.left,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    ) || expr_requires_runtime_simplification?(
-                                      expr.right,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    )
-                                  when IR::Case
-                                    expr_requires_runtime_simplification?(
-                                      expr.selector,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    ) || expr_requires_runtime_simplification?(
-                                      expr.default,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    ) || expr.cases.values.any? do |value|
-                                      expr_requires_runtime_simplification?(
-                                        value,
-                                        assign_map: assign_map,
-                                        signal_widths: signal_widths,
-                                        signal_cache: signal_cache,
-                                        expr_cache: expr_cache,
-                                        visiting: visiting
-                                      )
-                                    end
-                                  when IR::MemoryRead
-                                    expr.width.to_i > MAX_RUNTIME_SIGNAL_WIDTH || expr_requires_runtime_simplification?(
-                                      expr.addr,
-                                      assign_map: assign_map,
-                                      signal_widths: signal_widths,
-                                      signal_cache: signal_cache,
-                                      expr_cache: expr_cache,
-                                      visiting: visiting
-                                    )
-                                  else
-                                    false
-                                  end
+        def runtime_sensitive_signal_names(assign_map:, signal_widths:)
+          widths = {}
+          assign_map.each_with_object(Set.new) do |(name, expr), names|
+            if signal_widths[name].to_i > MAX_RUNTIME_SIGNAL_WIDTH ||
+               !runtime_expr_tree_fits_native_width?(expr, cache: widths)
+              names.add(name.to_s)
+            end
+          end
         end
 
         def normalized_slice_bounds(range)
@@ -1766,11 +1622,7 @@ module RHDL
         def extract_literal_slice(value, low, width)
           return 0 if width.to_i <= 0
 
-          mask = if width.to_i >= 128
-                   (1 << 128) - 1
-                 else
-                   (1 << width.to_i) - 1
-                 end
+          mask = (1 << width.to_i) - 1
           (value.to_i >> low.to_i) & mask
         end
 
@@ -1814,7 +1666,7 @@ module RHDL
           live_assign_targets = output_targets | runtime_non_assign_signal_refs(mod)
           processed_targets = Set.new
           assign_map ||= build_assign_map(mod.assigns)
-          inlineable_names ||= Array(mod.nets).to_set { |net| runtime_name(net.name) }
+          inlineable_names ||= wide_net_names(mod)
           signal_widths ||= build_signal_width_map(mod)
           if runtime_sensitive_names.nil?
             runtime_sensitive_names = runtime_sensitive_signal_names(
