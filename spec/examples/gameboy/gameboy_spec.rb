@@ -296,26 +296,27 @@ RSpec.describe 'GameBoy RHDL Implementation' do
     end
   end
 
-  describe 'IR Runner Long Run', :slow do
-    let(:tobu_rom_path) { File.expand_path('../../../examples/gameboy/software/roms/tobu.gb', __dir__) }
+  # This MBC1 diagnostic ships with the repository, so all backends run
+  # against identical bytes on fresh checkouts.
+  let(:instruction_rom) do
+    File.binread(File.expand_path('../../../examples/gameboy/software/roms/cpu_instrs.gb', __dir__))
+  end
+
+  describe 'IR Runner Long Run', :slow, timeout: 300 do
+    attr_reader :runner
 
     before do
-      skip 'tobu.gb ROM not found' unless File.exist?(tobu_rom_path)
-      begin
-        require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
-        # Check if native library is available by trying to create a runner
-        test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-        test_runner = nil
-      rescue LoadError, RuntimeError => e
-        skip "IR runner not available: #{e.message}"
-      end
+      require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
+      skip 'Native compiler not built' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+      @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
+      runner.load_rom(instruction_rom)
+      runner.reset
     end
 
-    it 'runs 20M cycles with display tracking using compiler backend', timeout: 300 do
-      runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-      runner.load_rom(File.binread(tobu_rom_path))
-      runner.reset
+    after { runner&.close }
 
+    it 'runs 20M cycles with display tracking using compiler backend', timeout: 300 do
       total_cycles = 20_000_000
       batch_size = 1_000_000
       batches = total_cycles / batch_size
@@ -325,24 +326,13 @@ RSpec.describe 'GameBoy RHDL Implementation' do
 
       start_time = Time.now
 
-      batches.times do |i|
+      batches.times do
         runner.run_steps(batch_size)
 
-        cycles_per_frame = 154 * 456
-        current_frames = runner.cycle_count / cycles_per_frame
-
+        current_frames = runner.frame_count
         if current_frames > frame_count
           frame_count = current_frames
-
-          if frame_count % 10 == 0
-            snapshot = {
-              cycle: runner.cycle_count,
-              frame: frame_count,
-              screen_dirty: runner.screen_dirty?,
-              elapsed: Time.now - start_time
-            }
-            display_snapshots << snapshot
-          end
+          display_snapshots << { cycle: runner.cycle_count, frame: frame_count, screen_dirty: runner.screen_dirty? }
         end
 
         runner.clear_screen_dirty
@@ -355,7 +345,8 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       expect(runner.native?).to eq(true)
       expect(display_snapshots.length).to be > 0
 
-      total_frames = runner.cycle_count / (154 * 456)
+      expect(display_snapshots).to all(include(screen_dirty: true))
+      total_frames = runner.frame_count
       expect(total_frames).to be > 200
 
       puts "\n  IR Runner (compile) Results:"
@@ -367,10 +358,6 @@ RSpec.describe 'GameBoy RHDL Implementation' do
     end
 
     it 'tracks LY register changes during execution' do
-      runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-      runner.load_rom(File.binread(tobu_rom_path))
-      runner.reset
-
       cycles_per_frame = 154 * 456
       runner.run_steps(cycles_per_frame * 5)
 
@@ -379,13 +366,14 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       screen_lines = runner.read_screen
       expect(screen_lines).to be_a(Array)
       expect(screen_lines.length).to be > 0
+      # Freeze a known scanline without advancing the cycle counter.
+      runner.sim.poke('gb_core__video_unit__v_cnt', 17)
+      expect(runner.read_screen).to include('LY: 17')
+      runner.run_steps(456)
+      expect(runner.read_screen).to include('LY: 18')
     end
 
     it 'can render framebuffer after long run' do
-      runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-      runner.load_rom(File.binread(tobu_rom_path))
-      runner.reset
-
       runner.run_steps(1_000_000)
 
       output = runner.render_lcd_braille(chars_wide: 40)
@@ -451,18 +439,18 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       end
     end
 
-    context 'with tobu.gb ROM', timeout: 300 do
-      let(:tobu_rom_path) { File.expand_path('../../../examples/gameboy/software/roms/tobu.gb', __dir__) }
+    context 'with the bundled CPU instruction diagnostic', timeout: 300 do
+      attr_reader :runner
 
       before do
-        skip 'tobu.gb ROM not found' unless File.exist?(tobu_rom_path)
+        @runner = RHDL::Examples::GameBoy::VerilogRunner.new
+        runner.load_rom(instruction_rom)
+        runner.reset
       end
 
-      it 'can run 1M cycles' do
-        runner = RHDL::Examples::GameBoy::VerilogRunner.new
-        runner.load_rom(File.binread(tobu_rom_path))
-        runner.reset
+      after { runner&.close }
 
+      it 'can run 1M cycles' do
         start_time = Time.now
         runner.run_steps(1_000_000)
         elapsed = Time.now - start_time
@@ -477,9 +465,6 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       end
 
       it 'can render framebuffer' do
-        runner = RHDL::Examples::GameBoy::VerilogRunner.new
-        runner.load_rom(File.binread(tobu_rom_path))
-        runner.reset
         runner.run_steps(100_000)
 
         output = runner.render_lcd_braille(chars_wide: 40)

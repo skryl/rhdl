@@ -422,7 +422,10 @@ module RHDL
       end
 
       def read_screen
-        ly = (@cycles / 456) % 154
+        # The PPU advances on enabled clocks. Host cycles alone do not
+        # identify the active scanline after a stall or a restored state.
+        counter = %w[gb_core__video_unit__v_cnt video__v_cnt].find { |name| @sim.has_signal?(name) }
+        ly = counter ? peek_output(counter) : 'unavailable'
         ["Game Boy LCD (IR)", "LY: #{ly}", "Cycles: #{@cycles}"]
       end
 
