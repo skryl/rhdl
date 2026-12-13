@@ -64,6 +64,45 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
   end
 
   describe '#compile_verilator' do
+    [true, false].each do |success|
+      it "preserves the published library throughout a #{success ? 'successful' : 'failed'} rebuild" do
+        Dir.mktmpdir('rhdl_publish') do |dir|
+          builder = described_class.new(backend: :verilator, build_dir: dir, library_basename: 'cpu',
+                                        top_module: 'cpu', verilator_prefix: 'Vcpu')
+          builder.prepare_build_dirs!
+          library = builder.shared_library_path
+          File.write(library, 'previous')
+          old_handle = File.open(library)
+          allow(builder).to receive(:sign_darwin_shared_library)
+          allow(builder).to receive(:ensure_darwin_hash_memory_shim).and_return('shim.o')
+          allow(builder).to receive(:system) do |*args, **|
+            if args.first == 'verilator'
+              expect(File.binread(library)).to eq('previous')
+            elsif args.include?('make')
+              %w[libVcpu.a libverilated.a].each { |name| File.write(File.join(builder.obj_dir, name), 'archive') }
+            else
+              destination = args.fetch(args.index('-o') + 1)
+              File.write(destination, success ? 'replacement' : 'partial')
+              expect(File.binread(library)).to eq('previous')
+              next success
+            end
+            true
+          end
+          build = -> { builder.compile_backend(verilog_file: 'cpu.v', wrapper_file: 'wrapper.cpp') }
+          if success
+            build.call
+            expect(File.binread(library)).to eq('replacement')
+          else
+            expect(&build).to raise_error(/Failed to link/)
+            expect(File.binread(library)).to eq('previous')
+          end
+          expect(old_handle.read).to eq('previous')
+        ensure
+          old_handle&.close
+        end
+      end
+    end
+
     it 'adds the generated wrapper directory to the Verilator CFLAGS include path' do
       Dir.mktmpdir('rhdl_verilog_simulator') do |dir|
         simulator = described_class.new(

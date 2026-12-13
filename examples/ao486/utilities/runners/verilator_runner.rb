@@ -47,9 +47,6 @@ module RHDL
             build_dir = File.join(BUILD_ROOT, "ao486_runner_#{threads}")
 
             wrapper_path = File.join(build_dir, 'verilog', 'ao486_runner_wrapper.cpp')
-            FileUtils.mkdir_p(File.dirname(wrapper_path))
-
-            File.write(wrapper_path, wrapper_source)
 
             simulator = RHDL::Codegen::Verilog::VerilogSimulator.new(
               backend: :verilator,
@@ -69,6 +66,7 @@ module RHDL
               threads: threads
             )
             simulator.prepare_build_dirs!
+            simulator.write_file_if_changed(wrapper_path, wrapper_source)
             simulator.compile_backend(
               verilog_file: import_result.normalized_verilog_path,
               wrapper_file: wrapper_path

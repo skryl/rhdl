@@ -3,10 +3,11 @@
 require 'fileutils'
 require 'fiddle'
 require 'rbconfig'
+require_relative '../../atomic_file'
 
 module RHDL
   module Codegen
-  module Verilog
+    module Verilog
       # Backend manager for native Verilog simulation (Verilator).
       class VerilogSimulator
         DEFAULT_WARNING_FLAGS = %w[
@@ -85,7 +86,7 @@ module RHDL
         def write_file_if_changed(path, content)
           return false if File.exist?(path) && File.read(path) == content
 
-          File.write(path, content)
+          AtomicFile.write(path) { |file| file.write(content) }
           true
         end
 
@@ -112,7 +113,7 @@ module RHDL
         def build_shared_library
           case backend
           when :verilator
-            link_verilator_shared_library
+            with_build_lock { link_verilator_shared_library }
           else
             raise ArgumentError, "Unsupported Verilog simulator backend: #{backend.inspect}"
           end
@@ -158,8 +159,7 @@ module RHDL
           sources = Array(verilog_files || verilog_file).compact
           raise ArgumentError, 'No Verilog sources provided for Verilator compilation' if sources.empty?
 
-          lib_path = shared_library_path
-          lib_name = File.basename(lib_path)
+          lib_name = File.basename(pending_library_path)
           makefile_name = "#{verilator_prefix}.mk"
           wrapper_include_dir = File.dirname(File.expand_path(wrapper_file))
           verilator_cflags = [cflags, "-I#{wrapper_include_dir}"].join(' ')
@@ -185,47 +185,50 @@ module RHDL
           ]
 
           File.open(log_file, 'w') do |log|
-            Dir.chdir(verilog_dir) do
-              result = system(*verilate_cmd, out: log, err: log)
-              raise "Verilator compilation failed. See #{log_file} for details." unless result
-            end
+            result = system(*verilate_cmd, chdir: verilog_dir, out: log, err: log)
+            raise "Verilator compilation failed. See #{log_file} for details." unless result
 
-            Dir.chdir(obj_dir) do
-              # Optimize evaluation and runtime code. Verilator puts symbol
-              # tables and one-time initialization in its separate slow group.
-              optimizations = cflags.match?(/(?:^|\s)-O/) ? [] : %w[OPT_FAST=-O3 OPT_GLOBAL=-O3 OPT_SLOW=-O0]
-              result = system({ 'MAKEFLAGS' => '-j1' }, 'make', '-j1', '-f', makefile_name,
-                              "CXX=#{cxx}", *optimizations, out: log, err: log)
-              raise "Verilator make failed. See #{log_file} for details." unless result
-            end
+            # Optimize evaluation and runtime code. Verilator puts symbol
+            # tables and one-time initialization in its separate slow group.
+            optimizations = cflags.match?(/(?:^|\s)-O/) ? [] : %w[OPT_FAST=-O3 OPT_GLOBAL=-O3 OPT_SLOW=-O0]
+            result = system({ 'MAKEFLAGS' => '-j1' }, 'make', '-j1', '-f', makefile_name,
+                            "CXX=#{cxx}", *optimizations, chdir: obj_dir, out: log, err: log)
+            raise "Verilator make failed. See #{log_file} for details." unless result
           end
 
           ensure_verilator_library_fresh
         end
 
-        def clean_verilator_obj_dir!
-          Dir.glob(File.join(obj_dir, '*'), File::FNM_DOTMATCH).each do |path|
-            basename = File.basename(path)
-            next if ['.', '..'].include?(basename)
+        # The build lock serializes writers. Other processes can still be
+        # loading the last successful build or have it mapped into memory.
+        def pending_library_path
+          File.join(obj_dir, "lib#{library_basename}.building.#{library_suffix}")
+        end
 
-            FileUtils.rm_rf(path)
+        def clean_verilator_obj_dir!
+          Dir.each_child(obj_dir) do |name|
+            next if name == File.basename(shared_library_path)
+
+            FileUtils.rm_rf(File.join(obj_dir, name))
           end
         end
 
         def ensure_verilator_library_fresh
-          component_lib = File.join(obj_dir, "lib#{verilator_prefix}.a")
-          verilated_lib = File.join(obj_dir, 'libverilated.a')
-          newest_input = [component_lib, verilated_lib].filter_map { |p| File.exist?(p) ? File.mtime(p) : nil }.max
-          lib_path = shared_library_path
-          lib_mtime = File.exist?(lib_path) ? File.mtime(lib_path) : nil
-
-          if lib_mtime.nil? || (!newest_input.nil? && lib_mtime < newest_input)
+          if File.file?(pending_library_path)
+            publish_library
+          else
+            # Verilator --cc normally builds only the static archives.
             link_verilator_shared_library
           end
         end
 
+        def publish_library
+          sign_darwin_shared_library(pending_library_path)
+          File.rename(pending_library_path, shared_library_path)
+        end
+
         def link_verilator_shared_library
-          lib_path = shared_library_path
+          lib_path = pending_library_path
           component_lib = File.join(obj_dir, "lib#{verilator_prefix}.a")
           verilated_lib = File.join(obj_dir, 'libverilated.a')
 
@@ -245,7 +248,7 @@ module RHDL
 
           raise "Failed to link Verilator shared library: #{lib_path}" unless system(*link_args)
 
-          sign_darwin_shared_library(lib_path)
+          publish_library
         end
 
         def sign_darwin_shared_library(lib_path)
@@ -307,9 +310,11 @@ module RHDL
           FileUtils.mkdir_p(build_dir)
           File.open(File.join(build_dir, '.verilator_build.lock'), File::RDWR | File::CREAT, 0o644) do |lock|
             lock.flock(File::LOCK_EX)
-            yield
-          ensure
-            lock.flock(File::LOCK_UN) rescue nil
+            begin
+              yield
+            ensure
+              FileUtils.rm_f(pending_library_path)
+            end
           end
         end
       end
