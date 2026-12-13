@@ -75,22 +75,31 @@ module RHDL
               return build_dir if import_tree_ready?(build_dir)
 
               FileUtils.mkdir_p(File.expand_path(build_cache_root))
-              importer = importer_class.new(
-                reference_root: resolved_reference_root,
-                top: import_top,
-                top_file: resolved_top_file,
-                output_dir: build_dir,
-                keep_workspace: false,
-                clean_output: true,
-                strict: false,
-                patches_dir: resolved_patches_dir,
-                emit_runtime_json: true,
-                progress: ->(_message) {}
-              )
-              result = importer.run
-              return build_dir if result.success?
+              # The report uses absolute paths, so build in the final directory.
+              # Other processes can reuse the tree only after a successful import.
+              File.open("#{build_dir}.lock", 'a') do |lock|
+                lock.flock(File::LOCK_EX)
+                return build_dir if import_tree_ready?(build_dir)
 
-              raise RuntimeError, "Unable to build SPARC64 import tree at #{build_dir}: #{Array(result.diagnostics).join("\n")}"
+                importer = importer_class.new(
+                  reference_root: resolved_reference_root,
+                  top: import_top,
+                  top_file: resolved_top_file,
+                  output_dir: build_dir,
+                  keep_workspace: false,
+                  clean_output: true,
+                  strict: false,
+                  patches_dir: resolved_patches_dir,
+                  emit_runtime_json: true,
+                  progress: ->(_message) {}
+                )
+                result = importer.run
+                unless result.success?
+                  raise RuntimeError, "Unable to build SPARC64 import tree at #{build_dir}: #{Array(result.diagnostics).join("\n")}"
+                end
+                File.write(File.join(build_dir, '.complete'), File.basename(build_dir))
+              end
+              build_dir
             end
 
             def load_tree!(import_dir: nil)
@@ -112,19 +121,20 @@ module RHDL
             private
 
             def build_digest(reference_root:, import_top:, import_top_file:, patches_dir:, patch_files:)
+              lib = File.expand_path('../../../../lib/rhdl', __dir__)
               shared_import_pipeline = [
-                File.expand_path('../../../../lib/rhdl/cli/tasks/import_task.rb', __dir__),
-                File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__),
-                File.expand_path('../../../../lib/rhdl/codegen/circt/import_cleanup.rb', __dir__),
-                File.expand_path('../../../../lib/rhdl/codegen/circt/import.rb', __dir__),
-                File.expand_path('../../../../lib/rhdl/codegen/circt/raise.rb', __dir__)
+                File.join(lib, 'cli/tasks/import_task.rb'),
+                *Dir.glob(File.join(lib, 'codegen/circt/**/*.rb')).sort
               ]
+              sources = Dir.glob(File.join(reference_root, '**/*')).select { |path| File.file?(path) }
+              sources << import_top_file if File.file?(import_top_file)
               patch_digests = Array(patch_files).map do |path|
                 [path, Digest::SHA256.file(path).hexdigest]
               end
               Digest::SHA256.hexdigest(
                 JSON.generate(
                   reference_root: reference_root,
+                  source_files: sources.uniq.sort.map { |path| [path, Digest::SHA256.file(path).hexdigest] },
                   import_top: import_top,
                   import_top_file: import_top_file,
                   patches_dir: patches_dir,
@@ -149,7 +159,8 @@ module RHDL
             end
 
             def import_tree_ready?(root)
-              Dir.exist?(root) && Dir.glob(File.join(root, '**', '*.rb')).any?
+              marker = File.join(root, '.complete')
+              File.file?(marker) && File.read(marker) == File.basename(root) && Dir.glob(File.join(root, '**', '*.rb')).any?
             end
 
             def clear_existing_component_classes!(root)

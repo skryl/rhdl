@@ -88,6 +88,44 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
     end
   end
 
+  it 'rebuilds interrupted imports and invalidates a tree when an included source changes' do
+    attempts = 0
+    importer = Class.new do
+      define_method(:initialize) { |output_dir:, **| @dir = output_dir }
+      define_method(:run) do
+        attempts += 1
+        FileUtils.mkdir_p(@dir)
+        File.write(File.join(@dir, 'unit.rb'), 'class Unit; end')
+        raise 'interrupted' if attempts == 1
+
+        Struct.new(:success?).new(true)
+      end
+    end
+
+    Dir.mktmpdir('sparc64_cached_import') do |root|
+      reference = File.join(root, 'reference')
+      FileUtils.mkdir_p(reference)
+      top = File.join(reference, 'unit.v')
+      header = File.join(reference, 'config.h')
+      File.write(top, 'module unit; endmodule')
+      File.write(header, 'parameter WIDTH = 1;')
+      build = lambda do
+        described_class.build_import_dir(
+          build_cache_root: File.join(root, 'cache'), reference_root: reference,
+          import_top: 'unit', import_top_file: top, importer_class: importer
+        )
+      end
+      expect { build.call }.to raise_error('interrupted')
+      first = build.call
+      expect(attempts).to eq(2)
+      expect(build.call).to eq(first)
+      expect(attempts).to eq(2)
+      File.write(header, 'parameter WIDTH = 2;')
+      expect(build.call).not_to eq(first)
+      expect(attempts).to eq(3)
+    end
+  end
+
   it 'invalidates the patched build digest when the shared import pipeline changes' do
     shared_import_path = File.expand_path('../../../../lib/rhdl/codegen/circt/import.rb', __dir__)
     digests = Hash.new('same-digest')

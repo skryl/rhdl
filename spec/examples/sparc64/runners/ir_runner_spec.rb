@@ -772,6 +772,29 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     end
   end
 
+  it 'preserves the previous artifact and report if a runtime export is interrupted' do
+    component = Class.new do
+      def self.verilog_module_name = 's1_top'
+      def self.to_flat_circt_nodes = :nodes
+    end
+
+    Dir.mktmpdir('sparc64_runtime_retry') do |dir|
+      path = File.join(dir, '.mixed_import', 's1_top.runtime.json')
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, 'previous')
+      report = File.join(dir, 'import_report.json')
+      File.write(report, '{}')
+      allow(RHDL::Codegen::CIRCT::RuntimeJSON).to receive(:dump_to_io) do |_nodes, io, **|
+        io.write('partial')
+        raise 'interrupted'
+      end
+
+      expect { described_class.new(component_class: component, import_dir: dir) }.to raise_error('interrupted')
+      expect(File.read(path)).to eq('previous')
+      expect(File.read(report)).to eq('{}')
+    end
+  end
+
   it 'regenerates cached runtime JSON when the import report lacks the current export signature' do
     simulator = instance_double(
       RHDL::Sim::Native::IR::Simulator,

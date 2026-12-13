@@ -5,6 +5,7 @@ require 'fileutils'
 require 'json'
 
 require 'rhdl/codegen'
+require 'rhdl/codegen/atomic_file'
 require 'rhdl/sim/native/ir/simulator'
 
 require_relative 'run_control'
@@ -185,7 +186,7 @@ module RHDL
           return nil unless import_dir
 
           artifact_path = runtime_json_path_from_report
-          return artifact_path if artifact_path && File.file?(artifact_path)
+          return artifact_path if artifact_path && File.file?(artifact_path) && File.size?(artifact_path)
 
           verilog_name = component_class.respond_to?(:verilog_module_name) ? component_class.verilog_module_name.to_s : nil
           return nil if verilog_name.nil? || verilog_name.empty?
@@ -193,7 +194,7 @@ module RHDL
           runtime_json_path = File.join(import_dir, '.mixed_import', "#{verilog_name}.runtime.json")
           require 'rhdl/codegen/circt/runtime_json' unless defined?(RHDL::Codegen::CIRCT::RuntimeJSON)
           FileUtils.mkdir_p(File.dirname(runtime_json_path))
-          File.open(runtime_json_path, 'w') do |io|
+          RHDL::Codegen::AtomicFile.write(runtime_json_path) do |io|
             RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(component_class.to_flat_circt_nodes, io, compact_exprs: true)
           end
           update_runtime_json_path_in_report(runtime_json_path)
@@ -219,7 +220,7 @@ module RHDL
           report['artifacts'] ||= {}
           report['artifacts']['runtime_json_path'] = runtime_json_path
           report['artifacts']['runtime_json_export_signature'] = runtime_json_export_signature
-          File.write(report_path, JSON.pretty_generate(report))
+          RHDL::Codegen::AtomicFile.write(report_path) { |io| io.write(JSON.pretty_generate(report)) }
         rescue JSON::GeneratorError
           nil
         end

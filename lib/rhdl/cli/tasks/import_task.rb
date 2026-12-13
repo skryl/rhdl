@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../task'
+require_relative '../../codegen/atomic_file'
 require 'digest'
 require 'fileutils'
 require 'json'
@@ -324,7 +325,7 @@ module RHDL
           report[:mixed_import] = mixed_provenance if mixed_provenance
           report[:artifacts] = artifact_paths if artifact_paths
 
-          File.write(path, JSON.pretty_generate(report))
+          RHDL::Codegen::AtomicFile.write(path) { |io| io.write(JSON.pretty_generate(report)) }
           path
         end
 
@@ -1093,7 +1094,7 @@ module RHDL
           with_timed_step('Emit imported runtime JSON artifact') do
             flat = design.flat
             FileUtils.mkdir_p(File.dirname(runtime_json_path))
-            File.open(runtime_json_path, 'w') do |io|
+            RHDL::Codegen::AtomicFile.write(runtime_json_path) do |io|
               RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(flat, io, compact_exprs: true)
             end
           end
