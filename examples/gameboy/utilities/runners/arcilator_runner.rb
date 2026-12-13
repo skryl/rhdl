@@ -1090,9 +1090,13 @@ module RHDL
         end
 
         def manual_clock_enable_drive?(signals)
-          return false if using_import_wrapper? && wrapper_uses_imported_speedcontrol?
+          # The import report describes the staged wrapper. A raised top
+          # from that same import can expose external enables instead.
+          pins = signals.values_at(:ce, :ce_n, :ce_2x)
+          return false if pins.any?(&:nil?)
+          return pins.all? { |pin| pin[:type] == 'input' } if pins.any? { |pin| pin[:type] }
 
-          signals[:ce] && signals[:ce_n] && signals[:ce_2x]
+          !(using_import_wrapper? && wrapper_uses_imported_speedcontrol?)
         end
 
         def write_arcilator_wrapper(wrapper_path:, state_info:)

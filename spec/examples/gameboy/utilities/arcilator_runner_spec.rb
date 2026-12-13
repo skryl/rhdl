@@ -300,6 +300,16 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
   end
 
   describe '#manual_clock_enable_drive?' do
+    it 'uses the compiled top-level clock inputs even when the staged wrapper has speedcontrol' do
+      runner = described_class.allocate
+      allow(runner).to receive(:using_import_wrapper?).and_return(true)
+      allow(runner).to receive(:wrapper_uses_imported_speedcontrol?).and_return(true)
+      signals = %i[ce ce_n ce_2x].to_h { |name| [name, { type: 'input' }] }
+      expect(runner.send(:manual_clock_enable_drive?, signals)).to be(true)
+      signals[:ce][:type] = 'register'
+      expect(runner.send(:manual_clock_enable_drive?, signals)).to be(false)
+    end
+
     it 'does not drive ce inputs when the imported wrapper already contains speedcontrol' do
       runner = described_class.allocate
       runner.instance_variable_set(:@import_report, {
