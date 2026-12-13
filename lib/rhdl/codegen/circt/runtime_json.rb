@@ -49,36 +49,7 @@ module RHDL
                       [nodes_or_package]
                     end
 
-          Array(modules).map do |mod|
-            assign_map = build_assign_map(mod.assigns)
-            inlineable_names = Array(mod.nets).map { |net| net.name.to_s }.to_set
-            signal_widths = build_signal_width_map(mod)
-            runtime_sensitive_names = runtime_sensitive_signal_names(
-              assign_map: assign_map,
-              signal_widths: signal_widths
-            )
-            simplification_needed_cache = {}
-            simplification_cache = {}
-            live_assign_targets = runtime_live_assign_targets(
-              mod,
-              signal_widths: signal_widths,
-              assign_map: assign_map,
-              inlineable_names: inlineable_names,
-              runtime_sensitive_names: runtime_sensitive_names,
-              needs_cache: simplification_needed_cache,
-              simplify_cache: simplification_cache
-            )
-
-            normalized = normalize_module_for_runtime(
-              mod,
-              live_assign_targets: live_assign_targets,
-              assign_map: assign_map,
-              inlineable_names: inlineable_names,
-              signal_widths: signal_widths,
-              runtime_sensitive_names: runtime_sensitive_names,
-              needs_cache: simplification_needed_cache,
-              simplify_cache: simplification_cache
-            )
+          normalize_modules_for_runtime(modules).map do |normalized|
             # Plain JSON and native decoding of compact expression references
             # both expand nested expressions inline. Materialize reused children
             # to bound that expansion while retaining shared assignment roots.
@@ -90,7 +61,7 @@ module RHDL
           Array(modules).map do |mod|
             mod = materialize_clocked_seq_targets(mod)
             assign_map = build_assign_map(mod.assigns)
-            inlineable_names = Array(mod.nets).map { |net| net.name.to_s }.to_set
+            inlineable_names = Array(mod.nets).to_set { |net| runtime_name(net.name) }
             signal_widths = build_signal_width_map(mod)
             runtime_sensitive_names = runtime_sensitive_signal_names(
               assign_map: assign_map,
@@ -252,7 +223,7 @@ module RHDL
           temp_counter = 0
           extra_nets = []
           extra_assigns = []
-          inlineable_names ||= Array(mod.nets).map { |net| net.name.to_s }.to_set
+          inlineable_names ||= Array(mod.nets).to_set { |net| runtime_name(net.name) }
           simplification_needed_cache = needs_cache || {}
           simplification_cache = simplify_cache || {}
           assign_map ||= build_assign_map(mod.assigns)
@@ -268,7 +239,7 @@ module RHDL
             # including those absent from the original expression map.
             live = {}
             assigns_to_normalize.each do |assign|
-              target = assign.target.to_s
+              target = runtime_name(assign.target)
               live[target] = assign if live_assign_targets.include?(target)
             end
             assigns_to_normalize = live.values
@@ -1603,14 +1574,20 @@ module RHDL
         end
 
         # Ordered writes are resolved during synthesis, before any export.
+        # DSL identifiers are often symbols. Reuse their frozen strings
+        # across the liveness, width and simplification tables.
+        def runtime_name(identifier)
+          identifier.is_a?(Symbol) ? identifier.name : identifier.to_s
+        end
+
         def build_assign_map(assigns)
-          Array(assigns).to_h { |assign| [assign.target.to_s, assign.expr] }
+          Array(assigns).each_with_object({}) { |assign, result| result[runtime_name(assign.target)] = assign.expr }
         end
 
         def build_signal_width_map(mod)
           signal_widths = {}
           (Array(mod.ports) + Array(mod.nets) + Array(mod.regs)).each do |entry|
-            signal_widths[entry.name.to_s] ||= entry.width.to_i
+            signal_widths[runtime_name(entry.name)] ||= entry.width.to_i
           end
           signal_widths
         end
@@ -1618,6 +1595,9 @@ module RHDL
         def runtime_sensitive_signal_names(assign_map:, signal_widths:)
           signal_cache = {}
           expr_cache = {}
+          # Recursive calls remove their entries on return. Reuse the same
+          # stack across roots instead of allocating a Set per assignment.
+          visiting = Set.new
 
           assign_map.each_key.each_with_object(Set.new) do |name, result|
             next unless signal_requires_runtime_simplification?(
@@ -1626,7 +1606,7 @@ module RHDL
               signal_widths: signal_widths,
               signal_cache: signal_cache,
               expr_cache: expr_cache,
-              visiting: Set.new
+              visiting: visiting
             )
 
             result.add(name.to_s)
@@ -1834,7 +1814,7 @@ module RHDL
           live_assign_targets = output_targets | runtime_non_assign_signal_refs(mod)
           processed_targets = Set.new
           assign_map ||= build_assign_map(mod.assigns)
-          inlineable_names ||= Array(mod.nets).map { |net| net.name.to_s }.to_set
+          inlineable_names ||= Array(mod.nets).to_set { |net| runtime_name(net.name) }
           signal_widths ||= build_signal_width_map(mod)
           if runtime_sensitive_names.nil?
             runtime_sensitive_names = runtime_sensitive_signal_names(
@@ -1932,7 +1912,7 @@ module RHDL
 
           required_signal_names.merge(sync_read_targets)
 
-          filtered_nets = mod.nets.select { |net| required_signal_names.include?(net.name.to_s) }
+          filtered_nets = mod.nets.select { |net| required_signal_names.include?(runtime_name(net.name)) }
 
           return mod if filtered_assigns.length == mod.assigns.length &&
                         filtered_nets.length == mod.nets.length
