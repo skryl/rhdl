@@ -20,15 +20,13 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
   end
 
   def clock_cycles(component, n, enable_ce: true)
+    # Reuse the fixed PPU expression trees for multi-cycle timing checks.
+    # All 456 clocks per line still sample the live input and register values.
+    component.cache_combinational_behavior!(static_expressions: true)
     n.times { clock_cycle(component, enable_ce: enable_ce) }
   end
 
-  # A full visible scan takes over a minute in the pure Ruby simulator.
-  let(:video) do |example|
-    instance = described_class.new
-    instance.cache_combinational_behavior!(static_expressions: true) if example.metadata[:slow]
-    instance
-  end
+  let(:video) { described_class.new }
 
   before do
     # Initialize inputs to default values
