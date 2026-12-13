@@ -144,50 +144,39 @@ module NetlistHelper
     end
   end
 
-  # Convert a DFF to Verilog behavior model
+  # Preserve write-port priority by scheduling assignments in source order.
+  # Independent clocks can rise at the same time, so sample them in one process.
   def dff_to_verilog(dff, idx)
-    lines = []
-    reset_val = (dff.reset_value || 0).zero? ? "1'b0" : "1'b1"
-    init_val = reset_val  # Initialize to reset value for simulation
-    lines << "  // DFF #{idx}: d=n#{dff.d} q=n#{dff.q} rst=#{dff.rst.nil? ? 'none' : "n#{dff.rst}"} en=#{dff.en.nil? ? 'none' : "n#{dff.en}"} reset_value=#{dff.reset_value || 0}"
-    lines << "  reg dff#{idx}_q = #{init_val};"  # Initialize to reset_value for simulation
-    lines << "  assign n#{dff.q} = dff#{idx}_q;"
-
-    # For simulation, we need a clock - assume there's a global 'clk' signal
-    # In structure netlists, DFFs would use explicit clock from the design
-    if dff.async_reset && dff.rst
-      lines << "  always @(posedge clk or posedge n#{dff.rst}) begin"
-      lines << "    if (n#{dff.rst})"
-      lines << "      dff#{idx}_q <= #{reset_val};"
-      elsif_or_else = "    else"
+    q = "dff#{idx}_q"
+    initial = dff.initial_value || dff.reset_value || 0
+    lines = ["  reg #{q} = 1'b#{initial};", "  assign n#{dff.q} = #{q};"]
+    ports = [dff, *dff.other_writes]
+    clocks = ports.map { |port| port[:clock] }.uniq
+    multi_clock = clocks.size > 1
+    if multi_clock
+      clocks.each { |clock| lines << "  reg #{q}_prev#{clock} = 1'b0;" }
+      events = clocks.map { |clock| "n#{clock}" }
     else
-      lines << "  always @(posedge clk) begin"
-      if dff.rst
-        lines << "    if (n#{dff.rst})"
-        lines << "      dff#{idx}_q <= #{reset_val};"
-        elsif_or_else = "    else"
-      else
-        elsif_or_else = nil
-      end
+      events = [dff.clock ? "posedge n#{dff.clock}" : 'posedge clk']
     end
-
-    if dff.en
-      if elsif_or_else
-        lines << "#{elsif_or_else} if (n#{dff.en})"
-      else
-        lines << "    if (n#{dff.en})"
-      end
-      lines << "      dff#{idx}_q <= n#{dff.d};"
-    else
-      if elsif_or_else
-        lines << elsif_or_else
-        lines << "      dff#{idx}_q <= n#{dff.d};"
-      else
-        lines << "    dff#{idx}_q <= n#{dff.d};"
-      end
+    events << "posedge n#{dff.rst}" if dff.async_reset && dff.rst
+    lines << "  always @(#{events.join(' or ')}) begin"
+    if dff.rst
+      lines << "    if (n#{dff.rst}) #{q} <= 1'b#{dff.reset_value || 0};"
+      lines << '    else begin'
     end
-
-    lines << "  end"
+    indent = dff.rst ? '      ' : '    '
+    ports.each do |port|
+      conditions = []
+      clock = port[:clock]
+      conditions << "(n#{clock} && !#{q}_prev#{clock})" if multi_clock
+      conditions << "n#{port[:en]}" if port[:en]
+      guard = conditions.empty? ? '' : "if (#{conditions.join(' && ')}) "
+      lines << "#{indent}#{guard}#{q} <= n#{port[:d]};"
+    end
+    lines << '    end' if dff.rst
+    clocks.each { |clock| lines << "    #{q}_prev#{clock} = n#{clock};" } if multi_clock
+    lines << '  end'
     lines.join("\n")
   end
 
@@ -251,8 +240,11 @@ module NetlistHelper
     lines << "module tb;"
     lines << ""
 
-    # Check if clk is already an input
-    has_clk_input = ir.inputs.keys.any? { |k| sanitize_port_name(k) == 'clk' }
+    clock_nets = ir.clock_inputs
+    clocks = ir.inputs.filter_map do |name, nets|
+      sanitize_port_name(name) if nets.intersect?(clock_nets)
+    end
+    clocks << 'clk' if ir.dffs.any? { |dff| dff.clock.nil? } && !clocks.include?('clk')
 
     # Declare signals
     ir.inputs.each do |name, nets|
@@ -271,19 +263,6 @@ module NetlistHelper
       else
         lines << "  wire #{port_name};"
       end
-    end
-
-    # Clock for DFFs if present (only add if not already an input)
-    if ir.dffs.any? && !has_clk_input
-      lines << "  reg clk;"
-    end
-
-    if ir.dffs.any?
-      lines << ""
-      lines << "  initial begin"
-      lines << "    clk = 0;"
-      lines << "  end"
-      lines << "  always #5 clk = ~clk;"
     end
 
     lines << ""
@@ -307,17 +286,18 @@ module NetlistHelper
     # Test vectors
     lines << "  initial begin"
 
+    clocks.each { |clock| lines << "    #{clock} = 0;" }
     test_vectors.each_with_index do |vec, idx|
-      vec[:inputs].each do |port, value|
-        lines << "    #{port} = #{value};"
-      end
-
-      if ir.dffs.any?
-        lines << "    @(posedge clk);"
+      inputs = vec[:inputs].transform_keys(&:to_s)
+      # Settle data and enables before the edge. Omitted clocks pulse once,
+      # while explicit levels can hold high or low across vectors.
+      (clocks - inputs.keys).each { |clock| lines << "    #{clock} = 0;" }
+      inputs.except(*clocks).each { |port, value| lines << "    #{port} = #{value};" }
+      unless clocks.empty?
         lines << "    #1;"
-      else
-        lines << "    #1;"
+        clocks.each { |clock| lines << "    #{clock} = #{inputs.fetch(clock, 1)};" }
       end
+      lines << "    #1;"
 
       # Display outputs
       output_names = ir.outputs.keys.map { |k| sanitize_port_name(k) }

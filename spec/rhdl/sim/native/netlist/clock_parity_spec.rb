@@ -5,7 +5,7 @@ require_relative '../../../../support/synth_memory'
 
 RSpec.describe 'CIRCT netlist clocks' do
   def lower(component)
-    ir = RHDL::Codegen::Netlist::Lower.from_components([component.new('dut')])
+    ir = RHDL::Codegen::Netlist::Lower.from_components([component.new('dut')], name: 'clock_test')
     RHDL::Codegen::Netlist::IR.from_json(ir.to_json)
   end
 
@@ -38,6 +38,20 @@ RSpec.describe 'CIRCT netlist clocks' do
       async_read :value, from: :words, addr: :addr
       sync_read :sample, from: :words, addr: :addr, clock: :b
     end)
+  end
+
+  it 'preserves independent write clocks and read-before-write in structure Verilog',
+     if: HdlToolchain.iverilog_available? do
+    inputs = { we: 1, addr: 0, first: 0xA1, second: 0xB1 }
+    vectors = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1]].map do |a, b|
+      { inputs: inputs.merge(a: a, b: b) }
+    end
+    vectors.last[:inputs][:second] = 0xB2
+    result = NetlistHelper.run_structure_simulation(lower(dual_clock), vectors, base_dir: 'tmp/iverilog/independent_ram')
+    expect(result[:success]).to be(true), result[:error]
+    expect(result[:results].map { |out| out.values_at(:value, :sample) }).to eq(
+      [[0, 0], [0xA1, 0], [0xB1, 0xA1], [0xB1, 0xA1], [0xB2, 0xB1]]
+    )
   end
 
   %i[ruby interpreter jit compiler].each do |backend|
