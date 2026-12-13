@@ -8,14 +8,12 @@ RSpec.describe 'SPARC64 runtime benchmark correctness', slow: true do
 
   RHDL::Examples::SPARC64::Integration::Programs.all.map(&:name).each do |program_name|
     it "reaches the expected mailbox value for #{program_name} with no unmapped accesses", timeout: 2400 do
-      pending_unless_runner_stack!
       skip_unless_ir_compiler!
       skip_unless_program_toolchain!
 
       program = RHDL::Examples::SPARC64::Integration::Programs.fetch(program_name)
       runner = build_headless_runner(mode: :ir, sim: :compile, compile_mode: :rustc)
-      pending_unless_runner_contract!(runner)
-      pending('SPARC64 benchmark loader not implemented yet') unless runner.respond_to?(:load_benchmark)
+      expect_runner_contract!(runner)
 
       runner.load_benchmark(program_name)
       result = normalize_run_result(

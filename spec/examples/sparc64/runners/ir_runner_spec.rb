@@ -135,7 +135,28 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(runner.mailbox_value).to eq(0xA0)
   end
 
-  it 'runs until mailbox completion' do
+  it 'requires a single successful entry-lock claim before reporting a parked secondary core' do
+    lock = RHDL::Examples::SPARC64::Integration::ProgramImageBuilder::PROGRAM_ENTRY_LOCK_ADDR
+    events = [{ cycle: 4, op: :read, addr: tagged_program_addr, sel: 0xff, read_data: 1 }]
+    runner = described_class.new(
+      component_class: double('component'),
+      sim_factory: -> { sim },
+      trace_reader: ->(_sim) { events },
+      fault_reader: ->(_sim) { [] }
+    )
+    check = -> { runner.run_until_complete(max_cycles: 8)[:secondary_core_parked] }
+
+    expect(check.call).to be(false)
+    events << { cycle: 5, op: :read, addr: lock, sel: 0xff, read_data: 0 }
+    expect(check.call).to be(false)
+    events << { cycle: 6, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
+    expect(check.call).to be(true)
+    events << { cycle: 7, op: :read, addr: lock, sel: 0xff, read_data: 0 }
+    events << { cycle: 8, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
+    expect(check.call).to be(false)
+  end
+
+  it 'does not infer a parked core just from a completed mailbox and a fault-free trace' do
     trace_reader = lambda do |_sim|
       [
         {
@@ -172,7 +193,7 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(result[:completed]).to be(true)
     expect(result[:timeout]).to be(false)
     expect(result[:boot_handoff_seen]).to be(true)
-    expect(result[:secondary_core_parked]).to be(true)
+    expect(result[:secondary_core_parked]).to be(false)
     expect(result[:mailbox_status]).to eq(1)
     expect(result[:mailbox_value]).to eq(0xFFF0)
     expect(result[:wishbone_trace]).to eq(
@@ -373,6 +394,8 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
   end
 
   it 'does not pre-reject raw overwide literals that normalize into runtime-safe slices before compiler export' do
+    skip 'IR compiler unavailable' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
     ir = RHDL::Codegen::CIRCT::IR
     wide_literal = -12_544_169_174_173_475_517_113_841_528_364_703_347_048_447
     wide_component_class = Class.new do
@@ -412,29 +435,12 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
       end
     end
 
-    runtime_mod = RHDL::Codegen::CIRCT::RuntimeJSON.normalized_runtime_modules_from_input(
-      wide_component_class.to_flat_circt_nodes,
-      compact_exprs: true
-    ).first
-    scan = described_class.allocate.send(:scan_overwide_runtime_ir, runtime_mod)
-
-    expect(scan[:literal]).to be_nil
-
-    simulator = instance_double(
-      RHDL::Sim::Native::IR::Simulator,
-      native?: true,
-      simulator_type: :ir_compile,
-      runner_kind: :sparc64
-    )
-    expect(RHDL::Sim::Native::IR).to receive(:sim_json).with(instance_of(ir::ModuleOp), backend: :compile)
-                                                      .and_return('{"circt_json_version":1,"modules":[{"name":"runtime_safe_wide_top"}]}')
-    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-      .with('{"circt_json_version":1,"modules":[{"name":"runtime_safe_wide_top"}]}', backend: :compile)
-      .and_return(simulator)
-
     runner = described_class.new(component_class: wide_component_class, backend: :compile, strict_runner_kind: false)
-
-    expect(runner.sim).to eq(simulator)
+    [0, 1, 0].each do |choice|
+      runner.sim.poke('choose', choice)
+      runner.sim.evaluate
+      expect(runner.sim.peek('out')).to eq(choice)
+    end
   end
 
   it 'does not pre-reject overwide internal state when no non-zero literal exceeds 128 bits' do

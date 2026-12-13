@@ -459,6 +459,10 @@ module Sparc64MlirOptMatrixSupport
     )
     return result unless result.fetch(:success)
 
+    # A successful optimizer pass does not imply a successful round trip.
+    # Only rank variants for which the exported module was actually written.
+    result = result.merge(success: false)
+
     variant_id = variant.fetch(:id)
     output_mlir_path = result.fetch(:optimized_mlir_path)
     optimized_mlir_bytes = result.fetch(:optimized_mlir_bytes)
@@ -649,7 +653,7 @@ module Sparc64MlirOptMatrixSupport
 
     prepared = nil
     prepare_seconds = measure_seconds do
-      prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
+      prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
         mlir_path: mlir_path,
         work_dir: backend_dir,
         base_name: top_module,
@@ -658,27 +662,7 @@ module Sparc64MlirOptMatrixSupport
       )
     end
 
-    unless prepared[:success]
-      return {
-        available: true,
-        success: false,
-        stage: 'prepare_arc_mlir_from_circt_mlir',
-        prepare_seconds: prepare_seconds,
-        stderr: prepared.dig(:arc, :stderr),
-        arc_mlir_path: prepared[:arc_mlir_path]
-      }
-    end
-
-    final_arc_mlir_path = RHDL::Codegen::CIRCT::Tooling.finalize_arc_mlir_for_arcilator!(
-      arc_mlir_path: prepared.fetch(:arc_mlir_path),
-      check_paths: [
-        prepared[:normalized_core_mlir_path],
-        prepared[:hwseq_mlir_path],
-        prepared[:flattened_hwseq_mlir_path],
-        prepared[:flattened_cleaned_hwseq_mlir_path],
-        prepared[:arc_mlir_path]
-      ]
-    )
+    final_arc_mlir_path = RHDL::Codegen::CIRCT::Tooling.arcilator_input_path!(prepared)
 
     ll_path = File.join(backend_dir, format('%02d.%s.post_export.arc.ll', index, variant_id))
     state_file = File.join(backend_dir, format('%02d.%s.post_export.state.json', index, variant_id))
@@ -686,7 +670,7 @@ module Sparc64MlirOptMatrixSupport
       mlir_path: final_arc_mlir_path,
       state_file: state_file,
       out_path: ll_path,
-      extra_args: %w[--observe-ports --observe-wires --observe-registers]
+      extra_args: %w[--observe-ports --observe-wires --observe-registers --async-resets-as-sync]
     )
     stdout = nil
     stderr = nil

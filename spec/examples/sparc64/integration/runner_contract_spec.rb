@@ -13,31 +13,26 @@ RSpec.describe 'SPARC64 integration runner contract', slow: true, timeout: 900 d
     expect(Sparc64IntegrationSupport::STACK_TOP).to eq(0x0002_0000)
   end
 
-  it 'defines HeadlessRunner once the SPARC64 runner stack exists' do
-    pending_unless_runner_stack!
+  it 'defines HeadlessRunner' do
     expect(sparc64_headless_runner_class).to eq(RHDL::Examples::SPARC64::HeadlessRunner)
   end
 
-  it 'defines both concrete runtime backends once the SPARC64 runner stack exists' do
-    pending_unless_runner_stack!
-    pending_unless_runtime_backends!
-
-    expect(sparc64_ir_runner_class).to eq(RHDL::Examples::SPARC64::IrRunner)
-    expect(sparc64_verilator_runner_class).not_to be_nil
+  it 'loads all three concrete runtime backends' do
+    sparc64_headless_runner_class
+    [RHDL::Examples::SPARC64::IrRunner, RHDL::Examples::SPARC64::VerilatorRunner,
+     RHDL::Examples::SPARC64::ArcilatorRunner].each do |backend|
+      expect(backend.instance_methods).to include(*Sparc64IntegrationSupport::REQUIRED_BACKEND_METHODS)
+    end
   end
 
-  it 'requires the headless integration contract methods once the runner exists' do
+  it 'requires the headless integration contract methods' do
     runner = build_headless_runner(mode: :ir, sim: :compile)
-    pending_unless_runner_contract!(runner)
-
-    missing = Sparc64IntegrationSupport::REQUIRED_HEADLESS_METHODS.reject { |method| runner.respond_to?(method) }
-    expect(missing).to eq([])
+    expect_runner_contract!(runner)
   end
 
   it 'requires run_until_complete to return the startup/parity bookkeeping keys' do
     runner = build_headless_runner(mode: :ir, sim: :compile)
-    pending_unless_runner_contract!(runner)
-    pending('SPARC64 benchmark loader not implemented yet') unless runner.respond_to?(:load_benchmark)
+    expect_runner_contract!(runner)
 
     runner.load_benchmark(:prime_sieve)
     result = normalize_run_result(runner.run_until_complete(max_cycles: 1_000))
@@ -48,13 +43,12 @@ RSpec.describe 'SPARC64 integration runner contract', slow: true, timeout: 900 d
 
   it 'requires acknowledged Wishbone events to expose the full parity shape' do
     runner = build_headless_runner(mode: :ir, sim: :compile)
-    pending_unless_runner_contract!(runner)
-    pending('SPARC64 benchmark loader not implemented yet') unless runner.respond_to?(:load_benchmark)
+    expect_runner_contract!(runner)
 
     runner.load_benchmark(:prime_sieve)
     runner.run_until_complete(max_cycles: 1_000)
     trace = normalize_wishbone_trace(runner.wishbone_trace)
-    pending('SPARC64 wishbone trace not populated yet') if trace.empty?
+    expect(trace).not_to be_empty
 
     missing = Sparc64IntegrationSupport::REQUIRED_EVENT_KEYS.reject { |key| trace.first.key?(key) }
     expect(missing).to eq([])

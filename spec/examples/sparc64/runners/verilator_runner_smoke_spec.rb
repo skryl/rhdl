@@ -25,20 +25,20 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
       name: :verilator_smoke,
       description: 'Minimal mailbox smoke program for the Verilator runner.',
       expected_value: 0x55AA,
-      max_cycles: 1_000,
+      max_cycles: 1_500,
       min_transactions: 1,
       program_source: <<~ASM
         .section .text
         .global _start
       _start:
-        sethi %hi(MAILBOX_STATUS), %g3
-        or %g3, %lo(MAILBOX_STATUS), %g3
-        mov 1, %g2
-        stx %g2, [%g3]
         sethi %hi(MAILBOX_VALUE), %g3
         or %g3, %lo(MAILBOX_VALUE), %g3
         sethi %hi(0x55AA), %g2
         or %g2, %lo(0x55AA), %g2
+        stx %g2, [%g3]
+        sethi %hi(MAILBOX_STATUS), %g3
+        or %g3, %lo(MAILBOX_STATUS), %g3
+        mov 1, %g2
         stx %g2, [%g3]
       spin:
         ba,a spin
@@ -80,7 +80,7 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
       )
     ).to eq(images.program_bytes.bytes)
 
-    result = runner.run_until_complete(max_cycles: 1_000, batch_cycles: 250)
+    result = runner.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 1_500)
     program_words = images.program_bytes.bytes.each_slice(8).first(2).map do |slice|
       slice.reduce(0) { |acc, byte| (acc << 8) | (byte & 0xFF) }
     end
@@ -91,6 +91,12 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
     expect(result[:mailbox_value]).to eq(0x55AA)
     expect(result[:unmapped_accesses]).to be_empty
     expect(result[:wishbone_trace]).not_to be_empty
+    expect(result[:cycles]).to be < program.max_cycles
+    expect(result[:wishbone_trace].last).to have_attributes(
+      cycle: result[:cycles] - 1, op: :write, addr: RHDL::Examples::SPARC64::Integration::MAILBOX_STATUS,
+      read_data: nil, write_data: 1
+    )
+    expect(result[:wishbone_trace].find { |event| event.op == :read }.write_data).to be_nil
     expect(
       result[:wishbone_trace].any? { |event| event.addr >= RHDL::Examples::SPARC64::Integration::PROGRAM_BASE }
     ).to be(true)

@@ -139,6 +139,29 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
     expect(runner.build_dir).to eq(File.join(@tmp_dir, 'build'))
   end
 
+  it 'binds Wishbone ports by direction even when internal wires have the same name' do
+    import_dir, = write_import_tree
+    runner = described_class.new(import_dir: import_dir, build_dir: @tmp_dir, compile_now: false)
+    states = []
+    { 'input' => described_class::INPUT_SIGNAL_WIDTHS, 'output' => described_class::OUTPUT_SIGNAL_WIDTHS }.each do |direction, ports|
+      ports.each do |name, width|
+        ['wire', direction].each do |type|
+          states << { name: name, numBits: width, type: type, offset: states.size * 8 }
+        end
+      end
+    end
+    path = File.join(@tmp_dir, 'state.json')
+    write_state = -> { File.write(path, JSON.generate([{ name: 's1_top', numStateBytes: 256, states: states }])) }
+    write_state.call
+    signals = runner.send(:parse_state_file!, path).fetch(:signals)
+    expect(signals.fetch(:wbm_cycle_o).map { |entry| entry[:type] }).to eq(['output'])
+    expect(signals.fetch(:sys_clock_i).map { |entry| entry[:type] }).to eq(['input'])
+
+    states.reject! { |entry| entry[:type] == 'output' && entry[:name] == 'wbm_cycle_o' }
+    write_state.call
+    expect { runner.send(:parse_state_file!, path) }.to raise_error(/wbm_cycle_o/)
+  end
+
   it 'prefers normalized (RHDL-raised) core MLIR over raw import MLIR when both are present' do
     import_dir, _mlir_path, normalized_path = write_import_tree(normalized: true)
 
@@ -231,7 +254,7 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
     expect(File.basename(runner.send(:shared_lib_path))).to match(/\A14\.libsparc64_arc_std_sim\.(?:dylib|so)\z/)
   end
 
-  it 'requests CIRCT-safe staged hierarchy stubs when building the staged-Verilog source bundle' do
+  it 'builds the same real staged-Verilog sources as Verilator' do
     bundle_class = Class.new do
       class << self
         attr_reader :last_kwargs
@@ -272,7 +295,7 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
       compile_now: false
     )
 
-    expect(bundle_class.last_kwargs).to include(fast_boot: true, force_stub_hierarchy_sources: true)
+    expect(bundle_class.last_kwargs).to include(fast_boot: true, force_stub_hierarchy_sources: false)
   end
 
   it 'can be configured for JIT mode' do

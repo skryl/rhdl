@@ -19,7 +19,8 @@ RSpec.describe 'SPARC64 IR compiler MLIR optimization matrix', slow: true do
     expect(variant_ids.first).to eq('hw_flatten_modules_canonicalize_cse')
     expect(variant_ids).to include('hw_flatten_modules')
     expect(variant_ids).to include('circt_opt_passthrough')
-    expect(successful).not_to be_empty
+    failed = report.fetch('variants').reject { |variant| variant['success'] }
+    expect(failed.map { |v| [v['id'], v['stage'], v['error_message']] }).to be_empty
     expect(triple_opt).not_to be_nil
     expect(report.fetch('circt_verilog_command')).to include('--ir-hw')
     successful.each do |variant|
@@ -31,8 +32,15 @@ RSpec.describe 'SPARC64 IR compiler MLIR optimization matrix', slow: true do
       expect(variant.fetch('post_export_circt_opt').fetch('command')).to include('--hw-flatten-modules')
       expect(variant.fetch('post_export_circt_opt').fetch('command')).to include('--canonicalize')
       expect(variant.fetch('post_export_circt_opt').fetch('command')).to include('--cse')
-      expect(variant.fetch('arcilator_compile_backend').fetch('stage')).not_to be_nil
-      expect(variant.fetch('ir_compiler_compile_backend').fetch('stage')).not_to be_nil
+      expect(variant.fetch('post_export_circt_opt').fetch('success')).to be(true)
+      %w[arcilator_compile_backend ir_compiler_compile_backend].each do |key|
+        result = variant.fetch(key)
+        expect(result.fetch('stage')).not_to be_nil
+        next unless result.fetch('available')
+
+        expect(result.fetch('success')).to be(true),
+          "#{variant.fetch('id')} #{key} (#{result['stage']}): #{result['error_message'] || result['stderr']}"
+      end
     end
     expect(report.dig('best_success_variant', 'id')).not_to be_nil
     expect(report.fetch('importer_run_seconds')).to be >= 0.0

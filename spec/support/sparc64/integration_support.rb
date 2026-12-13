@@ -52,34 +52,9 @@ module Sparc64IntegrationSupport
     read_data
   ].freeze
 
-  def pending_unless_runner_stack!
-    pending('SPARC64 integration runner stack not implemented yet') unless sparc64_runner_stack_available?
-  end
-
-  def pending_unless_runner_contract!(runner)
-    missing = REQUIRED_HEADLESS_METHODS.reject { |method| runner.respond_to?(method) }
-    pending("SPARC64 HeadlessRunner contract incomplete: missing #{missing.join(', ')}") unless missing.empty?
-
-    return unless runner.respond_to?(:runner)
-
-    backend = runner.runner
-    return if backend.nil?
-
-    if backend.respond_to?(:runtime_contract_ready?) && !backend.runtime_contract_ready?
-      pending('SPARC64 backend runtime contract not available for this backend configuration yet')
-    end
-
-    backend_missing = REQUIRED_BACKEND_METHODS.reject { |method| backend.respond_to?(method) }
-    pending("SPARC64 backend runner contract incomplete: missing #{backend_missing.join(', ')}") unless backend_missing.empty?
-  end
-
-  def pending_unless_runtime_backends!
-    pending('SPARC64 IR runner not implemented yet') unless sparc64_ir_runner_class
-    pending('SPARC64 Verilator runner not implemented yet') unless sparc64_verilator_runner_class
-  end
-
-  def pending_unless_arcilator_backends!
-    pending('SPARC64 Arcilator runner not implemented yet') unless sparc64_arcilator_runner_class
+  def expect_runner_contract!(runner)
+    expect(runner).to respond_to(*REQUIRED_HEADLESS_METHODS)
+    expect(runner.runner).to respond_to(*REQUIRED_BACKEND_METHODS)
   end
 
   def skip_unless_ir_compiler!
@@ -130,7 +105,6 @@ module Sparc64IntegrationSupport
       skip_unless_verilator!
       build_headless_runner(mode: :verilog, verilator_source: :staged_verilog)
     when :staged_verilog_arcilator
-      pending_unless_arcilator_backends!
       skip_unless_arcilator!
       skip_unless_circt_verilog!
       build_headless_runner(mode: :arcilator, sim: :compile, arcilator_source: :staged_verilog)
@@ -138,7 +112,6 @@ module Sparc64IntegrationSupport
       skip_unless_ir_compiler!
       build_headless_runner(mode: :ir, sim: :compile, compile_mode: :rustc)
     when :rhdl_mlir_arcilator
-      pending_unless_arcilator_backends!
       skip_unless_arcilator!
       build_headless_runner(mode: :arcilator, sim: :compile, arcilator_source: :rhdl_mlir)
     when :rhdl_verilog_verilator
@@ -151,13 +124,10 @@ module Sparc64IntegrationSupport
   end
 
   def build_headless_runner(mode:, sim: nil, **kwargs)
-    pending_unless_runner_stack!
     args = { mode: mode }
     args[:sim] = sim if sim
     args.merge!(kwargs)
     sparc64_headless_runner_class.new(**args)
-  rescue StandardError => e
-    pending("SPARC64 HeadlessRunner construction not ready yet: #{e.message}")
   end
 
   def benchmark_handoff_trace(trace)
@@ -206,44 +176,8 @@ module Sparc64IntegrationSupport
     nil
   end
 
-  def sparc64_runner_stack_available?
-    !sparc64_headless_runner_class.nil?
-  end
-
   def sparc64_headless_runner_class
-    require_sparc64_runner_file('headless_runner')
-    return unless defined?(RHDL::Examples::SPARC64::HeadlessRunner)
-
+    require_relative '../../../examples/sparc64/utilities/runners/headless_runner'
     RHDL::Examples::SPARC64::HeadlessRunner
-  end
-
-  def sparc64_ir_runner_class
-    require_sparc64_runner_file('ir_runner')
-    return unless defined?(RHDL::Examples::SPARC64::IrRunner)
-
-    RHDL::Examples::SPARC64::IrRunner
-  end
-
-  def sparc64_verilator_runner_class
-    require_sparc64_runner_file('verilator_runner')
-    return RHDL::Examples::SPARC64::VerilatorRunner if defined?(RHDL::Examples::SPARC64::VerilatorRunner)
-    return RHDL::Examples::SPARC64::VerilogRunner if defined?(RHDL::Examples::SPARC64::VerilogRunner)
-
-    nil
-  end
-
-  def sparc64_arcilator_runner_class
-    require_sparc64_runner_file('arcilator_runner')
-    return unless defined?(RHDL::Examples::SPARC64::ArcilatorRunner)
-
-    RHDL::Examples::SPARC64::ArcilatorRunner
-  end
-
-  private
-
-  def require_sparc64_runner_file(name)
-    require_relative "../../../examples/sparc64/utilities/runners/#{name}"
-  rescue LoadError
-    nil
   end
 end

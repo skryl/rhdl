@@ -18,6 +18,8 @@ module RHDL
           )
 
           class << self
+            # Programs publish the result before setting STATUS. A runner may
+            # stop on the very cycle in which the completion store is visible.
             def all
               @all ||= [
                 prime_sieve,
@@ -106,26 +108,26 @@ module RHDL
                   nop
 
                 success:
-                  sethi %hi(MAILBOX_STATUS), %g4
-                  or %g4, %lo(MAILBOX_STATUS), %g4
-                  mov 1, %g5
-                  stx %g5, [%g4]
                   sethi %hi(MAILBOX_VALUE), %g4
                   or %g4, %lo(MAILBOX_VALUE), %g4
                   mov 0xA0, %g5
+                  stx %g5, [%g4]
+                  sethi %hi(MAILBOX_STATUS), %g4
+                  or %g4, %lo(MAILBOX_STATUS), %g4
+                  mov 1, %g5
                   stx %g5, [%g4]
                 success_spin:
                   ba,a success_spin
                   nop
 
                 failure:
+                  sethi %hi(MAILBOX_VALUE), %g4
+                  or %g4, %lo(MAILBOX_VALUE), %g4
+                  stx %g3, [%g4]
                   sethi %hi(MAILBOX_STATUS), %g4
                   or %g4, %lo(MAILBOX_STATUS), %g4
                   mov -1, %g5
                   stx %g5, [%g4]
-                  sethi %hi(MAILBOX_VALUE), %g4
-                  or %g4, %lo(MAILBOX_VALUE), %g4
-                  stx %g3, [%g4]
                 failure_spin:
                   ba,a failure_spin
                   nop
@@ -184,27 +186,27 @@ module RHDL
                   nop
 
                 success:
-                  sethi %hi(MAILBOX_STATUS), %g4
-                  or %g4, %lo(MAILBOX_STATUS), %g4
-                  mov 1, %g5
-                  stx %g5, [%g4]
                   sethi %hi(MAILBOX_VALUE), %g4
                   or %g4, %lo(MAILBOX_VALUE), %g4
                   sethi %hi(0xFFF0), %g5
                   or %g5, %lo(0xFFF0), %g5
+                  stx %g5, [%g4]
+                  sethi %hi(MAILBOX_STATUS), %g4
+                  or %g4, %lo(MAILBOX_STATUS), %g4
+                  mov 1, %g5
                   stx %g5, [%g4]
                 success_spin:
                   ba,a success_spin
                   nop
 
                 failure:
+                  sethi %hi(MAILBOX_VALUE), %g4
+                  or %g4, %lo(MAILBOX_VALUE), %g4
+                  stx %g3, [%g4]
                   sethi %hi(MAILBOX_STATUS), %g4
                   or %g4, %lo(MAILBOX_STATUS), %g4
                   mov -1, %g5
                   stx %g5, [%g4]
-                  sethi %hi(MAILBOX_VALUE), %g4
-                  or %g4, %lo(MAILBOX_VALUE), %g4
-                  stx %g3, [%g4]
                 failure_spin:
                   ba,a failure_spin
                   nop
@@ -262,26 +264,26 @@ module RHDL
                   nop
 
                 success:
-                  sethi %hi(MAILBOX_STATUS), %g4
-                  or %g4, %lo(MAILBOX_STATUS), %g4
-                  mov 1, %g5
-                  stx %g5, [%g4]
                   sethi %hi(MAILBOX_VALUE), %g4
                   or %g4, %lo(MAILBOX_VALUE), %g4
                   mov 2, %g5
+                  stx %g5, [%g4]
+                  sethi %hi(MAILBOX_STATUS), %g4
+                  or %g4, %lo(MAILBOX_STATUS), %g4
+                  mov 1, %g5
                   stx %g5, [%g4]
                 success_spin:
                   ba,a success_spin
                   nop
 
                 failure:
+                  sethi %hi(MAILBOX_VALUE), %g4
+                  or %g4, %lo(MAILBOX_VALUE), %g4
+                  stx %g3, [%g4]
                   sethi %hi(MAILBOX_STATUS), %g4
                   or %g4, %lo(MAILBOX_STATUS), %g4
                   mov -1, %g5
                   stx %g5, [%g4]
-                  sethi %hi(MAILBOX_VALUE), %g4
-                  or %g4, %lo(MAILBOX_VALUE), %g4
-                  stx %g3, [%g4]
                 failure_spin:
                   ba,a failure_spin
                   nop

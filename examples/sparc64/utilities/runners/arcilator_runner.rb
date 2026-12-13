@@ -21,7 +21,7 @@ require 'rhdl/codegen'
 require 'rhdl/codegen/circt/tooling'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 
-require_relative '../integration/constants'
+require_relative 'run_control'
 require_relative '../integration/import_loader'
 require_relative '../integration/staged_verilog_bundle'
 
@@ -29,6 +29,8 @@ module RHDL
   module Examples
     module SPARC64
       class ArcilatorRunner
+        include RunControl
+
         include Integration
 
         INPUT_SIGNAL_WIDTHS = {
@@ -50,7 +52,9 @@ module RHDL
 
         SIGNAL_WIDTHS = INPUT_SIGNAL_WIDTHS.merge(OUTPUT_SIGNAL_WIDTHS).freeze
 
-        OBSERVE_FLAGS = %w[--observe-ports --observe-wires --observe-registers].freeze
+        # The S1 harness holds reset over 100 clock edges. Arcilator requires
+        # explicit clocked sampling for the asynchronous flops in this netlist.
+        ARC_FLAGS = %w[--observe-ports --observe-wires --observe-registers --async-resets-as-sync].freeze
         BUILD_BASE = File.expand_path('../../.arcilator_std_build', __dir__).freeze
 
         attr_reader :sim, :clock_count, :build_dir, :source_kind
@@ -63,14 +67,17 @@ module RHDL
                        build_dir: nil,
                        compile_now: true,
                        jit: false,
-                       cleanup_mode: :syntax_only,
+                       cleanup_mode: nil,
                        source_kind: :rhdl_mlir,
                        source_bundle: nil,
                        source_bundle_class: Integration::StagedVerilogBundle,
                        source_bundle_options: {})
           @source_kind = normalize_source_kind(source_kind)
           @jit = !!jit
-          @cleanup_mode = (cleanup_mode || :syntax_only).to_sym
+          # Staged Verilog can still contain LLHD processes. Raised MLIR
+          # already comes from the verified HW/Comb/Seq hierarchy.
+          default_cleanup = @source_kind == :staged_verilog ? :semantic : :syntax_only
+          @cleanup_mode = (cleanup_mode || default_cleanup).to_sym
           configure_source_artifacts!(
             fast_boot: fast_boot,
             import_dir: import_dir,
@@ -118,14 +125,6 @@ module RHDL
           self
         end
 
-        def run_cycles(n)
-          result = @sim.runner_run_cycles(n.to_i)
-          return nil unless result
-
-          @clock_count += result[:cycles_run].to_i
-          result
-        end
-
         def load_images(boot_image:, program_image:)
           reset!
           load_flash(boot_image, base_addr: Integration::FLASH_BOOT_BASE)
@@ -167,22 +166,6 @@ module RHDL
           read_u64(Integration::MAILBOX_VALUE)
         end
 
-        def completed?
-          mailbox_status != 0
-        end
-
-        def run_until_complete(max_cycles:, batch_cycles: 1_000)
-          while clock_count < max_cycles.to_i
-            run_cycles([batch_cycles.to_i, max_cycles.to_i - clock_count].min)
-            return completion_result if completed?
-
-            faults = unmapped_accesses
-            return completion_result(faults: faults) if faults.any?
-          end
-
-          completion_result(timeout: true)
-        end
-
         def wishbone_trace
           raw = @sim.runner_sparc64_wishbone_trace
           Integration.normalize_wishbone_trace(raw)
@@ -214,7 +197,7 @@ module RHDL
                                         import_top_file:, source_bundle:, source_bundle_class:, source_bundle_options:)
           case source_kind
           when :staged_verilog
-            bundle_options = { force_stub_hierarchy_sources: true }.merge(source_bundle_options)
+            bundle_options = { force_stub_hierarchy_sources: false }.merge(source_bundle_options)
             @source_bundle = source_bundle || source_bundle_class.new(
               fast_boot: fast_boot,
               **bundle_options
@@ -237,26 +220,6 @@ module RHDL
           else
             raise ArgumentError, "Unhandled SPARC64 Arcilator source kind #{source_kind.inspect}"
           end
-        end
-
-        def completion_result(timeout: false, faults: nil)
-          trace = wishbone_trace
-          faults ||= unmapped_accesses
-          {
-            completed: completed?,
-            timeout: timeout,
-            cycles: clock_count,
-            boot_handoff_seen: trace.any? do |event|
-              event.op == :read &&
-                event.addr.to_i >= Integration::PROGRAM_BASE &&
-                event.addr.to_i < Integration::FLASH_BOOT_BASE
-            end,
-            secondary_core_parked: faults.empty?,
-            mailbox_status: mailbox_status,
-            mailbox_value: mailbox_value,
-            unmapped_accesses: faults,
-            wishbone_trace: trace
-          }
         end
 
         def decode_u64_be(bytes)
@@ -364,7 +327,7 @@ module RHDL
               mlir_path: arcilator_mlir,
               state_file: state_path,
               out_path: ll_path,
-              extra_args: OBSERVE_FLAGS
+              extra_args: ARC_FLAGS
             )
             system(*cmd) or raise 'arcilator failed'
 
@@ -425,7 +388,8 @@ module RHDL
         def dependency_paths
           paths = [
             __FILE__,
-            File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__)
+            File.join(__dir__, 'wishbone_cycle.hpp'),
+            *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
           ]
           case source_kind
           when :staged_verilog
@@ -446,41 +410,25 @@ module RHDL
 
         def parse_state_file!(path)
           state = JSON.parse(File.read(path))
-          mod = state.find { |entry| entry['name'].to_s == @top_module_name } || state.first
-          raise "Arcilator state file missing module entries: #{path}" unless mod
+          mod = state.find { |entry| entry['name'].to_s == @top_module_name }
+          raise "Arcilator state file missing module #{@top_module_name}: #{path}" unless mod
 
+          # Wires can share a name with a port but point to different storage.
+          # Reading or driving the wire bypasses the DUT's actual interface.
           states = Array(mod['states'])
           signals = {}
-          # Input signals may have duplicate entries (module def + instance).
-          # Only write to 'input' type entries — wire copies share offsets
-          # with internal signals and writing to them corrupts state.
-          %w[sys_clock_i sys_reset_i eth_irq_i wbm_ack_i wbm_data_i].each do |name|
-            all = locate_all_signals(states, name)
-            signals[name.to_sym] = all.select { |s| s[:type] == 'input' }
-            signals[name.to_sym] = all if signals[name.to_sym].empty?
+          { 'input' => INPUT_SIGNAL_WIDTHS, 'output' => OUTPUT_SIGNAL_WIDTHS }.each do |direction, ports|
+            ports.each do |name, width|
+              copies = locate_all_signals(states, name).select do |signal|
+                signal[:type] == direction && signal[:bits] == width
+              end
+              raise "Arcilator state layout missing #{width}-bit #{direction} #{name}" if copies.empty?
+
+              signals[name.to_sym] = copies
+            end
           end
-          %w[wbm_cycle_o wbm_strobe_o wbm_we_o wbm_addr_o wbm_data_o wbm_sel_o].each do |name|
-            signals[name.to_sym] = locate_all_signals(states, name)
-          end
 
-          required = %i[sys_clock_i sys_reset_i wbm_ack_i wbm_data_i]
-          missing = required.select { |key| signals[key].nil? || signals[key].empty? }
-          raise "Arcilator state layout missing required signals: #{missing.join(', ')}" unless missing.empty?
-
-          # Locate os2wb FSM state register and ALL 145-bit bridge registers for
-          # CPX wake-up patching. Arcilator's lowering drops the cpx_packet output
-          # register assignment in the WAKEUP state.
-          fsm_reg = locate_all_signals(states, 'os2wb_inst/rt_tmp_16_5').first
-          cpx_cx3_0 = locate_all_signals(states, 'sparc_0/ff_cpx/cpx_spc_data_cx3').first
-          cpx_cx3_1 = locate_all_signals(states, 'sparc_1/ff_cpx/cpx_spc_data_cx3').first
-
-          {
-            module_name: mod.fetch('name'),
-            state_size: mod.fetch('numStateBytes').to_i,
-            signals: signals,
-            fsm_offset: fsm_reg&.fetch(:offset),
-            cpx_cx3_offsets: [cpx_cx3_0&.fetch(:offset), cpx_cx3_1&.fetch(:offset)].compact
-          }
+          { module_name: mod.fetch('name'), state_size: mod.fetch('numStateBytes').to_i, signals: signals }
         end
 
         def locate_all_signals(states, name)
@@ -634,8 +582,6 @@ module RHDL
           module_name = state_info.fetch(:module_name)
           state_size = state_info.fetch(:state_size)
           signals = state_info.fetch(:signals)
-          fsm_offset = state_info[:fsm_offset]
-          cpx_cx3_offsets = state_info[:cpx_cx3_offsets] || []
           input_signal_names = INPUT_SIGNAL_WIDTHS.keys
           output_signal_names = OUTPUT_SIGNAL_WIDTHS.keys
           input_names_csv = input_signal_names.join(',')
@@ -670,16 +616,6 @@ module RHDL
             #{signal_defs}
             #define STATE_SIZE #{state_size}
 
-            // CPX wake-up patch: arcilator's lowering drops the cpx_packet output
-            // register assignment in the WAKEUP FSM state. We detect the FSM
-            // entering WAKEUP (state 6) and inject the wake-up CPX packet directly
-            // into the SPARC cores' pipeline registers.
-            #{fsm_offset ? "#define OFF_OS2WB_FSM #{fsm_offset}" : "// FSM offset not found"}
-            #define FSM_WAKEUP_STATE 6
-            #{cpx_cx3_offsets.each_with_index.map { |off, i| "#define OFF_CPX_CX3_#{i} #{off}" }.join("\n            ")}
-            #define CPX_CX3_COUNT #{cpx_cx3_offsets.length}
-            #define CPX_WAKEUP_INJECT_CYCLES 4
-
             namespace {
 
             // ---- Bit-level state accessors ----
@@ -703,7 +639,7 @@ module RHDL
             constexpr std::uint64_t kMailboxStatus = 0x#{Integration::MAILBOX_STATUS.to_s(16).upcase}ULL;
             constexpr std::uint64_t kMailboxValue = 0x#{Integration::MAILBOX_VALUE.to_s(16).upcase}ULL;
             constexpr std::uint64_t kPhysicalAddrMask = 0x#{Integration::PHYSICAL_ADDR_MASK.to_s(16).upcase}ULL;
-            constexpr std::size_t kResetCycles = 16;
+            constexpr std::size_t kResetCycles = 4;
 
             struct WishboneTraceRecord {
               std::uint64_t cycle, op, addr, sel, write_data, read_data;
@@ -732,7 +668,6 @@ module RHDL
               std::string faults_json;
               bool trace_json_dirty = true;
               bool faults_json_dirty = true;
-              int cpx_wakeup_remaining = 0;
             };
 
             std::uint64_t canonical_bus_addr(std::uint64_t addr) { return addr & kPhysicalAddrMask; }
@@ -797,7 +732,6 @@ module RHDL
               ctx->deferred_request = PendingResponse{};
               ctx->reset_cycles_remaining = kResetCycles; ctx->cycles = 0;
               ctx->trace_json_dirty = true; ctx->faults_json_dirty = true;
-              ctx->cpx_wakeup_remaining = 0;
             }
 
             void apply_inputs(SimContext* ctx, bool reset_active, const PendingResponse* response) {
@@ -825,128 +759,10 @@ module RHDL
               return request;
             }
 
-            bool requests_equal(const PendingResponse& a, const PendingResponse& b) {
-              return a.valid == b.valid && a.write == b.write && a.addr == b.addr && a.data == b.data && a.sel == b.sel;
-            }
+            void eval_bus(SimContext* ctx) { #{module_name}_eval(ctx->state); }
+            void raise_clock(SimContext* ctx) { write_all_SYS_CLOCK_I(ctx->state, 1u); }
 
-            PendingResponse service_request(SimContext* ctx, const PendingResponse& request) {
-              PendingResponse response = request;
-              if (!request.valid) return response;
-              if (request.write) { response.read_data = 0; response.unmapped = !write_wishbone_word(ctx, request.addr, request.data, request.sel); }
-              else { bool mapped = false; response.read_data = read_wishbone_word(ctx, request.addr, request.sel, &mapped); response.unmapped = !mapped; }
-              return response;
-            }
-
-            void record_acknowledged_response(SimContext* ctx, const PendingResponse& response) {
-              if (!response.valid) return;
-              if (response.unmapped) { ctx->faults.push_back({ctx->cycles, response.write?1ULL:0ULL, response.addr, response.sel}); ctx->faults_json_dirty = true; }
-              ctx->trace.push_back({ctx->cycles, response.write?1ULL:0ULL, response.addr, response.sel, response.write?response.data:0ULL, response.write?0ULL:response.read_data});
-              ctx->trace_json_dirty = true;
-            }
-
-            // Inject the CPX wake-up packet (145'h17000...10001) into the bridge's
-            // cpx_packet output register(s) when the os2wb FSM enters WAKEUP.
-            // Arcilator's lowering drops this register assignment, so we patch
-            // the state buffer directly. Must be called BEFORE the rising-edge
-            // eval so the wire propagates to the SPARC cores' pipeline registers.
-            static void patch_cpx_wakeup_if_needed(SimContext* ctx) {
-              #ifdef OFF_OS2WB_FSM
-              // Detect FSM entering WAKEUP and start injection countdown
-              uint8_t fsm = read_bits(ctx->state, OFF_OS2WB_FSM, 5);
-              if (fsm == FSM_WAKEUP_STATE && ctx->cpx_wakeup_remaining == 0) {
-                ctx->cpx_wakeup_remaining = CPX_WAKEUP_INJECT_CYCLES;
-              }
-              if (ctx->cpx_wakeup_remaining <= 0) return;
-
-              // 145'h1_7000_0000_0000_0000_0000_0000_0000_0001_0001
-              static const uint8_t cpx_wakeup[19] = {
-                0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x70, 0x01
-              };
-              // Inject directly into the SPARC cores' pipeline registers
-              #if CPX_CX3_COUNT >= 1
-              std::memcpy(&ctx->state[OFF_CPX_CX3_0], cpx_wakeup, 19);
-              #endif
-              #if CPX_CX3_COUNT >= 2
-              std::memcpy(&ctx->state[OFF_CPX_CX3_1], cpx_wakeup, 19);
-              #endif
-              ctx->cpx_wakeup_remaining--;
-              #endif
-            }
-
-            void step_cycle(SimContext* ctx) {
-              bool reset_active = ctx->reset_cycles_remaining > 0;
-
-              // EVAL 1: clock LOW — let combinational logic settle
-              write_all_SYS_CLOCK_I(ctx->state, 0u);
-              write_all_SYS_RESET_I(ctx->state, reset_active ? 1u : 0u);
-              write_all_ETH_IRQ_I(ctx->state, 0u);
-              write_all_WBM_ACK_I(ctx->state, 0u);
-              write_all_WBM_DATA_I(ctx->state, 0u);
-              #{module_name}_eval(ctx->state);
-
-              // EVAL 2: sample Wishbone request, service it, inject ack+data
-              // (same-cycle response, like Apple2's combinational memory access)
-              if (!reset_active) {
-                PendingResponse req = sample_request(ctx);
-                if (req.valid) {
-                  PendingResponse resp = service_request(ctx, req);
-                  write_all_WBM_ACK_I(ctx->state, 1u);
-                  write_all_WBM_DATA_I(ctx->state, resp.read_data);
-                  #{module_name}_eval(ctx->state);
-                  record_acknowledged_response(ctx, resp);
-                }
-              }
-
-              // EVAL 3: clock HIGH — rising edge captures state
-              write_all_SYS_CLOCK_I(ctx->state, 1u);
-              #{module_name}_eval(ctx->state);
-
-              // EVAL 4: extra eval for output propagation
-              #{module_name}_eval(ctx->state);
-
-              // Patch: inject CPX wake-up packet AFTER all evals so the value
-              // persists in the register until the next cycle's combinational
-              // logic reads it.
-              patch_cpx_wakeup_if_needed(ctx);
-
-              ctx->cycles += 1;
-              if (ctx->reset_cycles_remaining > 0) ctx->reset_cycles_remaining -= 1;
-            }
-
-            static void ensure_trace_json(SimContext* ctx) {
-              if (!ctx->trace_json_dirty) return;
-              std::string json = "[";
-              for (std::size_t i = 0; i < ctx->trace.size(); ++i) {
-                const auto& r = ctx->trace[i];
-                if (i > 0) json += ',';
-                char buf[256];
-                std::snprintf(buf, sizeof(buf),
-                  R"({"cycle":%llu,"op":"%s","addr":%llu,"sel":%llu,"write_data":%llu,"read_data":%llu})",
-                  (unsigned long long)r.cycle, r.op==1?"write":"read",
-                  (unsigned long long)r.addr, (unsigned long long)r.sel,
-                  (unsigned long long)r.write_data, (unsigned long long)r.read_data);
-                json += buf;
-              }
-              json += ']'; ctx->trace_json = std::move(json); ctx->trace_json_dirty = false;
-            }
-
-            static void ensure_faults_json(SimContext* ctx) {
-              if (!ctx->faults_json_dirty) return;
-              std::string json = "[";
-              for (std::size_t i = 0; i < ctx->faults.size(); ++i) {
-                const auto& f = ctx->faults[i];
-                if (i > 0) json += ',';
-                char buf[192];
-                std::snprintf(buf, sizeof(buf),
-                  R"({"cycle":%llu,"op":"%s","addr":%llu,"sel":%llu})",
-                  (unsigned long long)f.cycle, f.op==1?"write":"read",
-                  (unsigned long long)f.addr, (unsigned long long)f.sel);
-                json += buf;
-              }
-              json += ']'; ctx->faults_json = std::move(json); ctx->faults_json_dirty = false;
-            }
+            #{File.read(File.join(__dir__, 'wishbone_cycle.hpp'))}
 
             // ---- Standard ABI constants ----
             enum { SIM_CAP_SIGNAL_INDEX = 1u << 0, SIM_CAP_RUNNER = 1u << 6 };
@@ -1128,10 +944,10 @@ module RHDL
 
             int runner_run(void* sim, unsigned int cycles, unsigned char key_data, int key_ready, unsigned int mode, void* result_out) {
               SimContext* ctx = static_cast<SimContext*>(sim); if (!ctx) return 0;
-              (void)key_data; (void)key_ready; (void)mode;
-              for (unsigned int i = 0; i < cycles; ++i) step_cycle(ctx);
+              (void)key_data; (void)key_ready;
+              const auto elapsed = run_batch(ctx, cycles, mode);
               RunnerRunResult* result = static_cast<RunnerRunResult*>(result_out);
-              if (result) { result->text_dirty = 0; result->key_cleared = 0; result->cycles_run = cycles; result->speaker_toggles = 0; result->frames_completed = 0; }
+              if (result) { result->text_dirty = 0; result->key_cleared = 0; result->cycles_run = elapsed; result->speaker_toggles = 0; result->frames_completed = 0; }
               return 1;
             }
 

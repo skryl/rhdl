@@ -29,10 +29,10 @@ RSpec.describe 'SPARC64 staged-Verilog vs imported-RHDL runtime parity', slow: t
   def expect_runner_parity!(program_name:, artifact:)
     program = RHDL::Examples::SPARC64::Integration::Programs.fetch(program_name)
     candidate = build_parity_runner(artifact: artifact)
-    pending_unless_runner_contract!(candidate)
+    expect_runner_contract!(candidate)
 
     baseline = build_parity_runner(artifact: PARITY_BASELINE_ARTIFACT)
-    pending_unless_runner_contract!(baseline)
+    expect_runner_contract!(baseline)
 
     candidate.load_benchmark(program_name)
     candidate_result = normalize_run_result(
@@ -58,8 +58,6 @@ RSpec.describe 'SPARC64 staged-Verilog vs imported-RHDL runtime parity', slow: t
   RHDL::Examples::SPARC64::Integration::Programs.all.map(&:name).each do |program_name|
     PARITY_CANDIDATE_ARTIFACTS.each do |artifact|
       it "matches exact acknowledged Wishbone traces for #{program_name} on #{artifact.fetch(:label)}", timeout: 3600 do
-        pending_unless_runner_stack!
-        pending_unless_runtime_backends!
         skip_unless_program_toolchain!
 
         expect_runner_parity!(program_name: program_name, artifact: artifact.fetch(:id))

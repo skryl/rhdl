@@ -16,7 +16,7 @@ module RHDL
           BOOT_SHIM_REVISION = 'uncached_boot_prom_slot_branch_table_va_8000'.freeze
           PROGRAM_ENTRY_PAD_REVISION = 'entry_pad_8_nops'.freeze
           PROGRAM_ENTRY_LOCK_REVISION = 'program_entry_lock_ldstub_1010'.freeze
-          PROGRAM_ENTRY_LOCK_ADDR = 0x0000_0000_0000_1010
+          PROGRAM_ENTRY_LOCK_ADDR = Integration::PROGRAM_ENTRY_LOCK_ADDR
 
           BuildResult = Struct.new(
             :program,

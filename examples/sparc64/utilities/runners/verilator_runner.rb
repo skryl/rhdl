@@ -19,7 +19,7 @@ require 'rbconfig'
 require 'rhdl/codegen'
 require 'rhdl/sim/native/verilog/verilator/runtime'
 
-require_relative '../integration/constants'
+require_relative 'run_control'
 require_relative '../integration/import_loader'
 require_relative '../integration/staged_verilog_bundle'
 
@@ -27,6 +27,8 @@ module RHDL
   module Examples
     module SPARC64
       class VerilatorRunner
+        include RunControl
+
         include Integration
 
         GENERATED_SOURCE_BUILD_ROOT = File.expand_path('../../.verilator_std_build', __dir__).freeze
@@ -182,14 +184,6 @@ module RHDL
           self
         end
 
-        def run_cycles(n)
-          result = @sim.runner_run_cycles(n.to_i)
-          return nil unless result
-
-          @clock_count += result[:cycles_run].to_i
-          result
-        end
-
         def load_images(boot_image:, program_image:)
           reset!
           load_flash(boot_image, base_addr: Integration::FLASH_BOOT_BASE)
@@ -229,22 +223,6 @@ module RHDL
 
         def mailbox_value
           read_u64(Integration::MAILBOX_VALUE)
-        end
-
-        def completed?
-          mailbox_status != 0
-        end
-
-        def run_until_complete(max_cycles:, batch_cycles: 1_000)
-          while clock_count < max_cycles.to_i
-            run_cycles([batch_cycles.to_i, max_cycles.to_i - clock_count].min)
-            return completion_result if completed?
-
-            faults = unmapped_accesses
-            return completion_result(faults: faults) if faults.any?
-          end
-
-          completion_result(timeout: true)
         end
 
         def wishbone_trace
@@ -350,26 +328,6 @@ module RHDL
           )
         end
 
-        def completion_result(timeout: false, faults: nil)
-          trace = wishbone_trace
-          faults ||= unmapped_accesses
-          {
-            completed: completed?,
-            timeout: timeout,
-            cycles: clock_count,
-            boot_handoff_seen: trace.any? do |event|
-              event.op == :read &&
-                event.addr.to_i >= Integration::PROGRAM_BASE &&
-                event.addr.to_i < Integration::FLASH_BOOT_BASE
-            end,
-            secondary_core_parked: faults.empty?,
-            mailbox_status: mailbox_status,
-            mailbox_value: mailbox_value,
-            unmapped_accesses: faults,
-            wishbone_trace: trace
-          }
-        end
-
         def decode_u64_be(bytes)
           arr = Array(bytes)
           return 0 if arr.length < 8
@@ -458,6 +416,7 @@ module RHDL
             wrapper_file,
             header_file,
             __FILE__,
+            File.join(__dir__, 'wishbone_cycle.hpp'),
             File.expand_path('../../../../lib/rhdl/codegen/verilog/sim/verilog_simulator.rb', __dir__),
             File.expand_path('../integration/staged_verilog_bundle.rb', __dir__)
           ].select { |path| File.exist?(path) }
@@ -621,6 +580,7 @@ module RHDL
               std::vector<WishboneTraceRecord> trace;
               std::vector<FaultRecord> faults;
               PendingResponse pending_response;
+              PendingResponse deferred_request;
               std::uint64_t protected_dram_limit = 0;
               std::size_t reset_cycles_remaining = kResetCycles;
               std::uint64_t cycles = 0;
@@ -726,6 +686,7 @@ module RHDL
               ctx->trace.clear();
               ctx->faults.clear();
               ctx->pending_response = PendingResponse{};
+              ctx->deferred_request = PendingResponse{};
               ctx->reset_cycles_remaining = kResetCycles;
               ctx->cycles = 0;
               ctx->trace_json_dirty = true;
@@ -756,113 +717,10 @@ module RHDL
               return request;
             }
 
-            bool requests_equal(const PendingResponse& lhs, const PendingResponse& rhs) {
-              return lhs.valid == rhs.valid && lhs.write == rhs.write &&
-                     lhs.addr == rhs.addr && lhs.data == rhs.data && lhs.sel == rhs.sel;
-            }
+            void eval_bus(SimContext* ctx) { ctx->dut->eval(); }
+            void raise_clock(SimContext* ctx) { ctx->dut->sys_clock_i = 1; }
 
-            PendingResponse service_request(SimContext* ctx, const PendingResponse& request) {
-              PendingResponse response = request;
-              if (!request.valid) return response;
-              if (request.write) {
-                response.read_data = 0;
-                response.unmapped = !write_wishbone_word(ctx, request.addr, request.data, request.sel);
-              } else {
-                bool mapped = false;
-                response.read_data = read_wishbone_word(ctx, request.addr, request.sel, &mapped);
-                response.unmapped = !mapped;
-              }
-              return response;
-            }
-
-            void record_acknowledged_response(SimContext* ctx, const PendingResponse& response) {
-              if (!response.valid) return;
-              if (response.unmapped) {
-                ctx->faults.push_back(FaultRecord{
-                  ctx->cycles,
-                  response.write ? 1ULL : 0ULL,
-                  response.addr,
-                  response.sel
-                });
-                ctx->faults_json_dirty = true;
-              }
-              ctx->trace.push_back(WishboneTraceRecord{
-                ctx->cycles,
-                response.write ? 1ULL : 0ULL,
-                response.addr,
-                response.sel,
-                response.write ? response.data : 0ULL,
-                response.write ? 0ULL : response.read_data
-              });
-              ctx->trace_json_dirty = true;
-            }
-
-            void step_cycle(SimContext* ctx) {
-              bool reset_active = ctx->reset_cycles_remaining > 0;
-              PendingResponse acked_response = reset_active ? PendingResponse{} : ctx->pending_response;
-
-              apply_inputs(ctx, reset_active, acked_response.valid ? &acked_response : nullptr);
-              ctx->dut->eval();
-
-              if (acked_response.valid) record_acknowledged_response(ctx, acked_response);
-
-              PendingResponse next_response;
-              if (!reset_active) {
-                PendingResponse request = sample_request(ctx);
-                if (request.valid && !(acked_response.valid && requests_equal(acked_response, request))) {
-                  next_response = service_request(ctx, request);
-                }
-              }
-
-              ctx->dut->sys_clock_i = 1;
-              ctx->dut->eval();
-              ctx->pending_response = next_response;
-              ctx->cycles += 1;
-              if (ctx->reset_cycles_remaining > 0) ctx->reset_cycles_remaining -= 1;
-            }
-
-            // ---- JSON serialisation for sim_blob ----
-            static void ensure_trace_json(SimContext* ctx) {
-              if (!ctx->trace_json_dirty) return;
-              std::string json = "[";
-              for (std::size_t i = 0; i < ctx->trace.size(); ++i) {
-                const auto& r = ctx->trace[i];
-                if (i > 0) json += ',';
-                char buf[256];
-                std::snprintf(buf, sizeof(buf),
-                  R"({"cycle":%llu,"op":"%s","addr":%llu,"sel":%llu,"write_data":%llu,"read_data":%llu})",
-                  (unsigned long long)r.cycle,
-                  r.op == 1 ? "write" : "read",
-                  (unsigned long long)r.addr,
-                  (unsigned long long)r.sel,
-                  (unsigned long long)r.write_data,
-                  (unsigned long long)r.read_data);
-                json += buf;
-              }
-              json += ']';
-              ctx->trace_json = std::move(json);
-              ctx->trace_json_dirty = false;
-            }
-
-            static void ensure_faults_json(SimContext* ctx) {
-              if (!ctx->faults_json_dirty) return;
-              std::string json = "[";
-              for (std::size_t i = 0; i < ctx->faults.size(); ++i) {
-                const auto& f = ctx->faults[i];
-                if (i > 0) json += ',';
-                char buf[192];
-                std::snprintf(buf, sizeof(buf),
-                  R"({"cycle":%llu,"op":"%s","addr":%llu,"sel":%llu})",
-                  (unsigned long long)f.cycle,
-                  f.op == 1 ? "write" : "read",
-                  (unsigned long long)f.addr,
-                  (unsigned long long)f.sel);
-                json += buf;
-              }
-              json += ']';
-              ctx->faults_json = std::move(json);
-              ctx->faults_json_dirty = false;
-            }
+            #{File.read(File.join(__dir__, 'wishbone_cycle.hpp'))}
 
             // ---- Standard ABI constants ----
             enum {
@@ -1223,13 +1081,13 @@ module RHDL
                            unsigned int mode, void* result_out) {
               SimContext* ctx = static_cast<SimContext*>(sim);
               if (!ctx) return 0;
-              (void)key_data; (void)key_ready; (void)mode;
-              for (unsigned int i = 0; i < cycles; ++i) step_cycle(ctx);
+              (void)key_data; (void)key_ready;
+              const auto elapsed = run_batch(ctx, cycles, mode);
               RunnerRunResult* result = static_cast<RunnerRunResult*>(result_out);
               if (result) {
                 result->text_dirty = 0;
                 result->key_cleared = 0;
-                result->cycles_run = cycles;
+                result->cycles_run = elapsed;
                 result->speaker_toggles = 0;
                 result->frames_completed = 0;
               }
