@@ -525,14 +525,14 @@ bus.inject_key('X'.ord)
 key = bus.read(0xC000)
 ```
 
-### Apple2Harness (`examples/mos6502/utilities/runners/apple2_harness.rb`)
+### Apple2Harness (`examples/mos6502/utilities/apple2/harness.rb`)
 
 Test harness for running programs.
 
 ```ruby
-require_relative 'examples/mos6502/utilities/runners/apple2_harness'
+require_relative 'examples/mos6502/utilities/apple2/harness'
 
-runner = Apple2Harness::Runner.new
+runner = RHDL::Examples::MOS6502::Apple2Harness::Runner.new
 
 # Load ROM and program
 runner.load_rom(rom_bytes, base_addr: 0xD000)
@@ -596,20 +596,17 @@ rhdl apple2 --appleiigo --disk game.dsk
 
 ### Dead Test ROM
 
-Hardware verification ROM tests:
+The integration spec boots [Apple II Dead Test v1.0.1](https://github.com/misterblack1/appleII_deadtest/releases/tag/v1.0.1)
+on the compiled MOS6502 netlist. It verifies the ROM checksum before checking
+the speaker, video mode and text RAM at 50,000, 80,000 and 120,000 cycles.
+
+CI fetches the image. Local runs use the file you supply and skip these three
+checks if the diagnostic is absent.
 
 ```bash
-bundle exec rspec spec/apple2_deadtest_spec.rb
-```
-
-```ruby
-RSpec.describe 'Apple ][ dead test ROM' do
-  it 'beeps the speaker after reset' do
-    runner = boot_deadtest
-    runner.run_until(max_cycles: 50_000) { runner.bus.speaker_toggles.positive? }
-    expect(runner.bus.speaker_toggles).to be > 0
-  end
-end
+bundle exec rake native:build native:check
+curl -fsSL https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin -o /tmp/apple2dead.bin
+RHDL_APPLE2_DEADTEST_ROM=/tmp/apple2dead.bin bundle exec rspec spec/examples/apple2/integration/apple2_deadtest_spec.rb
 ```
 
 ### Integration Tests

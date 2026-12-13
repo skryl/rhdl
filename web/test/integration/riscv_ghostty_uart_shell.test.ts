@@ -175,8 +175,9 @@ async function stepUntilDisplayMatch(
         return false;
       }
       const nextCycle = Number.parseInt(match[1].replace(/,/g, ''), 10);
-      return Number.isFinite(nextCycle) && nextCycle > startCycle;
-    }, before, { timeout: 120000 });
+      const step = document.querySelector('#stepBtn');
+      return step instanceof HTMLButtonElement && !step.disabled && nextCycle > startCycle;
+    }, before, { timeout: 240000 });
 
     const displayText = await getDisplayText(page);
     lastDisplay = displayText;
@@ -188,7 +189,8 @@ async function stepUntilDisplayMatch(
   throw new Error(`Timed out waiting for UART condition. Last UART text:\n${lastDisplay}`);
 }
 
-test('ghostty keyboard can interact with riscv uart shell', { timeout: 320000 }, async (t) => {
+// Allow for a full hardware boot plus the interactive command.
+test('ghostty keyboard can interact with riscv uart shell', { timeout: 1_500_000 }, async (t) => {
   let chromium;
   try {
     ({ chromium } = await import('playwright'));

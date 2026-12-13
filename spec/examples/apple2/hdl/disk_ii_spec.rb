@@ -426,44 +426,46 @@ RSpec.describe RHDL::Examples::Apple2::DiskII do
     end
 
     it 'matches reference motor control behavior' do
-      # This is a high-level test that compares motor on/off behavior
-      # Disk II has complex dependencies so we test reset behavior
       ports = {
-        CLK_14M: { direction: 'in', width: 1 },
-        CLK_2M: { direction: 'in', width: 1 },
-        PRE_PHASE_ZERO: { direction: 'in', width: 1 },
-        IO_SELECT: { direction: 'in', width: 1 },
-        DEVICE_SELECT: { direction: 'in', width: 1 },
-        RESET: { direction: 'in', width: 1 },
-        A: { direction: 'in', width: 16 },
-        D_IN: { direction: 'in', width: 8 },
-        D_OUT: { direction: 'out', width: 8 },
-        TRACK: { direction: 'out', width: 6 },
-        D1_ACTIVE: { direction: 'out', width: 1 },
-        D2_ACTIVE: { direction: 'out', width: 1 }
+        clk_14m: { direction: 'in', width: 1 },
+        clk_2m: { direction: 'in', width: 1 },
+        pre_phase_zero: { direction: 'in', width: 1 },
+        io_select: { direction: 'in', width: 1 },
+        device_select: { direction: 'in', width: 1 },
+        reset: { direction: 'in', width: 1 },
+        a: { direction: 'in', width: 16 },
+        d_in: { direction: 'in', width: 8 },
+        ram_write_addr: { direction: 'in', width: 14 },
+        ram_di: { direction: 'in', width: 8 },
+        ram_we: { direction: 'in', width: 1 },
+        d_out: { direction: 'out', width: 8 },
+        track: { direction: 'out', width: 6 },
+        track_addr: { direction: 'out', width: 14 },
+        d1_active: { direction: 'out', width: 1 },
+        d2_active: { direction: 'out', width: 1 }
       }
 
-      # Test reset behavior
-      test_vectors = [
-        { inputs: { RESET: 1, A: 0, D_IN: 0, PRE_PHASE_ZERO: 0, IO_SELECT: 0, DEVICE_SELECT: 0, CLK_2M: 0 } },
-        { inputs: { RESET: 0, A: 0, D_IN: 0, PRE_PHASE_ZERO: 0, IO_SELECT: 0, DEVICE_SELECT: 0, CLK_2M: 0 } }
-      ]
+      # Reset both clock domains, then hold each address across a 2 MHz rising edge.
+      test_vectors = [{ inputs: { reset: 1, clk_2m: 1 } }]
+      [MOTOR_ON, DRIVE2, DRIVE1, MOTOR_OFF].each do |address|
+        test_vectors << { inputs: { reset: 0, clk_2m: 0, pre_phase_zero: 1, device_select: 1, a: 0xC0E0 | address } }
+        test_vectors << { inputs: { clk_2m: 1 } }
+      end
 
       result = run_comparison_test(
         disk,
-        vhdl_files: [reference_vhdl, rom_vhdl],
+        vhdl_files: [rom_vhdl, reference_vhdl],
         ports: ports,
         test_vectors: test_vectors,
         base_dir: work_dir,
-        clock_name: 'CLK_14M'
+        clock_name: 'clk_14m'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
+      drives = result[:vhdl_results].map { |cycle| cycle.values_at(:d1_active, :d2_active) }
+      expect(drives.values_at(0, 2, 4, 6, 8)).to eq([[0, 0], [1, 0], [0, 1], [1, 0], [0, 0]])
     end
   end
 end
@@ -578,8 +580,9 @@ RSpec.describe RHDL::Examples::Apple2::DiskIIROM do
         dout: { direction: 'out', width: 8 }
       }
 
-      # Test reading from various ROM addresses
-      test_vectors = [0, 16, 32, 64, 128, 200, 255].map { |addr| { inputs: { addr: addr } } }
+      boot_rom = File.expand_path('../../../../examples/apple2/software/roms/disk2_boot.bin', __dir__)
+      rom.load_rom(File.binread(boot_rom).bytes)
+      test_vectors = (0...256).map { |addr| { inputs: { addr: addr } } }
 
       result = run_comparison_test(
         rom,
@@ -590,10 +593,7 @@ RSpec.describe RHDL::Examples::Apple2::DiskIIROM do
         clock_name: 'clk'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
     end

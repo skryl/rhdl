@@ -38,7 +38,7 @@ function parseCssPixelValue(raw: unknown) {
   return Number.isFinite(value) ? value : NaN;
 }
 
-function resolveViewportTextRows(outputEl: unknown, fallbackRows: unknown) {
+function resolveViewportTextRows(outputEl: Element | null | undefined, fallbackRows: unknown) {
   const fallback = Math.max(1, Number.parseInt(String(fallbackRows), 10) || 24);
   if (!outputEl || typeof outputEl.clientHeight !== 'number') {
     return fallback;

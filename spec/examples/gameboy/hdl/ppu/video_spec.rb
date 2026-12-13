@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../examples/gameboy/gameboy'
+require_relative '../../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy PPU (Video) Component Tests
 # Tests the main Video unit which handles:
@@ -20,10 +20,13 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
   end
 
   def clock_cycles(component, n, enable_ce: true)
+    # Reuse the fixed PPU expression trees for multi-cycle timing checks.
+    # All 456 clocks per line still sample the live input and register values.
+    component.cache_combinational_behavior!(static_expressions: true)
     n.times { clock_cycle(component, enable_ce: enable_ce) }
   end
 
-  let(:video) { RHDL::Examples::GameBoy::Video.new }
+  let(:video) { described_class.new }
 
   before do
     # Initialize inputs to default values
@@ -143,7 +146,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       expect(video.get_output(:mode)).to eq(0)
     end
 
-    it 'enters VBlank (mode 1) at line 144', :slow do
+    it 'enters VBlank (mode 1) at line 144', :slow, timeout: 360 do
       # Each line is 114 h_cnt values at 1MHz = 456 dots at 4MHz
       # Line 144 starts at cycle 144 * 456 = 65664
       # Run one full frame minus current position
@@ -291,7 +294,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       expect(video.get_output(:vram_cpu_allow)).to eq(0)
     end
 
-    it 'allows VRAM access during VBlank (mode 1)', :slow do
+    it 'allows VRAM access during VBlank (mode 1)', :slow, timeout: 360 do
       # Advance to VBlank (line 144)
       clock_cycles(video, 456 * 144)
 
@@ -369,16 +372,20 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       clock_cycle(video)
     end
 
-    it 'generates VBlank interrupt at line 144', :slow do
+    it 'generates VBlank interrupt at line 144', :slow, timeout: 360 do
       # Run to just before VBlank
       clock_cycles(video, 456 * 144 - 4)
 
       expect(video.get_output(:vblank_irq)).to eq(0)
 
-      # Cross into VBlank
-      clock_cycles(video, 8)
-
-      # VBlank IRQ should trigger at start of line 144
+      # The setup clock already advanced one dot. Check the one-dot IRQ
+      # at the boundary, then keep observing into the blanking interval.
+      clock_cycles(video, 3)
+      expect(video.get_output(:vblank_irq)).to eq(1)
+      expect(video.get_output(:mode)).to eq(1)
+      clock_cycle(video)
+      expect(video.get_output(:vblank_irq)).to eq(0)
+      clock_cycles(video, 4)
       expect(video.get_output(:mode)).to eq(1)
     end
   end

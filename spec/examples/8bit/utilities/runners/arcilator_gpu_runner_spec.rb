@@ -4,6 +4,33 @@ require 'spec_helper'
 require_relative '../../../../../examples/8bit/utilities/runners/arcilator_gpu_runner'
 
 RSpec.describe RHDL::Examples::CPU8Bit::ArcilatorGpuRunner do
+  it 'exports one verified HW module for the GPU lowering stage' do
+    text = described_class.allocate.send(:cpu_mlir)
+    expect(text.scan(/hw\.module @cpu8bit\(/).size).to eq(1)
+    expect(text).not_to include('hw.instance', 'firrtl.')
+    expect(RHDL::Codegen::CIRCT::Verifier.verify!(text)).not_to be_empty
+  end
+
+  it 'lowers the same input on stock Arcilator and resolves every wrapper port' do
+    skip 'arcilator is required' unless HdlToolchain.which('arcilator')
+
+    Dir.mktmpdir do |dir|
+      runner = described_class.allocate
+      path = File.join(dir, 'cpu.mlir')
+      state = File.join(dir, 'state.json')
+      wrapper = File.join(dir, 'wrapper.cpp')
+      File.write(path, runner.send(:cpu_mlir))
+      command = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
+        mlir_path: path, state_file: state, out_path: File.join(dir, 'cpu.ll'),
+        extra_args: described_class::ARC_FLAGS
+      )
+      log, status = Open3.capture2e(*command)
+      expect(status.success?).to be(true), log
+      runner.send(:write_wrapper, wrapper, state)
+      expect(File.read(wrapper)).to include('cpu8bit_eval')
+    end
+  end
+
   describe '.detect_gpu_option_tokens' do
     around do |example|
       original = ENV['RHDL_ARCILATOR_GPU_OPTION']

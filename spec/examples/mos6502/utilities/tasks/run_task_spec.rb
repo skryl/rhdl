@@ -95,19 +95,39 @@ RSpec.describe RHDL::Examples::MOS6502::Tasks::RunTask do
       expect(speed).to eq(10_000)
     end
 
-    it 'calculates default speed for netlist mode' do
-      begin
-        task = described_class.new(mode: :netlist)
-        speed = task.send(:calculate_default_speed)
-        expect(speed).to eq(10)
-      rescue RuntimeError => e
-        skip "Netlist mode not implemented: #{e.message}"
-      end
+    it 'calculates default speed for netlist mode', timeout: 60 do
+      task = described_class.new(mode: :netlist)
+      expect(task.send(:calculate_default_speed)).to eq(10)
     end
   end
 end
 
 RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
+  describe 'CIRCT gate netlist execution', timeout: 120 do
+    %i[interpret jit compile].each do |backend|
+      it "executes the same CPU and memory cycles as Ruby on #{backend}" do
+        runner = described_class.new(mode: :netlist, sim: backend)
+        expect(runner.simulator_type).to eq(:"netlist_#{backend}")
+        expect(runner.native?).to be(true)
+        reference = described_class.new(mode: :ruby)
+        [reference, runner].each do |machine|
+          # LDA #$42, TAX, INX, STX $200, JMP $0807
+          machine.load_program_bytes([0xA9, 0x42, 0xAA, 0xE8, 0x8E, 0, 2, 0x4C, 7, 8])
+          machine.setup_reset_vector(0x0800)
+          machine.reset
+        end
+
+        24.times do
+          expect(runner.cpu_state.except(:simulator_type)).to eq(reference.cpu_state.except(:simulator_type))
+          [reference, runner].each { |machine| machine.run_steps(1) }
+        end
+        expect(runner.bus.read(0x0200)).to eq(0x43)
+      ensure
+        runner&.sim&.close
+      end
+    end
+  end
+
   describe '.create_demo_program' do
     let(:program) { described_class.create_demo_program }
 
@@ -291,10 +311,7 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
     end
 
     # Game regions where Karateka executes (including IO for soft switch access)
-    GAME_REGIONS = [:rom, :high_ram, :user, :zp_stack, :io].freeze
-
-    # Cycles to run for each test
-    KARATEKA_TEST_CYCLES = 10_000
+    game_regions = [:rom, :high_ram, :user, :zp_stack, :io].freeze
 
     before(:all) do
       @karateka_available = described_class.karateka_available?
@@ -333,9 +350,9 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 
@@ -381,9 +398,9 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 

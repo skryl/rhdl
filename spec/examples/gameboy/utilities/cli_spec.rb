@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
 require_relative '../../../../examples/gameboy/utilities/runners/ruby_runner'
 require_relative '../../../../examples/gameboy/utilities/renderers/lcd_renderer'
 
@@ -147,6 +147,26 @@ RSpec.describe 'Game Boy CLI' do
 
       it "initializes with #{backend} backend" do
         expect(runner).to be_a(RHDL::Examples::GameBoy::IrRunner)
+      end
+
+      it 'advances one CPU clock per batched DMG cycle' do
+        # The bundled boot ROM starts with LD SP,$FFFE (12 CPU clocks).
+        runner.run_steps(12)
+        expect(runner.cpu_state).to include(pc: 3, sp: 0xFFFE, cycles: 12)
+      end
+
+      it 'samples CPU writes to high RAM before the batched clock edge' do
+        # LD A,$55, LDH ($80),A, HALT
+        runner.load_boot_rom([0x3E, 0x55, 0xE0, 0x80, 0x76])
+        runner.run_steps(24)
+        expect(runner.sim.read_zpram(0)).to eq(0x55)
+      end
+
+      it 'captures LCD pixels while the batched clock enable is high' do
+        # Set every background palette entry to black before the first scanline.
+        runner.load_boot_rom([0x3E, 0xFF, 0xE0, 0x47, 0x76])
+        runner.run_steps(128)
+        expect(runner.read_framebuffer.first.first).to eq(3)
       end
 
       it 'runs cycles without a terminal connected' do
@@ -341,9 +361,9 @@ RSpec.describe 'Game Boy CLI' do
 
   describe 'CLI Option Defaults' do
     # These tests verify the expected defaults match the requirements
-    it 'defaults mode to :ruby' do
-      # The default mode should be :ruby
-      expect(:ruby).to eq(:ruby)
+    it 'defaults mode to :ir' do
+      # The default mode should be :ir
+      expect(:ir).to eq(:ir)
     end
 
     it 'defaults sim backend to :compile' do

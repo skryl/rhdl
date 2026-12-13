@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../../examples/gameboy/gameboy'
+require_relative '../../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy LCD Controller Component Tests
 # Tests the LCD controller which handles:
@@ -34,7 +34,7 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
     n.times { clock_cycle(component, enable_ce: enable_ce) }
   end
 
-  let(:lcd) { RHDL::Examples::GameBoy::LCD.new }
+  let(:lcd) { described_class.new.cache_combinational_behavior!(static_expressions: true) }
 
   before do
     # Initialize inputs to default values
@@ -84,6 +84,37 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
       # At h_counter=0, v_counter=0, should be in visible area
       expect(lcd.get_output(:lcd_de)).to eq(1)  # Data enable
     end
+  end
+
+  it 'limits the compiled display and active-low sync pulses to their scan windows' do
+    sim = RHDL::Sim::Native::IR::Simulator.new(described_class.to_mlir_hierarchy, backend: :interpreter)
+    clock = lambda do |count|
+      count.times do
+        sim.poke('clk', 0)
+        sim.evaluate
+        sim.poke('clk', 1)
+        sim.tick
+      end
+    end
+    sim.poke('ce', 1)
+    sim.poke('lcd_on', 1)
+    sim.poke('reset', 1)
+    clock.call(1)
+    sim.poke('reset', 0)
+    clock.call(SCREEN_WIDTH)
+    expect(sim.peek('lcd_de')).to eq(0)
+    clock.call(8)
+    expect(sim.peek('lcd_hsync')).to eq(0)
+    clock.call(32)
+    expect(sim.peek('lcd_hsync')).to eq(1)
+    clock.call((SCREEN_HEIGHT + 1) * DOTS_PER_LINE - SCREEN_WIDTH - 40)
+    expect(sim.peek('lcd_vsync')).to eq(0)
+    clock.call(4 * DOTS_PER_LINE)
+    expect(sim.peek('lcd_vsync')).to eq(1)
+    clock.call((LINES_PER_FRAME - SCREEN_HEIGHT - 5) * DOTS_PER_LINE)
+    expect(sim.peek('lcd_de')).to eq(1)
+  ensure
+    sim&.close
   end
 
   describe 'horizontal counter' do

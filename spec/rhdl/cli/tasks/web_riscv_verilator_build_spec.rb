@@ -45,7 +45,7 @@ RSpec.describe RHDL::CLI::Tasks::WebRiscvVerilatorBuild do
     it 'includes RISC-V Verilator model accessors' do
       expect(source).to include('#include "Vriscv.h"')
       expect(source).to include('ctx->dut->debug_pc')
-      expect(source).to include('riscv_cpu__DOT__pc_reg___05Fpc')
+      expect(source).to include('riscv_cpu__DOT__pc_reg__DOT__pc_q')
     end
   end
 

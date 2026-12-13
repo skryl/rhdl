@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - main
+      - master
 
 permissions:
   contents: read
@@ -20,7 +21,9 @@ concurrency:
 jobs:
   rspec:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    env:
+      OBJCACHE: ccache
 
     steps:
       - name: Checkout repository
@@ -45,6 +48,8 @@ jobs:
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
           bundle exec rake deps:install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
@@ -53,18 +58,42 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            lib/rhdl/codegen/netlist/sim/netlist_interpreter -> target
-            lib/rhdl/codegen/netlist/sim/netlist_jit -> target
-            lib/rhdl/codegen/netlist/sim/netlist_compiler -> target
-            lib/rhdl/codegen/ir/sim/ir_interpreter -> target
-            lib/rhdl/codegen/ir/sim/ir_jit -> target
-            lib/rhdl/codegen/ir/sim/ir_compiler -> target
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
             examples/mos6502/utilities/simulators/isa_simulator_native -> target
 
       - name: Build native extensions
         run: |
           set -euo pipefail
-          bundle exec rake native:build
+          bundle exec rake native:build native:check
+
+      - name: Test native CIRCT runtimes
+        run: |
+          set -euo pipefail
+          for crate in ir_interpreter ir_jit ir_compiler; do
+            cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$crate/Cargo.toml"
+          done
+
+      - name: Check the web simulator
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+
+      - name: Verify checked-in simulators against fresh designs and the production bundle
+        run: bundle exec rake hygiene:check web:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
       - name: Run test suite (parallel)
         env:

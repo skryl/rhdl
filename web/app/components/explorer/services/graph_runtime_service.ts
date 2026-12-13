@@ -154,7 +154,6 @@ export function createExplorerGraphRuntimeService({
   requireFn('renderComponentViews', renderComponentViews);
   requireFn('createSchematicElements', createSchematicElements);
   requireFn('signalLiveValueByName', signalLiveValueByName);
-  void isTraceEnabled;
 
   let renderListRef: RenderList | null = null;
   let viewport: GraphViewport = { ...DEFAULT_GRAPH_VIEWPORT };
@@ -178,8 +177,8 @@ export function createExplorerGraphRuntimeService({
     const fallbackCssHeight = Number((graph.canvas as unknown as { clientHeight?: unknown }).clientHeight) || 600;
     const cssWidth = toCssPixelSize(dom.componentVisual?.clientWidth, fallbackCssWidth);
     const cssHeight = toCssPixelSize(dom.componentVisual?.clientHeight, fallbackCssHeight);
-    const prevCssWidth = Number(graph.containerCssWidth) || cssWidth;
-    const prevCssHeight = Number(graph.containerCssHeight) || cssHeight;
+    const prevCssWidth = Number(graph.containerCssWidth) || graph.canvas.width;
+    const prevCssHeight = Number(graph.containerCssHeight) || graph.canvas.height;
     if (Math.abs(cssWidth - prevCssWidth) < 2 && Math.abs(cssHeight - prevCssHeight) < 2) {
       return false;
     }
@@ -191,11 +190,11 @@ export function createExplorerGraphRuntimeService({
 
     const cssWidthPx = `${cssWidth}px`;
     const cssHeightPx = `${cssHeight}px`;
-    if (graph.canvas.style.width !== cssWidthPx) {
+    if (graph.canvas.style && graph.canvas.style.width !== cssWidthPx) {
       graph.canvas.style.width = cssWidthPx;
       resized = true;
     }
-    if (graph.canvas.style.height !== cssHeightPx) {
+    if (graph.canvas.style && graph.canvas.style.height !== cssHeightPx) {
       graph.canvas.style.height = cssHeightPx;
       resized = true;
     }
@@ -207,11 +206,11 @@ export function createExplorerGraphRuntimeService({
     }
 
     if (graph.legendCanvas) {
-      if (graph.legendCanvas.style.width !== cssWidthPx) {
+      if (graph.legendCanvas.style && graph.legendCanvas.style.width !== cssWidthPx) {
         graph.legendCanvas.style.width = cssWidthPx;
         resized = true;
       }
-      if (graph.legendCanvas.style.height !== cssHeightPx) {
+      if (graph.legendCanvas.style && graph.legendCanvas.style.height !== cssHeightPx) {
         graph.legendCanvas.style.height = cssHeightPx;
         resized = true;
       }
@@ -649,12 +648,13 @@ export function createExplorerGraphRuntimeService({
 
     const renderList = renderListRef || graph.renderList;
 
+    const live = isTraceEnabled();
     const nextValues = updateRenderActivity({
       renderList,
-      signalLiveValueByName,
+      signalLiveValueByName: live ? signalLiveValueByName : () => null,
       toBigInt,
       highlightedSignal: state.components.graphHighlightedSignal,
-      previousValues: state.components.graphLiveValues || new Map<string, string>()
+      previousValues: live ? state.components.graphLiveValues : null
     });
     state.components.graphLiveValues = nextValues;
 

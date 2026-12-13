@@ -2,33 +2,18 @@
 
 require 'spec_helper'
 require 'rhdl'
+require 'tmpdir'
 require_relative '../../../../examples/apple2/hdl/apple2'
 require_relative '../../../../examples/apple2/utilities/renderers/braille_renderer'
 
 RSpec.describe 'VerilogRunner' do
-  # ROM and memory paths for Karateka tests
-  ROM_PATH = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
-  KARATEKA_MEM_PATH = File.expand_path('../../../../../examples/apple2/software/disks/karateka_mem.bin', __FILE__)
+  include Apple2RomFixtures
 
   before(:all) do
     if HdlToolchain.verilator_available?
       require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
     end
-    @rom_available = File.exist?(ROM_PATH)
-    @karateka_available = File.exist?(KARATEKA_MEM_PATH)
-    if @rom_available
-      @rom_data = File.binread(ROM_PATH).bytes
-    end
-    if @karateka_available
-      @karateka_mem = File.binread(KARATEKA_MEM_PATH).bytes
-    end
-  end
-
-  def create_karateka_rom
-    rom = @rom_data.dup
-    rom[0x2FFC] = 0x2A  # low byte of $B82A
-    rom[0x2FFD] = 0xB8  # high byte of $B82A
-    rom
+    load_karateka_fixtures
   end
 
   def create_verilator_runner
@@ -56,6 +41,20 @@ RSpec.describe 'VerilogRunner' do
     when 0xC000..0xCFFF then :io
     when 0xD000..0xFFFF then :rom
     else :unknown
+    end
+  end
+
+  it 'exports the hierarchy once without appending duplicate child modules' do
+    require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
+
+    runner = RHDL::Examples::Apple2::VerilogRunner.allocate
+    verilog = "module apple2_disk_ii; endmodule\nmodule apple2_apple2; endmodule"
+    expect(RHDL::Examples::Apple2::Apple2).to receive(:to_verilog_hierarchy).once.and_return(verilog)
+    expect(RHDL::Examples::Apple2::Apple2).not_to receive(:to_verilog)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'apple2.v')
+      runner.send(:export_verilog, path)
+      expect(File.read(path)).to eq(verilog)
     end
   end
 
@@ -101,6 +100,18 @@ RSpec.describe 'VerilogRunner' do
 
       runner_class = RHDL::Examples::Apple2::VerilogRunner
       expect(runner_class.instance_method(:native?).source_location).not_to be_nil
+    end
+
+    it 'rejects native libraries with the wrong runner kind' do
+      skip 'Verilator not available' unless HdlToolchain.verilator_available?
+
+      runner = RHDL::Examples::Apple2::VerilogRunner.allocate
+      sim = instance_double('Sim', runner_supported?: true, runner_kind: :riscv, close: true)
+
+      expect(sim).to receive(:close)
+      expect do
+        runner.send(:ensure_runner_abi!, sim, expected_kind: :apple2, backend_label: 'Apple2 Verilator')
+      end.to raise_error(RuntimeError, /expected :apple2/i)
     end
   end
 

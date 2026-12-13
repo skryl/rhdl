@@ -75,6 +75,7 @@ rescue LoadError
   # Bundler not available, skip gem tasks
 end
 require 'rbconfig'
+require 'timeout'
 
 # =============================================================================
 # CLI Task Loading
@@ -83,6 +84,146 @@ require 'rbconfig'
 # Load CLI tasks for shared functionality
 def load_cli_tasks
   require_relative 'lib/rhdl/cli'
+end
+
+WRAPPED_SPEC_RESULTS = []
+
+def rspec_cmd
+  binstub = File.expand_path('bin/rspec', __dir__)
+  return [binstub] if File.executable?(binstub)
+
+  ['ruby', '-Ilib', '-S', 'rspec']
+end
+
+def spec_files_for_pattern(pattern)
+  return [pattern] if File.file?(pattern)
+
+  Dir.glob(File.join(pattern, '**', '*_spec.rb')).sort
+end
+
+# Mirrored import specs share one expensive source inventory per system.
+# Preserve the exact file list and process isolation for all other specs.
+def wrapped_spec_groups(files)
+  files.group_by { |file| file[%r{\A.*?/examples/[^/]+/import/unit/}] || file }
+end
+
+def wrapped_spec_timeout(file_count, env: ENV)
+  # Examples retain their individual RSpec deadlines. The outer watchdog
+  # must also accommodate the long, explicitly enabled hardware suites.
+  default = if env['INCLUDE_SLOW_TESTS']
+              4 * 60 * 60
+            elsif file_count > 1
+              60 * 60
+            else
+              600
+            end
+  Integer(env.fetch('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS', default))
+end
+
+def run_wrapped_rspec(scope, pattern)
+  files = spec_files_for_pattern(pattern)
+  result = {
+    scope: scope,
+    pattern: pattern,
+    files: files,
+    failed_files: [],
+    crashed_files: []
+  }
+
+  if files.empty?
+    result[:crashed_files] << {
+      file: pattern,
+      status: nil,
+      reason: 'no files matched'
+    }
+    puts "No spec files matched '#{pattern}'."
+    return result
+  end
+
+  wrapped_spec_groups(files).each do |file, group|
+    puts "==> #{file}"
+    timeout = wrapped_spec_timeout(group.size)
+    pid = spawn(*rspec_cmd, *group, '--format', 'progress')
+    status = nil
+    timed_out = false
+
+    begin
+      Timeout.timeout(timeout) do
+        _, status = Process.wait2(pid)
+      end
+    rescue Timeout::Error
+      timed_out = true
+      begin
+        Process.kill('TERM', pid)
+      rescue Errno::ESRCH
+        nil
+      end
+      begin
+        Timeout.timeout(5) do
+          _, status = Process.wait2(pid)
+        end
+      rescue Timeout::Error
+        begin
+          Process.kill('KILL', pid)
+        rescue Errno::ESRCH
+          nil
+        end
+        _, status = Process.wait2(pid) rescue [nil, nil]
+      rescue Errno::ECHILD
+        nil
+      end
+    end
+
+    next if !timed_out && status&.success?
+
+    entry = { file: file, status: status }
+    if timed_out
+      entry[:reason] = "timeout after #{timeout}s"
+      result[:crashed_files] << entry
+    elsif status&.signaled? || (status&.exitstatus && status.exitstatus != 1)
+      result[:crashed_files] << entry
+    else
+      result[:failed_files] << entry
+    end
+  end
+
+  return result if result[:failed_files].empty? && result[:crashed_files].empty?
+
+  puts "\nWrapped spec summary for #{scope}:"
+  puts "  failed files: #{result[:failed_files].size}"
+  result[:failed_files].each do |entry|
+    puts "    FAIL  #{entry[:file]}"
+  end
+  puts "  crashed files: #{result[:crashed_files].size}"
+  result[:crashed_files].each do |entry|
+    status = entry[:status]
+    detail =
+      if status&.signaled?
+        "signal #{status.termsig}"
+      elsif status&.exitstatus
+        "exit #{status.exitstatus}"
+      else
+        entry[:reason] || 'unknown'
+      end
+    puts "    CRASH #{entry[:file]} (#{detail})"
+  end
+
+  result
+end
+
+at_exit do
+  next if $!
+
+  failed_results = WRAPPED_SPEC_RESULTS.select do |result|
+    result[:failed_files].any? || result[:crashed_files].any?
+  end
+  next if failed_results.empty?
+
+  puts "\nAggregate wrapped spec failure summary:"
+  failed_results.each do |result|
+    puts "  #{result[:scope]}: #{result[:failed_files].size} failed files, #{result[:crashed_files].size} crashed files"
+  end
+  exit 1
 end
 
 # =============================================================================
@@ -133,6 +274,14 @@ namespace :native do
   end
 end
 
+namespace :hygiene do
+  desc "Run repository hygiene checks"
+  task :check do
+    load_cli_tasks
+    RHDL::CLI::Tasks::HygieneTask.new.run
+  end
+end
+
 # =============================================================================
 # Test Tasks (spec namespace)
 # =============================================================================
@@ -142,16 +291,19 @@ SPEC_PATHS = {
   all: 'spec/',
   lib: 'spec/rhdl/',
   hdl: 'spec/rhdl/hdl/',
+  ao486: 'spec/examples/ao486/',
+  gameboy: 'spec/examples/gameboy/',
   mos6502: 'spec/examples/mos6502/',
   apple2: 'spec/examples/apple2/',
-  riscv: 'spec/examples/riscv/'
+  riscv: 'spec/examples/riscv/',
+  sparc64: 'spec/examples/sparc64/'
 }.freeze
 
 # RSpec tasks
 begin
   require "rspec/core/rake_task"
 
-  desc "Run specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
+  desc "Run specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
   task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
     scope = (args[:scope] || 'all').to_sym
 
@@ -159,24 +311,27 @@ begin
       all: SPEC_PATHS[:all],
       lib: SPEC_PATHS[:lib],
       hdl: SPEC_PATHS[:hdl],
+      ao486: SPEC_PATHS[:ao486],
+      gameboy: SPEC_PATHS[:gameboy],
       mos6502: SPEC_PATHS[:mos6502],
       apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
+      riscv: SPEC_PATHS[:riscv],
+      sparc64: SPEC_PATHS[:sparc64]
     }
     pattern = patterns[scope]
 
     if pattern.nil?
       puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
       exit 1
     end
 
-    sh "bin/rspec #{pattern} --format progress"
+    WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
   end
   
   namespace :spec do
     # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
+    desc "Benchmark specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
     task :bench, [:scope, :count] => 'build:setup:binstubs' do |_, args|
       load_cli_tasks
 
@@ -187,15 +342,18 @@ begin
         all: SPEC_PATHS[:all],
         lib: SPEC_PATHS[:lib],
         hdl: SPEC_PATHS[:hdl],
+        ao486: SPEC_PATHS[:ao486],
+        gameboy: SPEC_PATHS[:gameboy],
         mos6502: SPEC_PATHS[:mos6502],
         apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv]
+        riscv: SPEC_PATHS[:riscv],
+        sparc64: SPEC_PATHS[:sparc64]
       }
       pattern = patterns[scope]
 
       if pattern.nil?
         puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+        puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
         exit 1
       end
 
@@ -222,31 +380,34 @@ begin
   end
 
 rescue LoadError
-  desc "Run specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
+  desc "Run specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
   task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
     scope = (args[:scope] || 'all').to_sym
     patterns = {
       all: SPEC_PATHS[:all],
       lib: SPEC_PATHS[:lib],
       hdl: SPEC_PATHS[:hdl],
+      ao486: SPEC_PATHS[:ao486],
+      gameboy: SPEC_PATHS[:gameboy],
       mos6502: SPEC_PATHS[:mos6502],
       apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
+      riscv: SPEC_PATHS[:riscv],
+      sparc64: SPEC_PATHS[:sparc64]
     }
     pattern = patterns[scope]
 
     if pattern.nil?
       puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
       exit 1
     end
 
-    sh "ruby -Ilib -S rspec #{pattern} --format progress"
+    WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
   end
 
   namespace :spec do
     # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
+    desc "Benchmark specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
     task :bench, [:scope, :count] do |_, args|
       load_cli_tasks
 
@@ -257,15 +418,18 @@ rescue LoadError
         all: SPEC_PATHS[:all],
         lib: SPEC_PATHS[:lib],
         hdl: SPEC_PATHS[:hdl],
+        ao486: SPEC_PATHS[:ao486],
+        gameboy: SPEC_PATHS[:gameboy],
         mos6502: SPEC_PATHS[:mos6502],
         apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv]
+        riscv: SPEC_PATHS[:riscv],
+        sparc64: SPEC_PATHS[:sparc64]
       }
       pattern = patterns[scope]
 
       if pattern.nil?
         puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+        puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
         exit 1
       end
 
@@ -314,22 +478,25 @@ begin
     sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --test-options '--format progress' #{args}"
   end
 
-  desc "Run specs in parallel by scope (all, lib, hdl, mos6502, apple2, riscv)"
+  desc "Run specs in parallel by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
   task :pspec, [:scope] => 'build:setup:binstubs' do |_, args|
     scope = (args[:scope] || 'all').to_sym
     patterns = {
       all: SPEC_PATHS[:all],
       lib: SPEC_PATHS[:lib],
       hdl: SPEC_PATHS[:hdl],
+      ao486: SPEC_PATHS[:ao486],
+      gameboy: SPEC_PATHS[:gameboy],
       mos6502: SPEC_PATHS[:mos6502],
       apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
+      riscv: SPEC_PATHS[:riscv],
+      sparc64: SPEC_PATHS[:sparc64]
     }
     pattern = patterns[scope]
 
     if pattern.nil?
       puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
       exit 1
     end
 
@@ -370,14 +537,17 @@ rescue LoadError
       all: SPEC_PATHS[:all],
       lib: SPEC_PATHS[:lib],
       hdl: SPEC_PATHS[:hdl],
+      ao486: SPEC_PATHS[:ao486],
+      gameboy: SPEC_PATHS[:gameboy],
       mos6502: SPEC_PATHS[:mos6502],
       apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
+      riscv: SPEC_PATHS[:riscv],
+      sparc64: SPEC_PATHS[:sparc64]
     }
 
     if patterns[scope].nil?
       puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
+      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
     end
 
     abort "parallel_tests gem not installed. Run: bundle install"
@@ -394,7 +564,13 @@ end
 
 # Dependency Management
 namespace :deps do
-  desc "Check and install test dependencies (iverilog, verilator, CIRCT tools)"
+  desc "Install and verify the pinned CIRCT distribution"
+  task :circt do
+    load_cli_tasks
+    RHDL::CLI::Tasks::DepsTask.new.install_circt
+  end
+
+  desc "Check and install test dependencies (iverilog, verilator, firtool, arcilator, circt-verilog, llc)"
   task :install do
     load_cli_tasks
     RHDL::CLI::Tasks::DepsTask.new.run
@@ -522,13 +698,8 @@ namespace :web do
       File.join(web_dir, 'bun.lock')
     ]
 
-    inject_live_reload_client = lambda do
-      index_path = File.join(web_root, 'index.html')
-      next unless File.file?(index_path)
-
-      html = File.read(index_path)
-      marker = 'window.__RHDLLiveReloadPoll'
-      next if html.include?(marker)
+    with_live_reload_client = lambda do |html|
+      next html if html.include?('window.__RHDLLiveReloadPoll')
 
       snippet = <<~HTML
         <script>
@@ -559,11 +730,10 @@ namespace :web do
       HTML
 
       if html.include?('</body>')
-        html.sub!('</body>', "#{snippet}\n  </body>")
+        html.sub('</body>', "#{snippet}\n  </body>")
       else
-        html << "\n#{snippet}\n"
+        "#{html}\n#{snippet}\n"
       end
-      File.write(index_path, html)
     end
 
     snapshot_watch_inputs = lambda do
@@ -601,7 +771,6 @@ namespace :web do
       Dir.chdir(web_dir) do
         sh 'bun run build'
       end
-      inject_live_reload_client.call if watch_enabled
     end
 
     unless File.directory?(web_root) && File.file?(File.join(web_root, 'index.html'))
@@ -610,10 +779,18 @@ namespace :web do
     puts "Starting web server at http://#{host}:#{port} (root: #{web_root})"
     puts '[web] Watching for changes with auto-reload enabled.' if watch_enabled
 
-    headers_callback = proc do |_req, res|
+    request_callback = proc do |req, res|
       res['Cross-Origin-Opener-Policy'] = 'same-origin'
       res['Cross-Origin-Embedder-Policy'] = 'require-corp'
       res['Cross-Origin-Resource-Policy'] = 'same-origin'
+
+      # Keep the build output usable by static servers and browser tests while watching.
+      next unless watch_enabled && %w[GET HEAD].include?(req.request_method) && %w[/ /index.html].include?(req.path)
+
+      res['Content-Type'] = 'text/html; charset=utf-8'
+      res['Cache-Control'] = 'no-store'
+      res.body = with_live_reload_client.call(File.read(File.join(web_root, 'index.html')))
+      raise WEBrick::HTTPStatus::OK
     end
 
     server = WEBrick::HTTPServer.new(
@@ -622,7 +799,7 @@ namespace :web do
       DocumentRoot: web_root,
       AccessLog: [],
       Logger: WEBrick::Log.new($stderr, WEBrick::Log::WARN),
-      RequestCallback: headers_callback
+      RequestCallback: request_callback
     )
     server.mount_proc('/__rhdl_live_reload_version') do |_req, res|
       version = live_reload_mutex.synchronize { live_reload_version }
@@ -655,7 +832,6 @@ namespace :web do
           end
 
           if build_ok
-            inject_live_reload_client.call
             live_reload_mutex.synchronize { live_reload_version += 1 }
             version = live_reload_mutex.synchronize { live_reload_version }
             puts "[web] Rebuild complete (reload version #{version})."
@@ -694,6 +870,33 @@ namespace :web do
   task :build do
     load_cli_tasks
     RHDL::CLI::Tasks::WebGenerateTask.new.run_build
+  end
+
+  desc "Build optional mruby and mirb terminal assets with Emscripten"
+  task :mruby do
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_mruby
+  end
+
+  desc "Verify checked-in WASM binaries against freshly compiled CIRCT designs"
+  task :verify do
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_verify
+  end
+
+  desc "Verify shipped simulators and compare the production bundle with the checked-in hashes"
+  task check: %w[web:verify web:generate web:bundle:prod] do
+    require 'digest/sha2'
+    require 'json'
+
+    stamp = JSON.parse(File.read(File.join(web_dir, 'assets/pkg/.web_build_stamp')))
+    stamp.fetch('outputs').each do |name, expected|
+      path = File.join(web_dir, 'dist/assets/pkg', name)
+      next if Digest::SHA256.file(path).hexdigest == expected
+
+      raise "Bundled simulator #{name} does not match the checked-in build stamp"
+    end
+    puts "[web] Verified #{stamp.fetch('outputs').size} bundled simulators."
   end
 
   desc "Generate web simulator artifacts (IR, schematics, Ruby/Verilog source bundles)"

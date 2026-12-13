@@ -178,3 +178,23 @@ test('runner selection applies preferred backend to backend selector and store s
 
   teardown();
 });
+
+test('an explicit backend selection survives a runner change', async () => {
+  const dom = makeDom();
+  const { teardown, state } = makeBindings(dom, {
+    runtime: { instance: {} },
+    runner: {
+      getPreset: (id: string) => ({ id, preferredBackend: 'compiler' }),
+      updateIrSourceVisibility: () => {},
+      ensureBackendInstance: async () => {}
+    }
+  });
+  dom.backendSelect.value = 'arcilator';
+  dom.backendSelect.dispatchEvent(new Event('change'));
+  await Promise.resolve();
+  dom.runnerSelect.value = 'riscv';
+  dom.runnerSelect.dispatchEvent(new Event('change'));
+  assert.equal(dom.backendSelect.value, 'arcilator');
+  assert.equal(state.backend, 'arcilator');
+  teardown();
+});

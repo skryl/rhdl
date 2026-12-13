@@ -82,6 +82,9 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
       return;
     }
 
+    // This probe wraps HTMLCanvasElement. Exercise the main-thread WebGL
+    // implementation even on browsers that normally use OffscreenCanvas.
+    Object.defineProperty(proto, 'transferControlToOffscreen', { value: undefined });
     const originalGetContext = proto.getContext;
     proto.getContext = function patchedGetContext(this: HTMLCanvasElement, type: unknown, ...args: unknown[]) {
       const context = Reflect.apply(

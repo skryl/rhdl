@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+
 module RHDL
   module Sim
     # Context for evaluating behavior blocks in simulation mode
@@ -8,7 +10,7 @@ module RHDL
 
       def initialize(component)
         @component = component
-        @assignments = []
+        @assignments = {}.compare_by_identity
         @locals = {}
         @proxy_pool = ProxyPoolAccessor.pool
 
@@ -39,21 +41,24 @@ module RHDL
       end
 
       def evaluate(&block)
+        @proxy_pool = ProxyPoolAccessor.pool
         @assignments.clear
         @locals.clear
         instance_eval(&block)
 
-        # Apply all collected assignments
-        @assignments.each do |assignment|
-          assignment[:wire].set(assignment[:value])
-        end
+        # Publish only the final value of each combinational driver.
+        @assignments.each { |wire, value| wire.set(value) }
 
         # Release pooled proxies back to pool
         @proxy_pool.release_all
       end
 
       def record_assignment(wire, value)
-        @assignments << { wire: wire, value: value }
+        @assignments[wire] = value & MaskCache.mask(wire.width)
+      end
+
+      def assigned_value(wire)
+        @assignments.fetch(wire) { wire.get }
       end
 
       # Access component instance variables (e.g., @width, @input_count)
@@ -175,8 +180,9 @@ module RHDL
         local_var = LocalProxy.new(name, masked_value, w, self)
         @locals[name] = local_var
 
-        # Define accessor method for this local
-        define_singleton_method(name) { @locals[name] }
+        # Reused contexts bind the name once and read its current value.
+        @local_accessors ||= {}
+        @local_accessors[name] ||= define_singleton_method(name) { @locals[name] }
 
         local_var
       end
@@ -204,7 +210,7 @@ module RHDL
         total_width = 0
         signals.reverse.each do |sig|
           val, width = resolve_value_with_width(sig)
-          result |= (val << total_width)
+          result |= ((val & MaskCache.mask(width)) << total_width)
           total_width += width
         end
         LocalProxy.new(nil, result, total_width, self)
@@ -224,6 +230,19 @@ module RHDL
         else
           resolve_value(default)
         end
+      end
+
+      # Case expression helper used by raised imported source. Supports grouped
+      # keys like { [2, 3] => expr } as well as scalar keys.
+      def case_expr(selector, cases, default: 0, width:)
+        sel_val = resolve_value(selector)
+        value =
+          cases.each do |raw_keys, expr|
+            break resolve_value(expr) if Array(raw_keys).include?(sel_val)
+          end
+
+        masked = (value.nil? ? resolve_value(default) : value) & MaskCache.mask(width)
+        LocalProxy.new(nil, masked, width, self)
       end
 
       # Memory read expression - reads from memory array using address expression
@@ -254,6 +273,10 @@ module RHDL
           sig.value
         when Integer
           sig
+        when TrueClass
+          1
+        when FalseClass
+          0
         else
           sig.respond_to?(:value) ? sig.value : sig.to_i
         end
@@ -265,6 +288,10 @@ module RHDL
           [sig.value, sig.width]
         when Integer
           [sig, sig == 0 ? 1 : sig.bit_length]
+        when TrueClass
+          [1, 1]
+        when FalseClass
+          [0, 1]
         else
           # Fallback: check if it has value and width methods
           if sig.respond_to?(:value) && sig.respond_to?(:width)
@@ -278,6 +305,8 @@ module RHDL
 
     # Proxy for local variables in simulation
     class LocalProxy
+      include Signed
+
       attr_reader :name, :value, :width
 
       def initialize(name, value, width, context)
@@ -350,6 +379,28 @@ module RHDL
         LocalProxy.new(nil, @value >> amt, @width, @context)
       end
 
+      # Replication
+      def replicate(times)
+        result = 0
+        times.times do |i|
+          result |= (@value << (i * @width))
+        end
+        LocalProxy.new(nil, result, @width * times, @context)
+      end
+
+      # Concatenation
+      def concat(*others)
+        result = @value & MaskCache.mask(@width)
+        total_width = @width
+        others.each do |other|
+          other_val = @context.send(:resolve_value, other)
+          other_width = other.respond_to?(:width) ? other.width : (other_val == 0 ? 1 : other_val.bit_length)
+          result = (result << other_width) | (other_val & MaskCache.mask(other_width))
+          total_width += other_width
+        end
+        LocalProxy.new(nil, result, total_width, @context)
+      end
+
       # Comparison operators
       def ==(other)
         other_val = @context.send(:resolve_value, other)
@@ -369,6 +420,16 @@ module RHDL
       def >(other)
         other_val = @context.send(:resolve_value, other)
         LocalProxy.new(nil, @value > other_val ? 1 : 0, 1, @context)
+      end
+
+      def ule(other)
+        other_val = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, @value <= other_val ? 1 : 0, 1, @context)
+      end
+
+      def uge(other)
+        other_val = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, @value >= other_val ? 1 : 0, 1, @context)
       end
 
       # Ruby coercion for mixed-type arithmetic (e.g., Integer + LocalProxy)

@@ -1,0 +1,312 @@
+# frozen_string_literal: true
+
+require 'json'
+require_relative 'verifier'
+
+module RHDL
+  module Codegen
+    module CIRCT
+      # A verified translation unit. Preserve the typed operations alongside
+      # the assembly so lowering retains named wires, memories and source
+      # locations that are otherwise lost when printing MLIR again.
+      class Design
+        # Reuse a verified design across consumers only when re-elaboration
+        # produced the identical operation graph and source selections. Never
+        # cache by class alone: DSL blocks can close over mutable state.
+        MAX_ENTRIES = 16
+        MAX_CACHE_BYTES = 8 * 1024 * 1024
+        @cache = {}
+        @cache_bytes = 0
+        @cache_lock = Mutex.new
+        # Flat views are immutable. The registry must not keep a discarded
+        # design alive or confuse an independently constructed graph for one.
+        PROJECTIONS = ObjectSpace::WeakMap.new
+        PROJECTION_LOCK = Mutex.new
+        private_constant :PROJECTIONS, :PROJECTION_LOCK
+        # Only the elaborator and importer can pair operations with assembly.
+        private_class_method :new
+
+        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
+                    :external_state_modules
+
+        # Public native consumers also accept typed nodes produced by imports
+        # and by hand. Verify these once as a complete translation unit before
+        # deriving the single module that the native ABI executes.
+        def self.runtime_module(input)
+          return input.flat if input.is_a?(self)
+          return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
+
+          modules = input.respond_to?(:modules) ? Array(input.modules) : [input]
+          unless !modules.empty? && modules.all? { |mod| mod.is_a?(IR::ModuleOp) }
+            raise ArgumentError, "Unsupported IR object for CIRCT runtime JSON: #{input.class}"
+          end
+          if input.respond_to?(:success?) && !input.success?
+            raise ArgumentError, 'Cannot compile a failed CIRCT import'
+          end
+
+          root = root_module(modules)
+          raise ArgumentError, 'Expected a single top module in CIRCT package' unless root
+
+          Verifier.verify!(MLIR.generate(modules))
+          root.instances.empty? ? root : Flatten.to_flat_module(modules, top: root.name)
+        end
+
+        def self.root_module(modules)
+          used = modules.flat_map { |mod| mod.instances.map { |inst| inst.module_name.to_s } }.to_set
+          roots = modules.reject { |mod| used.include?(mod.name.to_s) }
+          roots.first if roots.size == 1
+        end
+        private_class_method :root_module
+
+        # Keep the importer's diagnostics available to the CLI even for a
+        # partially raised library or a design with declared black boxes.
+        # Only a complete hierarchy has an executable projection.
+        def self.import_mlir(text, top: nil, strict: true, extern_modules: [])
+          source = text.dup.freeze
+          result = Import.from_mlir(source, strict: strict, top: top, extern_modules: extern_modules)
+          return [result, nil] unless result.success?
+
+          modules = result.modules
+          names = modules.map { |mod| mod.name.to_s }.to_set
+          unresolved = modules.any? { |mod| mod.instances.any? { |inst| !names.include?(inst.module_name.to_s) } }
+          return [result, nil] if unresolved
+
+          root = top.to_s.empty? ? root_module(modules) : modules.find { |mod| mod.name.to_s == top.to_s }
+          unless root
+            Verifier.verify!(source)
+            return [result, nil]
+          end
+
+          lines = source.lines
+          entries = (modules.reject { |mod| mod.equal?(root) } + [root]).map do |mod|
+            span = result.module_spans.fetch(mod.name.to_s)
+            [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
+          end
+          [result, new(entries, assembly: source)]
+        end
+
+        def self.from_mlir(text, top: nil)
+          result, design = import_mlir(text, top: top)
+          return design if design
+
+          errors = result.diagnostics.map(&:message)
+          raise ArgumentError, errors.empty? ? 'Expected a single, fully bound top module in CIRCT package' : errors.join("\n")
+        end
+
+        def self.from_instance(component, top_name: nil)
+          klass = component.class
+          unless klass.respond_to?(:to_circt_design)
+            raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"
+          end
+
+          parameters = klass._parameter_defs.keys.to_h do |name|
+            [name, component.instance_variable_get(:"@#{name}")]
+          end
+          memory_data = component.instance_variable_get(:@_memory_arrays) || {}
+          compile(klass, top_name: top_name, parameters: parameters, memory_data: memory_data)
+        end
+
+        def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
+          source = fresh ? {} : component.extract_module_texts_from_mlir(core_mlir_path)
+          entries = Elaboration.new(component, top_name, parameters).build(source, fresh, memory_data)
+          return new(entries) if fresh
+
+          key, size = graph_key(entries)
+          return new(entries) if !key || size > MAX_CACHE_BYTES
+
+          cached = @cache_lock.synchronize do
+            hit = @cache.delete(key)
+            @cache[key] = hit if hit
+          end
+          return cached.first if cached
+
+          design = new(entries)
+          size += design.mlir.bytesize
+          return design if size > MAX_CACHE_BYTES
+
+          @cache_lock.synchronize do
+            return @cache[key].first if @cache.key?(key)
+
+            while @cache.size >= MAX_ENTRIES || @cache_bytes + size > MAX_CACHE_BYTES
+              @cache_bytes -= @cache.shift.last.last
+            end
+            @cache[key] = [design, size]
+            @cache_bytes += size
+          end
+          design
+        end
+
+        def self.graph_key(entries)
+          # Marshal captures widths, literal defaults, memory images and
+          # expression sharing. Its bytes are hashed only and never loaded.
+          bytes = Marshal.dump(entries)
+          [[Verifier.identity, Digest::SHA256.digest(bytes)], bytes.bytesize]
+        rescue TypeError
+          # Objects carrying user-defined methods cannot be marshalled.
+          nil
+        end
+        private_class_method :graph_key
+
+        def initialize(entries, assembly: nil)
+          @modules = entries.map(&:first)
+          @top = @modules.last
+          lookup = MLIR.build_module_lookup(@modules)
+          @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
+          @external_state_modules = entries.filter_map do |mod, _, _, external|
+            mod.name.to_s if external
+          end.freeze
+          @source_map = {}
+          bodies = entries.map do |mod, text|
+            @source_map[mod.name.to_s] = text ? :source : :generated
+            text || MLIR.generate_module(mod, module_lookup: lookup)
+          end
+          @top_mlir = bodies.last.freeze
+          @mlir = assembly || (bodies.length == 1 ? @top_mlir : bodies.join("\n\n").freeze)
+          @fingerprint = Verifier.verify!(@mlir)
+          @source_map.freeze
+          freeze_graph(@modules)
+          @flat = {}
+          @flat_lock = Mutex.new
+          freeze
+        end
+
+        def flat(prefix: '')
+          return project_flat(prefix) unless prefix.empty?
+
+          @flat_lock.synchronize { @flat[:default] ||= project_flat(prefix) }
+        end
+
+        def runtime_json(prefix: '', compact_exprs: false)
+          RuntimeJSON.dump(flat(prefix: prefix), compact_exprs: compact_exprs)
+        end
+
+        def firrtl
+          FIRRTL.generate_hierarchy(modules, top_name: top.name)
+        end
+
+        private
+
+        def project_flat(prefix)
+          mod = if prefix.empty? && top.instances.empty?
+                  top
+                else
+                  Flatten.to_flat_module(modules, top: top.name, prefix: prefix)
+                end
+          freeze_graph(mod)
+          PROJECTION_LOCK.synchronize { PROJECTIONS[mod] = true }
+          mod
+        end
+
+        def freeze_graph(node)
+          return if node.frozen?
+
+          node.freeze
+          case node
+          when Array then node.each { |value| freeze_graph(value) }
+          when Hash then node.each_value { |value| freeze_graph(value) }
+          when String, Range then nil
+          else
+            node.instance_variables.each { |name| freeze_graph(node.instance_variable_get(name)) }
+          end
+        end
+
+        # Each definition is elaborated once for a complete parameter binding.
+        # Assign symbols after discovery to keep names independent of which
+        # specialization happened to be encountered first.
+        class Elaboration
+          Definition = Struct.new(:component, :parameters, :children, :name)
+
+          def initialize(component, top_name, parameters)
+            @definitions = {}
+            @active = {}
+            @root = visit(component, parameters, top_name)
+            assign_names
+          end
+
+          def build(source, fresh, memory_data)
+            @modules = {}.compare_by_identity
+            @definitions.values.map do |definition|
+              component = definition.component
+              children = definition.children.transform_values { |child| @modules.fetch(child) }
+              args = { top_name: definition.name, parameters: definition.parameters, children: children }
+              args[:memory_data] = memory_data if definition.equal?(@root) && memory_data.any?
+              mod, text = if fresh
+                            [component.build_circt_module(**args), nil]
+                          else
+                            component.mlir_hierarchy_entry(source_module_texts: source, **args)
+                          end
+              @modules[definition] = mod = bind_instances(mod, definition)
+              behavior = component._behavior_block if component.respond_to?(:_behavior_block)
+              external = behavior&.options&.fetch(:external_state, false)
+              [mod, text, component.name.to_s.dup.freeze, external]
+            end
+          end
+
+          private
+
+          def visit(component, parameters, name_override = nil)
+            binding = component.resolve_codegen_parameters(parameters)
+            key = [component, binding]
+            return @definitions.fetch(key) if @definitions.key?(key)
+            raise ArgumentError, "Recursive CIRCT hierarchy at #{component}" if @active[component]
+
+            @active[component] = true
+            children = {}
+            component._instance_defs.each do |instance|
+              name = instance.fetch(:name).to_s
+              raise ArgumentError, "Duplicate instance #{component}.#{name}" if children.key?(name)
+
+              args = component.resolve_child_parameters(instance, binding)
+              children[name] = visit(instance.fetch(:component_class), args)
+            end
+            @active.delete(component)
+            name = name_override&.to_s || component.verilog_module_name
+            @definitions[key] = Definition.new(component, binding, children, name.dup)
+          end
+
+          def assign_names
+            @definitions.values.group_by(&:name).each do |name, definitions|
+              next if definitions.size == 1
+
+              definitions.each do |definition|
+                next if definition.equal?(@root)
+
+                params = definition.parameters.sort_by { |key, _| key.to_s }
+                digest = Digest::SHA256.hexdigest(JSON.generate([definition.component.name, params]))
+                definition.name = "#{name}__#{digest[0, 12]}"
+              end
+            end
+            names = @definitions.values.map(&:name)
+            raise ArgumentError, 'Conflicting CIRCT module names' unless names.uniq.length == names.length
+          end
+
+          def bind_instances(mod, definition)
+            return mod if mod.instances.empty?
+
+            instances = mod.instances.map do |instance|
+              child = definition.children[instance.name.to_s]
+              # Imported instance names may have been escaped in the Ruby DSL.
+              child ||= definition.children.values.find { |item| item.name == instance.module_name.to_s }
+              raise ArgumentError, "Unknown instance #{mod.name}.#{instance.name}" unless child
+
+              target = @modules.fetch(child)
+              connections = instance.connections.dup
+              connected = connections.map { |conn| conn.port_name.to_s }.to_set
+              target.ports.each do |port|
+                next if port.direction.to_s != 'in' || connected.include?(port.name.to_s)
+                # The MLIR instance requires one operand per input. Keep its
+                # zero tie-off visible to the runtime and netlist as well.
+                value = IR::Literal.new(value: port.default || 0, width: port.width)
+                connections << IR::PortConnection.new(port_name: port.name, signal: value, direction: :in)
+              end
+              IR::Instance.new(name: instance.name, module_name: target.name, connections: connections,
+                               parameters: target.parameters)
+            end
+            mod.with(instances: instances)
+          end
+        end
+        private_constant :Elaboration
+      end
+    end
+  end
+end

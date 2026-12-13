@@ -1,8 +1,8 @@
 import { chromium } from 'playwright';
-import { createStaticServer } from './integration/browser_test_harness.ts';
+import { createStaticServer, serverBaseUrl } from '../integration/browser_test_harness';
 
 const server = await createStaticServer(process.cwd());
-const base = `http://127.0.0.1:${server.address().port}`;
+const base = serverBaseUrl(server);
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
 

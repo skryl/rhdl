@@ -10,9 +10,12 @@
 #   runner.reset
 #   runner.run_steps(100)
 
-require_relative '../../gameboy'
+require_relative '../hdl_loader'
 require_relative '../output/speaker'
 require_relative '../renderers/lcd_renderer'
+require_relative '../clock_enable_waveform'
+require_relative '../import/cpu_probes'
+require 'json'
 
 module RHDL
   module Examples
@@ -20,25 +23,25 @@ module RHDL
       # Utility module for exporting Gameboy component to IR
       module GameBoyIr
       class << self
-        # Get the Behavior IR for the Gameboy component (shallow, for Verilog export)
-        def behavior_ir
-          ::RHDL::Examples::GameBoy::Gameboy.to_ir
+        # Get the CIRCT node graph for the Gameboy component (shallow module view)
+        def behavior_ir(component_class: ::RHDL::Examples::GameBoy::Gameboy)
+          component_class.to_circt_nodes
         end
 
         # Get the flattened Behavior IR (includes all subcomponent logic)
-        def flat_ir
-          ::RHDL::Examples::GameBoy::Gameboy.to_flat_ir
+        def flat_ir(component_class: ::RHDL::Examples::GameBoy::Gameboy)
+          component_class.to_flat_circt_nodes
         end
 
         # Convert to JSON format for the simulator
-        def ir_json
-          ir = flat_ir
-          RHDL::Codegen::IR::IRToJson.convert(ir)
+        def ir_json(component_class: ::RHDL::Examples::GameBoy::Gameboy, backend: :interpreter)
+          ir = flat_ir(component_class: component_class)
+          RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
         end
 
         # Get stats about the IR
-        def stats
-          ir = behavior_ir
+        def stats(component_class: ::RHDL::Examples::GameBoy::Gameboy)
+          ir = behavior_ir(component_class: component_class)
           {
             port_count: ir.ports.length,
             net_count: ir.nets.length,
@@ -54,7 +57,16 @@ module RHDL
 
     # High-performance IR-level runner
     class IrRunner
-      attr_reader :sim, :ir_json
+      attr_reader :sim
+
+      IMPORT_DEBUG_SIGNALS = Import::CpuProbes::FLAT.merge(
+        gb_core_cpu_di: 'gb_core__cpu__DI',
+        lcd_on: 'lcd_on', lcd_clkena: 'lcd_clkena', lcd_vsync: 'lcd_vsync',
+        gb_core_boot_rom_enabled: 'gb_core__boot_rom_enabled',
+        video_lcdc: 'gb_core__video__lcdc', video_scy: 'gb_core__video__scy',
+        video_scx: 'gb_core__video__scx', video_h_cnt: 'gb_core__video__h_cnt',
+        video_v_cnt: 'gb_core__video__v_cnt'
+      ).freeze
 
       # Screen dimensions
       SCREEN_WIDTH = 160
@@ -85,27 +97,28 @@ module RHDL
 
       # Initialize the Game Boy IR runner
       # @param backend [Symbol] :interpret, :jit, or :compile
-      def initialize(backend: :interpret)
+      # @param hdl_dir [String, nil] Optional HDL directory override.
+      # @param top [String, nil] Imported top component/module override for imported HDL trees.
+      # @param retain_ir_json [Boolean] Keep the compiled input available after loading.
+      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true)
         require 'rhdl/codegen'
-        require 'rhdl/codegen/ir/sim/ir_simulator'
+        require 'rhdl/sim/native/ir/simulator'
+        @component_class = resolve_component_class(hdl_dir: hdl_dir, top: top&.to_s)
 
         backend_names = { interpret: "Interpreter", jit: "JIT", compile: "Compiler" }
         log "Initializing Game Boy IR simulation [#{backend_names[backend]}]..."
         start_time = Time.now
 
-        # Generate IR JSON
-        @ir_json = GameBoyIr.ir_json
         @backend = backend
-
-        @sim = RHDL::Codegen::IR::IrSimulator.new(
-          @ir_json,
+        @sim = RHDL::Sim::Native::IR::Simulator.new(
+          GameBoyIr.ir_json(component_class: @component_class, backend: backend),
           backend: backend,
-          allow_fallback: false
+          retain_ir_json: retain_ir_json
         )
 
         elapsed = Time.now - start_time
         log "  IR loaded in #{elapsed.round(2)}s"
-        log "  Native backend: #{@sim.native? ? 'Rust (optimized)' : 'Ruby (fallback)'}"
+        log "  Native backend: Rust (optimized)"
         log "  Signals: #{@sim.signal_count}, Registers: #{@sim.reg_count}"
 
         @cycles = 0
@@ -121,6 +134,10 @@ module RHDL
         @prev_audio = 0
 
         @use_batched = @sim.native? && @sim.runner_mode?
+        if @use_batched && requires_manual_clock_enable_drive? && !@sim.gameboy_mode?
+          @use_batched = false
+          log "  Batched execution: disabled (manual CE drive required for imported top)"
+        end
 
         if @use_batched
           log "  Batched execution: enabled"
@@ -132,10 +149,15 @@ module RHDL
         end
 
         @sim.reset
-        initialize_inputs unless @use_batched
+        @clock_enable_phase = 0
+        initialize_inputs
 
         # Load boot ROM if available
         load_boot_rom if File.exist?(DMG_BOOT_ROM_PATH)
+      end
+
+      def ir_json
+        @sim.ir_json
       end
 
       def native?
@@ -147,13 +169,49 @@ module RHDL
       end
 
       def initialize_inputs
-        return if @use_batched
-        poke_input('reset', 0)
-        poke_input('clk_sys', 0)
-        poke_input('ce', 0)
-        poke_input('joystick', 0xFF)
-        poke_input('is_gbc', 0)
-        @sim.evaluate
+        @clock_enable_phase = 0
+        poke_if_available('reset', 0)
+        poke_if_available('clk_sys', 0)
+        poke_if_available('speedup', 1) if input_names.include?('speedup')
+        drive_clock_enable_inputs(falling_edge: false)
+        poke_if_available('joystick', 0xFF)
+        @joystick_state = 0xFF
+        poke_if_available('joy_din', 0xF)
+        poke_if_available('is_gbc', 0)
+        poke_if_available('isGBC', 0)
+        poke_if_available('is_sgb', 0)
+        poke_if_available('isSGB', 0)
+        poke_if_available('cart_oe', 1)
+        poke_if_available('real_cgb_boot', 0)
+        poke_if_available('cgb_boot_download', 0)
+        poke_if_available('dmg_boot_download', 0)
+        poke_if_available('sgb_boot_download', 0)
+        poke_if_available('ioctl_wr', 0)
+        poke_if_available('ioctl_addr', 0)
+        poke_if_available('ioctl_dout', 0)
+        poke_if_available('boot_gba_en', 0)
+        poke_if_available('fast_boot_en', 0)
+        poke_if_available('audio_no_pops', 0)
+        poke_if_available('extra_spr_en', 0)
+        poke_if_available('megaduck', 0)
+        poke_if_available('gg_reset', 0)
+        poke_if_available('gg_en', 0)
+        poke_if_available('gg_code', 0)
+        poke_if_available('serial_clk_in', 0)
+        poke_if_available('serial_data_in', 1)
+        poke_if_available('increaseSSHeaderCount', 0)
+        poke_if_available('cart_ram_size', 0)
+        poke_if_available('save_state', 0)
+        poke_if_available('load_state', 0)
+        poke_if_available('savestate_number', 0)
+        poke_if_available('SaveStateExt_Dout', 0)
+        poke_if_available('Savestate_CRAMReadData', 0)
+        poke_if_available('SAVE_out_Dout', 0)
+        poke_if_available('SAVE_out_done', 1)
+        poke_if_available('rewind_on', 0)
+        poke_if_available('rewind_active', 0)
+        @sim.evaluate unless @use_batched
+        update_joypad_input
       end
 
       def poke_input(name, value)
@@ -200,7 +258,7 @@ module RHDL
             log "Warning: DMG boot ROM not found at #{DMG_BOOT_ROM_PATH}"
             return
           end
-        elsif bytes.is_a?(String) && File.exist?(bytes)
+        elsif bytes.is_a?(String) && !bytes.include?("\x00") && File.exist?(bytes)
           # If it's a path, read the file
           bytes = File.binread(bytes)
         end
@@ -212,8 +270,9 @@ module RHDL
           log "Loaded #{bytes.length} bytes boot ROM"
           @boot_rom_loaded = true
         else
-          log "Warning: Boot ROM not supported in non-batched mode"
-          @boot_rom_loaded = false
+          @boot_rom = bytes.dup
+          log "Loaded #{bytes.length} bytes boot ROM (software-driven)"
+          @boot_rom_loaded = true
         end
       end
 
@@ -222,12 +281,9 @@ module RHDL
       end
 
       def reset
+        @clock_enable_phase = 0
         if @use_batched && @sim.gameboy_mode?
-          # Keep reset deterministic for tests: assert reset for one cycle, then release.
-          poke_input('reset', 1)
-          @sim.run_gb_cycles(1)
-          poke_input('reset', 0)
-          @sim.reset_lcd_state if @sim.respond_to?(:reset_lcd_state)
+          ClockEnableWaveform.reset_native(@sim, input_names)
         elsif @use_batched
           poke_input('reset', 1)
           @sim.runner_run_cycles(1, 0, false)
@@ -242,6 +298,8 @@ module RHDL
 
         # Initialize joystick to all buttons released (active low, 0xFF = no buttons)
         poke_input('joystick', 0xFF)
+        @joystick_state = 0xFF
+        update_joypad_input
 
         @cycles = 0
         @halted = false
@@ -276,14 +334,20 @@ module RHDL
       end
 
       def run_clock_cycle
-        poke_input('ce', 1)
-        @sim.evaluate
+        poke_if_available('clk_sys', 0)
+        drive_clock_enable_inputs(falling_edge: true)
+        @sim.tick
+        update_joypad_input
 
         # Handle memory access
         handle_memory_access
 
-        poke_input('ce', 0)
+        # Keep CE asserted through the rising edge so imported tops that gate
+        # state updates on CE/CE_N actually advance.
+        drive_clock_enable_inputs(falling_edge: false)
+        poke_if_available('clk_sys', 1)
         @sim.tick
+        @clock_enable_phase = ClockEnableWaveform.advance_phase(@clock_enable_phase)
       end
 
       def run_cycles(n)
@@ -291,6 +355,14 @@ module RHDL
       end
 
       def handle_memory_access
+        if @boot_rom_loaded && @boot_rom && signal_available?('boot_rom_addr') && signal_available?('boot_rom_do')
+          boot_addr = safe_peek('boot_rom_addr') & 0xFF
+          poke_if_available('boot_rom_do', @boot_rom[boot_addr] || 0)
+        elsif @boot_rom_loaded && @boot_rom && signal_available?('sel_boot_rom') && safe_peek('sel_boot_rom') == 1
+          boot_addr = safe_peek('boot_rom_addr') & 0xFF
+          poke_if_available('boot_rom_do', @boot_rom[boot_addr] || 0)
+        end
+
         addr = safe_peek('ext_bus_addr')
         a15 = safe_peek('ext_bus_a15')
         full_addr = (a15 << 15) | addr
@@ -306,7 +378,9 @@ module RHDL
       def read(addr)
         addr &= 0xFFFF
 
-        if addr <= ROM_BANK_N_END
+        if @use_batched && @sim.gameboy_mode?
+          @sim.runner_read_memory(addr, 1).first || 0xFF
+        elsif addr <= ROM_BANK_N_END
           @rom[addr] || 0
         elsif @use_batched
           data = @sim.runner_read_memory(addr, 1)
@@ -327,13 +401,17 @@ module RHDL
       end
 
       def inject_key(button)
-        current = safe_peek('joystick') || 0xFF
-        poke_input('joystick', current & ~(1 << button))
+        current = @joystick_state || safe_peek('joystick') || 0xFF
+        @joystick_state = current & ~(1 << button)
+        poke_input('joystick', @joystick_state)
+        update_joypad_input
       end
 
       def release_key(button)
-        current = safe_peek('joystick') || 0xFF
-        poke_input('joystick', current | (1 << button))
+        current = @joystick_state || safe_peek('joystick') || 0xFF
+        @joystick_state = current | (1 << button)
+        poke_input('joystick', @joystick_state)
+        update_joypad_input
       end
 
       def read_framebuffer
@@ -353,7 +431,10 @@ module RHDL
       end
 
       def read_screen
-        ly = (@cycles / 456) % 154
+        # The PPU advances on enabled clocks. Host cycles alone do not
+        # identify the active scanline after a stall or a restored state.
+        counter = %w[gb_core__video_unit__v_cnt video__v_cnt].find { |name| @sim.has_signal?(name) }
+        ly = counter ? peek_output(counter) : 'unavailable'
         ["Game Boy LCD (IR)", "LY: #{ly}", "Cycles: #{@cycles}"]
       end
 
@@ -381,9 +462,80 @@ module RHDL
         0
       end
 
+      def poke_if_available(name, value)
+        poke_input(name, value) if signal_available?(name)
+      rescue StandardError
+        nil
+      end
+
+      def drive_clock_enable_inputs(falling_edge:)
+        return unless requires_manual_clock_enable_drive?
+
+        values = ClockEnableWaveform.values_for_phase(@clock_enable_phase)
+        poke_if_available('ce', values[:ce])
+        poke_if_available('ce_n', values[:ce_n])
+        poke_if_available('ce_2x', values[:ce_2x])
+      end
+
+      def update_joypad_input
+        return unless signal_available?('joy_din')
+        return unless signal_available?('joy_p54')
+
+        joy = (@joystick_state || safe_peek('joystick') || 0xFF) & 0xFF
+        joy_p54 = safe_peek('joy_p54') & 0x3
+        p14 = joy_p54 & 0x1
+        p15 = (joy_p54 >> 1) & 0x1
+        joy_dir = joy & 0xF
+        joy_btn = (joy >> 4) & 0xF
+        joy_dir_masked = joy_dir | (p14.zero? ? 0x0 : 0xF)
+        joy_btn_masked = joy_btn | (p15.zero? ? 0x0 : 0xF)
+        poke_input('joy_din', joy_dir_masked & joy_btn_masked)
+      end
+
+      def signal_available?(name)
+        @signal_presence ||= {}
+        return @signal_presence[name] if @signal_presence.key?(name)
+
+        @signal_presence[name] = @sim.has_signal?(name)
+      end
+
+      def input_names
+        @input_names ||= @sim.input_names
+      end
+
+      def requires_manual_clock_enable_drive?
+        ClockEnableWaveform.externally_driven?(input_names)
+      end
+
+      def debug_state
+        @debug_signals ||= IMPORT_DEBUG_SIGNALS.select { |_, name| @sim.has_signal?(name) }
+        @debug_signals.transform_values { |name| @sim.peek(name) }
+      end
+
       def cpu_state
+        debug_pc =
+          if signal_available?(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
+            @sim.peek(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
+          elsif signal_available?('gb_core__cpu__debug_pc')
+            safe_peek('gb_core__cpu__debug_pc')
+          elsif signal_available?('debug_pc')
+            safe_peek('debug_pc')
+          end
+        bus_pc =
+          if signal_available?('ext_bus_addr')
+            ((safe_peek('ext_bus_a15') & 0x1) << 15) | (safe_peek('ext_bus_addr') & 0x7FFF)
+          end
+        pc =
+          if debug_pc.nil?
+            bus_pc || 0
+          elsif debug_pc.to_i.zero? && bus_pc.to_i.nonzero?
+            bus_pc
+          else
+            debug_pc
+          end
+
         {
-          pc: safe_peek('gb_core__cpu__debug_pc'),
+          pc: pc,
           a: safe_peek('gb_core__cpu__debug_acc'),
           f: safe_peek('gb_core__cpu__debug_f'),
           b: safe_peek('gb_core__cpu__debug_b'),
@@ -394,17 +546,25 @@ module RHDL
           l: safe_peek('gb_core__cpu__debug_l'),
           sp: safe_peek('gb_core__cpu__debug_sp'),
           cycles: @cycles,
-          halted: @halted,
+          halted: halted?,
           simulator_type: simulator_type
         }
       end
 
       def halted?
-        @halted
+        signal_available?('debug_halt_n') ? safe_peek('debug_halt_n').zero? : @halted
       end
 
       def cycle_count
         @cycles
+      end
+
+      def frame_count
+        @sim.frame_count
+      end
+
+      def close
+        @sim.close
       end
 
       def speaker
@@ -417,6 +577,12 @@ module RHDL
 
       def stop_audio
         @speaker.stop
+      end
+
+      private
+
+      def resolve_component_class(hdl_dir:, top: nil)
+        HdlLoader.component_class(hdl_dir: hdl_dir, top: top)
       end
       end
     end

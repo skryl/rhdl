@@ -1,0 +1,193 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'tmpdir'
+
+RSpec.describe 'CIRCT register presets' do
+  # The hardware reset is deliberately different from the power-on value.
+  let(:mlir) do
+    <<~MLIR
+      hw.module @startup(in %clk : i1, in %rst : i1, in %data : i8, out y : i8) {
+        %clock = seq.to_clock %clk
+        %clear = hw.constant 3 : i8
+        %state = seq.firreg %data clock %clock reset async %rst, %clear preset 0xA5 : i8
+        hw.output %state : i8
+      }
+    MLIR
+  end
+
+  def trace(payload, backend)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+    sim.evaluate
+    values = [sim.peek('y')]
+    [0, 1, 0].each do |rst|
+      sim.poke('rst', rst)
+      sim.poke('data', 17)
+      sim.poke('clk', 0)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      values << sim.peek('y')
+    end
+    sim.reset
+    sim.evaluate
+    values << sim.peek('y')
+  ensure
+    sim&.close
+  end
+
+  let(:raised) do
+    result = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'startup', strict: true)
+    expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+    result.components.fetch('startup')
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "preserves power-on and logical reset values through MLIR, JSON and the raised DSL on #{backend}" do
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+      fresh = raised.to_circt_design(fresh: true)
+      expect(fresh.mlir).to match(/seq\.firreg .*preset 0x[aA]5/)
+      [mlir, design.runtime_json, fresh.mlir, fresh.runtime_json].each do |payload|
+        expect(trace(payload, backend)).to eq([165, 17, 3, 17, 165])
+      end
+    end
+  end
+
+  it 'restores all words of a wide preset on the native engines' do
+    preset = (1 << 256) | (1 << 163) | (1 << 76) | 42
+    wide = <<~MLIR
+      hw.module @wide(in %clk : i1, in %data : i257, out y : i257) {
+        %clock = seq.to_clock %clk
+        %state = seq.firreg %data clock %clock preset 0x#{preset.to_s(16)} : i257
+        hw.output %state : i257
+      }
+    MLIR
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(wide)
+    %i[interpreter jit compiler].product([wide, design.runtime_json]).each do |backend, payload|
+      sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+      sim.evaluate
+      expect(sim.peek('y')).to eq(preset)
+      sim.poke('data', 7)
+      sim.poke('clk', 0)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      expect(sim.peek('y')).to eq(7)
+      sim.reset
+      sim.evaluate
+      expect(sim.peek('y')).to eq(preset)
+    ensure
+      sim&.close
+    end
+  end
+
+  it 'exposes the same power-on and reset values in pure Ruby' do
+    chip = raised.new('chip')
+    chip.propagate
+    expect(chip.get_output(:y)).to eq(165)
+    chip.set_input(:rst, 1)
+    chip.propagate
+    expect(chip.get_output(:y)).to eq(3)
+  end
+
+  it 'distinguishes power-on and logical reset in a gate netlist' do
+    ir = RHDL::Codegen::Netlist::Lower.from_components([raised.new('chip')])
+    sim = RHDL::Sim::Native::Netlist::Simulator.new(ir, backend: :interpreter, lanes: 1)
+    sim.evaluate
+    read = -> { sim.peek('chip.y').each_with_index.sum { |bit, i| bit << i } }
+    expect(read.call).to eq(165)
+    sim.poke('chip.rst', 1)
+    sim.tick
+    expect(read.call).to eq(3)
+    sim.reset
+    sim.evaluate
+    expect(read.call).to eq(165)
+  ensure
+    sim&.close
+  end
+
+  it 'keeps grouped constant initializers after importing firtool-style Verilog again' do
+    source = <<~VERILOG
+      module chip(input clk, input d, output q, output [3:0] n);
+        reg state;
+        reg [3:0] word;
+        assign q = state;
+        assign n = word;
+        always @(posedge clk) begin
+          state <= d;
+          word <= {word[2:0], d};
+        end
+        initial begin
+          state = 1'h1;
+          word = 4'hA;
+        end
+      endmodule
+    VERILOG
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'source.v')
+      out = File.join(dir, 'design.mlir')
+      File.write(path, source)
+      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
+      expect(result[:success]).to be(true), result[:stderr]
+      expect(File.read(path)).to eq(source)
+      text = File.read(out)
+      expect(text).to match(/%state = seq\.firreg .*preset 0x1/)
+      expect(text).to match(/%word = seq\.firreg .*preset 0x[aA]/)
+    end
+  end
+
+  it 'leaves procedural initial blocks intact' do
+    source = <<~VERILOG
+      module chip(input clk, input d, output reg y);
+        always @(posedge clk) y <= d;
+        initial begin y = 0; #5 y = 1; end
+      endmodule
+    VERILOG
+    expect(RHDL::Codegen::CIRCT::VerilogInitializers.new(source).source).to eq(source)
+  end
+
+  it 'keeps clocked Verilog outputs live with separate and declarative initializers' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'source.v')
+      out = File.join(dir, 'design.mlir')
+      source = <<~VERILOG
+        module chip(input clk, input d, output y, output [3:0] n);
+          reg q;
+          reg [3:0] word = 4'b1010;
+          assign y = q;
+          assign n = word;
+          always @(posedge clk) q <= d;
+          always @(posedge clk) word <= {word[2:0], d};
+          initial
+            q = 1'b1;
+        endmodule
+      VERILOG
+      File.write(path, source)
+      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
+      expect(result[:success]).to be(true), result[:stderr]
+      expect(File.read(path)).to eq(source)
+      ir = File.read(out)
+      expect(ir).to match(/%q = seq\.firreg .*preset 0x1/)
+      expect(ir).to match(/%word = seq\.firreg .*preset 0x[aA]/)
+      expect(ir).to include('hw.output %q, %word')
+    end
+  end
+
+  it 'reports original include locations if a transformed import fails' do
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'child.v'), <<~VERILOG)
+        module child(input clk, output reg y);
+          initial y = 1'b1;
+          always @(posedge clk) y <= missing;
+        endmodule
+      VERILOG
+      path = File.join(dir, 'source.v')
+      File.write(path, "`include \"#{dir}/child.v\"\n")
+      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
+        verilog_path: path, out_path: File.join(dir, 'design.mlir')
+      )
+      expect(result[:success]).to be(false)
+      expect(result[:stderr]).to match(/child\.v:3:\d+: error: .*missing/)
+    end
+  end
+end

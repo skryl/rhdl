@@ -165,7 +165,7 @@ export function createRunnerActionsController({
     } = options;
     const preset = presetOverride || getRunnerPreset(dom.runnerSelect?.value);
     const loadingText = 'Loading...';
-    const loadingRunnerStatus = `Loading ${preset.label}...`;
+    const loadingRunnerStatus = loadingText;
     const previousDisplayText = String(dom.apple2TextScreen?.textContent || '');
     const previousRunnerStatus = String(dom.runnerStatus?.textContent || '');
     const previousCanvasHidden = dom.apple2HiresCanvas ? !!dom.apple2HiresCanvas.hidden : null;
@@ -196,6 +196,9 @@ export function createRunnerActionsController({
     setRunnerPresetState(preset.id);
     updateIrSourceVisibility();
     try {
+      if (setPreferredTab) {
+        setActiveTab(preset.preferredTab || 'vcdTab');
+      }
       if (applyPresetPreferredBackend) {
         await applyPreferredBackend(preset);
       } else {
@@ -233,9 +236,6 @@ export function createRunnerActionsController({
         yieldToUi: showLoadingUi,
         deferComponentExplorerRebuild: showLoadingUi
       });
-      if (setPreferredTab) {
-        setActiveTab(preset.preferredTab || 'vcdTab');
-      }
       await applyRunnerDefaults(preset);
     } catch (err: Unsafe) {
       log(`Failed to load runner ${preset.label}: ${err.message || err}`);

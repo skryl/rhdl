@@ -15,6 +15,6 @@
     "rootDir": ".",
     "baseUrl": "."
   },
-  "include": ["app/**/*.ts", "test/**/*.ts", "build.ts"],
+  "include": ["app/**/*.ts", "test/**/*.ts", "tools/verify_simulators.ts", "build.ts"],
   "exclude": ["node_modules", "dist", "assets"]
 }

@@ -199,7 +199,7 @@ export function createSimInitializerController({
         await waitForUiPaint();
       }
 
-    initializeTrace({ enabled: true });
+      initializeTrace({ enabled: resolveTraceEnabledOnLoad(preset) });
       populateClockSelect();
       seedDefaultWatchSignals({ runtime, simMeta, addWatchSignal, selectedClock });
       await initializeApple2Mode({

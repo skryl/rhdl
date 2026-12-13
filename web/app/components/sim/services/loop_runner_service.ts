@@ -212,7 +212,7 @@ export function createSimLoopRunnerService({
     refreshStatus();
   }
 
-  function runApple2Cycles(cycles: Unsafe) {
+  function runApple2Cycles(cycles: Unsafe, captureTrace = true) {
     if (!runtime.sim || !isApple2UiEnabled()) {
       return;
     }
@@ -254,7 +254,7 @@ export function createSimLoopRunnerService({
       updateApple2SpeakerAudio(speakerToggles, Math.max(1, cyclesRun));
     }
     pollMappedSound(cyclesRun);
-    if (runtime.sim.trace_enabled()) {
+    if (captureTrace && runtime.sim.trace_enabled()) {
       runtime.sim.trace_capture();
     }
   }
@@ -266,16 +266,33 @@ export function createSimLoopRunnerService({
     return runtime.sim.trace_enabled() === true;
   }
 
-  function stepSimulation() {
-    if (!runtime.sim) {
+  let stepping = false;
+
+  async function stepSimulation() {
+    const sim = runtime.sim;
+    if (!sim || stepping) {
       return;
     }
 
     const ticks = parseStepTickCount(dom.stepTicks?.value);
 
+    // Large hardware boots can take minutes. Yield between WASM calls so the
+    // page can repaint and the user can reset or switch designs.
+    const controls = [dom.stepBtn, dom.runBtn].filter(control => control && !control.disabled);
+    stepping = true;
     try {
       if (isApple2UiEnabled()) {
-        runApple2Cycles(ticks);
+        const batch = 4096;
+        if (ticks > batch) {
+          for (const control of controls) control.disabled = true;
+        }
+        for (let remaining = ticks; remaining > 0; remaining -= batch) {
+          runApple2Cycles(Math.min(remaining, batch), remaining <= batch);
+          if (remaining <= batch) break;
+          const cycle = state.cycle;
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          if (runtime.sim !== sim || state.cycle !== cycle) return;
+        }
       } else {
         const clk = selectedClock();
         if (clk) {
@@ -288,6 +305,9 @@ export function createSimLoopRunnerService({
     } catch (err) {
       log(`Step error: ${err instanceof Error ? err.message : String(err)}`);
       setRunningState(false);
+    } finally {
+      stepping = false;
+      for (const control of controls) control.disabled = false;
     }
 
     drainTrace();

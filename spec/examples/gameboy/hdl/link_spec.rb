@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy Link Port Unit Tests
 # Tests the Link (serial communication) component
@@ -29,7 +29,7 @@ RSpec.describe 'GameBoy Link Port' do
 
   describe 'Link Component Structure' do
     let(:link) { RHDL::Examples::GameBoy::Link.new('link') }
-    let(:ir) { link.class.to_ir }
+    let(:ir) { link.class.to_flat_circt_nodes }
     let(:port_names) { ir.ports.map { |p| p.name.to_sym } }
 
     describe 'Input Ports (via IR)' do
@@ -117,7 +117,7 @@ RSpec.describe 'GameBoy Link Port' do
       end
 
       it 'can generate flattened IR' do
-        flat_ir = link.class.to_flat_ir
+        flat_ir = link.class.to_flat_circt_nodes
         expect(flat_ir).not_to be_nil
       end
 
@@ -132,7 +132,7 @@ RSpec.describe 'GameBoy Link Port' do
     before(:all) do
       begin
         require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-        @ir_available = RHDL::Codegen::IR::COMPILER_AVAILABLE rescue false
+        @ir_available = RHDL::Sim::Native::IR::COMPILER_AVAILABLE rescue false
         # Try to actually initialize a runner to verify it works
         if @ir_available
           test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
@@ -242,7 +242,7 @@ RSpec.describe 'GameBoy Link Port' do
           0x3E, 0x81,  # LD A, 0x81 (start, internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - start transfer
           # Wait for transfer to complete (8 bits at 8192 Hz takes ~4096 cycles)
-          0x01, 0x00, 0x40, # LD BC, 0x4000
+          0x01, 0x00, 0x01, # LD BC, 256 (roughly 7,168 clocks before the SC read)
           0x0B,        # DEC BC
           0x78,        # LD A, B
           0xB1,        # OR C
@@ -252,7 +252,8 @@ RSpec.describe 'GameBoy Link Port' do
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100000)
-        # After transfer completes, bit 7 should be cleared
+        # Verify that the CPU reached HALT and A is the SC read, not the loop counter.
+        expect(state[:pc]).to be_between(0x0112, 0x0113)
         expect(state[:a] & 0x80).to eq(0x00)
       end
     end

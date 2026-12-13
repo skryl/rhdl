@@ -15,6 +15,7 @@ test('resolveRunnerIoConfig falls back to legacy Apple II mapping', () => {
   assert.equal(config.keyboard.mode, 'apple2_special');
   assert.equal(config.memory.dumpLength, 48 * 1024);
   assert.equal(config.rom.path, '/roms/apple2.rom');
+  assert.equal(config.rom.offset, 0);
 });
 
 test('resolveRunnerIoConfig normalizes memory-mapped runner config', () => {

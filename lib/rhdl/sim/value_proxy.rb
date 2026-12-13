@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+
 module RHDL
   module Sim
     # Proxy for intermediate computed values in simulation behavior blocks
     # Allows operator chaining while tracking width
     class ValueProxy
+      include Signed
+
       attr_reader :width
 
       def initialize(value, width, context)
@@ -114,6 +118,10 @@ module RHDL
         ValueProxy.create((@value >= resolve(other)) ? 1 : 0, 1, @context)
       end
 
+      # Keep comparisons available when an output overrides <= for assignment.
+      alias_method :ule, :<=
+      alias_method :uge, :>=
+
       # Bit selection
       def [](index)
         if index.is_a?(Range)
@@ -130,14 +138,12 @@ module RHDL
 
       # Concatenation
       def concat(*others)
-        result = @value
-        offset = @width
+        result = @value & MaskCache.mask(@width)
         total_width = @width
         others.each do |other|
           other_val = resolve(other)
           other_width = other.respond_to?(:width) ? other.width : (other_val == 0 ? 1 : other_val.bit_length)
-          result = (other_val << offset) | result
-          offset += other_width
+          result = (result << other_width) | (other_val & MaskCache.mask(other_width))
           total_width += other_width
         end
         ValueProxy.create(result, total_width, @context)

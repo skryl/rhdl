@@ -1,0 +1,70 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rhdl'
+
+RSpec.describe 'Native CIRCT payload validation and design memory' do
+  let(:simulator) { RHDL::Sim::Native::IR::Simulator }
+
+  %i[interpreter jit compiler].each do |backend|
+    it "initializes a named memory at a nonzero offset on #{backend}" do
+      sim = simulator.new(RHDL::HDL::ROM.to_circt_runtime_json, backend: backend)
+      expect(sim.write_memory('mem', [0x7d, 0x83], offset: 5)).to eq(2)
+      sim.poke('en', 1)
+      [4, 5, 6].zip([0, 0x7d, 0x83]).each do |addr, expected|
+        sim.poke('addr', addr)
+        sim.evaluate
+        expect(sim.peek('dout')).to eq(expected)
+      end
+      expect { sim.write_memory('unknown', [0]) }.to raise_error(KeyError, /unknown/)
+      expect { sim.write_memory('mem', [1], offset: -1) }.to raise_error(ArgumentError, /offset/)
+    ensure
+      sim&.close
+    end
+
+    it "isolates RAM and reset state when reusing the same compiled design on #{backend}" do
+      payload = RHDL::HDL::ROM.to_circt_runtime_json
+      first = simulator.new(payload, backend: backend)
+      first.write_memory('mem', [0x59])
+      second = simulator.new(payload, backend: backend)
+      second.write_memory('mem', [0x26])
+      read = lambda do |sim|
+        sim.poke('en', 1)
+        sim.poke('addr', 0)
+        sim.evaluate
+        sim.peek('dout')
+      end
+      expect([read.call(first), read.call(second)]).to eq([0x59, 0x26])
+      first.reset
+      expect([read.call(first), read.call(second)]).to eq([0, 0x26])
+    ensure
+      first&.close
+      second&.close
+    end
+
+    it "rejects unresolved inputs and unknown operations on #{backend}" do
+      payload = JSON.parse(RHDL::HDL::BitwiseNot.to_circt_runtime_json)
+      assign = payload.fetch('modules').first.fetch('assigns').first
+      assign['expr'] = { 'kind' => 'signal', 'name' => 'missing', 'width' => 8 }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/unknown signal.*missing/i)
+      assign['expr'] = { 'kind' => 'unary', 'op' => 'mystery', 'width' => 8,
+                         'operand' => { 'kind' => 'literal', 'value' => 0, 'width' => 8 } }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/unsupported unary.*mystery/i)
+      assign['expr'] = { 'kind' => 'literal', 'value' => 'invalid', 'width' => 8 }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/invalid.*integer/i)
+    end
+
+    it "rejects unsupported and corrupt runtime payloads on #{backend}" do
+      payload = JSON.parse(RHDL::HDL::BitwiseNot.to_circt_runtime_json)
+      invalid = payload.merge('circt_json_version' => 2)
+      expect { simulator.new(invalid, backend: backend) }.to raise_error(/circt_json_version/)
+      mod = payload.fetch('modules').first
+      mod.fetch('assigns').first['expr'] = { 'kind' => 'unknown' }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/unknown/)
+      mod.fetch('assigns').first['expr'] = { 'kind' => 'expr_ref', 'id' => 0, 'width' => 8 }
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/Expression ref id 0 out of range/i)
+      mod['exprs'] = [mod.fetch('assigns').first['expr']]
+      expect { simulator.new(payload, backend: backend) }.to raise_error(/cycl/i)
+    end
+  end
+end

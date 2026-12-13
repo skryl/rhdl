@@ -14,20 +14,16 @@ module RHDL
       output :overflow
 
       behavior do
-        # Use 9-bit result to capture carry
-        result = local(:result, a + b + cin, width: 9)
-
-        # Sum is lower 8 bits
-        sum <= result[7..0]
-
-        # Carry out is bit 8
-        cout <= result[8]
+        bits = port_width(:a)
+        result = local(:result, a + b + cin, width: bits + 1)
+        sum <= result[(bits - 1)..0]
+        cout <= result[bits]
 
         # Overflow for signed arithmetic: when signs of operands match
         # but sign of result differs
-        a_sign = local(:a_sign, a[7], width: 1)
-        b_sign = local(:b_sign, b[7], width: 1)
-        sum_sign = local(:sum_sign, result[7], width: 1)
+        a_sign = local(:a_sign, a[bits - 1], width: 1)
+        b_sign = local(:b_sign, b[bits - 1], width: 1)
+        sum_sign = local(:sum_sign, result[bits - 1], width: 1)
         overflow <= (a_sign ^ sum_sign) & ~(a_sign ^ b_sign)
       end
     end

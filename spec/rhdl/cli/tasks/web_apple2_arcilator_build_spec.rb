@@ -6,6 +6,21 @@ require_relative '../../../../lib/rhdl/cli/tasks/utilities/web_apple2_arcilator_
 RSpec.describe RHDL::CLI::Tasks::WebApple2ArcilatorBuild do
   let(:mod) { described_class }
 
+  describe '.parse_state_json' do
+    it 'takes the top module offsets and full state size when submodules appear first' do
+      state = [
+        { name: 'apple2_timing_generator', numStateBytes: 45, states: [] },
+        { name: 'apple2_apple2', numStateBytes: 136, states: [{ name: 'pc_debug', offset: 72, numBits: 16 }] }
+      ]
+      allow(File).to receive(:read).with(mod::STATE_FILE).and_return(JSON.generate(state))
+
+      result = mod.parse_state_json
+
+      expect(result[:offsets]['pc_debug']).to eq(offset: 72, num_bits: 16)
+      expect(result[:actual_size]).to eq(136)
+    end
+  end
+
   describe '.missing_tools' do
     it 'returns an array of tool names' do
       result = mod.missing_tools
@@ -13,8 +28,9 @@ RSpec.describe RHDL::CLI::Tasks::WebApple2ArcilatorBuild do
       result.each { |t| expect(t).to be_a(String) }
     end
 
-    it 'checks all required CIRCT and compiler tools' do
-      expect(described_class::REQUIRED_TOOLS).to include('firtool', 'arcilator', 'clang', 'wasm-ld')
+    it 'checks all required compiler and arcilator tools' do
+      expect(described_class::REQUIRED_TOOLS).to include('arcilator', 'clang', 'wasm-ld')
+      expect(described_class::REQUIRED_TOOLS).not_to include('firtool')
     end
   end
 

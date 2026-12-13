@@ -2,10 +2,11 @@
 
 # Codegen DSL for HDL Components
 #
-# This module provides methods for generating IR and HDL output from components:
-# - to_ir: Generate intermediate representation
-# - to_verilog: Generate Verilog code
-# - to_circt/to_firrtl: Generate CIRCT FIRRTL code
+# This module provides methods for generating CIRCT/HDL output from components:
+# - to_ir: Generate CIRCT MLIR (hw/comb/seq)
+# - to_verilog: Generate Verilog via CIRCT MLIR tooling
+# - to_circt: Generate CIRCT MLIR (hw/comb/seq)
+# - to_firrtl: Generate FIRRTL text from CIRCT IR
 #
 # These methods work with the behavior, structure, and sequential DSLs to produce
 # synthesizable HDL output.
@@ -20,9 +21,19 @@ module RHDL
       extend RHDL::Support::Concern
 
       class_methods do
-        # Generate Verilog from the component
+        # Generate Verilog from the component via CIRCT tooling.
         def to_verilog(top_name: nil)
-          RHDL::Export::Verilog.generate(to_ir(top_name: top_name))
+          to_verilog_via_circt(top_name: top_name)
+        end
+
+        # Generate Verilog through CIRCT tooling (DSL -> MLIR -> external export).
+        def to_verilog_via_circt(top_name: nil, tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
+          RHDL::Codegen.verilog_via_circt(
+            self,
+            top_name: top_name,
+            tool: tool,
+            extra_args: extra_args
+          )
         end
 
         # Export this component's Ruby source metadata/content
@@ -34,37 +45,107 @@ module RHDL
         def to_schematic(sim_ir: nil, runner: nil)
           RHDL::Codegen::Schematic.bundle(
             top_class: self,
-            sim_ir: (sim_ir || to_flat_ir),
+            sim_ir: sim_ir,
             runner: runner
           )
         end
 
-        # Generate CIRCT FIRRTL from the component
-        def to_circt(top_name: nil)
-          RHDL::Export::CIRCT::FIRRTL.generate(to_ir(top_name: top_name))
+        # Compatibility alias that returns CIRCT MLIR.
+        def to_circt(**options)
+          to_ir(**options)
         end
-        alias_method :to_firrtl, :to_circt
 
-        # Generate CIRCT FIRRTL for this component and all its sub-modules
-        # Returns a single FIRRTL circuit with all module definitions
-        # @param top_name [String] Optional name override for top module
-        # @return [String] Complete FIRRTL with all module definitions
-        def to_circt_hierarchy(top_name: nil)
-          module_defs = []
+        # Explicit MLIR alias that resolves after to_ir definition.
+        def to_mlir(top_name: nil, parameters: {})
+          to_ir(top_name: top_name, parameters: parameters)
+        end
 
-          # Generate sub-modules first (in dependency order - leaves first)
-          submodules = collect_submodule_classes
-          submodules.each do |submod|
-            module_defs << submod.to_ir
+        # Generate FIRRTL text from CIRCT IR for a single module.
+        def to_firrtl(top_name: nil)
+          RHDL::Codegen::CIRCT::FIRRTL.generate(
+            to_circt_nodes(top_name: top_name)
+          )
+        end
+
+        # Generate CIRCT MLIR for this component hierarchy.
+        def to_circt_hierarchy(**options)
+          to_mlir_hierarchy(**options)
+        end
+
+        # IR-named hierarchy alias to match CIRCT hierarchy export.
+        def to_ir_hierarchy(**options)
+          to_circt_hierarchy(**options)
+        end
+
+        # Backward-compatible misspelling retained by request.
+        alias_method :to_ir_heirarchy, :to_ir_hierarchy
+
+        # Compile the complete hierarchy once. Explicit fresh builds exercise
+        # the raised DSL without borrowing source text or imported operations.
+        def to_circt_design(top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false)
+          RHDL::Codegen::CIRCT::Design.compile(
+            self, top_name: top_name, parameters: parameters, core_mlir_path: core_mlir_path, fresh: fresh
+          )
+        end
+
+        def to_firrtl_hierarchy(top_name: nil, parameters: {})
+          to_circt_design(top_name: top_name, parameters: parameters).firrtl
+        end
+
+        def to_mlir_hierarchy(top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false)
+          to_circt_design(top_name: top_name, parameters: parameters, core_mlir_path: core_mlir_path, fresh: fresh).mlir
+        end
+
+        # Returns true if this module's raw MLIR text has the broken
+        # clock-as-data-selector pattern where circt-verilog lowered clocked
+        # logic to `seq.compreg`/`seq.firreg` with `comb.mux %clk` or
+        # `comb.mux %CLK` feeding the next-state path. These modules need to be
+        # regenerated from their operations before compilation.
+        def module_text_needs_regeneration?(text)
+          text.match?(/\bseq\.(?:compreg|firreg)\b/) && text.match?(/comb\.mux\s+%clk\b/i)
+        end
+
+        # Extract individual hw.module blocks from a raw MLIR file.
+        def extract_module_texts_from_mlir(path)
+          return {} unless path && File.file?(path)
+
+          texts = {}
+          current_name = nil
+          current_lines = []
+          depth = 0
+
+          File.foreach(path) do |line|
+            if current_name.nil?
+              if (m = line.match(/\A\s*hw\.module(?:\s+\w+)*\s+@(\w+)\s*\(/))
+                current_name = m[1]
+                current_lines = [line]
+                depth = line.count('{') - line.count('}')
+              end
+            else
+              current_lines << line
+              depth += line.count('{') - line.count('}')
+              if depth <= 0
+                texts[current_name] = sanitize_hw_constant_literals_for_mlir(current_lines.join)
+                current_name = nil
+                current_lines = []
+              end
+            end
           end
 
-          # Generate top-level module last
-          top_ir = to_ir(top_name: top_name)
-          module_defs << top_ir
-
-          RHDL::Export::CIRCT::FIRRTL.generate_hierarchy(module_defs, top_name: top_ir.name)
+          texts
         end
-        alias_method :to_firrtl_hierarchy, :to_circt_hierarchy
+
+        def sanitize_hw_constant_literals_for_mlir(text)
+          text.gsub(/hw\.constant\s+(-?\d+)(\s*:\s*i(\d+))/) do
+            literal = Regexp.last_match(1).to_i
+            width = Regexp.last_match(3).to_i
+            modulus = 1 << width
+            wrapped = literal % modulus
+            sign_bit = 1 << (width - 1)
+            canonical = wrapped < sign_bit ? wrapped : wrapped - modulus
+            "hw.constant #{canonical}#{Regexp.last_match(2)}"
+          end
+        end
 
         # Returns the Verilog module name for this component
         # Derived from the class's full module path, filtering out RHDL/HDL/Examples namespaces
@@ -84,6 +165,8 @@ module RHDL
         # Collect all unique sub-module classes used by this component (recursively)
         # @return [Array<Class>] Array of component classes
         def collect_submodule_classes(collected = Set.new)
+          return collected.to_a unless respond_to?(:_instance_defs)
+
           _instance_defs.each do |inst_def|
             component_class = inst_def[:component_class]
             next if collected.include?(component_class)
@@ -102,503 +185,153 @@ module RHDL
         # @param top_name [String] Optional name override for top module
         # @return [String] Complete Verilog with all module definitions
         def to_verilog_hierarchy(top_name: nil)
-          parts = []
-
-          # Generate sub-modules first (in dependency order - leaves first)
-          submodules = collect_submodule_classes
-          submodules.each do |submod|
-            parts << submod.to_verilog
-          end
-
-          # Generate top-level module last
-          parts << to_verilog(top_name: top_name)
-
-          parts.join("\n\n")
+          # `to_verilog` already exports hierarchical MLIR through CIRCT tooling.
+          # Re-invoking `to_verilog` on each submodule duplicates module definitions.
+          to_verilog(top_name: top_name)
         end
 
-        # Generate flattened IR for simulation (inlines all subcomponent logic)
-        # This produces a single flat IR with no instances - suitable for RTL simulation
-        # @param top_name [String] Optional name override for top module
-        # @param prefix [String] Signal name prefix for hierarchical flattening
-        # @param parameters [Hash] Instance parameters for parameterized components
-        def to_flat_ir(top_name: nil, prefix: '', parameters: {})
+        def to_flat_circt_nodes(top_name: nil, prefix: '', parameters: {}, fresh: false)
+          to_circt_design(top_name: top_name, parameters: parameters, fresh: fresh).flat(prefix: prefix)
+        end
+
+        def to_circt_runtime_json(top_name: nil, prefix: '', parameters: {}, fresh: false)
+          to_circt_design(top_name: top_name, parameters: parameters, fresh: fresh).runtime_json(prefix: prefix)
+        end
+
+        # Single-module exports regenerate the DSL, including raised components.
+        def to_circt_nodes(top_name: nil, parameters: {})
+          to_circt_design(top_name: top_name, parameters: parameters, fresh: true).top
+        end
+
+        def build_circt_module(top_name: nil, parameters: {}, children: {}, memory_data: {})
           name = top_name || verilog_module_name
+          resolved_params = resolve_codegen_parameters(parameters)
 
-          all_ports = []
-          all_nets = []
-          all_regs = []
-          all_assigns = []
-          all_processes = []
-          all_memories = []
-          all_write_ports = []
-          all_sync_read_ports = []
+          # Imported/generated DSL can occasionally contain duplicated port
+          # declarations with identical name/direction pairs. Keep the first
+          # declaration to produce valid CIRCT module signatures.
+          deduped_port_defs = []
+          seen_port_keys = {}
+          _port_defs.each do |p|
+            key = [p[:name].to_s, p[:direction].to_s]
+            next if seen_port_keys[key]
 
-          # Get this component's IR, passing instance parameters for width resolution
-          ir = to_ir(top_name: name, parameters: parameters)
-
-          # Add top-level ports (only for the root component, not prefixed subcomponents)
-          if prefix.empty?
-            all_ports = ir.ports
+            seen_port_keys[key] = true
+            deduped_port_defs << p
           end
 
-          # Add this component's nets and regs with prefix
-          ir.nets.each do |net|
-            prefixed_name = prefix.empty? ? net.name : :"#{prefix}__#{net.name}"
-            all_nets << RHDL::Export::IR::Net.new(name: prefixed_name, width: net.width)
-          end
-
-          # When flattening as a subcomponent (non-empty prefix), also add output ports as nets
-          # Output ports like 'empty' and 'full' need to be declared as signals in the parent
-          unless prefix.empty?
-            ir.ports.each do |port|
-              next unless port.direction.to_s == 'out'
-              prefixed_name = :"#{prefix}__#{port.name}"
-              # Only add if not already present (might overlap with regs for sequential outputs)
-              unless all_nets.any? { |n| n.name.to_s == prefixed_name.to_s } ||
-                     all_regs.any? { |r| r.name.to_s == prefixed_name.to_s }
-                all_nets << RHDL::Export::IR::Net.new(name: prefixed_name, width: port.width)
-              end
-            end
-          end
-
-          ir.regs.each do |reg|
-            prefixed_name = prefix.empty? ? reg.name : :"#{prefix}__#{reg.name}"
-            all_regs << RHDL::Export::IR::Reg.new(name: prefixed_name, width: reg.width, reset_value: reg.reset_value)
-          end
-
-          # Add this component's assigns with prefixed signal names
-          ir.assigns.each do |assign|
-            prefixed_assign = prefix_assign(assign, prefix)
-            all_assigns << prefixed_assign
-          end
-
-          # Add this component's processes with prefixed signal names
-          ir.processes.each do |process|
-            prefixed_process = prefix_process(process, prefix)
-            all_processes << prefixed_process
-          end
-
-          # Add this component's memories with prefix
-          ir.memories.each do |mem|
-            prefixed_name = prefix.empty? ? mem.name : "#{prefix}__#{mem.name}"
-            all_memories << RHDL::Export::IR::Memory.new(
-              name: prefixed_name,
-              depth: mem.depth,
-              width: mem.width,
-              read_ports: mem.read_ports,
-              write_ports: mem.write_ports,
-              initial_data: mem.initial_data
-            )
-          end
-
-          # Add this component's write_ports with prefix
-          ir.write_ports&.each do |wp|
-            all_write_ports << prefix_write_port(wp, prefix)
-          end
-
-          # Add this component's sync_read_ports with prefix
-          ir.sync_read_ports&.each do |rp|
-            all_sync_read_ports << prefix_sync_read_port(rp, prefix)
-          end
-
-          # Recursively flatten each instance
-          _instance_defs.each do |inst_def|
-            inst_name = inst_def[:name]
-            component_class = inst_def[:component_class]
-            inst_prefix = prefix.empty? ? inst_name.to_s : "#{prefix}__#{inst_name}"
-
-            # Get flattened IR from subcomponent, passing instance parameters
-            if component_class.respond_to?(:to_flat_ir)
-              sub_ir = component_class.to_flat_ir(prefix: inst_prefix, parameters: inst_def[:parameters] || {})
-
-              # Merge subcomponent's flattened IR
-              all_nets.concat(sub_ir.nets)
-              all_regs.concat(sub_ir.regs)
-              all_assigns.concat(sub_ir.assigns)
-              all_processes.concat(sub_ir.processes)
-              all_memories.concat(sub_ir.memories) if sub_ir.memories
-              all_write_ports.concat(sub_ir.write_ports) if sub_ir.write_ports
-              all_sync_read_ports.concat(sub_ir.sync_read_ports) if sub_ir.sync_read_ports
-
-              # Create assignments for port connections
-              connected_ports = Set.new
-              inst_params = inst_def[:parameters] || {}
-              inst_def[:connections].each do |port_name, parent_signal|
-                connected_ports.add(port_name)
-                # Find port direction and width from port definitions
-                # Resolve parameterized widths using instance parameters
-                port_def = component_class._port_defs.find { |p| p[:name] == port_name }
-                direction = port_def ? port_def[:direction] : :in
-                raw_width = port_def ? port_def[:width] : 1
-                # Resolve parameterized width (e.g., :width -> 8 from inst_params)
-                port_width = if raw_width.is_a?(Symbol)
-                  inst_params[raw_width] || component_class._parameter_defs[raw_width] || 1
-                else
-                  raw_width
-                end
-
-                child_signal = "#{inst_prefix}__#{port_name}"
-                # Handle instance-to-instance connections (parent_signal is [:inst, :port])
-                parent_sig = if parent_signal.is_a?(Array) && parent_signal.length == 2
-                  # Instance-to-instance: [:sp, :empty] -> "sp__empty" or "prefix__sp__empty"
-                  src_inst, src_port = parent_signal
-                  prefix.empty? ? "#{src_inst}__#{src_port}" : "#{prefix}__#{src_inst}__#{src_port}"
-                else
-                  # Signal connection: :signal -> "signal" or "prefix__signal"
-                  prefix.empty? ? parent_signal.to_s : "#{prefix}__#{parent_signal}"
-                end
-
-                if direction == :in
-                  # Input: parent drives child
-                  all_assigns << RHDL::Export::IR::Assign.new(
-                    target: child_signal,
-                    expr: RHDL::Export::IR::Signal.new(name: parent_sig, width: port_width)
-                  )
-                else
-                  # Output: child drives parent
-                  all_assigns << RHDL::Export::IR::Assign.new(
-                    target: parent_sig,
-                    expr: RHDL::Export::IR::Signal.new(name: child_signal, width: port_width)
-                  )
-                end
-
-                # Add net for child port signal if not already present in nets or regs
-                # Note: Sequential component outputs (like sp__q) are already in regs, so don't add as net
-                unless all_nets.any? { |n| n.name.to_s == child_signal } || all_regs.any? { |r| r.name.to_s == child_signal }
-                  all_nets << RHDL::Export::IR::Net.new(name: child_signal.to_sym, width: port_width)
-                end
-              end
-
-              # Create assignments for unconnected input ports with default values
-              # This ensures the native IR compiler handles defaults correctly
-              component_class._port_defs.each do |port_def|
-                next if connected_ports.include?(port_def[:name])
-                next unless port_def[:direction] == :in
-                next if port_def[:default].nil?
-
-                child_signal = "#{inst_prefix}__#{port_def[:name]}"
-                default_value = port_def[:default].is_a?(Proc) ? port_def[:default].call : port_def[:default].to_i
-
-                # Resolve parameterized width using instance parameters
-                raw_width = port_def[:width]
-                resolved_width = if raw_width.is_a?(Symbol)
-                  inst_params[raw_width] || component_class._parameter_defs[raw_width] || 1
-                else
-                  raw_width
-                end
-
-                all_assigns << RHDL::Export::IR::Assign.new(
-                  target: child_signal,
-                  expr: RHDL::Export::IR::Literal.new(value: default_value, width: resolved_width)
-                )
-
-                # Add net for unconnected port if not already present in nets or regs
-                unless all_nets.any? { |n| n.name.to_s == child_signal } || all_regs.any? { |r| r.name.to_s == child_signal }
-                  all_nets << RHDL::Export::IR::Net.new(name: child_signal.to_sym, width: resolved_width)
-                end
-              end
-            end
-          end
-
-          RHDL::Export::IR::ModuleDef.new(
-            name: name,
-            ports: all_ports,
-            nets: all_nets,
-            regs: all_regs,
-            assigns: all_assigns,
-            processes: all_processes,
-            instances: [],  # Flattened - no instances
-            memories: all_memories,
-            write_ports: all_write_ports,
-            sync_read_ports: all_sync_read_ports,
-            parameters: ir.parameters
-          )
-        end
-
-        # Prefix all signal references in an assign
-        def prefix_assign(assign, prefix)
-          return assign if prefix.empty?
-
-          RHDL::Export::IR::Assign.new(
-            target: "#{prefix}__#{assign.target}",
-            expr: prefix_expr(assign.expr, prefix)
-          )
-        end
-
-        # Prefix all signal references in an expression
-        def prefix_expr(expr, prefix)
-          return expr if prefix.empty?
-
-          case expr
-          when RHDL::Export::IR::Signal
-            RHDL::Export::IR::Signal.new(name: "#{prefix}__#{expr.name}", width: expr.width)
-          when RHDL::Export::IR::Literal
-            expr
-          when RHDL::Export::IR::BinaryOp
-            RHDL::Export::IR::BinaryOp.new(
-              op: expr.op,
-              left: prefix_expr(expr.left, prefix),
-              right: prefix_expr(expr.right, prefix),
-              width: expr.width
-            )
-          when RHDL::Export::IR::UnaryOp
-            RHDL::Export::IR::UnaryOp.new(
-              op: expr.op,
-              operand: prefix_expr(expr.operand, prefix),
-              width: expr.width
-            )
-          when RHDL::Export::IR::Mux
-            RHDL::Export::IR::Mux.new(
-              condition: prefix_expr(expr.condition, prefix),
-              when_true: prefix_expr(expr.when_true, prefix),
-              when_false: prefix_expr(expr.when_false, prefix),
-              width: expr.width
-            )
-          when RHDL::Export::IR::Slice
-            RHDL::Export::IR::Slice.new(
-              base: prefix_expr(expr.base, prefix),
-              range: expr.range,
-              width: expr.width
-            )
-          when RHDL::Export::IR::Concat
-            RHDL::Export::IR::Concat.new(
-              parts: expr.parts.map { |p| prefix_expr(p, prefix) },
-              width: expr.width
-            )
-          when RHDL::Export::IR::Resize
-            RHDL::Export::IR::Resize.new(
-              expr: prefix_expr(expr.expr, prefix),
-              width: expr.width
-            )
-          when RHDL::Export::IR::Case
-            RHDL::Export::IR::Case.new(
-              selector: prefix_expr(expr.selector, prefix),
-              cases: expr.cases.transform_values { |v| prefix_expr(v, prefix) },
-              default: expr.default ? prefix_expr(expr.default, prefix) : nil,
-              width: expr.width
-            )
-          when RHDL::Export::IR::MemoryRead
-            RHDL::Export::IR::MemoryRead.new(
-              memory: "#{prefix}__#{expr.memory}",
-              addr: prefix_expr(expr.addr, prefix),
-              width: expr.width
-            )
-          else
-            expr
-          end
-        end
-
-        # Prefix all signal references in a process
-        def prefix_process(process, prefix)
-          return process if prefix.empty?
-
-          RHDL::Export::IR::Process.new(
-            name: :"#{prefix}__#{process.name}",
-            statements: process.statements.map { |s| prefix_statement(s, prefix) },
-            clocked: process.clocked,
-            clock: process.clock ? "#{prefix}__#{process.clock}" : nil
-          )
-        end
-
-        # Prefix all signal references in a statement
-        def prefix_statement(stmt, prefix)
-          case stmt
-          when RHDL::Export::IR::SeqAssign
-            RHDL::Export::IR::SeqAssign.new(
-              target: "#{prefix}__#{stmt.target}",
-              expr: prefix_expr(stmt.expr, prefix)
-            )
-          when RHDL::Export::IR::If
-            RHDL::Export::IR::If.new(
-              condition: prefix_expr(stmt.condition, prefix),
-              then_statements: stmt.then_statements&.map { |s| prefix_statement(s, prefix) },
-              else_statements: stmt.else_statements&.map { |s| prefix_statement(s, prefix) }
-            )
-          else
-            stmt
-          end
-        end
-
-        # Prefix all signal references in a memory write port
-        def prefix_write_port(wp, prefix)
-          return wp if prefix.empty?
-
-          RHDL::Export::IR::MemoryWritePort.new(
-            memory: "#{prefix}__#{wp.memory}",
-            clock: "#{prefix}__#{wp.clock}",
-            addr: prefix_expr(wp.addr, prefix),
-            data: prefix_expr(wp.data, prefix),
-            enable: prefix_expr(wp.enable, prefix)
-          )
-        end
-
-        # Prefix all signal references in a memory sync read port
-        def prefix_sync_read_port(rp, prefix)
-          return rp if prefix.empty?
-
-          RHDL::Export::IR::MemorySyncReadPort.new(
-            memory: "#{prefix}__#{rp.memory}",
-            clock: "#{prefix}__#{rp.clock}",
-            addr: prefix_expr(rp.addr, prefix),
-            data: "#{prefix}__#{rp.data}",
-            enable: rp.enable ? prefix_expr(rp.enable, prefix) : nil
-          )
-        end
-
-        # Generate IR ModuleDef from the component
-        # @param top_name [String] Optional name override for module
-        # @param parameters [Hash] Instance parameters to override defaults
-        def to_ir(top_name: nil, parameters: {})
-          name = top_name || verilog_module_name
-
-          # Build parameters hash from class-level parameter definitions
-          # then merge in any instance-specific parameters
-          resolved_params = {}
-          _parameter_defs.each do |param_name, default_val|
-            if default_val.is_a?(Proc)
-              # For class-level evaluation, use default parameter values
-              # Create context with parameter defaults and evaluate
-              eval_context = Object.new
-              _parameter_defs.each do |k, v|
-                next if v.is_a?(Proc)
-                eval_context.instance_variable_set(:"@#{k}", v)
-              end
-              resolved_params[param_name] = eval_context.instance_exec(&default_val)
-            else
-              resolved_params[param_name] = default_val
-            end
-          end
-          # Override with instance parameters
-          resolved_params.merge!(parameters)
-
-          # Resolve port widths using the resolved parameters
-          ports = _port_defs.map do |p|
+          ports = deduped_port_defs.map do |p|
             raw_width = p[:width]
             resolved_width = raw_width.is_a?(Symbol) ? (resolved_params[raw_width] || 1) : raw_width
-            RHDL::Export::IR::Port.new(
+            RHDL::Codegen::CIRCT::IR::Port.new(
               name: p[:name],
               direction: p[:direction],
               width: resolved_width,
-              default: p[:default]
+              default: p[:default].nil? ? nil : evaluate_port_default(
+                p[:default], resolved_params: resolved_params, resolved_width: resolved_width
+              )
             )
           end
 
-          # Get behavior assigns first so we can identify which signals are assign-driven
-          # Pass resolved parameters for parameterized width resolution
-          behavior_result = behavior_to_ir_assigns(parameters: resolved_params)
-          assigns = behavior_result[:assigns]
+          behavior_result = behavior_to_circt_assigns(parameters: resolved_params)
+          assigns = behavior_result[:assigns].dup
 
-          # Build instance port metadata (direction/width) for connection lowering.
-          instance_port_info = {}
-          _instance_defs.each do |inst_def|
-            component_class = inst_def[:component_class]
-            next unless component_class.respond_to?(:_port_defs)
+          seq_state = circt_sequential_state(resolved_params)
+          processes = seq_state[:processes]
+          reset_vals = seq_state[:reset_values]
+          presets = respond_to?(:_initial_values) ? _initial_values : {}
 
-            inst_params = inst_def[:parameters] || {}
-            parameter_defaults = component_class.respond_to?(:_parameter_defs) ? component_class._parameter_defs : {}
+          instance_port_info = build_instance_port_info(children)
 
-            component_class._port_defs.each do |port_def|
-              raw_width = port_def[:width]
-              resolved_width = if raw_width.is_a?(Symbol)
-                                 inst_params[raw_width] || parameter_defaults[raw_width] || 1
-                               else
-                                 raw_width
-                               end
-
-              instance_port_info[[inst_def[:name], port_def[:name]]] = {
-                direction: port_def[:direction],
-                width: resolved_width
-              }
-            end
-          end
-
-          # Identify signals driven by instance outputs (these must be wires, not regs)
-          # A signal is instance-driven if it's the destination of a connection from [inst, port]
           instance_driven_signals = Set.new
-          # Also generate assign statements for signal-to-signal connections
           signal_assigns = []
           _connection_defs.each do |conn|
             source, dest = conn[:source], conn[:dest]
-            # If source is [inst_name, port_name], then dest is driven by an instance output
             if source.is_a?(Array) && source.length == 2 && dest.is_a?(Symbol)
               instance_driven_signals.add(dest)
               src_inst, src_port = source
               src_wire = "#{src_inst}__#{src_port}"
-              src_width = instance_port_info[[src_inst, src_port]]&.dig(:width) || find_signal_width(dest)
-              signal_assigns << RHDL::Export::IR::Assign.new(
+              src_width = instance_port_info[[src_inst, src_port]]&.dig(:width) || find_signal_width(dest, resolved_params)
+              signal_assigns << RHDL::Codegen::CIRCT::IR::Assign.new(
                 target: dest.to_s,
-                expr: RHDL::Export::IR::Signal.new(name: src_wire, width: src_width)
+                expr: RHDL::Codegen::CIRCT::IR::Signal.new(name: src_wire, width: src_width)
               )
-            # If both are symbols, generate an assign statement (signal-to-signal connection)
-            # port :source_signal => :dest_signal means dest = source
             elsif source.is_a?(Symbol) && dest.is_a?(Symbol)
-              # Get widths from ports and signals
-              source_width = find_signal_width(source)
-              signal_assigns << RHDL::Export::IR::Assign.new(
+              source_width = find_signal_width(source, resolved_params)
+              signal_assigns << RHDL::Codegen::CIRCT::IR::Assign.new(
                 target: dest.to_s,
-                expr: RHDL::Export::IR::Signal.new(name: source.to_s, width: source_width)
+                expr: RHDL::Codegen::CIRCT::IR::Signal.new(name: source.to_s, width: source_width)
               )
             end
           end
-          assigns = assigns + signal_assigns
+          assigns.concat(signal_assigns)
 
-          # Declare intermediate nets for instance output ports (inst__port).
-          # These are used as safe fanout points to avoid mixed procedural/continuous drivers.
           instance_output_nets = []
           _instance_defs.each do |inst_def|
             inst_def[:connections].each_key do |port_name|
               info = instance_port_info[[inst_def[:name], port_name]]
               next unless info && info[:direction] == :out
 
-              instance_output_nets << RHDL::Export::IR::Net.new(
+              instance_output_nets << RHDL::Codegen::CIRCT::IR::Net.new(
                 name: "#{inst_def[:name]}__#{port_name}",
                 width: info[:width]
               )
             end
           end
 
-          # Identify signals driven by continuous assigns (these must be wires, not regs)
-          # In Verilog, 'reg' cannot be driven by 'assign' statements
           assign_driven_signals = Set.new
           assigns.each do |assign|
             assign_driven_signals.add(assign.target.to_sym)
           end
 
-          # Split signals into regs (procedural) and nets (continuous assignment or instance-driven)
           regs = []
           instance_nets = []
-          _signals.each do |s|
-            if instance_driven_signals.include?(s.name) || assign_driven_signals.include?(s.name)
-              instance_nets << RHDL::Export::IR::Net.new(name: s.name, width: s.width)
+          signal_names = Set.new
+          _signals(resolved_params).each do |signal|
+            signal_names.add(signal.name)
+            should_be_net = instance_driven_signals.include?(signal.name) || assign_driven_signals.include?(signal.name)
+
+            if should_be_net
+              instance_nets << RHDL::Codegen::CIRCT::IR::Net.new(name: signal.name, width: signal.width)
             else
-              regs << RHDL::Export::IR::Reg.new(name: s.name, width: s.width)
+              reset_value = reset_vals[signal.name]
+              regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: signal.name, width: signal.width,
+                                                       reset_value: reset_value, initial_value: presets[signal.name])
             end
           end
 
-          nets = (behavior_result[:wires] + instance_nets + instance_output_nets).uniq { |n| n.name.to_s }
+          (reset_vals.keys | presets.keys).each do |reg_name|
+            next if signal_names.include?(reg_name)
 
-          # Generate instances from structure definitions
-          instances = structure_to_ir_instances
+            port = ports.find { |p| p.name == reg_name }
+            width = port ? port.width : 8
+            regs << RHDL::Codegen::CIRCT::IR::Reg.new(name: reg_name, width: width,
+                                                     reset_value: reset_vals[reg_name], initial_value: presets[reg_name])
+          end
 
-          # Generate memory IR from Memory DSL if included
+          wires = behavior_result[:wires]
+          nets = (wires + instance_nets + instance_output_nets).uniq { |net| net.name.to_s }
+
+          instances = structure_to_circt_instances
+
           memories = []
           write_ports = []
           sync_read_ports = []
           if respond_to?(:_memories) && !_memories.empty?
-            memory_ir = memory_dsl_to_ir
+            memory_ir = memory_dsl_to_circt(memory_data, resolved_params)
             memories = memory_ir[:memories]
             write_ports = memory_ir[:write_ports]
-            sync_read_ports = memory_ir[:sync_read_ports] || []
-            assigns = assigns + memory_ir[:assigns]
+            sync_read_ports = Array(memory_ir[:sync_read_ports])
+            assigns.concat(memory_ir[:assigns])
           end
 
-          RHDL::Export::IR::ModuleDef.new(
+          RHDL::Codegen::CIRCT::IR::ModuleOp.new(
             name: name,
             ports: ports,
             nets: nets,
             regs: regs,
             assigns: assigns,
-            processes: [],
+            processes: processes,
             instances: instances,
             memories: memories,
             write_ports: write_ports,
@@ -607,8 +340,225 @@ module RHDL
           )
         end
 
-        # Generate IR from Memory DSL definitions
-        def memory_dsl_to_ir
+        def circt_sequential_state(parameters)
+          return { processes: [], sequential_targets: Set.new, reset_values: {} } unless respond_to?(:execute_sequential_for_synthesis)
+
+          sequential_irs = Array(execute_sequential_for_synthesis(parameters: parameters)).compact
+          return { processes: [], sequential_targets: Set.new, reset_values: {} } if sequential_irs.empty?
+
+          processes = sequential_irs.each_with_index.map do |seq_ir, index|
+            circt_process_from_sequential_ir(seq_ir, parameters, index: index)
+          end
+          sequential_targets = Set.new(
+            sequential_irs.flat_map do |seq_ir|
+              seq_ir.assignments.map { |assignment| assignment.target.to_sym } + Array(seq_ir.reset_values).map { |name, _| name.to_sym }
+            end
+          )
+          reset_values = sequential_irs.each_with_object({}) do |seq_ir, acc|
+            Array(seq_ir.reset_values).each do |name, value|
+              acc[name.to_sym] = value
+            end
+          end
+
+          {
+            processes: processes,
+            sequential_targets: sequential_targets,
+            reset_values: reset_values
+          }
+        end
+
+        def circt_process_from_sequential_ir(seq_ir, parameters, index: 0)
+          normal_statements = seq_ir.assignments.map do |assign|
+            RHDL::Codegen::CIRCT::IR::SeqAssign.new(
+              target: assign.target,
+              expr: assign.expr
+            )
+          end
+
+          statements = if seq_ir.reset
+            reset_signal = RHDL::Codegen::CIRCT::IR::Signal.new(name: seq_ir.reset, width: 1)
+            reset_statements = Array(seq_ir.reset_values).map do |name, value|
+              RHDL::Codegen::CIRCT::IR::SeqAssign.new(
+                target: name,
+                expr: RHDL::Codegen::CIRCT::IR::Literal.new(
+                  value: value,
+                  width: sequential_target_width(name, parameters)
+                )
+              )
+            end
+
+            if seq_ir.reset_active_low
+              [RHDL::Codegen::CIRCT::IR::If.new(
+                condition: reset_signal,
+                then_statements: normal_statements,
+                else_statements: reset_statements
+              )]
+            else
+              [RHDL::Codegen::CIRCT::IR::If.new(
+                condition: reset_signal,
+                then_statements: reset_statements,
+                else_statements: normal_statements
+              )]
+            end
+          else
+            normal_statements
+          end
+
+          RHDL::Codegen::CIRCT::IR::Process.new(
+            name: (index.zero? ? :seq_logic : :"seq_logic_#{index}"),
+            statements: statements,
+            clocked: true,
+            clock: seq_ir.clock,
+            reset: seq_ir.reset,
+            reset_active_low: !!(seq_ir.reset && seq_ir.reset_active_low),
+            reset_values: seq_ir.reset_values.dup
+          )
+        end
+
+        def sequential_target_width(target_name, parameters)
+          target = target_name.to_sym
+
+          port = _ports(parameters).find { |entry| entry.name.to_sym == target }
+          return port.width if port
+
+          signal = _signals(parameters).find { |entry| entry.name.to_sym == target }
+          return signal.width if signal
+
+          8
+        end
+
+        def build_instance_port_info(children)
+          info = {}
+          children.each do |name, child|
+            child.ports.each do |port|
+              info[[name.to_sym, port.name.to_sym]] = { direction: port.direction, width: port.width }
+            end
+          end
+          info
+        end
+
+        def resolve_child_parameters(instance, parent)
+          instance.fetch(:parameters, {}).transform_values do |value|
+            value.is_a?(Symbol) ? parent.fetch(value, value) : value
+          end
+        end
+
+        def resolve_codegen_parameters(parameters)
+          resolved = _parameter_defs.reject { |_, default| default.is_a?(Proc) }.merge(parameters)
+          context = nil
+          _parameter_defs.each do |name, default|
+            next if resolved.key?(name)
+
+            context ||= Object.new
+            resolved.each { |key, value| context.instance_variable_set(:"@#{key}", value) }
+            resolved[name] = context.instance_exec(&default)
+          end
+          resolved.transform_values { |value| copy_parameter_value(value) }
+        end
+
+        def copy_parameter_value(value)
+          case value
+          when String then value.dup
+          when Array then value.map { |item| copy_parameter_value(item) }
+          when Hash then value.transform_values { |item| copy_parameter_value(item) }
+          else value
+          end
+        end
+
+        def evaluate_port_default(default_value, resolved_params:, resolved_width:)
+          return default_value.to_i unless default_value.is_a?(Proc)
+
+          eval_context = Object.new
+          resolved_params.each do |key, value|
+            eval_context.instance_variable_set(:"@#{key}", value)
+          end
+
+          result =
+            case default_value.arity
+            when 0
+              eval_context.instance_exec(&default_value)
+            when 1
+              eval_context.instance_exec(resolved_width, &default_value)
+            else
+              eval_context.instance_exec(resolved_width, resolved_params, &default_value)
+            end
+
+          result.to_i
+        end
+
+        def to_ir(top_name: nil, parameters: {})
+          to_circt_design(top_name: top_name, parameters: parameters, fresh: true).top_mlir
+        end
+
+        # A changed DSL declaration invalidates both the imported nodes and
+        # the optional source text. The latter must also match the selected file.
+        def circt_declaration_signature
+          [
+            _port_defs, _signal_defs, _parameter_defs, _instance_defs, _connection_defs,
+            @_behavior_block, @_sequential_blocks, @_memories, @_sync_writes, @_async_reads, @_sync_reads
+          ].hash
+        end
+
+        def cached_imported_circt_module(top_name:, parameters:)
+          return unless parameters.empty? && @_raised_from_imported_circt
+          return if @_circt_import_signature && @_circt_import_signature != circt_declaration_signature
+
+          base = instance_variable_get(:@_imported_circt_module)
+          return nil unless base
+          base_text = instance_variable_get(:@_imported_circt_module_text)
+          return nil if base_text && module_text_needs_regeneration?(base_text)
+
+          imported_module_with_name(base, top_name)
+        end
+
+        def imported_module_with_name(base, top_name)
+          desired_name = top_name ? top_name.to_s : base.name.to_s
+          return base if desired_name == base.name.to_s
+
+          base.with(name: desired_name)
+        end
+
+        def mlir_hierarchy_entry(source_module_texts:, top_name: nil, parameters: {}, children: {}, memory_data: {})
+          source_text = source_backed_mlir_text_for_hierarchy_export(
+            source_module_texts: source_module_texts,
+            top_name: top_name,
+            parameters: parameters
+          )
+          mod = cached_imported_circt_module(top_name: top_name, parameters: parameters)
+          mod ||= build_circt_module(top_name: top_name, parameters: parameters, children: children, memory_data: memory_data)
+          [mod, source_text]
+        end
+
+        def source_backed_mlir_text_for_hierarchy_export(source_module_texts:, top_name: nil, parameters: {})
+          return nil if source_module_texts.nil? || source_module_texts.empty?
+          return nil unless parameters.nil? || parameters.empty?
+
+          imported_module = cached_imported_circt_module(top_name: nil, parameters: parameters)
+          return nil unless imported_module
+
+          source_name = imported_module.name.to_s
+          source_text = source_module_texts[source_name]
+          return nil unless source_text && @_imported_circt_module_text
+          original = sanitize_hw_constant_literals_for_mlir(@_imported_circt_module_text)
+          return nil unless source_text.strip == original.strip
+
+          normalized_text = source_text.gsub(/\bhw\.module\s+private\s+@/, 'hw.module @').strip
+          return nil if module_text_needs_regeneration?(normalized_text)
+
+          desired_name = top_name ? top_name.to_s : source_name
+          return normalized_text if desired_name == source_name
+
+          header = /
+            ^
+            (?<prefix>\s*(?:hw|sv)\.module(?:\s+\w+)*\s+)
+            @#{Regexp.escape(source_name)}
+            (?=[(<\s])
+          /x
+          normalized_text.sub(header, "\\k<prefix>@#{desired_name}")
+        end
+
+        # Generate CIRCT IR from Memory DSL definitions
+        def memory_dsl_to_circt(memory_data = {}, parameters = {})
           memories = []
           assigns = []
           write_ports = []
@@ -617,13 +567,19 @@ module RHDL
 
           # Generate Memory IR nodes
           mem_defs.each do |mem_name, mem_def|
-            memories << RHDL::Export::IR::Memory.new(
-              name: mem_name.to_s,
+            initial = memory_data.fetch(mem_name, mem_def.initial_values)
+            if mem_defs.size == 1 && !memory_data.key?(mem_name) && parameters[:contents].is_a?(Array)
+              initial = initial.dup
+              contents = parameters[:contents].first(mem_def.depth)
+              initial[0, contents.size] = contents
+            end
+            memories << RHDL::Codegen::CIRCT::IR::Memory.new(
+              name: mem_name,
               depth: mem_def.depth,
               width: mem_def.width,
               read_ports: [],
               write_ports: [],
-              initial_data: mem_def.initial_values
+              initial_data: initial&.dup
             )
           end
 
@@ -634,23 +590,23 @@ module RHDL
               addr_width = mem_def&.addr_width || 8
               data_width = mem_def&.width || 8
 
-              read_expr = RHDL::Export::IR::MemoryRead.new(
+              read_expr = RHDL::Codegen::CIRCT::IR::MemoryRead.new(
                 memory: read_def.memory,
-                addr: RHDL::Export::IR::Signal.new(name: read_def.addr, width: addr_width),
+                addr: RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.addr, width: addr_width),
                 width: data_width
               )
 
               # Wrap in mux if enable is specified
               if read_def.enable
-                read_expr = RHDL::Export::IR::Mux.new(
-                  condition: RHDL::Export::IR::Signal.new(name: read_def.enable, width: 1),
+                read_expr = RHDL::Codegen::CIRCT::IR::Mux.new(
+                  condition: RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.enable, width: 1),
                   when_true: read_expr,
-                  when_false: RHDL::Export::IR::Literal.new(value: 0, width: data_width),
+                  when_false: RHDL::Codegen::CIRCT::IR::Literal.new(value: 0, width: data_width),
                   width: data_width
                 )
               end
 
-              assigns << RHDL::Export::IR::Assign.new(target: read_def.output, expr: read_expr)
+              assigns << RHDL::Codegen::CIRCT::IR::Assign.new(target: read_def.output, expr: read_expr)
             end
           end
 
@@ -665,14 +621,14 @@ module RHDL
               enable_ir = if write_def.enable_is_expression?
                            write_def.enable_to_ir({})
                          else
-                           RHDL::Export::IR::Signal.new(name: write_def.enable, width: 1)
+                           RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.enable, width: 1)
                          end
 
-              write_ports << RHDL::Export::IR::MemoryWritePort.new(
+              write_ports << RHDL::Codegen::CIRCT::IR::MemoryWritePort.new(
                 memory: write_def.memory,
                 clock: write_def.clock,
-                addr: RHDL::Export::IR::Signal.new(name: write_def.addr, width: addr_width),
-                data: RHDL::Export::IR::Signal.new(name: write_def.data, width: data_width),
+                addr: RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.addr, width: addr_width),
+                data: RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.data, width: data_width),
                 enable: enable_ir
               )
             end
@@ -689,15 +645,15 @@ module RHDL
               enable_ir = if read_def.enable_is_expression?
                            read_def.enable_to_ir({})
                          elsif read_def.enable
-                           RHDL::Export::IR::Signal.new(name: read_def.enable, width: 1)
+                           RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.enable, width: 1)
                          else
                            nil
                          end
 
-              sync_read_ports << RHDL::Export::IR::MemorySyncReadPort.new(
+              sync_read_ports << RHDL::Codegen::CIRCT::IR::MemorySyncReadPort.new(
                 memory: read_def.memory,
                 clock: read_def.clock,
-                addr: RHDL::Export::IR::Signal.new(name: read_def.addr, width: addr_width),
+                addr: RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.addr, width: addr_width),
                 data: read_def.output.to_s,
                 enable: enable_ir
               )
@@ -707,8 +663,8 @@ module RHDL
           { memories: memories, assigns: assigns, write_ports: write_ports, sync_read_ports: sync_read_ports }
         end
 
-        # Generate IR instances from structure definitions
-        def structure_to_ir_instances
+        # Generate CIRCT instances from structure definitions
+        def structure_to_circt_instances
           _instance_defs.map do |inst_def|
             component_class = inst_def[:component_class]
             # Build a map of port names to directions from the component class
@@ -732,14 +688,14 @@ module RHDL
                             else
                               signal.to_s
                             end
-              RHDL::Export::IR::PortConnection.new(
+              RHDL::Codegen::CIRCT::IR::PortConnection.new(
                 port_name: port_name,
                 signal: signal_name,
                 direction: direction
               )
             end
 
-            RHDL::Export::IR::Instance.new(
+            RHDL::Codegen::CIRCT::IR::Instance.new(
               name: inst_def[:name].to_s,
               module_name: inst_def[:module_name],
               connections: connections,
@@ -749,23 +705,22 @@ module RHDL
         end
 
         # Find the width of a signal by checking ports and internal signals
-        def find_signal_width(signal_name)
+        def find_signal_width(signal_name, parameters)
           # Check ports first
-          port = _ports.find { |p| p.name == signal_name }
+          port = _ports(parameters).find { |p| p.name == signal_name }
           return port.width if port
 
           # Check internal signals
-          sig = _signals.find { |s| s.name == signal_name }
+          sig = _signals(parameters).find { |s| s.name == signal_name }
           return sig.width if sig
 
           # Default to 1 if not found
           1
         end
 
-        # Generate IR assigns and wire declarations from the behavior block
-        # Used by the export/lowering system for HDL generation
+        # Generate CIRCT assigns and wire declarations from the behavior block.
         # @param parameters [Hash] Instance parameters for parameterized widths
-        def behavior_to_ir_assigns(parameters: {})
+        def behavior_to_circt_assigns(parameters: {})
           return { assigns: [], wires: [] } unless behavior_defined?
 
           ctx = RHDL::Synth::Context.new(self, parameters: parameters)

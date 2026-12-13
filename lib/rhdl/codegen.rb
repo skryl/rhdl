@@ -1,33 +1,39 @@
-# Behavior IR (intermediate representation for RTL codegen)
-require_relative "codegen/ir/ir"
-require_relative "codegen/ir/lower"
-require_relative "codegen/ir/sim/ir_simulator"
+# Native IR simulation backends
+require_relative "sim/native/ir/simulator"
 
-# Verilog codegen
-require_relative "codegen/verilog/verilog"
+# Verilog simulation backend utilities
 require_relative "codegen/verilog/sim/verilog_simulator"
 require_relative "codegen/source/source"
 require_relative "codegen/schematic/schematic"
 
-# CIRCT codegen (FIRRTL)
+# CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
+require_relative "codegen/circt/ir"
+require_relative "codegen/circt/mlir"
+require_relative "codegen/circt/import"
+require_relative "codegen/circt/import_cleanup"
+require_relative "codegen/circt/flatten"
+require_relative "codegen/circt/raise"
+require_relative "codegen/circt/runtime_json"
+require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
+require_relative "codegen/circt/design"
 
 # Netlist codegen (gate-level synthesis)
 require_relative "codegen/netlist/ir"
 require_relative "codegen/netlist/primitives"
 require_relative "codegen/netlist/toposort"
 require_relative "codegen/netlist/lower"
-require_relative "codegen/netlist/sim/netlist_simulator"
+require_relative "sim/native/netlist/simulator"
 
 require 'fileutils'
+require 'tmpdir'
 
 module RHDL
   module Codegen
     class << self
       # Behavior Verilog codegen
       def verilog(component, top_name: nil)
-        module_def = IR::Lower.new(component, top_name: top_name).build
-        Verilog.generate(module_def)
+        verilog_via_circt(component, top_name: top_name)
       end
       alias_method :to_verilog, :verilog
 
@@ -35,37 +41,183 @@ module RHDL
         File.write(path, verilog(component, top_name: top_name))
       end
 
-      # CIRCT FIRRTL codegen
+      def write_verilog_via_circt(component, path:, top_name: nil,
+                                  tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
+        File.write(
+          path,
+          verilog_via_circt(component, top_name: top_name, tool: tool, extra_args: extra_args)
+        )
+      end
+
+      # Compatibility aliases that now return CIRCT MLIR.
       def circt(component, top_name: nil)
-        module_def = IR::Lower.new(component, top_name: top_name).build
-        CIRCT::FIRRTL.generate(module_def)
+        mlir(component, top_name: top_name)
       end
       alias_method :to_circt, :circt
-      alias_method :firrtl, :circt
-      alias_method :to_firrtl, :circt
+
+      # IR alias retained alongside CIRCT naming.
+      def ir(component, top_name: nil)
+        circt(component, top_name: top_name)
+      end
+      alias_method :to_ir, :ir
+
+      # FIRRTL text generated from CIRCT IR nodes.
+      def firrtl(component, top_name: nil)
+        firrtl_for_verilog(component, top_name: top_name)
+      end
+      alias_method :to_firrtl, :firrtl
+
+      # CIRCT MLIR codegen (HW/Comb/Seq).
+      def mlir(component, top_name: nil)
+        unit = compiled_design(component, top_name)
+        return unit.mlir if component.is_a?(CIRCT::Design)
+        return unit.top_mlir if unit
+
+        component.to_ir(top_name: top_name)
+      end
+      alias_method :to_mlir, :mlir
+
+      # Export CIRCT text to Verilog using external tooling.
+      # `input_format` is passed through to tool adapters that support explicit format selection.
+      def verilog_from_mlir(mlir_text, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil, split: false)
+        CIRCT::Verifier.verify!(mlir_text) unless input_format.to_s == 'fir'
+        tmpdir = Dir.mktmpdir('rhdl_circt_verilog')
+        mlir_path = File.join(tmpdir, 'input.mlir')
+        out_path = File.join(tmpdir, split ? 'modules' : 'output.v')
+        Dir.mkdir(out_path) if split
+        File.write(mlir_path, mlir_text)
+
+        result = CIRCT::Tooling.circt_mlir_to_verilog(
+          mlir_path: mlir_path,
+          out_path: out_path,
+          tool: tool,
+          extra_args: extra_args,
+          input_format: input_format,
+          split: split
+        )
+
+        unless result[:success]
+          raise RuntimeError,
+                "CIRCT MLIR->Verilog conversion failed with '#{tool}'.\nCommand: #{result[:command]}\n#{result[:stderr]}"
+        end
+
+        return normalize_verilog_text(File.read(out_path)) unless split
+
+        Dir.glob('*.sv', base: out_path).to_h do |file|
+          [File.basename(file, '.sv'), normalize_verilog_text(File.read(File.join(out_path, file)))]
+        end
+      ensure
+        FileUtils.rm_rf(tmpdir) if tmpdir && Dir.exist?(tmpdir)
+      end
+      alias_method :to_verilog_from_mlir, :verilog_from_mlir
+
+      # Export component via CIRCT path (RHDL DSL -> CIRCT MLIR -> external Verilog).
+      def verilog_via_circt(component, top_name: nil, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
+        # Preserve the symbol table chosen by firtool. A name ending in
+        # _fir can be a real port in this module or any of its children.
+        verilog_from_mlir(
+          mlir_for_verilog(component, top_name: top_name),
+          tool: tool,
+          extra_args: extra_args,
+          input_format: 'mlir'
+        )
+      end
+      alias_method :to_verilog_via_circt, :verilog_via_circt
+
+      # A compiled translation unit already owns its top symbol and the
+      # parameter bindings of every child. Export it without re-elaborating.
+      def compiled_design(component, top_name)
+        return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(RHDL::Sim::Component)
+        return unless component.is_a?(CIRCT::Design)
+
+        if top_name && top_name.to_s != component.top.name.to_s
+          raise ArgumentError, "Cannot change the top name of a compiled design (#{component.top.name})"
+        end
+
+        component
+      end
+      private :compiled_design
+
+      def mlir_for_verilog(component, top_name:)
+        unit = compiled_design(component, top_name)
+        return unit.mlir if unit
+
+        if component.respond_to?(:to_mlir_hierarchy)
+          component.to_mlir_hierarchy(top_name: top_name)
+        elsif component.respond_to?(:to_ir)
+          component.to_ir(top_name: top_name)
+        elsif component.respond_to?(:to_circt_nodes)
+          CIRCT::MLIR.generate(component.to_circt_nodes(top_name: top_name))
+        else
+          raise ArgumentError, "Component #{component.inspect} does not support CIRCT MLIR generation"
+        end
+      end
+
+      def firrtl_for_verilog(component, top_name:)
+        unit = compiled_design(component, top_name)
+        return unit.firrtl if unit
+
+        if component.respond_to?(:to_firrtl_hierarchy)
+          component.to_firrtl_hierarchy(top_name: top_name)
+        elsif component.respond_to?(:to_firrtl)
+          component.to_firrtl(top_name: top_name)
+        elsif component.respond_to?(:to_circt_nodes)
+          CIRCT::FIRRTL.generate(component.to_circt_nodes(top_name: top_name))
+        else
+          raise ArgumentError, "Component #{component.inspect} does not support FIRRTL generation"
+        end
+      end
+
+      def normalize_verilog_text(text)
+        trailing_newline = text.end_with?("\n")
+        normalized = text.lines.map do |line|
+          line
+            .tr("\t", ' ')
+            .gsub(/ +/, ' ')
+            .rstrip
+        end.join("\n")
+        trailing_newline ? "#{normalized}\n" : normalized
+      end
+
+      # Parse CIRCT MLIR into CIRCT node IR.
+      def import_circt_mlir(text, strict: false, top: nil, extern_modules: [], resolve_forward_refs: true,
+                            llhd_only: false)
+        CIRCT::Import.from_mlir(
+          text,
+          strict: strict,
+          top: top,
+          extern_modules: extern_modules,
+          resolve_forward_refs: resolve_forward_refs,
+          llhd_only: llhd_only
+        )
+      end
+
+      # Raise CIRCT nodes/MLIR into in-memory Ruby DSL source strings.
+      def raise_circt_sources(nodes_or_mlir, top: nil, strict: false)
+        CIRCT::Raise.to_sources(nodes_or_mlir, top: top, strict: strict)
+      end
+
+      # Raise CIRCT nodes/MLIR into Ruby DSL source files.
+      def raise_circt(nodes_or_mlir, out_dir:, top: nil, strict: false, format: false)
+        CIRCT::Raise.to_dsl(nodes_or_mlir, out_dir: out_dir, top: top, strict: strict, format: format)
+      end
+
+      # Format a directory of raised RHDL DSL files.
+      def format_raised_dsl(out_dir)
+        CIRCT::Raise.format_output_dir(out_dir)
+      end
+
+      # Raise CIRCT nodes/MLIR into loaded Ruby DSL component classes.
+      def raise_circt_components(nodes_or_mlir, namespace: Module.new, top: nil, strict: false)
+        CIRCT::Raise.to_components(nodes_or_mlir, namespace: namespace, top: top, strict: strict)
+      end
 
       def write_circt(component, path:, top_name: nil)
         File.write(path, circt(component, top_name: top_name))
       end
-      alias_method :write_firrtl, :write_circt
 
-      # Structure gate-level codegen
-      def gate_level(components, backend: :interpreter, lanes: 64, name: 'design')
-        ir = Netlist::Lower.from_components(components, name: name)
-        simulator_backend = case backend
-                            when :interpreter, :interpret then :interpreter
-                            when :jit then :jit
-                            when :compiler, :compile then :compiler
-                            else
-                              raise ArgumentError, "Unknown backend: #{backend}. Valid: :interpreter, :jit, :compiler"
-                            end
-        strict_native = simulator_backend != :interpreter
-        Netlist::NetlistSimulator.new(
-          ir,
-          backend: simulator_backend,
-          lanes: lanes,
-          allow_fallback: !strict_native
-        )
+      def write_firrtl(component, path:, top_name: nil)
+        File.write(path, firrtl(component, top_name: top_name))
       end
 
       # Component discovery and batch codegen
@@ -131,7 +283,9 @@ module RHDL
 
       # List all exportable components with their names
       def list_components
-        discover_components.map do |c|
+        discover_components.filter_map do |c|
+          next if c.name.nil?
+
           {
             class: c,
             name: c.name.split('::').last.underscore,
@@ -152,15 +306,7 @@ module RHDL
       end
     end
 
-    # Backwards compatibility aliases for old namespace
-    # IR module is now at top level in Codegen::IR, not nested in Verilog
-    Lower = IR::Lower
-
-    # Backwards compatibility: Behavior -> Verilog, Structure -> Netlist
-    Behavior = Verilog
-    Structure = Netlist
   end
 
-  # Backwards compatibility alias
-  Export = Codegen
+  CIRCT = Codegen::CIRCT unless const_defined?(:CIRCT)
 end

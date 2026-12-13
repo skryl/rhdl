@@ -50,7 +50,8 @@ module RHDL
     # Behavior block for combinational read output (synthesis only)
     # Note: This must come BEFORE the custom propagate method so that
     # the custom propagate overrides the behavior-generated one for simulation
-    behavior do
+    # Writes are performed by the host in propagate, outside the HDL graph.
+    behavior external_state: true do
       is_rom = local(:is_rom, addr[15], width: 1)
       ram_addr = local(:ram_addr, addr[14..0], width: 15)
       rom_addr = local(:rom_addr, addr[14..0], width: 15)

@@ -6,7 +6,7 @@ require 'rhdl/codegen'
 
 RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
   describe '#run' do
-    it 'builds missing wasm first, then generates configured runner assets, and reports completion' do
+    it 'generates the current runner assets before building missing wasm' do
       task = described_class.new
       runner_exports = [{ id: 'cpu' }, { id: 'apple2' }]
       runner_configs = [{ id: 'cpu' }, { id: 'apple2' }]
@@ -23,10 +23,10 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
       allow(task).to receive(:run_build)
 
       expect(task).to receive(:ensure_dir).with(described_class::SCRIPT_DIR)
-      expect(task).to receive(:run_build).ordered
       runner_exports.each do |runner|
         expect(task).to receive(:generate_runner_assets).with(runner).ordered
       end
+      expect(task).to receive(:run_build).with(regenerate: false).ordered
       expect(task).to receive(:write_runner_preset_module).with(runner_configs)
       expect(task).to receive(:generate_apple2_memory_assets)
       expect(task).to receive(:generate_runner_default_bin_assets)
@@ -57,12 +57,87 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
     it 'builds wasm artifacts and reports completion' do
       task = described_class.new
 
-      allow(task).to receive(:build_wasm_backends)
-      allow(task).to receive(:mark_wasm_build_complete!)
-      expect(task).to receive(:build_wasm_backends)
-      expect(task).to receive(:mark_wasm_build_complete!)
+      expect(task).to receive(:ensure_aot_ir_inputs).ordered
+      inputs = { 'design/cpu' => 'current' }
+      expect(task).to receive(:wasm_inputs).ordered.and_return(inputs)
+      expect(task).to receive(:build_wasm_backends).ordered
+      expect(task).to receive(:wasm_inputs).ordered.and_return(inputs)
+      expect(task).to receive(:mark_wasm_build_complete!).with(inputs).ordered
 
       expect { task.run_build }.to output(/Web WASM build complete/).to_stdout
+    end
+  end
+
+  describe 'WASM freshness' do
+    let(:task) { described_class.new }
+
+    it 'detects changed shared Rust, design and binary bytes regardless of mtime' do
+      Dir.mktmpdir do |dir|
+        stub_const("#{described_class}::PKG_DIR", dir)
+        stub_const("#{described_class}::SIM_DIR", dir)
+        stub_const("#{described_class}::WASM_BUILD_STAMP_PATH", File.join(dir, '.stamp'))
+        design = File.join(dir, 'test.json')
+        stub_const("#{described_class}::AOT_INPUTS", { 'cpu' => [design, 'test.wasm'] })
+        common = File.join(dir, 'common', 'runtime_frontend.rs')
+        FileUtils.mkdir_p(File.dirname(common))
+        binary = File.join(dir, 'test.wasm')
+        aux = %w[apple2_arcilator apple2_verilator riscv_arcilator riscv_verilator].map do |name|
+          File.join(dir, "#{name}.wasm")
+        end
+        allow(task).to receive(:runner_exports).and_return([])
+        [common, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each { |path| File.write(path, 'original') }
+        task.send(:mark_wasm_build_complete!, task.send(:wasm_inputs))
+        [common, design, binary, *aux].each do |path|
+          expect(task.send(:wasm_backends_built?)).to be(true)
+          File.write(path, 'changed')
+          File.utime(0, 0, path)
+          expect(task.send(:wasm_backends_built?)).to be(false)
+          File.write(path, 'original')
+        end
+        File.unlink(binary)
+        expect(task.send(:wasm_backends_built?)).to be(false)
+      end
+    end
+
+    it 'does not certify a build when the design or Rust inputs change during compilation' do
+      allow(task).to receive(:ensure_aot_ir_inputs)
+      allow(task).to receive(:wasm_inputs).and_return({ 'design/cpu' => 'before' }, { 'design/cpu' => 'after' })
+      allow(task).to receive(:build_wasm_backends)
+      expect(task).not_to receive(:mark_wasm_build_complete!)
+      expect { task.run_build }.to raise_error(/WASM inputs changed/)
+    end
+
+    it 'rejects a skipped auxiliary build even if an old artifact exists' do
+      allow(task).to receive(:build_apple2_arcilator_wasm).and_return(false)
+      expect { task.send(:build_arcilator_wasm) }.to raise_error(/apple2_arcilator/)
+    end
+
+    it 'never signs old outputs when a required build fails' do
+      allow(task).to receive(:ensure_aot_ir_inputs)
+      allow(task).to receive(:wasm_inputs).and_return({})
+      allow(task).to receive(:copy_ghostty_web_assets)
+      allow(task).to receive(:copy_vim_wasm_assets)
+      allow(task).to receive(:run_rustup_target_add!).and_return(true)
+      allow(task).to receive(:run_command).and_return(false)
+      expect(task).not_to receive(:mark_wasm_build_complete!)
+      expect { task.run_build }.to raise_error(/ir_interpreter/)
+    end
+  end
+
+  describe '#run_mruby' do
+    it 'builds the optional terminal and its worker independently of the simulators' do
+      task = described_class.new
+      expect(task).to receive(:build_mruby_wasm).ordered.and_return(true)
+      expect(task).to receive(:build_mirb_worker_asset).ordered.and_return(true)
+      expect(task).not_to receive(:build_wasm_backends)
+      task.run_mruby
+    end
+
+    it 'fails if the optional cross-compiler is missing' do
+      task = described_class.new
+      allow(task).to receive(:command_available?).with('emcc').and_return(false)
+      expect(task).not_to receive(:build_mirb_worker_asset)
+      expect { task.run_mruby }.to raise_error(RuntimeError, /emcc/)
     end
   end
 
@@ -120,7 +195,9 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
         expect(content).to include("conf.linker.flags << %q{-sEXPORTED_RUNTIME_METHODS=['callMain']}")
         expect(content).to include("conf.linker.flags << '--embed-file'")
         expect(content).to include('@/rhdl.rb')
-        expect(content).to include('@/rhdl')
+        expect(content).to include('@/rhdl/codegen/circt/design.rb')
+        expect(content).not_to include('lib/rhdl@/rhdl')
+        expect(content).not_to include('/target/')
       end
 
       returned_path = task.send(:write_mruby_emscripten_config, source_dir)
@@ -129,6 +206,31 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
   end
 
   describe '#build_source_bundle' do
+    it 'exports the exact linked Verilog module for each specialization without recompiling its class' do
+      top = stub_const('SourceBundleTop', Class.new(RHDL::Sim::Component))
+      [4, 8].each do |width|
+        top.input :"in#{width}", width: width
+        top.output :"out#{width}", width: width
+        top.instance :"invert#{width}", RHDL::HDL::BitwiseNot, width: width
+        top.port :"in#{width}" => [:"invert#{width}", :a]
+        top.port [:"invert#{width}", :y] => :"out#{width}"
+      end
+      design = top.to_circt_design
+      expect(top).not_to receive(:to_circt_design)
+      expect(RHDL::HDL::BitwiseNot).not_to receive(:to_verilog)
+      bundle = described_class.new.send(:build_source_bundle, top, 'test-runner', design: design)
+
+      entries = bundle.fetch(:components).to_h { |entry| [entry.fetch(:module_name), entry] }
+      expect(entries.keys).to match_array(design.modules.map(&:name))
+      design.top.instances.each do |inst|
+        width = inst.name.to_s.delete_prefix('invert').to_i
+        entry = entries.fetch(inst.module_name)
+        expect(entry.fetch(:component_class)).to eq('RHDL::HDL::BitwiseNot')
+        expect(entry.fetch(:verilog_source)).to include("module #{inst.module_name}", "[#{width - 1}:0]")
+        expect(bundle.fetch(:top).fetch(:verilog_source)).to include(inst.module_name)
+      end
+    end
+
     it 'builds a source bundle with rhdl and verilog content' do
       task = described_class.new
       bundle = task.send(:build_source_bundle, RHDL::HDL::AndGate, 'test-runner')
@@ -169,7 +271,6 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
 
       expect(task).to receive(:copy_ghostty_web_assets)
       expect(task).to receive(:copy_vim_wasm_assets)
-      expect(task).to receive(:ensure_aot_ir_inputs)
       expect(task).to receive(:build_compiler_aot_wasm).with(
         ir_path: described_class::APPLE2_AOT_IR_PATH,
         artifact: 'ir_compiler.wasm'
@@ -201,8 +302,8 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
     it 'builds both apple2 and riscv verilator artifacts' do
       task = described_class.new
 
-      expect(task).to receive(:build_apple2_verilator_wasm).ordered
-      expect(task).to receive(:build_riscv_verilator_wasm).ordered
+      expect(task).to receive(:build_apple2_verilator_wasm).ordered.and_return(true)
+      expect(task).to receive(:build_riscv_verilator_wasm).ordered.and_return(true)
 
       task.send(:build_verilator_wasm)
     end

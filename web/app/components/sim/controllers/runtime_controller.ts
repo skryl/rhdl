@@ -1,3 +1,48 @@
+export function createWasmImportObject() {
+  const returnZero = () => 0;
+
+  const envBase = {
+    abort: returnZero,
+    emscripten_notify_memory_growth: returnZero
+  };
+  const wasiBase = {
+    args_get: returnZero,
+    args_sizes_get: returnZero,
+    clock_time_get: returnZero,
+    environ_get: returnZero,
+    environ_sizes_get: returnZero,
+    fd_close: returnZero,
+    fd_fdstat_get: returnZero,
+    fd_read: returnZero,
+    fd_seek: returnZero,
+    fd_write: returnZero,
+    proc_exit: returnZero,
+    random_get: returnZero
+  };
+
+  const env = new Proxy(envBase, {
+    get(target, prop: string) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return (target as Record<string, unknown>)[prop];
+      }
+      return returnZero;
+    }
+  });
+  const wasi = new Proxy(wasiBase, {
+    get(target, prop: string) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return (target as Record<string, unknown>)[prop];
+      }
+      return returnZero;
+    }
+  });
+
+  return {
+    env,
+    wasi_snapshot_preview1: wasi
+  };
+}
+
 function requireFn(name: Unsafe, fn: Unsafe) {
   if (typeof fn !== 'function') {
     throw new Error(`createSimRuntimeController requires function: ${name}`);
@@ -62,51 +107,6 @@ export function createSimRuntimeController({
     return urls;
   }
 
-  function createWasmImportObject() {
-    const returnZero = () => 0;
-
-    const envBase = {
-      abort: returnZero,
-      emscripten_notify_memory_growth: returnZero
-    };
-    const wasiBase = {
-      args_get: returnZero,
-      args_sizes_get: returnZero,
-      clock_time_get: returnZero,
-      environ_get: returnZero,
-      environ_sizes_get: returnZero,
-      fd_close: returnZero,
-      fd_fdstat_get: returnZero,
-      fd_read: returnZero,
-      fd_seek: returnZero,
-      fd_write: returnZero,
-      proc_exit: returnZero,
-      random_get: returnZero
-    };
-
-    const env = new Proxy(envBase, {
-      get(target, prop: string) {
-        if (Object.prototype.hasOwnProperty.call(target, prop)) {
-          return (target as Record<string, unknown>)[prop];
-        }
-        return returnZero;
-      }
-    });
-    const wasi = new Proxy(wasiBase, {
-      get(target, prop: string) {
-        if (Object.prototype.hasOwnProperty.call(target, prop)) {
-          return (target as Record<string, unknown>)[prop];
-        }
-        return returnZero;
-      }
-    });
-
-    return {
-      env,
-      wasi_snapshot_preview1: wasi
-    };
-  }
-
   function resolveBackendDef(backend = state.backend) {
     const def = getBackendDef(backend);
     if (typeof currentRunnerPreset !== 'function') {
@@ -115,18 +115,12 @@ export function createSimRuntimeController({
 
     const preset = currentRunnerPreset();
     let overridePath = '';
-    const presetId = String(preset?.id || '').trim();
 
     if (backend === 'compiler') {
       overridePath = String(preset?.compilerWasmPath || '').trim();
     } else if (backend === 'arcilator' || backend === 'verilator') {
       const backendPathKey = backend === 'arcilator' ? 'arcilatorWasmPath' : 'verilatorWasmPath';
       overridePath = String(preset?.[backendPathKey] || '').trim();
-      if (!overridePath && (presetId === 'riscv' || presetId === 'riscv_linux')) {
-        overridePath = `./assets/pkg/riscv_${backend}.wasm`;
-      } else if (!overridePath && presetId === 'apple2') {
-        overridePath = `./assets/pkg/apple2_${backend}.wasm`;
-      }
     }
 
     if (!overridePath) {
@@ -181,8 +175,8 @@ export function createSimRuntimeController({
       }
     }
 
-    const lastRequestUrl = lastResponse?.url || candidateUrls[candidateUrls.length - 1] || def.wasmPath;
-    throw new Error(`Failed to fetch ${lastRequestUrl}: ${failures.join(', ') || 'No usable fetch URL'}`);
+    const status = lastResponse && !lastResponse.ok ? lastResponse.status + ' ' : '';
+    throw new Error(`Failed to fetch ${def.wasmPath}: ${status}${failures.join(', ') || 'No usable fetch URL'}`);
 
   }
 

@@ -51,12 +51,12 @@ RSpec.describe RHDL::Examples::MOS6502::IndirectAddressCalc do
       expect(verilog).to include('ptr_addr_lo')
     end
 
-    it 'generates valid FIRRTL' do
-      firrtl = described_class.to_circt
-      expect(firrtl).to include('FIRRTL version')
-      expect(firrtl).to include('circuit mos6502_indirect_address_calc')
-      expect(firrtl).to include('input mode')
-      expect(firrtl).to include('output ptr_addr_lo')
+    it 'generates valid CIRCT MLIR' do
+      mlir = described_class.to_circt
+      expect(mlir).to include('hw.output')
+      expect(mlir).to include('hw.module @mos6502_indirect_address_calc')
+      expect(mlir).to include('%mode:')
+      expect(mlir).to include('ptr_addr_lo:')
     end
 
     context 'CIRCT firtool validation', if: HdlToolchain.firtool_available? do
@@ -119,7 +119,7 @@ RSpec.describe RHDL::Examples::MOS6502::IndirectAddressCalc do
 
   describe 'gate-level netlist' do
     let(:component) { described_class.new('mos6502_indirect_addr_calc') }
-    let(:ir) { RHDL::Export::Structure::Lower.from_components([component], name: 'mos6502_indirect_addr_calc') }
+    let(:ir) { RHDL::Codegen::Netlist::Lower.from_components([component], name: 'mos6502_indirect_addr_calc') }
 
     it 'generates correct IR structure' do
       expect(ir.inputs.keys).to include('mos6502_indirect_addr_calc.mode')
@@ -164,12 +164,19 @@ RSpec.describe RHDL::Examples::MOS6502::IndirectAddressCalc do
           expected: { ptr_addr_lo: behavior.get_output(:ptr_addr_lo), ptr_addr_hi: behavior.get_output(:ptr_addr_hi) }
         }
 
+        # The indirect JMP wraps within its page on the 6502. Check both
+        # bytes of both addresses, including a nonzero high byte.
+        vectors << {
+          inputs: { mode: described_class::MODE_INDIRECT, operand_lo: 0xff, operand_hi: 0x12, x_reg: 0 },
+          expected: { ptr_addr_lo: 0x12ff, ptr_addr_hi: 0x1200 }
+        }
+
         result = NetlistHelper.run_structure_simulation(ir, vectors, base_dir: 'tmp/netlist_test/mos6502_indirect_addr_calc')
         expect(result[:success]).to be(true), result[:error]
 
         vectors.each_with_index do |vec, idx|
-          expect(result[:results][idx]).to eq(vec[:expected]),
-            "Vector #{idx}: expected #{vec[:expected]}, got #{result[:results][idx]}"
+          actual = result[:results][idx]
+          expect(actual).to eq(vec[:expected]), "Vector #{idx}: expected #{vec[:expected]}, got #{actual}"
         end
       end
     end

@@ -156,6 +156,19 @@ RSpec.describe 'Rakefile interface' do
       Rake::Task['spec:bench'].invoke('hdl')
     end
 
+    it 'spec:bench scope ao486 invokes BenchmarkTask with ao486 pattern' do
+      task_instance = instance_double(RHDL::CLI::Tasks::BenchmarkTask)
+      allow(task_instance).to receive(:run)
+
+      expect(RHDL::CLI::Tasks::BenchmarkTask).to receive(:new) do |opts|
+        expect(opts[:type]).to eq(:tests)
+        expect(opts[:pattern]).to eq('spec/examples/ao486/')
+        task_instance
+      end
+
+      Rake::Task['spec:bench'].invoke('ao486')
+    end
+
     it 'spec:bench scope mos6502 invokes BenchmarkTask with mos6502 pattern' do
       task_instance = instance_double(RHDL::CLI::Tasks::BenchmarkTask)
       allow(task_instance).to receive(:run)
@@ -194,6 +207,19 @@ RSpec.describe 'Rakefile interface' do
 
       Rake::Task['spec:bench'].invoke('riscv')
     end
+
+    it 'spec:bench scope sparc64 invokes BenchmarkTask with sparc64 pattern' do
+      task_instance = instance_double(RHDL::CLI::Tasks::BenchmarkTask)
+      allow(task_instance).to receive(:run)
+
+      expect(RHDL::CLI::Tasks::BenchmarkTask).to receive(:new) do |opts|
+        expect(opts[:type]).to eq(:tests)
+        expect(opts[:pattern]).to eq('spec/examples/sparc64/')
+        task_instance
+      end
+
+      Rake::Task['spec:bench'].invoke('sparc64')
+    end
   end
 
   describe 'native tasks' do
@@ -214,34 +240,54 @@ RSpec.describe 'Rakefile interface' do
   end
 
   describe 'web tasks' do
-    it 'web:start launches WEBrick static server with COOP/COEP headers' do
+    it 'web:start serves live reload with isolation headers without modifying the static bundle' do
+      require 'tmpdir'
       require 'webrick'
-      server = instance_double(WEBrick::HTTPServer)
+      Dir.mktmpdir do |dir|
+        dist = File.join(dir, 'web/dist')
+        FileUtils.mkdir_p(dist)
+        index = File.join(dist, 'index.html')
+        html = '<body>app</body>'
+        File.write(index, html)
+        allow(File).to receive(:expand_path).and_call_original
+        allow(File).to receive(:expand_path).with('web/dist', anything).and_return(dist)
+        allow(Rake::Task['web:start'].actions.first.binding.receiver).to receive(:sh)
 
-      expect(WEBrick::HTTPServer).to receive(:new) do |opts|
-        expect(opts[:BindAddress]).to eq('127.0.0.1')
-        expect(opts[:Port]).to eq(8080)
-        expect(opts[:DocumentRoot]).to end_with('/web/dist')
-        expect(opts[:RequestCallback]).to be_a(Proc)
+        server = instance_double(WEBrick::HTTPServer)
 
-        response = {}
-        opts[:RequestCallback].call(nil, response)
-        expect(response['Cross-Origin-Opener-Policy']).to eq('same-origin')
-        expect(response['Cross-Origin-Embedder-Policy']).to eq('require-corp')
-        expect(response['Cross-Origin-Resource-Policy']).to eq('same-origin')
-        server
+        expect(WEBrick::HTTPServer).to receive(:new) do |opts|
+          expect(opts[:BindAddress]).to eq('127.0.0.1')
+          expect(opts[:Port]).to eq(8080)
+          expect(opts[:DocumentRoot]).to end_with('/web/dist')
+          expect(opts[:RequestCallback]).to be_a(Proc)
+
+          response = {}
+          callback = opts[:RequestCallback]
+          callback.call(double(request_method: 'GET', path: '/assets/app.js'), response)
+          expect(response['Cross-Origin-Opener-Policy']).to eq('same-origin')
+          expect(response['Cross-Origin-Embedder-Policy']).to eq('require-corp')
+          expect(response['Cross-Origin-Resource-Policy']).to eq('same-origin')
+          %w[/ /index.html].each do |path|
+            page = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+            expect { callback.call(double(request_method: 'GET', path: path), page) }.to raise_error(WEBrick::HTTPStatus::OK)
+            expect(page.body).to include('window.__RHDLLiveReloadPoll', '</body>')
+            expect(page['Cache-Control']).to include('no-store')
+          end
+          server
+        end
+        expect(server).to receive(:mount).with(
+          '/',
+          WEBrick::HTTPServlet::FileHandler,
+          a_string_ending_with('/web/dist')
+        )
+        expect(server).to receive(:mount_proc).with('/__rhdl_live_reload_version')
+        expect(Kernel).to receive(:trap).with('INT')
+        expect(Kernel).to receive(:trap).with('TERM')
+        expect(server).to receive(:start)
+
+        Rake::Task['web:start'].invoke
+        expect(File.read(index)).to eq(html)
       end
-      expect(server).to receive(:mount).with(
-        '/',
-        WEBrick::HTTPServlet::FileHandler,
-        a_string_ending_with('/web/dist')
-      )
-      expect(server).to receive(:mount_proc).with('/__rhdl_live_reload_version')
-      expect(Kernel).to receive(:trap).with('INT')
-      expect(Kernel).to receive(:trap).with('TERM')
-      expect(server).to receive(:start)
-
-      Rake::Task['web:start'].invoke
     end
 
     it 'web:build invokes WebGenerateTask#run_build' do
@@ -252,6 +298,21 @@ RSpec.describe 'Rakefile interface' do
       expect(task_instance).to receive(:run_build)
 
       Rake::Task['web:build'].invoke
+    end
+
+    it 'checks the published simulator files after verification, generation and production bundling' do
+      check = Rake::Task['web:check']
+      expect(check.prerequisites).to eq(%w[web:verify web:generate web:bundle:prod])
+
+      web = File.expand_path('../../../web', __dir__)
+      manifest = File.join(web, 'assets/pkg/.web_build_stamp')
+      output = File.join(web, 'dist/assets/pkg/ir_compiler.wasm')
+      allow(File).to receive(:read).and_call_original
+      allow(File).to receive(:read).with(manifest).and_return(
+        JSON.generate('outputs' => { 'ir_compiler.wasm' => Digest::SHA256.hexdigest('checked in') })
+      )
+      expect(Digest::SHA256).to receive(:file).with(output).and_return(Digest::SHA256.new.update('stale'))
+      expect { check.execute }.to raise_error(RuntimeError, /ir_compiler.wasm/)
     end
 
     it 'web:generate invokes WebGenerateTask with no options' do
@@ -334,8 +395,79 @@ RSpec.describe 'Rakefile interface' do
       expect(SPEC_PATHS[:all]).to eq('spec/')
       expect(SPEC_PATHS[:lib]).to eq('spec/rhdl/')
       expect(SPEC_PATHS[:hdl]).to eq('spec/rhdl/hdl/')
+      expect(SPEC_PATHS[:ao486]).to eq('spec/examples/ao486/')
       expect(SPEC_PATHS[:mos6502]).to eq('spec/examples/mos6502/')
       expect(SPEC_PATHS[:apple2]).to eq('spec/examples/apple2/')
+      expect(SPEC_PATHS[:riscv]).to eq('spec/examples/riscv/')
+      expect(SPEC_PATHS[:sparc64]).to eq('spec/examples/sparc64/')
+    end
+  end
+
+  describe 'wrapped spec runner' do
+    after do
+      WRAPPED_SPEC_RESULTS.clear
+    end
+
+    it 'expands scope directories into spec files' do
+      files = spec_files_for_pattern('spec/rhdl/cli/')
+
+      expect(files).to include('spec/rhdl/cli/rakefile_interface_spec.rb')
+      expect(files).to all(end_with('_spec.rb'))
+    end
+
+    it 'spec task uses wrapped rspec execution for the requested scope' do
+      result = {
+        scope: :lib,
+        pattern: 'spec/rhdl/',
+        files: ['spec/rhdl/cli/rakefile_interface_spec.rb'],
+        failed_files: [],
+        crashed_files: []
+      }
+
+      expect_any_instance_of(Object).to receive(:run_wrapped_rspec).with(:lib, 'spec/rhdl/').and_return(result)
+
+      Rake::Task['spec'].invoke('lib')
+
+      expect(WRAPPED_SPEC_RESULTS.last).to eq(result)
+    end
+  end
+
+  describe 'sequential import suites' do
+    it 'shares each expensive import inventory while keeping unrelated specs isolated' do
+      sparc = %w[WB/bus Top/core].map { |name| "spec/examples/sparc64/import/unit/#{name}_spec.rb" }
+      ao = 'spec/examples/ao486/import/unit/pipeline_spec.rb'
+      smoke = 'spec/examples/sparc64/integration/startup_smoke_spec.rb'
+      other = 'spec/rhdl/codegen/circt/design_spec.rb'
+      groups = wrapped_spec_groups([*sparc, ao, smoke, other])
+      expect(groups.values).to eq([sparc, [ao], [smoke], [other]])
+    end
+
+    it 'allows the full import and opt-in runtime checks to finish within the outer timeout' do
+      expect(wrapped_spec_timeout(1, env: {})).to eq(600)
+      expect(wrapped_spec_timeout(202, env: {})).to be > 600
+      expect(wrapped_spec_timeout(1, env: { 'INCLUDE_SLOW_TESTS' => '1' })).to be > 10_800
+      expect(wrapped_spec_timeout(202, env: { 'RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS' => '37' })).to eq(37)
+    end
+  end
+
+  describe 'legacy ao486 rake tasks' do
+    %w[ao486:import ao486:parity ao486:verify].each do |task_name|
+      it "does not define #{task_name}" do
+        expect(Rake::Task.task_defined?(task_name)).to be(false),
+          "Expected ao486 rake task '#{task_name}' to be undefined"
+      end
+    end
+  end
+
+  describe 'legacy scoped task aliases' do
+    %w[
+      spec:lib spec:hdl spec:ao486 spec:gameboy spec:mos6502 spec:apple2 spec:riscv spec:sparc64
+      pspec:lib pspec:hdl pspec:ao486 pspec:gameboy pspec:mos6502 pspec:apple2 pspec:riscv pspec:sparc64
+    ].each do |task_name|
+      it "does not define #{task_name}" do
+        expect(Rake::Task.task_defined?(task_name)).to be(false),
+          "Expected legacy rake task '#{task_name}' to be undefined"
+      end
     end
   end
 

@@ -127,6 +127,15 @@ export function createApple2SimRuntimeService({
       return false;
     }
 
+    // Raw 8-bit programs start at their load address. Keep a snapshot's
+    // explicit PC and never reuse the previous preset's reset vector.
+    if (options.rawProgram && runtime.sim.runner_kind?.() === 'cpu8bit') {
+      if (!runtime.sim.runner_set_reset_vector?.(off)) {
+        setMemoryDumpStatus('Unable to set the 8-bit program start address.');
+        return false;
+      }
+    }
+
     if (options.resetAfterLoad) {
       const parsedResetReleaseCycles = Number.parseInt(options.resetReleaseCycles, 10);
       const resetReleaseCycles = Number.isFinite(parsedResetReleaseCycles)

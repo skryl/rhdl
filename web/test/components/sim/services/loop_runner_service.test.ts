@@ -168,3 +168,23 @@ test('runFrame updates cycles-per-second sampling', () => {
 
   assert.equal(Math.round(runtime.throughput.cyclesPerSecond), 200);
 });
+
+test('long runner steps yield between batches and stop if the simulator is replaced', async () => {
+  const { controller, dom, runtime, runCalls } = createHarness();
+  dom.stepTicks.value = '3000000';
+  const task = controller.stepSimulation();
+  assert.ok(runCalls.length > 0 && runCalls[0] < 3000000);
+  const count = runCalls.length;
+  runtime.sim = { ...runtime.sim };
+  await task;
+  assert.equal(runCalls.length, count);
+});
+
+test('runner steps commit the requested tick count exactly once', async () => {
+  const { controller, dom, state, runCalls, calls } = createHarness();
+  dom.stepTicks.value = '20001';
+  await controller.stepSimulation();
+  assert.equal(runCalls.reduce((sum, n) => sum + n, 0), 20001);
+  assert.equal(state.cycle, 20001);
+  assert.equal(calls.filter(name => name === 'refreshStatus').length, 1);
+});

@@ -50,7 +50,8 @@ test('memory follow-pc auto-scrolls and changed bytes are temporarily highlighte
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
+      const url = msg.location().url;
+      consoleErrors.push(url ? `${url} ${msg.text()}` : msg.text());
     }
   });
 

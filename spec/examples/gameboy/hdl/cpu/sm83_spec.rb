@@ -46,23 +46,42 @@ RSpec.describe 'SM83 CPU Instructions' do
     @runner.reset
 
     if skip_boot
-      # Run through boot ROM
-      while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-        @runner.run_steps(1000)
-      end
+      # Directly set CPU to post-boot state instead of running the boot ROM.
+      # This is much faster and avoids depending on the boot ROM completing
+      # within a cycle budget.
+      sim = @runner.sim
+      sim.poke('gb_core__cpu__pc', 0x0100)
+      sim.poke('gb_core__cpu__acc', 0x00)
+      sim.poke('gb_core__cpu__f_reg', 0x00)
+      sim.poke('gb_core__cpu__b_reg', 0x00)
+      sim.poke('gb_core__cpu__c_reg', 0x00)
+      sim.poke('gb_core__cpu__d_reg', 0x00)
+      sim.poke('gb_core__cpu__e_reg', 0x00)
+      sim.poke('gb_core__cpu__h_reg', 0x00)
+      sim.poke('gb_core__cpu__l_reg', 0x00)
+      sim.poke('gb_core__cpu__sp', 0xFFFE)
+      sim.poke('gb_core__cpu__m_cycle', 1)
+      sim.poke('gb_core__cpu__t_state', 1)
+      sim.poke('gb_core__cpu__ir', 0x00)
+      sim.poke('gb_core__cpu__halt_ff', 0)
+      sim.poke('gb_core__cpu__int_cycle', 0)
+      sim.poke('gb_core__cpu__cb_prefix', 0)
+      sim.poke('boot_off', 1)
+      sim.poke('boot_rom_disable', 1)
     end
 
+    yield @runner if block_given?
     @runner.run_steps(cycles)
     @runner.cpu_state
   end
 
   before(:all) do
     begin
-      require_relative '../../../../../examples/gameboy/gameboy'
+      require_relative '../../../../../examples/gameboy/hdl/gameboy'
       require_relative '../../../../../examples/gameboy/utilities/runners/ir_runner'
 
       # Check if IR compiler is available
-      @ir_available = RHDL::Codegen::IR::COMPILER_AVAILABLE rescue false
+      @ir_available = RHDL::Sim::Native::IR::COMPILER_AVAILABLE rescue false
     rescue LoadError => e
       @ir_available = false
     end
@@ -78,6 +97,16 @@ RSpec.describe 'SM83 CPU Instructions' do
   # 8-bit Load Instructions (LD r,r')
   # ==========================================================================
   describe '8-bit Load Instructions' do
+    it 'shows the same work RAM to a CPU load, a CPU store and the debugger' do
+      # LD A,(C142) / INC A / LD (C143),A
+      state = run_test_code([0xFA, 0x42, 0xC1, 0x3C, 0xEA, 0x43, 0xC1, 0x76]) do |runner|
+        runner.load_ram([0x34], base_addr: 0xC142)
+      end
+      expect(state[:a]).to eq(0x35)
+      expect(@runner.read(0xC142)).to eq(0x34)
+      expect(@runner.read(0xC143)).to eq(0x35)
+    end
+
     describe 'LD r,r\' (register to register)' do
       # LD B,A (0x47) - This is the bug we found!
       it 'LD B,A (0x47) copies A to B' do
@@ -412,6 +441,17 @@ RSpec.describe 'SM83 CPU Instructions' do
         ]
         state = run_test_code(code)
         expect(state[:a]).to eq(0xFF)  # Wraps around
+      end
+
+      it 'keeps A and the carry flag when decrementing a loop counter' do
+        # The ROM decompressor repeats LD (HL+),A followed by DEC C.
+        state = run_test_code([0x3E, 0x55, 0x0E, 0x01, 0x37, 0x0D, 0x76])
+        expect(state).to include(a: 0x55, c: 0, f: 0xD0)
+      end
+
+      it 'writes INC (HL) back to memory without clobbering A or carry' do
+        state = run_test_code([0x21, 0x00, 0xCE, 0x36, 0xFF, 0x3E, 0x47, 0x34, 0x46, 0x76])
+        expect(state).to include(a: 0x47, b: 0, f: 0xA0)
       end
 
       it 'INC B (0x04) increments B' do
@@ -1482,6 +1522,15 @@ RSpec.describe 'SM83 CPU Instructions' do
       end
     end
 
+    it 'includes carry-in when testing ADC and SBC for half- and full-width carry' do
+      expect(run_test_code([0x3E, 0xFF, 0x37, 0xCE, 0x00, 0x76])).to include(a: 0x00, f: 0xB0)
+      expect(run_test_code([0x3E, 0x00, 0x37, 0xDE, 0x00, 0x76])).to include(a: 0xFF, f: 0x70)
+    end
+
+    it 'sets half carry when AND clears the accumulator' do
+      expect(run_test_code([0x3E, 0x00, 0xA7, 0x76])).to include(a: 0x00, f: 0xA0)
+    end
+
     describe 'ADC flag behavior' do
       it 'ADC A,B adds B plus carry to A' do
         code = [
@@ -1878,7 +1927,11 @@ RSpec.describe 'SM83 CPU Instructions' do
         0x3E, 0x00         # LD A, 0x00 - should not execute
       ]
       state = run_test_code(code)
-      expect(state[:a]).to eq(0x42)  # A should be 0x42, not 0x00
+      expect(state[:a]).to eq(0x42)
+      expect(state[:pc]).to eq(0x103)
+      expect(state[:halted]).to be(true)
+      @runner.run_steps(200)
+      expect(@runner.cpu_state[:pc]).to eq(0x103)
     end
 
     it 'STOP enters low-power mode' do

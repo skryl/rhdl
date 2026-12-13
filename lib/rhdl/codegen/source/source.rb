@@ -17,8 +17,12 @@ module RHDL
       end
 
       def component_entry(component_class, relative_to: nil)
-        class_name = component_class.name.to_s
-        source_location = Object.const_source_location(class_name)
+        module_name = component_class.verilog_module_name if component_class.respond_to?(:verilog_module_name)
+        source_entry(component_class.name.to_s, module_name, relative_to)
+      end
+
+      def source_entry(class_name, module_name, relative_to)
+        source_location = Object.const_source_location(class_name) unless class_name.to_s.empty?
         source_path = source_location&.first
         source_text = if source_path && File.file?(source_path)
                         File.read(source_path)
@@ -28,20 +32,29 @@ module RHDL
 
         {
           component_class: class_name,
-          module_name: component_class.respond_to?(:verilog_module_name) ? component_class.verilog_module_name : nil,
+          module_name: module_name,
           source_path: relative_path(source_path, root: relative_to),
           rhdl_source: source_text
         }.compact
       end
 
-      def bundle(top_class, runner: nil, relative_to: nil)
-        components = collect_component_classes(top_class).map do |component_class|
-          component_entry(component_class, relative_to: relative_to)
-        end
-        components.sort_by! { |entry| entry[:component_class].to_s }
-
+      # A Ruby-only bundle is available without tools. Supplying a verified
+      # design adds exactly the definitions and symbols used by the simulator.
+      def bundle(top_class, runner: nil, relative_to: nil, design: nil)
         top_class_name = top_class.name.to_s
-        top_entry = components.find { |entry| entry[:component_class] == top_class_name } || components.first
+        if design
+          verilog = Codegen.verilog_from_mlir(design.mlir, split: true)
+          components = design.component_names.map do |name, class_name|
+            source_entry(class_name, name, relative_to).merge(verilog_source: verilog.fetch(name))
+          end
+          top_entry = components.find { |entry| entry[:module_name] == design.top.name.to_s }
+        else
+          components = collect_component_classes(top_class).map do |component_class|
+            component_entry(component_class, relative_to: relative_to)
+          end
+          top_entry = components.first
+        end
+        components.sort_by! { |entry| [entry[:component_class].to_s, entry[:module_name].to_s] }
 
         {
           format: 'rhdl.web.component_sources.v1',

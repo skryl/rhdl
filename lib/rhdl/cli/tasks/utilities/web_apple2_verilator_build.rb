@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require_relative 'web_verilator_build'
 
 module RHDL
   module CLI
@@ -16,7 +17,6 @@ module RHDL
         PROJECT_ROOT = File.expand_path('../../../../..', __dir__)
         BUILD_DIR = File.join(PROJECT_ROOT, 'web', 'build', 'verilator', 'build')
         VERILOG_DIR = File.join(BUILD_DIR, 'verilog')
-        OBJ_DIR = File.join(BUILD_DIR, 'obj_dir')
         VERILOG_FILE = File.join(VERILOG_DIR, 'apple2.v')
         WRAPPER_SOURCE = File.join(BUILD_DIR, 'verilator_wasm_wrapper.cpp')
         COMPAT_SOURCE = File.join(BUILD_DIR, 'verilator_wasm_compat.cpp')
@@ -66,6 +66,11 @@ module RHDL
           runner_get_caps runner_mem runner_run runner_control runner_probe
         ].freeze
 
+        MODEL_FLAGS = %w[--x-initial unique].freeze
+        CXX_FLAGS = [].freeze
+        INITIAL_MEMORY = 64 * 1024 * 1024
+
+        extend WebVerilatorBuild
         module_function
 
         # Build the Verilator Apple II WASM module.
@@ -85,7 +90,6 @@ module RHDL
 
           FileUtils.mkdir_p(BUILD_DIR)
           FileUtils.mkdir_p(VERILOG_DIR)
-          FileUtils.mkdir_p(OBJ_DIR)
           FileUtils.mkdir_p(dest_dir)
 
           puts 'Building verilator Apple II WASM module...'
@@ -93,9 +97,7 @@ module RHDL
           export_verilog
           generate_cpp_wrapper
           generate_compat_source
-          generate_verilator_cpp
-          objects = compile_objects
-          link_wasm(objects)
+          build_model
           install_wasm(dest_dir)
 
           puts "  Wrote #{File.join(dest_dir, 'apple2_verilator.wasm')}"
@@ -690,133 +692,11 @@ module RHDL
           puts '  Exporting Apple2 to Verilog...'
           require File.join(PROJECT_ROOT, 'examples/apple2/hdl/apple2')
 
-          main_verilog = RHDL::Examples::Apple2::Apple2.to_verilog
-          subcomponents = []
-          [
-            RHDL::Examples::Apple2::TimingGenerator,
-            RHDL::Examples::Apple2::VideoGenerator,
-            RHDL::Examples::Apple2::CharacterROM,
-            RHDL::Examples::Apple2::SpeakerToggle,
-            RHDL::Examples::Apple2::CPU6502,
-            RHDL::Examples::Apple2::DiskII,
-            RHDL::Examples::Apple2::DiskIIROM,
-            RHDL::Examples::Apple2::Keyboard,
-            RHDL::Examples::Apple2::PS2Controller
-          ].each do |component_class|
-            begin
-              subcomponents << component_class.to_verilog
-            rescue StandardError => e
-              warn "  Warning: could not export #{component_class}: #{e.message}"
-            end
-          end
-
-          File.write(VERILOG_FILE, ([main_verilog] + subcomponents).join("\n\n"))
-        end
-
-        def generate_verilator_cpp
-          puts '  Generating Verilator C++ model...'
-          run_tool!(
-            'verilator',
-            '--cc', VERILOG_FILE,
-            '--top-module', TOP_MODULE,
-            '--Mdir', OBJ_DIR,
-            '--prefix', VERILATOR_PREFIX,
-            '--x-assign', '0',
-            '--x-initial', 'unique',
-            '--noassert',
-            '-O3',
-            '-Wno-fatal'
-          )
-        end
-
-        def compile_objects
-          puts '  Compiling Verilator C++ to WASM objects...'
-          generated_sources = Dir.glob(File.join(OBJ_DIR, "#{VERILATOR_PREFIX}*.cpp")).sort
-          raise "No generated Verilator C++ files found in #{OBJ_DIR}" if generated_sources.empty?
-
-          verilated_cpp, verilated_threads_cpp = verilated_runtime_sources
-          sources = [WRAPPER_SOURCE, COMPAT_SOURCE, verilated_cpp, verilated_threads_cpp] + generated_sources
-          sources.map do |source|
-            object = File.join(OBJ_DIR, "#{File.basename(source, '.cpp')}.o")
-            compile_cpp_to_obj(source, object)
-            object
-          end
-        end
-
-        def compile_cpp_to_obj(source, object)
-          include_flags = [
-            "-I#{OBJ_DIR}",
-            "-I#{File.join(resolved_verilator_root, 'include')}",
-            "-I#{File.join(resolved_verilator_root, 'include', 'vltstd')}"
-          ]
-          run_tool!(
-            'em++',
-            *include_flags,
-            '-O2',
-            '-frtti',
-            '-DVL_IGNORE_UNKNOWN_ARCH',
-            '-fno-stack-protector',
-            '-c', source,
-            '-o', object
-          )
-        end
-
-        def link_wasm(objects)
-          puts '  Linking WASM module...'
-          export_flags = LINK_EXPORTS.flat_map { |name| ["-Wl,--export=#{name}"] }
-          run_tool!(
-            'em++',
-            '-O2',
-            '-Wl,--no-entry',
-            '-Wl,--export-memory',
-            '-Wl,--initial-memory=67108864',
-            '-sALLOW_MEMORY_GROWTH=1',
-            '-sASSERTIONS=0',
-            *export_flags,
-            '-o', WASM_OUTPUT,
-            *objects
-          )
-        end
-
-        def install_wasm(dest_dir)
-          FileUtils.mkdir_p(dest_dir)
-          FileUtils.cp(WASM_OUTPUT, File.join(dest_dir, 'apple2_verilator.wasm'))
-        end
-
-        def run_tool!(*args)
-          ok = system(*args)
-          return if ok
-
-          raise "Command failed: #{args.join(' ')}"
-        end
-
-        def resolved_verilator_root
-          @resolved_verilator_root ||= begin
-            env_root = ENV.fetch('VERILATOR_ROOT', '').strip
-            if env_root.empty?
-              output = `verilator -V 2>&1`
-              line = output.lines.find { |entry| entry.include?('VERILATOR_ROOT') && entry.include?('=') }
-              parsed = line&.split('=', 2)&.last&.strip
-              parsed.nil? || parsed.empty? ? DEFAULT_VERILATOR_ROOT : parsed
-            else
-              env_root
-            end
-          end
-        end
-
-        def verilated_runtime_sources
-          root = resolved_verilator_root
-          [File.join(root, 'include', 'verilated.cpp'), File.join(root, 'include', 'verilated_threads.cpp')]
+          File.write(VERILOG_FILE, RHDL::Examples::Apple2::Apple2.to_verilog_hierarchy)
         end
 
         def signal_enum_name(name)
           "SIG_#{name.upcase.gsub(/[^A-Z0-9]+/, '_')}"
-        end
-
-        def tool_available?(tool)
-          ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).any? do |dir|
-            File.executable?(File.join(dir, tool))
-          end
         end
       end
     end
