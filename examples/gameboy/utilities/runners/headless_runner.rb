@@ -53,6 +53,7 @@ module RHDL
                     require_relative 'ir_runner'
                     RHDL::Examples::GameBoy::IrRunner.new(
                       backend: normalize_native_backend(@sim_backend),
+                      retain_ir_json: false,
                       hdl_dir: @hdl_dir,
                       top: @top
                     )

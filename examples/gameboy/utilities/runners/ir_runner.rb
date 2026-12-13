@@ -57,7 +57,7 @@ module RHDL
 
     # High-performance IR-level runner
     class IrRunner
-      attr_reader :sim, :ir_json
+      attr_reader :sim
 
       IMPORT_DEBUG_SIGNALS = Import::CpuProbes::FLAT.merge(
         gb_core_cpu_di: 'gb_core__cpu__DI',
@@ -99,7 +99,8 @@ module RHDL
       # @param backend [Symbol] :interpret, :jit, or :compile
       # @param hdl_dir [String, nil] Optional HDL directory override.
       # @param top [String, nil] Imported top component/module override for imported HDL trees.
-      def initialize(backend: :interpret, hdl_dir: nil, top: nil)
+      # @param retain_ir_json [Boolean] Keep the compiled input available after loading.
+      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true)
         require 'rhdl/codegen'
         require 'rhdl/sim/native/ir/simulator'
         @component_class = resolve_component_class(hdl_dir: hdl_dir, top: top&.to_s)
@@ -108,13 +109,11 @@ module RHDL
         log "Initializing Game Boy IR simulation [#{backend_names[backend]}]..."
         start_time = Time.now
 
-        # Generate IR JSON
-        @ir_json = GameBoyIr.ir_json(component_class: @component_class, backend: backend)
         @backend = backend
-
         @sim = RHDL::Sim::Native::IR::Simulator.new(
-          @ir_json,
-          backend: backend
+          GameBoyIr.ir_json(component_class: @component_class, backend: backend),
+          backend: backend,
+          retain_ir_json: retain_ir_json
         )
 
         elapsed = Time.now - start_time
@@ -155,6 +154,10 @@ module RHDL
 
         # Load boot ROM if available
         load_boot_rom if File.exist?(DMG_BOOT_ROM_PATH)
+      end
+
+      def ir_json
+        @sim.ir_json
       end
 
       def native?
@@ -280,15 +283,7 @@ module RHDL
       def reset
         @clock_enable_phase = 0
         if @use_batched && @sim.gameboy_mode?
-          # The import wrapper uploads its boot ROM after external reset.
-          # Match the reset and divider phase of the native HDL runners.
-          imported = requires_manual_clock_enable_drive?
-          @sim.reset_lcd_state if imported
-          poke_input('reset', 1)
-          @sim.run_gb_cycles(imported ? 10 : 1)
-          poke_input('reset', 0)
-          @sim.run_gb_cycles(100) if imported
-          @sim.reset_lcd_state
+          ClockEnableWaveform.reset_native(@sim, input_names)
         elsif @use_batched
           poke_input('reset', 1)
           @sim.runner_run_cycles(1, 0, false)
@@ -505,15 +500,11 @@ module RHDL
       end
 
       def input_names
-        return [] unless @component_class.respond_to?(:_ports)
-
-        @input_names ||= @component_class._ports
-          .select { |port| port.direction == :in }
-          .map { |port| port.name.to_s }
+        @input_names ||= @sim.input_names
       end
 
       def requires_manual_clock_enable_drive?
-        input_names.include?('ce') || input_names.include?('ce_n') || input_names.include?('ce_2x')
+        ClockEnableWaveform.externally_driven?(input_names)
       end
 
       def debug_state

@@ -45,10 +45,6 @@ module RHDL
               acc[name] = name
               acc[name.downcase] ||= name
             end
-            @signal_lookup = (@input_ports + @output_ports).each_with_object({}) do |name, acc|
-              acc[name] = name
-              acc[name.downcase] ||= name
-            end
             @signal_index_cache = {}
             @cycles = 0
             @rom = []
@@ -65,15 +61,13 @@ module RHDL
           def reset
             @clock_enable_phase = 0
             if @use_batched
-              poke(%w[reset], 1)
-              @sim.run_gb_cycles(1)
-              poke(%w[reset], 0)
-              @sim.reset_lcd_state if @sim.respond_to?(:reset_lcd_state)
+              ClockEnableWaveform.reset_native(@sim, @input_ports)
             else
               poke(:reset, 1)
               run_cycles(10)
               poke(:reset, 0)
               run_cycles(100)
+              @clock_enable_phase = 0
             end
             poke(%w[joystick], 0xFF)
             @cycles = 0
@@ -184,7 +178,6 @@ module RHDL
             @input_ports = [].freeze
             @output_ports = [].freeze
             @port_lookup = {}
-            @signal_lookup = {}
             @signal_index_cache = {}
             true
           end
@@ -237,21 +230,13 @@ module RHDL
           end
 
           def poke(candidates, value = nil)
-            if candidates.is_a?(Array)
-              port = resolve_port_name(candidates)
-              return if port.nil?
-
-              @sim.poke(port, value || 0)
-              return
-            end
-
-            port = resolve_port_name(candidates)
+            port = resolve_signal_name(candidates)
             return if port.nil?
 
             @sim.poke(port, value || 0)
           end
 
-          def resolve_port_name(name_or_candidates)
+          def resolve_signal_name(name_or_candidates)
             candidates = Array(name_or_candidates).map(&:to_s)
             candidates.each do |candidate|
               resolved = @port_lookup[candidate] || @port_lookup[candidate.downcase]
@@ -261,22 +246,6 @@ module RHDL
 
               @port_lookup[candidate] = candidate
               @port_lookup[candidate.downcase] ||= candidate
-              return candidate
-            end
-
-            nil
-          end
-
-          def resolve_signal_name(name_or_candidates)
-            candidates = Array(name_or_candidates).map(&:to_s)
-            candidates.each do |candidate|
-              resolved = @signal_lookup[candidate] || @signal_lookup[candidate.downcase]
-              return resolved if resolved
-
-              next unless @sim.respond_to?(:has_signal?) && @sim.has_signal?(candidate)
-
-              @signal_lookup[candidate] = candidate
-              @signal_lookup[candidate.downcase] ||= candidate
               return candidate
             end
 

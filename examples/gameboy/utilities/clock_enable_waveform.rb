@@ -6,6 +6,23 @@ module RHDL
       module ClockEnableWaveform
         module_function
 
+        def externally_driven?(inputs)
+          inputs.any? { |name| %w[ce ce_n ce_2x].include?(name) }
+        end
+
+        # The import wrapper uses the board reset sequence. Its divider and
+        # display start at phase zero again when the boot interval ends.
+        def reset_native(sim, inputs)
+          external = externally_driven?(inputs)
+          reset = inputs.find { |name| name.casecmp?('reset') }
+          sim.reset_lcd_state if external
+          sim.poke(reset, 1) if reset
+          sim.run_gb_cycles(external ? 10 : 1)
+          sim.poke(reset, 0) if reset
+          sim.run_gb_cycles(100) if external
+          sim.reset_lcd_state
+        end
+
         def values_for_phase(phase)
           normalized = phase.to_i & 0x7
           {
