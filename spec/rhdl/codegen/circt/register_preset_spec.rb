@@ -106,6 +106,46 @@ RSpec.describe 'CIRCT register presets' do
     sim&.close
   end
 
+  it 'keeps grouped constant initializers after importing firtool-style Verilog again' do
+    source = <<~VERILOG
+      module chip(input clk, input d, output q, output [3:0] n);
+        reg state;
+        reg [3:0] word;
+        assign q = state;
+        assign n = word;
+        always @(posedge clk) begin
+          state <= d;
+          word <= {word[2:0], d};
+        end
+        initial begin
+          state = 1'h1;
+          word = 4'hA;
+        end
+      endmodule
+    VERILOG
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'source.v')
+      out = File.join(dir, 'design.mlir')
+      File.write(path, source)
+      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
+      expect(result[:success]).to be(true), result[:stderr]
+      expect(File.read(path)).to eq(source)
+      text = File.read(out)
+      expect(text).to match(/%state = seq\.firreg .*preset 0x1/)
+      expect(text).to match(/%word = seq\.firreg .*preset 0x[aA]/)
+    end
+  end
+
+  it 'leaves procedural initial blocks intact' do
+    source = <<~VERILOG
+      module chip(input clk, input d, output reg y);
+        always @(posedge clk) y <= d;
+        initial begin y = 0; #5 y = 1; end
+      endmodule
+    VERILOG
+    expect(RHDL::Codegen::CIRCT::VerilogInitializers.new(source).source).to eq(source)
+  end
+
   it 'keeps clocked Verilog outputs live with separate and declarative initializers' do
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'source.v')

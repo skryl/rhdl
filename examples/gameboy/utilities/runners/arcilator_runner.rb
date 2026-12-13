@@ -907,7 +907,7 @@ module RHDL
 
           deps = [
             __FILE__,
-            File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__),
+            *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)],
             File.expand_path('../import/verilog_wrapper.rb', __dir__),
             import_report_path,
             (@use_rhdl_source ? nil : (selected_import_verilog_path || core_mlir_path)),

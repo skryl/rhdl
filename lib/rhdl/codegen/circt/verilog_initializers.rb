@@ -14,7 +14,8 @@ module RHDL
         IDENTIFIER = /[a-zA-Z_][a-zA-Z0-9_$]*/
         NUMBER = /(?:\d+'[bB][01_xXzZ]+|\d+'[hH][0-9a-fA-F_xXzZ]+|\d+'[dD][0-9_]+|\d[\d_]*)/
         DECLARATION = /\b(?:reg|logic)\s+(?:signed\s+)?(?:\[[^\]\n]+\]\s*)?(#{IDENTIFIER})(?:\s*=\s*(#{NUMBER}))?(?=\s*[,;)])/
-        INITIAL = /\binitial\s+(#{IDENTIFIER})\s*=\s*(#{NUMBER})\s*;/
+        ASSIGNMENT = /(#{IDENTIFIER})\s*=\s*(#{NUMBER})\s*;/
+        INITIAL = /\binitial\s+(?:begin\s+((?:#{ASSIGNMENT}\s*)+)end\b|#{ASSIGNMENT})/
         MODULE_BODY = /\bmodule\s+(#{IDENTIFIER})\b.*?\bendmodule\b/m
 
         RADIX = { 'b' => 2, 'd' => 10, 'h' => 16 }.freeze
@@ -61,18 +62,21 @@ module RHDL
         def prepare_module(body, name)
           return body unless body.include?('initial') || body.match?(/\b(?:reg|logic)\b[^\n;]*=/)
 
-          # Restrict the workaround to simple register declarations. Arrays,
-          # procedural initial blocks, and unclocked constants are left intact.
+          # firtool groups independent preset assignments in an initial block.
+          # Require every statement to be a simple constant assignment. Leave
+          # arrays, delays, control flow and unclocked constants intact.
           declarations = body.scan(DECLARATION).to_h
           clocked = body.scan(/\b(#{IDENTIFIER})\s*<=/).flatten.to_set
           aliases = body.scan(/\balways\s*@\s*\*\s*(#{IDENTIFIER})\s*=/).flatten.to_set
           standalone = {}
           cleaned = body.gsub(INITIAL) do |statement|
-            reg, literal = Regexp.last_match.captures
-            next statement unless declarations.key?(reg) && (clocked.include?(reg) || aliases.include?(reg))
-            next statement if declarations[reg]
+            assignments = statement.scan(ASSIGNMENT)
+            next statement unless assignments.all? do |reg, _|
+              declarations.key?(reg) && !declarations[reg] && (clocked.include?(reg) || aliases.include?(reg))
+            end
+            next statement if assignments.to_h.size != assignments.size
 
-            standalone[reg] = literal
+            standalone.merge!(assignments.to_h)
             ''
           end
 
