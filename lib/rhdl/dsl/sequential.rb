@@ -133,11 +133,12 @@ module RHDL
 
       # Sequential block definition
       class SequentialBlock
-        attr_reader :clock, :reset, :reset_values, :block
+        attr_reader :clock, :reset, :reset_active_low, :reset_values, :block
 
-        def initialize(clock:, reset: nil, reset_values: {}, &block)
+        def initialize(clock:, reset: nil, reset_active_low: Sequential.active_low_reset_name?(reset), reset_values: {}, &block)
           @clock = clock
           @reset = reset
+          @reset_active_low = reset_active_low
           @reset_values = reset_values
           @block = block
         end
@@ -146,16 +147,18 @@ module RHDL
       # These internal values are also loaded by the browser's minimal mruby
       # runtime, which has positional Struct constructors.
       SequentialAssign = Struct.new(:target, :expr)
-      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments)
+      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low)
 
       # Context for sequential evaluation
       class SequentialContext < Behavior::BehaviorContext
         attr_reader :registers
 
-        def initialize(component_class, clock:, reset: nil, reset_values: {}, parameters: {})
+        def initialize(component_class, clock:, reset: nil, reset_values: {}, parameters: {},
+                       reset_active_low: Sequential.active_low_reset_name?(reset))
           super(component_class, parameters: parameters)
           @clock = clock
           @reset = reset
+          @reset_active_low = reset_active_low
           @reset_values = reset_values
           @registers = {}
         end
@@ -193,7 +196,7 @@ module RHDL
           assignments = @assignments.map do |a|
             SequentialAssign.new(a.target.name, a.expr.to_ir(ir_cache))
           end
-          SequentialIR.new(@clock, @reset, @reset_values, assignments)
+          SequentialIR.new(@clock, @reset, @reset_values, assignments, @reset_active_low)
         end
       end
 
@@ -252,6 +255,7 @@ module RHDL
         #
         # @param clock [Symbol] The clock signal name
         # @param reset [Symbol, nil] Optional async reset signal
+        # @param reset_active_low [Boolean] Override reset polarity inferred from the signal name
         # @param reset_values [Hash] Values to set on reset
         # @param initial_values [Hash] Explicit power-on values, independent of the reset input
         #
@@ -265,11 +269,13 @@ module RHDL
         #     q <= d
         #   end
         #
-        def sequential(clock:, reset: nil, reset_values: {}, initial_values: {}, &block)
+        def sequential(clock:, reset: nil, reset_values: {}, initial_values: {},
+                       reset_active_low: Sequential.active_low_reset_name?(reset), &block)
           @_sequential_blocks ||= []
           @_sequential_blocks << SequentialBlock.new(
             clock: clock,
             reset: reset,
+            reset_active_low: reset_active_low,
             reset_values: reset_values,
             &block
           )
@@ -320,7 +326,7 @@ module RHDL
               needs_reset =
                 if seq_block.reset
                   reset_value = resolve_wire(seq_block.reset)&.get || 0
-                  if RHDL::DSL::Sequential.active_low_reset_name?(seq_block.reset)
+                  if seq_block.reset_active_low
                     reset_value == 0
                   else
                     reset_value == 1
@@ -541,6 +547,7 @@ module RHDL
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
+              reset_active_low: sequential_block.reset_active_low,
               reset_values: sequential_block.reset_values
             )
           end
@@ -558,6 +565,7 @@ module RHDL
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
+              reset_active_low: sequential_block.reset_active_low,
               reset_values: sequential_block.reset_values,
               parameters: parameters
             )

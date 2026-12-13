@@ -914,7 +914,7 @@ module RHDL
             sensitivity_list: [],
             reset: reset_info&.fetch(:name, nil),
             reset_active_low: reset_info&.fetch(:active_low, false) || false,
-            reset_values: default_reset_values_for_targets(target_widths.keys)
+            reset_values: llhd_reset_values(seq_statements, reset_info)
           )
           true
         rescue StandardError => e
@@ -1084,7 +1084,7 @@ module RHDL
               sensitivity_list: [],
               reset: reset_info&.fetch(:name, nil),
               reset_active_low: reset_info&.fetch(:active_low, false) || false,
-              reset_values: default_reset_values_for_targets(target_widths.keys)
+              reset_values: llhd_reset_values(seq_statements, reset_info)
             )
             passthrough_drive_lines.each do |line|
               parse_body_line(
@@ -2411,23 +2411,71 @@ module RHDL
             inverted_match = instructions.find do |instruction|
               instruction.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.xor\s+bin\s+#{Regexp.escape(token)}\s*,\s*%true\s*:\s*i1\z/)
             end
-            next unless inverted_match
-
-            inverted_token = inverted_match.match(/\A(#{SSA_TOKEN_PATTERN})/)[1]
+            # circt-verilog checks previous & ~current for negedge and
+            # ~previous & current for posedge.
+            edge_token = inverted_match ? inverted_match.split.first : token
             next unless instructions.any? do |instruction|
-              instruction.match(/\A#{SSA_TOKEN_PATTERN}\s*=\s*comb\.and\s+bin\s+#{SSA_TOKEN_PATTERN}\s*,\s*#{Regexp.escape(inverted_token)}\s*:\s*i1\z/)
+              instruction.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*comb\.and\s+bin\s+#{SSA_TOKEN_PATTERN}\s*,\s*#{Regexp.escape(edge_token)}\s*:\s*i1\z/)
             end
 
-            return { name: signal_name, active_low: true }
+            return { name: signal_name, active_low: !inverted_match.nil? }
           end
 
           nil
         end
 
-        def default_reset_values_for_targets(targets)
-          Array(targets).each_with_object({}) do |target, acc|
-            acc[target.to_s] = 0
+        # LLHD returns a separate value and write-enable for each drive.
+        # Only an unconditional constant drive on the asserted branch is an
+        # async preset. A disabled drive must retain its old value.
+        def llhd_reset_values(statements, reset, values = {}, memo = {}.compare_by_identity)
+          return {} unless reset
+
+          statements.each do |stmt|
+            case stmt
+            when IR::SeqAssign
+              value = llhd_reset_literal(stmt.expr, reset, memo)
+              if value
+                values[stmt.target.to_s] = value.value
+              else
+                values.delete(stmt.target.to_s)
+              end
+            when IR::If
+              cond = llhd_reset_literal(stmt.condition, reset, memo)
+              if cond
+                selected = cond.value.zero? ? stmt.else_statements : stmt.then_statements
+                llhd_reset_values(Array(selected), reset, values, memo)
+              else
+                collect_seq_targets([stmt]).each_key { |name| values.delete(name) }
+              end
+            end
           end
+          values
+        end
+
+        def llhd_reset_literal(expr, reset, memo)
+          return memo[expr] if memo.key?(expr)
+
+          memo[expr] =
+            case expr
+            when IR::Literal then expr
+            when IR::Signal
+              if expr.name.to_s == reset[:name]
+                import_literal(value: reset[:active_low] ? 0 : 1, width: 1)
+              end
+            when IR::Mux
+              test = llhd_reset_literal(expr.condition, reset, memo)
+              llhd_reset_literal(test.value.zero? ? expr.when_false : expr.when_true, reset, memo) if test
+            when IR::BinaryOp
+              left = llhd_reset_literal(expr.left, reset, memo)
+              right = llhd_reset_literal(expr.right, reset, memo)
+              if expr.op == :& && (literal_zero?(left) || literal_zero?(right))
+                import_literal(value: 0, width: expr.width)
+              elsif expr.op == :| && expr.width == 1 && (literal_one?(left) || literal_one?(right))
+                import_literal(value: 1, width: 1)
+              else
+                fold_literal_binary_expr(left: left, right: right, op: expr.op, width: expr.width)
+              end
+            end
         end
 
         def explicit_register_reset(value_map, token, reset_value)

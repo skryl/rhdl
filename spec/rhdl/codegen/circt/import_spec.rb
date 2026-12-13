@@ -458,6 +458,38 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(result.modules.first.processes.first.statements.first.expr).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
     end
 
+    { 'negedge' => '!rst', 'posedge' => 'rst' }.each do |edge, condition|
+      it "recovers nonzero LLHD #{edge} reset values only for registers assigned on reset" do
+        Dir.mktmpdir do |dir|
+          source = File.join(dir, 'bridge.v')
+          path = File.join(dir, 'bridge.mlir')
+          File.write(source, <<~VERILOG)
+            module bridge(input clk, input rst, input [4:0] data,
+                          output reg [4:0] state, output reg [4:0] held, output reg ready);
+              always @(posedge clk or #{edge} rst)
+                if (#{condition}) begin state <= 4; ready <= 1; end
+                else begin state <= data; held <= state; ready <= 0; end
+            endmodule
+          VERILOG
+          tool = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: source, out_path: path)
+          expect(tool[:success]).to be(true), tool[:stderr]
+          result = described_class.from_mlir(File.read(path), strict: true)
+          expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+          process = result.modules.first.processes.first
+          expect(process.reset).to eq('rst')
+          expect(process.reset_active_low).to eq(edge == 'negedge')
+          expect(process.reset_values).to eq('state' => 4, 'ready' => 1)
+
+          raised = RHDL::Codegen::CIRCT::Raise.to_sources(result.modules.first, top: 'bridge', strict: true)
+          scope = Module.new
+          scope.module_eval(raised.sources.fetch('bridge'))
+          recompiled = scope.const_get(:Bridge).to_circt_nodes.processes.first
+          expect(recompiled.reset_active_low).to eq(process.reset_active_low)
+          expect(recompiled.reset_values.transform_keys(&:to_s)).to eq(process.reset_values)
+        end
+      end
+    end
+
     it 'captures active-low LLHD wait/reset metadata on imported clocked processes' do
       mlir = <<~MLIR
         hw.module @result_yield_bind(in %din : i1, in %clk : i1, in %rst_l : i1, in %se : i1, in %si : i1, out q : i1) {

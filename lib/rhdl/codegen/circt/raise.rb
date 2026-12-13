@@ -1019,7 +1019,12 @@ module RHDL
           header = "  sequential clock: :#{sanitize_name(process.clock || :clk)}"
           if process.reset
             values = reset_values.empty? ? default_reset_values_for_targets(target_order) : reset_values
-            header << ", reset: :#{sanitize_name(process.reset)}, reset_values: #{format_register_values(values)}"
+            reset = sanitize_name(process.reset)
+            header << ", reset: :#{reset}"
+            if process.reset_active_low != RHDL::DSL::Sequential.active_low_reset_name?(reset)
+              header << ", reset_active_low: #{!!process.reset_active_low}"
+            end
+            header << ", reset_values: #{format_register_values(values)}"
           end
           presets = target_order.each_with_object({}) do |target, values|
             key = sanitize_name(target)

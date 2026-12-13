@@ -387,7 +387,7 @@ module RHDL
               )
             end
 
-            if RHDL::DSL::Sequential.active_low_reset_name?(seq_ir.reset)
+            if seq_ir.reset_active_low
               [RHDL::Codegen::CIRCT::IR::If.new(
                 condition: reset_signal,
                 then_statements: normal_statements,
@@ -410,7 +410,7 @@ module RHDL
             clocked: true,
             clock: seq_ir.clock,
             reset: seq_ir.reset,
-            reset_active_low: !!(seq_ir.reset && RHDL::DSL::Sequential.active_low_reset_name?(seq_ir.reset)),
+            reset_active_low: !!(seq_ir.reset && seq_ir.reset_active_low),
             reset_values: seq_ir.reset_values.dup
           )
         end
