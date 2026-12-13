@@ -15,7 +15,7 @@ module AO486SpecSupport
           workspace_dir: File.join(root, 'workspace'),
           keep_workspace: true,
           maintain_directory_structure: false,
-          patches_dir: importer::DEFAULT_PATCHES_ROOT
+          patch_profile: :parity
         ).run
         unless result.success?
           details = result.diagnostics + result.raise_diagnostics.map(&:message)

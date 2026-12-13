@@ -16,7 +16,8 @@ module RHDL
         class SystemImporter
           DEFAULT_REFERENCE_ROOT = File.expand_path('../../reference', __dir__)
           DEFAULT_COMMON_MEMORIES_ROOT = File.expand_path('../../../common/memories', __dir__)
-          DEFAULT_PATCHES_ROOT = File.expand_path('../../patches/active', __dir__)
+          PATCHES_ROOT = File.expand_path('../../patches', __dir__)
+          DEFAULT_PATCHES_ROOT = File.join(PATCHES_ROOT, 'parity')
           DEFAULT_SOURCE_PATH = File.join(DEFAULT_REFERENCE_ROOT, 'rtl', 'system.v')
           DEFAULT_TOP = 'system'
           DEFAULT_IMPORT_STRATEGY = :stubbed
@@ -975,8 +976,8 @@ module RHDL
           def prepare_import_source_tree(workspace, diagnostics:, command_log:)
             @prepared_source_search_root = source_search_root
             @prepared_source_path = source_path
-            patch_roots = resolved_patch_roots
-            return { success: true, patch_files: [] } if patch_roots.empty?
+            patch_files = resolved_patch_files
+            return { success: true, patch_files: [] } if patch_files.empty?
 
             unless tool_available?('patch')
               diagnostics << 'Required tool not found: patch'
@@ -993,7 +994,6 @@ module RHDL
               File.binwrite(path, source) if source.gsub!("\r\n", "\n")
             end
 
-            patch_files = patch_roots.flat_map { |root| patch_series_files(root) }
             relative_source_path = path_relative_to_root(source_path, source_search_root)
 
             patch_files.each do |patch_path|
@@ -1053,27 +1053,24 @@ module RHDL
             profiles = []
             profiles << patch_profile unless patch_profile.nil?
             profiles.concat(Array(patch_profiles))
-            profiles = profiles.flatten.compact.map { |entry| entry.to_s.strip }.reject(&:empty?)
+            profiles = profiles.flatten.compact.map { |entry| entry.to_s.strip }.reject(&:empty?).uniq
             profiles.each { |name| resolve_patch_profile_dir(name) }
             profiles.freeze
           end
 
-          def resolved_patch_roots
+          def resolved_patch_files
             roots = patch_profiles.map { |name| resolve_patch_profile_dir(name) }
             roots << patches_dir if patches_dir
-            roots
+            # Parity also contains the trace instrumentation from tooling.
+            # Apply a shared patch just once when combining profiles.
+            roots.flat_map { |root| patch_series_files(root) }.uniq { |file| File.realpath(file) }
           end
 
-          def resolve_patch_profile_dir(profile_name)
-            path = File.join(ao486_patches_root, profile_name.to_s)
-            expanded = File.expand_path(path)
-            raise ArgumentError, "AO486 patch profile not found: #{profile_name} (#{expanded})" unless Dir.exist?(expanded)
+          def resolve_patch_profile_dir(name)
+            path = File.join(PATCHES_ROOT, name)
+            return path if name.match?(/\A[[:alnum:]_-]+\z/) && Dir.exist?(path)
 
-            expanded
-          end
-
-          def ao486_patches_root
-            DEFAULT_PATCHES_ROOT
+            raise ArgumentError, "AO486 patch profile not found: #{name}"
           end
 
           def helper_include_source_root(root)

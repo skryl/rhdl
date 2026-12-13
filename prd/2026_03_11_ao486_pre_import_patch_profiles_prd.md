@@ -2,7 +2,13 @@
 
 ## Status
 
-In Progress - 2026-03-11
+Completed on 2026-12-13
+
+The runner and parity tests use the same staged RTL. The importer applies
+the trace and prefetch patches before invoking CIRCT and leaves the reference
+tree unchanged. The DOS 6.22 boot and keyboard checks passed on Verilator.
+See the [cutover verification](2026_03_11_ao486_verilog_patch_profile_cutover_prd.md)
+for the shared profile and regression results.
 
 ## Context
 
@@ -117,7 +123,7 @@ Exit Criteria:
 - [x] Add parity patch profile and cut over trace/parity runners/specs.
 - [x] Add runner patch profile and cut over DOS/headless runners.
 - [x] Remove AO486 post-Verilog structural rewrites.
-- [ ] Resume Verilator DOS boot debugging on the patched runner flow.
+- [x] Resume Verilator DOS boot debugging on the patched runner flow.
 
 ## Update 2026-03-11
 

@@ -37,7 +37,7 @@ RSpec.describe 'AO486 CPU parity-package final architectural state parity', slow
       workspace_dir: workspace,
       keep_workspace: true,
       maintain_directory_structure: false,
-      patches_dir: RHDL::Examples::AO486::Import::CpuImporter::DEFAULT_PATCHES_ROOT
+      patch_profile: :parity
     ).run
   end
 

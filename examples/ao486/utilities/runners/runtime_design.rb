@@ -25,7 +25,7 @@ module RHDL
             workspace_dir: File.join(root, 'workspace'),
             keep_workspace: true,
             import_strategy: :tree,
-            patches_dir: Import::CpuImporter::DEFAULT_PATCHES_ROOT,
+            patch_profile: :parity,
             strict: false
           ).run
           unless result.success?

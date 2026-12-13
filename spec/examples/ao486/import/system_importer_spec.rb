@@ -97,6 +97,26 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
     end.to raise_error(ArgumentError, /requires a non-empty top/)
   end
 
+  it 'resolves the shared parity profile once, even alongside its tooling subset' do
+    importer = described_class.new(
+      output_dir: '/tmp/rhdl_ao486_out', patch_profile: :parity, patch_profiles: %i[tooling parity]
+    )
+    expect(importer.patch_profiles).to eq(%w[parity tooling])
+    files = importer.send(:resolved_patch_files)
+    expect(files.map { |path| File.basename(path).split('-').first }).to eq(%w[0001 0002 0003 0006])
+    expect(files.map { |path| File.realpath(path) }).to eq(
+      Dir[File.join(described_class::DEFAULT_PATCHES_ROOT, '*.patch')].sort.map { |path| File.realpath(path) }
+    )
+  end
+
+  it 'accepts named patch profiles only and reserves custom paths for patches_dir' do
+    %w[unknown .. ../tooling].each do |profile|
+      expect do
+        described_class.new(output_dir: '/tmp/rhdl_ao486_out', patch_profile: profile)
+      end.to raise_error(ArgumentError, /patch profile not found/)
+    end
+  end
+
   it 'rejects a missing patches_dir' do
     expect do
       described_class.new(output_dir: '/tmp/rhdl_ao486_out', patches_dir: '/tmp/does_not_exist')

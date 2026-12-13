@@ -2,7 +2,18 @@
 
 ## Status
 
-In Progress - 2026-03-11
+Completed on 2026-12-13
+
+The named `parity` profile now supplies one checked-in patch set for the CPU
+importer, the trace package and all three DOS runners. The `tooling` and
+`non_tooling` subsets reference those same files. Combining profiles applies
+a shared patch once. Custom directories remain available via `patches_dir`.
+
+Two tests reproduced the broken profile lookup and path validation.
+All 26 importer, patch and package tests then passed. All four Verilator
+boot checks passed, including DOS 6.22 and keyboard input at the prompt.
+Arcilator also booted the same image and processed `VER`. Both preserve
+the DOS-installed INT 2Ah vector.
 
 ## Context
 
@@ -115,7 +126,7 @@ Exit Criteria:
 - [x] Retarget AO486 runners to patch-profiled imports.
 - [x] Update AO486 specs/helpers to the patch-profiled boundary.
 - [x] Remove obsolete AO486 post-import rewrite helpers from production/test paths.
-- [ ] Run targeted AO486 validation and resume Verilator DOS debugging.
+- [x] Run targeted AO486 validation and resume Verilator DOS debugging.
 
 ## Update - 2026-03-11
 
