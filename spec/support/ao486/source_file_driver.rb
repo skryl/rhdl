@@ -13,21 +13,14 @@ module RHDL
     module AO486
       module Unit
         module SourceFileDriver
-          # Keep the parity helper's normalization rules, but hash each node once.
-          # A shared mux subgraph can have exponentially many paths to its leaves.
-          class ExpressionSignatures
-            include Sparc64ParityHelper
-            public :process_signature
-
-            def initialize
-              @digests = {}.compare_by_identity
-            end
-
-            def expr_signature(expr)
-              @digests[expr] ||= Digest::SHA256.hexdigest(JSON.generate(super(expand_comparison(expr))))
-            end
+          class ExpressionSignatures < Sparc64ParityHelper::ModuleSignature
+            public :process_signature, :expr_signature
 
             private
+
+            def expr_fields(expr)
+              super(expand_comparison(expr))
+            end
 
             # Raised DSL uses strict comparison OR equality for inclusive
             # comparisons because <= also assigns to an output proxy.

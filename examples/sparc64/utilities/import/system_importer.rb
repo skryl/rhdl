@@ -652,6 +652,14 @@ module RHDL
               text = ensure_lsu_imiss_ack_staging(text)
             when 'lsu.v'
               text = ensure_lsu_imiss_ack_wiring(text)
+            when 'bw_r_rf32x152b.v'
+              # The FPGA model uses a blocking write in a separate posedge
+              # block. Verilator observes the new word on a collision, while
+              # seq.firmem leaves read-during-write undefined. Make the
+              # forwarding path explicit before inferring the memory.
+              text.sub!('dfq_mem[wr_adr] = din;', 'dfq_mem[wr_adr] <= din;')
+              text.sub!('dout[151:0] <= dfq_mem[rd_adr[4:0]];',
+                        'dout[151:0] <= (wr_vld && wr_adr == rd_adr) ? din : dfq_mem[rd_adr[4:0]];')
             when 'bw_r_tlb_fpga.v'
               text = elaborate_tlb_comparators(text)
             when 'bw_r_irf.v'

@@ -210,6 +210,8 @@ RSpec.describe RHDL::Examples::SPARC64::Import::SystemImporter do
               expect(source).not_to be_nil
               expect(support_stubs_source).not_to include("module #{mod}(")
             end
+            rf = File.join(workspace, 'mixed_sources', 'T1-common', 'srams', 'bw_r_rf32x152b.v')
+            expect(File.read(rf)).to include('dfq_mem[wr_adr] <= din;', '(wr_vld && wr_adr == rd_adr) ? din :')
             tlb = File.join(workspace, 'mixed_sources', 'T1-common', 'srams', 'bw_r_tlb_fpga.v')
             expect(File.read(tlb)).to include('tte_tag_ram2[rhdl_index]', 'assign pgnum_g[29:0] = pgnum_m[29:0];')
           end

@@ -906,120 +906,146 @@ module Sparc64ParityHelper
     stable_sort(modules.map { |mod| [mod.name.to_s, semantic_signature_for_module(mod)] })
   end
 
-  def semantic_signature_for_module(mod)
-    {
-      parameters: stable_sort((mod.parameters || {}).map { |key, value| [key.to_s, value] }),
-      ports: stable_sort(mod.ports.map { |port| [port.direction.to_s, port.width.to_i] }),
-      regs: stable_sort(mod.regs.map { |reg| [reg.width.to_i, reg.reset_value] }),
-      assigns: stable_sort(mod.assigns.map { |assign| expr_signature(assign.expr) }),
-      processes: stable_sort(mod.processes.map { |process| process_signature(process) }),
-      instances: stable_sort(mod.instances.map { |inst| instance_signature(inst) })
-    }
-  end
-
-  def process_signature(process)
-    {
-      clocked: !!process.clocked,
-      statements: Array(process.statements).map { |stmt| statement_signature(stmt) }
-    }
-  end
-
-  def statement_signature(stmt)
-    case stmt
-    when RHDL::Codegen::CIRCT::IR::SeqAssign
-      [:seq_assign, expr_signature(stmt.expr)]
-    when RHDL::Codegen::CIRCT::IR::If
-      [
-        :if,
-        expr_signature(stmt.condition),
-        Array(stmt.then_statements).map { |s| statement_signature(s) },
-        Array(stmt.else_statements).map { |s| statement_signature(s) }
-      ]
-    else
-      [:stmt, stmt.class.name]
-    end
-  end
-
-  def instance_signature(inst)
-    {
-      module: inst.module_name.to_s,
-      parameters: stable_sort((inst.parameters || {}).map { |key, value| [key.to_s, value] }),
-      connections: stable_sort(
-        Array(inst.connections).map { |conn| [conn.direction.to_s, conn.port_name.to_s] }
-      )
-    }
-  end
-
-  def expr_signature(expr)
-    case expr
-    when RHDL::Codegen::CIRCT::IR::Signal
-      [:signal, expr.width.to_i]
-    when RHDL::Codegen::CIRCT::IR::Literal
-      [:literal, expr.width.to_i, expr.value.to_i & ((1 << expr.width.to_i) - 1)]
-    when RHDL::Codegen::CIRCT::IR::UnaryOp
-      [:unary, expr.op.to_s, expr.width.to_i, expr_signature(expr.operand)]
-    when RHDL::Codegen::CIRCT::IR::BinaryOp
-      left = expr_signature(expr.left)
-      right = expr_signature(expr.right)
-      left, right = stable_sort([left, right]) if commutative_binop?(expr.op)
-      [:binary, expr.op.to_s, expr.width.to_i, left, right]
-    when RHDL::Codegen::CIRCT::IR::Mux
-      [:mux, expr.width.to_i, expr_signature(expr.condition), expr_signature(expr.when_true), expr_signature(expr.when_false)]
-    when RHDL::Codegen::CIRCT::IR::Concat
-      [:concat, expr.width.to_i, expr.parts.map { |part| expr_signature(part) }]
-    when RHDL::Codegen::CIRCT::IR::Slice
-      reduced = reduced_slice_signature(expr)
-      return reduced if reduced
-
-      [:slice, expr.width.to_i, expr_signature(expr.base), expr.range.min, expr.range.max]
-    when RHDL::Codegen::CIRCT::IR::Resize
-      [:resize, expr.width.to_i, expr_signature(expr.expr)]
-    when RHDL::Codegen::CIRCT::IR::Case
-      cases = stable_sort(expr.cases.map { |key, value| [key, expr_signature(value)] })
-      [:case, expr.width.to_i, expr_signature(expr.selector), cases, expr_signature(expr.default)]
-    when RHDL::Codegen::CIRCT::IR::MemoryRead
-      [:memory_read, expr.memory.to_s, expr.width.to_i, expr_signature(expr.addr)]
-    else
-      width = expr.respond_to?(:width) ? expr.width.to_i : nil
-      [:expr, expr.class.name, width]
-    end
-  end
-
-  def reduced_slice_signature(expr)
-    return nil unless expr.range.min == 0
-    return nil unless expr.range.max == (expr.width.to_i - 1)
-    return nil unless expr.base.is_a?(RHDL::Codegen::CIRCT::IR::BinaryOp)
-
-    bin = expr.base
-    left = maybe_unpadded_operand_signature(bin.left, expr.width.to_i)
-    right = maybe_unpadded_operand_signature(bin.right, expr.width.to_i)
-    return nil unless left && right
-
-    left, right = stable_sort([left, right]) if commutative_binop?(bin.op)
-    [:binary, bin.op.to_s, expr.width.to_i, left, right]
-  end
-
-  def maybe_unpadded_operand_signature(expr, width)
-    return expr_signature(expr) if expr.respond_to?(:width) && expr.width.to_i == width
-
-    return nil unless expr.is_a?(RHDL::Codegen::CIRCT::IR::Concat)
-    return nil unless expr.width.to_i == width + 1
-    return nil unless expr.parts.length == 2
-
-    high, low = expr.parts
-    return nil unless high.is_a?(RHDL::Codegen::CIRCT::IR::Literal)
-    return nil unless high.width.to_i == 1 && high.value.to_i.zero?
-    return nil unless low.respond_to?(:width) && low.width.to_i == width
-
-    expr_signature(low)
-  end
-
   def stable_sort(items)
     items.sort_by { |item| Marshal.dump(item) }
   end
 
-  def commutative_binop?(op)
-    %i[+ * & | ^ == !=].include?(op.to_sym)
+  def semantic_signature_for_module(mod)
+    ModuleSignature.new.signature(mod)
+  end
+
+  # An expression is a DAG, particularly for the TLB comparator tree.
+  # Fingerprint children once so sorting a parent never re-expands its inputs.
+  class ModuleSignature
+    def initialize
+      @expressions = {}.compare_by_identity
+    end
+
+    def signature(mod)
+      {
+        parameters: stable_sort((mod.parameters || {}).map { |key, value| [key.to_s, value] }),
+        ports: stable_sort(mod.ports.map { |port| [port.direction.to_s, port.width.to_i] }),
+        regs: stable_sort(mod.regs.map { |reg| [reg.width.to_i, reg.reset_value] }),
+        memories: stable_sort(mod.memories.map { |mem| [mem.name.to_s, mem.depth, mem.width, mem.initial_data] }),
+        writes: mod.write_ports.map do |port|
+          [port.memory.to_s, port.clock.to_s, expr_signature(port.addr), expr_signature(port.data), expr_signature(port.enable)]
+        end,
+        assigns: stable_sort(mod.assigns.map { |assign| expr_signature(assign.expr) }),
+        processes: stable_sort(mod.processes.map { |process| process_signature(process) }),
+        instances: stable_sort(mod.instances.map { |inst| instance_signature(inst) })
+      }
+    end
+
+    private
+
+    def process_signature(process)
+      {
+        clocked: !!process.clocked,
+        statements: Array(process.statements).map { |stmt| statement_signature(stmt) }
+      }
+    end
+
+    def statement_signature(stmt)
+      case stmt
+      when RHDL::Codegen::CIRCT::IR::SeqAssign
+        [:seq_assign, expr_signature(stmt.expr)]
+      when RHDL::Codegen::CIRCT::IR::If
+        [
+          :if,
+          expr_signature(stmt.condition),
+          Array(stmt.then_statements).map { |s| statement_signature(s) },
+          Array(stmt.else_statements).map { |s| statement_signature(s) }
+        ]
+      else
+        [:stmt, stmt.class.name]
+      end
+    end
+
+    def instance_signature(inst)
+      {
+        module: inst.module_name.to_s,
+        parameters: stable_sort((inst.parameters || {}).map { |key, value| [key.to_s, value] }),
+        connections: stable_sort(
+          Array(inst.connections).map { |conn| [conn.direction.to_s, conn.port_name.to_s] }
+        )
+      }
+    end
+
+    def expr_signature(expr)
+      @expressions[expr] ||= Digest::SHA256.hexdigest(JSON.generate(expr_fields(expr)))
+    end
+
+    def expr_fields(expr)
+      case expr
+      when RHDL::Codegen::CIRCT::IR::Signal
+        [:signal, expr.width.to_i]
+      when RHDL::Codegen::CIRCT::IR::Literal
+        [:literal, expr.width.to_i, expr.value.to_i & ((1 << expr.width.to_i) - 1)]
+      when RHDL::Codegen::CIRCT::IR::UnaryOp
+        [:unary, expr.op.to_s, expr.width.to_i, expr_signature(expr.operand)]
+      when RHDL::Codegen::CIRCT::IR::BinaryOp
+        left = expr_signature(expr.left)
+        right = expr_signature(expr.right)
+        left, right = stable_sort([left, right]) if commutative_binop?(expr.op)
+        [:binary, expr.op.to_s, expr.width.to_i, left, right]
+      when RHDL::Codegen::CIRCT::IR::Mux
+        [:mux, expr.width.to_i, expr_signature(expr.condition), expr_signature(expr.when_true), expr_signature(expr.when_false)]
+      when RHDL::Codegen::CIRCT::IR::Concat
+        [:concat, expr.width.to_i, expr.parts.map { |part| expr_signature(part) }]
+      when RHDL::Codegen::CIRCT::IR::Slice
+        reduced = reduced_slice_signature(expr)
+        return reduced if reduced
+
+        [:slice, expr.width.to_i, expr_signature(expr.base), expr.range.min, expr.range.max]
+      when RHDL::Codegen::CIRCT::IR::Resize
+        [:resize, expr.width.to_i, expr_signature(expr.expr)]
+      when RHDL::Codegen::CIRCT::IR::Case
+        cases = stable_sort(expr.cases.map { |key, value| [key, expr_signature(value)] })
+        [:case, expr.width.to_i, expr_signature(expr.selector), cases, expr_signature(expr.default)]
+      when RHDL::Codegen::CIRCT::IR::MemoryRead
+        [:memory_read, expr.memory.to_s, expr.width.to_i, expr_signature(expr.addr)]
+      else
+        width = expr.respond_to?(:width) ? expr.width.to_i : nil
+        [:expr, expr.class.name, width]
+      end
+    end
+
+    def reduced_slice_signature(expr)
+      return nil unless expr.range.min == 0
+      return nil unless expr.range.max == (expr.width.to_i - 1)
+      return nil unless expr.base.is_a?(RHDL::Codegen::CIRCT::IR::BinaryOp)
+
+      bin = expr.base
+      left = maybe_unpadded_operand_signature(bin.left, expr.width.to_i)
+      right = maybe_unpadded_operand_signature(bin.right, expr.width.to_i)
+      return nil unless left && right
+
+      left, right = stable_sort([left, right]) if commutative_binop?(bin.op)
+      [:binary, bin.op.to_s, expr.width.to_i, left, right]
+    end
+
+    def maybe_unpadded_operand_signature(expr, width)
+      return expr_signature(expr) if expr.respond_to?(:width) && expr.width.to_i == width
+
+      return nil unless expr.is_a?(RHDL::Codegen::CIRCT::IR::Concat)
+      return nil unless expr.width.to_i == width + 1
+      return nil unless expr.parts.length == 2
+
+      high, low = expr.parts
+      return nil unless high.is_a?(RHDL::Codegen::CIRCT::IR::Literal)
+      return nil unless high.width.to_i == 1 && high.value.to_i.zero?
+      return nil unless low.respond_to?(:width) && low.width.to_i == width
+
+      expr_signature(low)
+    end
+
+    def stable_sort(items)
+      Sparc64ParityHelper.stable_sort(items)
+    end
+
+    def commutative_binop?(op)
+      %i[+ * & | ^ == !=].include?(op.to_sym)
+    end
   end
 
   def infer_expected_rhdl_level(verilog_source, module_name:, actual_level: nil)

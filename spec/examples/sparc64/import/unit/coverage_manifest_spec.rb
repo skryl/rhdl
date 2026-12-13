@@ -6,8 +6,8 @@ require_relative 'coverage_manifest'
 
 RSpec.describe RHDL::Examples::SPARC64::Unit do
   it 'locks the current W1 mirrored coverage baseline' do
-    expect(described_class::COVERED_SOURCE_FILE_COUNT).to eq(184)
-    expect(described_class::COVERED_MODULE_COUNT).to eq(230)
+    expect(described_class::COVERED_SOURCE_FILE_COUNT).to eq(190)
+    expect(described_class::COVERED_MODULE_COUNT).to eq(240)
   end
 
   it 'keeps representative source groupings locked' do
