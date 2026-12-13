@@ -13,6 +13,9 @@ module Sparc64IntegrationSupport
   }.freeze
 
   REQUIRED_HEADLESS_METHODS = %i[
+    sim
+    close
+    trace_supported?
     load_benchmark
     reset
     run_until_complete
@@ -25,6 +28,7 @@ module Sparc64IntegrationSupport
   ].freeze
 
   REQUIRED_BACKEND_METHODS = %i[
+    sim
     reset!
     load_images
     run_until_complete
@@ -51,6 +55,13 @@ module Sparc64IntegrationSupport
     write_data
     read_data
   ].freeze
+
+  def self.included(group)
+    group.after do
+      # Do not keep simulator memories alive until a later garbage collection.
+      @sparc64_runners&.reverse_each(&:close)
+    end
+  end
 
   def expect_runner_contract!(runner)
     expect(runner).to respond_to(*REQUIRED_HEADLESS_METHODS)
@@ -127,7 +138,32 @@ module Sparc64IntegrationSupport
     args = { mode: mode }
     args[:sim] = sim if sim
     args.merge!(kwargs)
-    sparc64_headless_runner_class.new(**args)
+    runner = sparc64_headless_runner_class.new(**args)
+    (@sparc64_runners ||= []) << runner
+    runner
+  end
+
+  # Equal traces alone cannot distinguish two good runs from two empty or
+  # identically truncated ones. Check each runner against the software result.
+  def expect_benchmark_trace!(runner, program_name)
+    expect_runner_contract!(runner)
+    program = RHDL::Examples::SPARC64::Integration::Programs.fetch(program_name)
+    runner.load_benchmark(program_name)
+    result = normalize_run_result(
+      runner.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 100_000)
+    )
+    expect(result).to include(completed: true, boot_handoff_seen: true, secondary_core_parked: true)
+    expect(runner.mailbox_status).to eq(1)
+    expect(runner.mailbox_value).to eq(expected_benchmark_value(program_name))
+    expect(runner.unmapped_accesses).to be_empty
+
+    trace = normalize_wishbone_trace(runner.wishbone_trace)
+    expect(trace.length).to be >= 8
+    dram = PROGRAM_BASE...RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE
+    expect(trace.any? { |event| dram.cover?(event[:addr]) }).to be(true)
+    expect(trace.any? { |event| event[:addr] == MAILBOX_STATUS_ADDR }).to be(true)
+    expect(trace.any? { |event| event[:addr] == MAILBOX_VALUE_ADDR }).to be(true)
+    trace
   end
 
   def benchmark_handoff_trace(trace)

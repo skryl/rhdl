@@ -99,3 +99,9 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   A live server check covered GET, HEAD, assets and isolation headers. The
   static index checksum was stable across the tests and three consecutive
   browser runs passed the memory and console assertions.
+- **Native HDL trace** — SPARC64 initially lost the high word of a
+  Wishbone input and returned zero when reading by index. Both hardware
+  simulators now preserve all 64 bits through named I/O, indexed I/O and VCD.
+  Both full-chip trace tests and 213 runner, ABI and trace tests passed.
+  Four injected incorrect results with empty traces reproduced a gap in
+  parity checks. All four now fail on the independent mailbox expectation.

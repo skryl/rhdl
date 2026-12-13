@@ -13,26 +13,8 @@ RSpec.describe 'SPARC64 staged-Verilog benchmark smoke', slow: true do
       skip_unless_verilator!
       skip_unless_program_toolchain!
 
-      program = RHDL::Examples::SPARC64::Integration::Programs.fetch(program_name)
       runner = build_headless_runner(mode: :verilog, verilator_source: :staged_verilog)
-      expect_runner_contract!(runner)
-
-      runner.load_benchmark(program_name)
-      result = normalize_run_result(
-        runner.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 100_000)
-      )
-      trace = normalize_wishbone_trace(runner.wishbone_trace)
-
-      expect(result[:completed]).to eq(true), "program=#{program_name}"
-      expect(result[:boot_handoff_seen]).to eq(true), "program=#{program_name}"
-      expect(result[:secondary_core_parked]).to eq(true), "program=#{program_name}"
-      expect(runner.mailbox_status).to eq(1), "program=#{program_name}"
-      expect(runner.mailbox_value).to eq(expected_benchmark_value(program_name)), "program=#{program_name}"
-      expect(Array(runner.unmapped_accesses)).to eq([]), "program=#{program_name}"
-      expect(trace.length).to be >= 8, "program=#{program_name}"
-      expect(trace.any? { |event| event[:addr].to_i >= Sparc64IntegrationSupport::PROGRAM_BASE }).to eq(true), "program=#{program_name}"
-      expect(trace.any? { |event| event[:addr].to_i == Sparc64IntegrationSupport::MAILBOX_STATUS_ADDR }).to eq(true), "program=#{program_name}"
-      expect(trace.any? { |event| event[:addr].to_i == Sparc64IntegrationSupport::MAILBOX_VALUE_ADDR }).to eq(true), "program=#{program_name}"
+      expect_benchmark_trace!(runner, program_name)
     end
   end
 

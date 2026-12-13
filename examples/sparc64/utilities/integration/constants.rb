@@ -16,6 +16,25 @@ module RHDL
         SUCCESS_STATUS = 0x0000_0000_0000_0001
         FAILURE_STATUS = 0xFFFF_FFFF_FFFF_FFFF
 
+        # The order here is also the public signal index order in the native
+        # ABI. Both HDL wrappers expose the same bus including its inputs.
+        INPUT_SIGNAL_WIDTHS = {
+          'sys_clock_i' => 1,
+          'sys_reset_i' => 1,
+          'eth_irq_i' => 1,
+          'wbm_ack_i' => 1,
+          'wbm_data_i' => 64
+        }.freeze
+
+        OUTPUT_SIGNAL_WIDTHS = {
+          'wbm_cycle_o' => 1,
+          'wbm_strobe_o' => 1,
+          'wbm_we_o' => 1,
+          'wbm_sel_o' => 8,
+          'wbm_addr_o' => 64,
+          'wbm_data_o' => 64
+        }.freeze
+
         WishboneEvent = Struct.new(
           :cycle,
           :op,

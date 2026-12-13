@@ -33,23 +33,6 @@ module RHDL
 
         include Integration
 
-        INPUT_SIGNAL_WIDTHS = {
-          'sys_clock_i' => 1,
-          'sys_reset_i' => 1,
-          'eth_irq_i' => 1,
-          'wbm_ack_i' => 1,
-          'wbm_data_i' => 64
-        }.freeze
-
-        OUTPUT_SIGNAL_WIDTHS = {
-          'wbm_cycle_o' => 1,
-          'wbm_strobe_o' => 1,
-          'wbm_we_o' => 1,
-          'wbm_sel_o' => 8,
-          'wbm_addr_o' => 64,
-          'wbm_data_o' => 64
-        }.freeze
-
         SIGNAL_WIDTHS = INPUT_SIGNAL_WIDTHS.merge(OUTPUT_SIGNAL_WIDTHS).freeze
 
         # The S1 harness holds reset over 100 clock edges. Arcilator requires
@@ -389,6 +372,7 @@ module RHDL
           paths = [
             __FILE__,
             File.join(__dir__, 'wishbone_cycle.hpp'),
+            File.expand_path('../integration/constants.rb', __dir__),
             *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
           ]
           case source_kind
@@ -584,6 +568,14 @@ module RHDL
           signals = state_info.fetch(:signals)
           input_signal_names = INPUT_SIGNAL_WIDTHS.keys
           output_signal_names = OUTPUT_SIGNAL_WIDTHS.keys
+          input_writes = INPUT_SIGNAL_WIDTHS.map do |name, bits|
+            value = bits == 64 ? 'v' : "(v & #{(1 << bits) - 1}ULL)"
+            %(if (!std::strcmp(n, "#{name}")) { write_all_#{sanitize_macro(name)}(ctx->state, #{value}); return; })
+          end
+          port_reads = (input_signal_names + output_signal_names).map do |name|
+            macro = sanitize_macro(name)
+            %(if (!std::strcmp(n, "#{name}")) return read_bits(ctx->state, OFF_#{macro}, BITS_#{macro});)
+          end
           input_names_csv = input_signal_names.join(',')
           output_names_csv = output_signal_names.join(',')
 
@@ -844,23 +836,14 @@ module RHDL
 
             void sim_eval(void* sim) { #{module_name}_eval(static_cast<SimContext*>(sim)->state); }
 
-            void sim_poke(void* sim, const char* n, unsigned int v) {
+            void sim_poke(void* sim, const char* n, std::uint64_t v) {
               SimContext* ctx = static_cast<SimContext*>(sim);
-              if (!std::strcmp(n,"sys_clock_i")) write_all_SYS_CLOCK_I(ctx->state, v);
-              else if (!std::strcmp(n,"sys_reset_i")) write_all_SYS_RESET_I(ctx->state, v);
-              else if (!std::strcmp(n,"eth_irq_i")) write_all_ETH_IRQ_I(ctx->state, v);
-              else if (!std::strcmp(n,"wbm_ack_i")) write_all_WBM_ACK_I(ctx->state, v);
-              else if (!std::strcmp(n,"wbm_data_i")) write_all_WBM_DATA_I(ctx->state, (std::uint64_t)v);
+              #{input_writes.join("\n  ")}
             }
 
-            unsigned int sim_peek(void* sim, const char* n) {
+            std::uint64_t sim_peek(void* sim, const char* n) {
               SimContext* ctx = static_cast<SimContext*>(sim);
-              if (!std::strcmp(n,"wbm_cycle_o"))  return (unsigned int)read_bits(ctx->state, OFF_WBM_CYCLE_O, BITS_WBM_CYCLE_O);
-              if (!std::strcmp(n,"wbm_strobe_o")) return (unsigned int)read_bits(ctx->state, OFF_WBM_STROBE_O, BITS_WBM_STROBE_O);
-              if (!std::strcmp(n,"wbm_we_o"))     return (unsigned int)read_bits(ctx->state, OFF_WBM_WE_O, BITS_WBM_WE_O);
-              if (!std::strcmp(n,"wbm_sel_o"))    return (unsigned int)(read_bits(ctx->state, OFF_WBM_SEL_O, BITS_WBM_SEL_O) & 0xFFu);
-              if (!std::strcmp(n,"wbm_addr_o"))   return (unsigned int)(read_bits(ctx->state, OFF_WBM_ADDR_O, BITS_WBM_ADDR_O) & 0xFFFFFFFFu);
-              if (!std::strcmp(n,"wbm_data_o"))   return (unsigned int)(read_bits(ctx->state, OFF_WBM_DATA_O, BITS_WBM_DATA_O) & 0xFFFFFFFFu);
+              #{port_reads.join("\n  ")}
               return 0;
             }
 
@@ -873,7 +856,14 @@ module RHDL
               case SIM_SIGNAL_HAS: write_out_ulong(out_value, resolved_idx >= 0 ? 1ul : 0ul); return resolved_idx >= 0 ? 1 : 0;
               case SIM_SIGNAL_GET_INDEX: if (resolved_idx < 0) { write_out_ulong(out_value, 0ul); return 0; } write_out_ulong(out_value, (unsigned long)resolved_idx); return 1;
               case SIM_SIGNAL_PEEK: case SIM_SIGNAL_PEEK_INDEX: if (resolved_idx < 0 || !resolved_name) { write_out_ulong(out_value, 0ul); return 0; } write_out_ulong(out_value, (unsigned long)sim_peek(sim, resolved_name)); return 1;
-              case SIM_SIGNAL_POKE: case SIM_SIGNAL_POKE_INDEX: if (resolved_idx < 0 || !resolved_name) { write_out_ulong(out_value, 0ul); return 0; } sim_poke(sim, resolved_name, (unsigned int)value); write_out_ulong(out_value, 1ul); return 1;
+              case SIM_SIGNAL_POKE: case SIM_SIGNAL_POKE_INDEX:
+                if (resolved_idx < 0 || static_cast<unsigned int>(resolved_idx) >= k_input_signal_count || !resolved_name) {
+                  write_out_ulong(out_value, 0ul);
+                  return 0;
+                }
+                sim_poke(sim, resolved_name, value);
+                write_out_ulong(out_value, 1ul);
+                return 1;
               default: write_out_ulong(out_value, 0ul); return 0;
               }
             }

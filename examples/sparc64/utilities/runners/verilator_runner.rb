@@ -44,23 +44,6 @@ module RHDL
           keyword_init: true
         )
 
-        INPUT_SIGNAL_WIDTHS = {
-          'sys_clock_i' => 1,
-          'sys_reset_i' => 1,
-          'eth_irq_i' => 1,
-          'wbm_ack_i' => 1,
-          'wbm_data_i' => 64
-        }.freeze
-
-        OUTPUT_SIGNAL_WIDTHS = {
-          'wbm_cycle_o' => 1,
-          'wbm_strobe_o' => 1,
-          'wbm_we_o' => 1,
-          'wbm_sel_o' => 8,
-          'wbm_addr_o' => 64,
-          'wbm_data_o' => 64
-        }.freeze
-
         DEBUG_SIGNAL_WIDTHS = {
           'os2wb_inst__state' => 5,
           'os2wb_inst__cpx_ready' => 1,
@@ -416,6 +399,7 @@ module RHDL
             header_file,
             __FILE__,
             File.join(__dir__, 'wishbone_cycle.hpp'),
+            File.expand_path('../integration/constants.rb', __dir__),
             File.expand_path('../../../../lib/rhdl/codegen/verilog/sim/verilog_simulator.rb', __dir__),
             File.expand_path('../integration/staged_verilog_bundle.rb', __dir__)
           ].select { |path| File.exist?(path) }
@@ -525,6 +509,13 @@ module RHDL
           debug_reads = debug_signal_names.map do |name|
             %(if (!std::strcmp(n, "#{name}")) return static_cast<unsigned long long>(#{debug_signal_expression(name)});)
           end
+          input_writes = INPUT_SIGNAL_WIDTHS.map do |name, bits|
+            value = bits == 64 ? 'v' : "(v & #{(1 << bits) - 1}ULL)"
+            %(if (!std::strcmp(n, "#{name}")) { ctx->dut->#{name} = #{value}; return; })
+          end
+          port_reads = (input_signal_names + output_signal_names).map do |name|
+            %(if (!std::strcmp(n, "#{name}")) return ctx->dut->#{name};)
+          end
           input_names_csv = input_signal_names.join(',')
           output_names_csv = output_signal_names.join(',')
 
@@ -541,7 +532,7 @@ module RHDL
             void sim_wasm_dealloc(void* ptr, std::size_t size);
             void sim_reset(void* sim);
             void sim_eval(void* sim);
-            void sim_poke(void* sim, const char* name, unsigned int value);
+            void sim_poke(void* sim, const char* name, std::uint64_t value);
             unsigned long long sim_peek(void* sim, const char* name);
             int sim_get_caps(const void* sim, unsigned int* caps_out);
             int sim_signal(void* sim, unsigned int op, const char* name, unsigned int idx, unsigned long value, unsigned long* out_value);
@@ -900,24 +891,14 @@ module RHDL
               static_cast<SimContext*>(sim)->dut->eval();
             }
 
-            void sim_poke(void* sim, const char* n, unsigned int v) {
+            void sim_poke(void* sim, const char* n, std::uint64_t v) {
               SimContext* ctx = static_cast<SimContext*>(sim);
-              if (!std::strcmp(n, "sys_clock_i"))  ctx->dut->sys_clock_i = v;
-              else if (!std::strcmp(n, "sys_reset_i")) ctx->dut->sys_reset_i = v;
-              else if (!std::strcmp(n, "eth_irq_i"))   ctx->dut->eth_irq_i = v;
-              else if (!std::strcmp(n, "wbm_ack_i"))   ctx->dut->wbm_ack_i = v;
-              else if (!std::strcmp(n, "wbm_data_i"))  ctx->dut->wbm_data_i = static_cast<std::uint64_t>(v);
+              #{input_writes.join("\n  ")}
             }
 
             unsigned long long sim_peek(void* sim, const char* n) {
               SimContext* ctx = static_cast<SimContext*>(sim);
-              if (!std::strcmp(n, "wbm_cycle_o"))  return ctx->dut->wbm_cycle_o;
-              if (!std::strcmp(n, "wbm_strobe_o")) return ctx->dut->wbm_strobe_o;
-              if (!std::strcmp(n, "wbm_we_o"))     return ctx->dut->wbm_we_o;
-              if (!std::strcmp(n, "wbm_sel_o"))    return static_cast<unsigned long long>(ctx->dut->wbm_sel_o & 0xFFu);
-              if (!std::strcmp(n, "wbm_addr_o"))   return static_cast<unsigned long long>(ctx->dut->wbm_addr_o);
-              if (!std::strcmp(n, "wbm_data_o"))   return static_cast<unsigned long long>(ctx->dut->wbm_data_o);
-
+              #{port_reads.join("\n  ")}
               auto* root = ctx->dut->rootp;
               #{debug_reads.join("\n  ")}
               return 0ull;
@@ -946,8 +927,11 @@ module RHDL
                 write_out_ulong(out_value, static_cast<unsigned long>(sim_peek(sim, resolved_name)));
                 return 1;
               case SIM_SIGNAL_POKE: case SIM_SIGNAL_POKE_INDEX:
-                if (resolved_idx < 0 || !resolved_name) { write_out_ulong(out_value, 0ul); return 0; }
-                sim_poke(sim, resolved_name, static_cast<unsigned int>(value));
+                if (resolved_idx < 0 || static_cast<unsigned int>(resolved_idx) >= k_input_signal_count || !resolved_name) {
+                  write_out_ulong(out_value, 0ul);
+                  return 0;
+                }
+                sim_poke(sim, resolved_name, value);
                 write_out_ulong(out_value, 1ul);
                 return 1;
               default:

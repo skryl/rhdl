@@ -27,32 +27,18 @@ RSpec.describe 'SPARC64 staged-Verilog vs imported-RHDL runtime parity', slow: t
   ].freeze
 
   def expect_runner_parity!(program_name:, artifact:)
-    program = RHDL::Examples::SPARC64::Integration::Programs.fetch(program_name)
     candidate = build_parity_runner(artifact: artifact)
-    expect_runner_contract!(candidate)
-
     baseline = build_parity_runner(artifact: PARITY_BASELINE_ARTIFACT)
-    expect_runner_contract!(baseline)
+    actual = expect_benchmark_trace!(candidate, program_name)
+    reference = expect_benchmark_trace!(baseline, program_name)
 
-    candidate.load_benchmark(program_name)
-    candidate_result = normalize_run_result(
-      candidate.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 100_000)
-    )
-    candidate_trace = normalize_wishbone_trace(candidate.wishbone_trace)
+    # A full matcher diff on a multi-megabyte trace obscures the first bad bus cycle.
+    expect(actual.length).to eq(reference.length)
+    mismatch = reference.each_index.find { |i| actual[i] != reference[i] }
+    return unless mismatch
 
-    baseline.load_benchmark(program_name)
-    baseline_result = normalize_run_result(
-      baseline.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 100_000)
-    )
-    baseline_trace = normalize_wishbone_trace(baseline.wishbone_trace)
-
-    expect(candidate_result[:completed]).to eq(true), "program=#{program_name}"
-    expect(baseline_result[:completed]).to eq(true), "program=#{program_name}"
-    expect(candidate_result[:boot_handoff_seen]).to eq(true), "program=#{program_name}"
-    expect(baseline_result[:boot_handoff_seen]).to eq(true), "program=#{program_name}"
-    expect(candidate_result[:secondary_core_parked]).to eq(true), "program=#{program_name}"
-    expect(baseline_result[:secondary_core_parked]).to eq(true), "program=#{program_name}"
-    expect(baseline_trace).to eq(candidate_trace), "program=#{program_name}"
+    expect(actual[mismatch]).to eq(reference[mismatch]),
+      "#{program_name} #{artifact} transaction #{mismatch}: expected #{reference[mismatch]}, got #{actual[mismatch]}"
   end
 
   RHDL::Examples::SPARC64::Integration::Programs.all.map(&:name).each do |program_name|
