@@ -132,7 +132,6 @@ const VIDEO_COLUMNS_BDA_ADDR: u64 = 0x044A;
 const VIDEO_PAGE_BDA_ADDR: u64 = 0x0462;
 const BIOS_TICK_COUNT_ADDR: u64 = 0x046C;
 const BIOS_MIDNIGHT_FLAG_ADDR: u64 = 0x0470;
-const BIOS_TICKS_PER_DAY: u32 = 0x0018_00B0;
 
 pub struct Ao486RunResult {
     pub cycles_run: usize,
@@ -667,6 +666,11 @@ impl Ao486Extension {
             let current_io_write_do = !reset_active && self.signal(core, self.io_write_do_idx) != 0;
 
             if !reset_active {
+                // exception.v registers interrupt_done. The CPU consumes the
+                // vector on the next rising edge, while that signal is high.
+                // Sample the acknowledge now and leave the driven pins alone
+                // until after tick(), including when another IRQ is pending.
+                self.handle_interrupt_ack(core);
                 self.arm_read_burst_if_needed(core);
                 self.queue_io_requests_if_needed(core, current_io_read_do, current_io_write_do);
             }
@@ -680,7 +684,6 @@ impl Ao486Extension {
                 // pre-tick evaluate phase.
                 self.commit_memory_write_if_needed(core);
                 self.maybe_seed_post_init_ivt(core);
-                self.handle_interrupt_ack(core);
                 self.advance_timers();
                 self.pending_read_burst = self.pending_read_burst.and_then(ReadBurst::advance);
             }
@@ -836,7 +839,8 @@ impl Ao486Extension {
 
         self.pit_counter -= 1;
         if self.pit_counter == 0 {
-            self.increment_bios_tick_count();
+            // The BIOS timer ISR owns the tick counter and midnight flag.
+            // A masked or unacknowledged IRQ must not advance the BIOS clock.
             self.pic_master_pending |= 1;
             self.pit_counter = self.pit_reload;
         }
@@ -1520,16 +1524,6 @@ impl Ao486Extension {
         }
     }
 
-    fn increment_bios_tick_count(&mut self) {
-        let next = self.read_bios_tick_count().wrapping_add(1);
-        if next >= BIOS_TICKS_PER_DAY {
-            self.write_bios_tick_count(next - BIOS_TICKS_PER_DAY);
-            self.memory.insert(BIOS_MIDNIGHT_FLAG_ADDR, 1);
-        } else {
-            self.write_bios_tick_count(next);
-        }
-    }
-
     fn cursor_position_for_page(&self, page: u8) -> (u8, u8) {
         let base = CURSOR_BDA_ADDR + (self.normalize_text_page(page) as u64 * 2);
         let col = *self.memory.get(&base).unwrap_or(&0);
@@ -1721,9 +1715,11 @@ impl Ao486Extension {
         let Some(key) = self.ascii_to_bios_key(byte) else {
             return false;
         };
+        // The host injects an already translated BIOS key. Also make the
+        // scan code available to polling software. Dispatching another IRQ1
+        // would let the BIOS keyboard ISR consume the first key before INT 16h.
         self.keyboard_queue.push_back(key);
         self.keyboard_scan_queue.push_back((key >> 8) as u8);
-        self.raise_irq(1);
         true
     }
 
@@ -1755,16 +1751,16 @@ impl Ao486Extension {
             0x08 => 0x0E08,
             b'\t' => 0x0F09,
             b' ' => 0x3920,
-            b'0' => 0x0B30,
-            b'1' => 0x0231,
-            b'2' => 0x0332,
-            b'3' => 0x0433,
-            b'4' => 0x0534,
-            b'5' => 0x0635,
-            b'6' => 0x0736,
-            b'7' => 0x0837,
-            b'8' => 0x0938,
-            b'9' => 0x0A39,
+            b'0' | b')' => 0x0B00 | byte as u16,
+            b'1' | b'!' => 0x0200 | byte as u16,
+            b'2' | b'@' => 0x0300 | byte as u16,
+            b'3' | b'#' => 0x0400 | byte as u16,
+            b'4' | b'$' => 0x0500 | byte as u16,
+            b'5' | b'%' => 0x0600 | byte as u16,
+            b'6' | b'^' => 0x0700 | byte as u16,
+            b'7' | b'&' => 0x0800 | byte as u16,
+            b'8' | b'*' => 0x0900 | byte as u16,
+            b'9' | b'(' => 0x0A00 | byte as u16,
             b'a' | b'A' => 0x1E00 | byte as u16,
             b'b' | b'B' => 0x3000 | byte as u16,
             b'c' | b'C' => 0x2E00 | byte as u16,
@@ -1813,7 +1809,6 @@ impl Ao486Extension {
             b'?' => 0x353F,
             b'`' => 0x2960,
             b'~' => 0x297E,
-            0x20..=0x7E => byte as u16,
             _ => return None,
         };
         Some(key)

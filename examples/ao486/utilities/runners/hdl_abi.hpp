@@ -108,7 +108,8 @@ unsigned sim_cycle_low(Model *model, int reset, int irq, int64_t memory_data,
   model->write(P_io_write_done, io_write_done);
   model->eval();
   return model->read(P_avm_write) | (model->read(P_avm_read) << 1) |
-         (model->read(P_io_read_do) << 2) | (model->read(P_io_write_do) << 3);
+         (model->read(P_io_read_do) << 2) | (model->read(P_io_write_do) << 3) |
+         (model->read(P_interrupt_done) << 4);
 }
 
 unsigned sim_cycle_high(Model *model, uint64_t *last) {
@@ -121,6 +122,6 @@ unsigned sim_cycle_high(Model *model, uint64_t *last) {
   };
   const bool changed = std::memcmp(last, sample, sizeof(sample)) != 0;
   if (changed) std::memcpy(last, sample, sizeof(sample));
-  return model->read(P_avm_write) | (model->read(P_interrupt_done) << 1) | (changed << 2);
+  return model->read(P_avm_write) | (changed << 1);
 }
 }

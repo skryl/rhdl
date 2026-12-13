@@ -27,23 +27,16 @@ module RHDL
           @sim
         end
 
-        def close
-          @sim&.close
-          @sim = nil
-          @runtime_loaded = false
-        end
-
         class HostBridge < RHDL::Sim::Native::ABI::Simulator
           # Event bits returned by sim_cycle_low and sim_cycle_high.
           MEMORY_WRITE = 1
           LOW_MEMORY_READ = 2
           LOW_IO_READ = 4
           LOW_IO_WRITE = 8
-          HIGH_IRQ_DONE = 2
-          HIGH_TRACE_CHANGE = 4
+          LOW_IRQ_DONE = 16
+          HIGH_TRACE_CHANGE = 2
           TRACE_BYTES = 6 * 8
 
-          BIOS_TICKS_PER_DAY = 0x0018_00B0
           DMA_FDC_CHANNEL = 2
           DEFAULT_FLOPPY_GEOMETRY = {
             bytes_per_sector: 512,
@@ -224,6 +217,9 @@ module RHDL
               current_io_read_do = !reset_active && low.anybits?(LOW_IO_READ)
               current_io_write_do = !reset_active && low.anybits?(LOW_IO_WRITE)
               unless reset_active
+                # The CPU latches the PIC vector on the rising edge with
+                # interrupt_done high. Retire the request for the next cycle.
+                handle_interrupt_ack if low.anybits?(LOW_IRQ_DONE)
                 if low.anybits?(MEMORY_WRITE)
                   committed_writes = {}
                   commit_memory_write(committed_writes)
@@ -236,7 +232,6 @@ module RHDL
               unless reset_active
                 record_pc_history if high.anybits?(HIGH_TRACE_CHANGE) || @pc_history.empty?
                 commit_memory_write(committed_writes) if high.anybits?(MEMORY_WRITE)
-                handle_interrupt_ack if high.anybits?(HIGH_IRQ_DONE)
                 maybe_seed_post_init_ivt
                 advance_timers
               end
@@ -513,7 +508,7 @@ module RHDL
             @pit_counter -= 1
             return unless @pit_counter.zero?
 
-            increment_bios_tick_count
+            # Only the BIOS timer ISR updates the BIOS data area.
             @pic_master_pending |= 1
             @pit_counter = @pit_reload
           end
@@ -934,7 +929,7 @@ module RHDL
                 @dos_int16_result_flags = 1
               end
             when 0x02
-              @dos_int16_result_flags = 0
+              @dos_int16_result_flags = 1
             end
           end
 
@@ -1115,6 +1110,8 @@ module RHDL
             key = ascii_to_bios_key(byte)
             return false unless key
 
+            # A BIOS key can also be polled by scan code. Deliver it once,
+            # without dispatching a second keyboard ISR for the same byte.
             @keyboard_queue << key
             @keyboard_scan_queue << ((key >> 8) & 0xFF)
             true
@@ -1130,20 +1127,26 @@ module RHDL
             @keyboard_scan_queue.empty? ? 0x18 : 0x19
           end
 
-          def ascii_to_bios_key(byte)
-            case byte
-            when 10, 13 then 0x1C0D
-            when 8 then 0x0E08
-            when 9 then 0x0F09
-            when 32 then 0x3920
-            when 48..57 then (((byte - 47) & 0xFF) << 8) | byte
-            when 97, 65 then 0x1E00 | byte
-            when 98, 66 then 0x3000 | byte
-            when 99, 67 then 0x2E00 | byte
-            when 100, 68 then 0x2000 | byte
-            else
-              (0x20..0x7E).cover?(byte) ? byte : nil
+          # Set 1 make codes, indexed by the unshifted and shifted US keys.
+          BIOS_SCAN_CODES = begin
+            codes = { 8 => 0x0E, 9 => 0x0F, 13 => 0x1C, 32 => 0x39 }
+            {
+              0x02 => ['1234567890-=', '!@#$%^&*()_+'],
+              0x10 => ['qwertyuiop[]', 'QWERTYUIOP{}'],
+              0x1E => ["asdfghjkl;'`", 'ASDFGHJKL:"~'],
+              0x2B => ["\\zxcvbnm,./", '|ZXCVBNM<>?']
+            }.each do |first, rows|
+              rows.each do |row|
+                row.each_byte.with_index { |char, index| codes[char] = first + index }
+              end
             end
+            codes.freeze
+          end
+
+          def ascii_to_bios_key(byte)
+            byte = 13 if byte == 10
+            scan = BIOS_SCAN_CODES[byte]
+            (scan << 8) | byte if scan
           end
 
           def reset_dma_controller
@@ -1304,16 +1307,6 @@ module RHDL
 
           def write_bios_tick_count(value)
             4.times { |idx| @memory[0x046C + idx] = (value >> (idx * 8)) & 0xFF }
-          end
-
-          def increment_bios_tick_count
-            next_ticks = read_bios_tick_count + 1
-            if next_ticks >= BIOS_TICKS_PER_DAY
-              write_bios_tick_count(next_ticks - BIOS_TICKS_PER_DAY)
-              @memory[0x0470] = 1
-            else
-              write_bios_tick_count(next_ticks)
-            end
           end
 
           def write_bios_diskette_result_bytes(status, st0, st1, st2, cylinder, head, sector, size_code)

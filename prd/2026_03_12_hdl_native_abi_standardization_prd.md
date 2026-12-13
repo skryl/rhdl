@@ -1,6 +1,18 @@
 ## Status
 
-In Progress - 2026-03-13
+Completed on 2026-12-13
+
+The first SPARC64 trace check exposed truncated Wishbone values and
+an incorrect indexed read. Both real 64-bit Verilator and Arcilator
+checks now pass. A run spanning 19 spec files passed all 219 examples,
+including the shared ABI, the headless trace API, native runners and VCD.
+
+The AO486 model advertises indexed signals and a runner. The shared
+Ruby trace layer captures its ports and produces VCD. The host bridge
+owns guest memory, floppy and I/O functions. Direct model calls for
+unsupported trace or device operations return zero and their capability
+bits stay clear. The SPARC64 HDL adapters use the same trace layer and
+leave the Wishbone transaction log with the example runner.
 
 Current progress:
 
@@ -14,7 +26,11 @@ Current progress:
 4. Wave 1 + Game Boy now enforce the runner ABI contract on load, expose a
    uniform native `sim` object from their headless adapters, and no longer rely
    on Apple II Arcilator silently falling back to Verilator.
-5. AO486 and SPARC64 remain intentionally deferred outside the current scope.
+5. AO486 and SPARC64 now expose the same `sim`, trace and close methods.
+   AO486's `HostBridge` extends `RHDL::Sim::Native::ABI::Simulator` to
+   service guest I/O on clock edges. SPARC64 opens the shared Verilator
+   and Arcilator runtimes and services Wishbone in the runner. Both
+   headless adapters use `RHDL::Sim::Native::HeadlessTrace`.
 
 ## Context
 
@@ -187,6 +203,5 @@ Exit criteria:
       first-wave runners.
 - [x] Phase 2: Implement the shared HDL ABI/core layer.
 - [x] Phase 3: Convert first-wave runners and headless adapters.
-- [ ] Phase 4: Convert second-wave runners and headless adapters.
-      Game Boy is complete. AO486 and SPARC64 remain deferred.
-- [ ] Phase 5: Run targeted verification and update this PRD status/checklist.
+- [x] Phase 4: Convert second-wave runners and headless adapters.
+- [x] Phase 5: Run targeted verification and update this PRD status/checklist.

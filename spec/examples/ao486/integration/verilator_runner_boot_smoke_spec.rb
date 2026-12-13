@@ -112,8 +112,20 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
 
     runner.run(cycles: 3_000)
 
-    bios_ticks = runner.read_bytes(0x046C, 4, mapped: false).each_with_index.sum { |byte, idx| byte << (idx * 8) }
-    expect(bios_ticks).to be >= 100
+    # CLI keeps the CPU from entering the timer ISR. The PIT still reloads
+    # every four clocks and the PIC holds IRQ0 pending. Observe 100 periods
+    # at port 40h without relying on the host to write the BIOS tick count.
+    sim = runner.sim
+    counts = Array.new(400) do
+      sim.runner_run_cycles(1)
+      sim.send(:read_io_byte, 0x40)
+    end
+    expect(counts).to eq([4, 3, 2, 1].rotate(4 - counts.first) * 100)
+    expect(sim.peek('interrupt_do')).to eq(1)
+    expect(sim.peek('interrupt_vector')).to eq(8)
+    expect(runner.read_bytes(0x046C, 4, mapped: false)).to eq([0, 0, 0, 0])
+  ensure
+    runner&.close
   end
 
   it 'copies a floppy boot sector into RAM through the raw DMA/FDC runner bridge' do

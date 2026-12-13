@@ -88,7 +88,10 @@ Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a complete
 supported design. Use `RHDL::Codegen.import_circt_mlir` to inspect diagnostics
 when importing a library, a partial hierarchy or declared external modules.
 CIRCT verification checks the MLIR. RHDL's strict import also checks that the
-operations have supported semantics for raising and execution.
+operations have supported semantics for raising and execution. The Game Boy,
+AO486 and SPARC64 runtime importers use strict mode. A construct can be valid
+CIRCT and still fail this check. For example, the native engines cannot
+execute arbitrary SystemVerilog in `sv.verbatim`.
 
 A raised class can retain its original operations. Pass `core_mlir_path:`
 to reuse unchanged source text, or `fresh: true` to regenerate from the

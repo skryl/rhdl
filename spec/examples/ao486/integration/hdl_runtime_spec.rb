@@ -45,6 +45,56 @@ RSpec.describe 'AO486 native HDL runtime', timeout: 420 do
     end
   end
 
+  def boot_runner(backend)
+    skip 'Arcilator unavailable' if backend == :arcilator && !HdlToolchain.arcilator_available?
+    skip 'Verilator unavailable' if backend == :verilator && !HdlToolchain.verilator_available?
+    skip 'IR compiler unavailable' if backend == :ir && !RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+
+    ao486_runner_classes.fetch(backend).new(headless: true).tap do |runner|
+      runner.load_bios
+      runner.load_dos
+    end
+  end
+
+  %i[ir arcilator verilator].each do |backend|
+    it "delivers translated keyboard input once without a duplicate IRQ on #{backend}" do
+      runner = boot_runner(backend)
+      runner.run(cycles: 12_000)
+      runner.send_keys('V')
+      state = runner.run(cycles: 1)
+      expect(state[:keyboard_buffer_size]).to eq(0)
+      expect(runner.sim.peek('interrupt_do')).to eq(0)
+      expect(runner.sim.runner_ao486_last_irq_vector).to be_nil
+      runner.run(cycles: 64)
+      expect(runner.sim.peek('exception_inst__exc_vector')).not_to eq(0)
+    ensure
+      runner&.close
+    end
+
+    it "holds the timer interrupt vector through the CPU sampling edge on #{backend}" do
+      runner = boot_runner(backend)
+      runner.run(cycles: 65_000)
+      sim = runner.sim
+      done = sim.get_signal_idx('interrupt_done')
+      10_000.times do
+        sim.runner_run_cycles(1)
+        break if sim.peek_by_idx(done) == 1
+      end
+
+      # exception.v registers interrupt_done, then samples the vector on
+      # the following rising edge. A premature clear dispatches vector zero.
+      expect(sim.peek('interrupt_done')).to eq(1)
+      expect(sim.peek('interrupt_vector')).to eq(8)
+      sim.runner_run_cycles(1)
+      expect(sim.peek('exception_inst__exc_vector')).to eq(8)
+
+      sim.runner_run_cycles(10_000)
+      expect(sim.runner_read_memory(0x046C, 4, mapped: false)).to eq([1, 0, 0, 0])
+    ensure
+      runner&.close
+    end
+  end
+
   it 'leaves guest interrupt handlers and loader data alone after POST' do
     skip 'Arcilator unavailable' unless HdlToolchain.arcilator_available?
 

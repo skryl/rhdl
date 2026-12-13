@@ -27,6 +27,23 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
   let(:freedos_path) { File.join(described_class::BIN_ROOT, 'fdboot.img') }
 
+  it 'rejects unsupported operations before running a raised AO486 design' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'cpu.mlir')
+      File.write(path, <<~MLIR)
+        hw.module @ao486(in %a: i1, out y: i1) {
+          sv.verbatim "wire custom = 1'b1;"
+          hw.output %a : i1
+        }
+      MLIR
+      result = double(normalized_core_mlir_path: path)
+      allow(RHDL::Examples::AO486::RuntimeDesign).to receive(:import).and_return(result)
+      allow(described_class).to receive(:runtime_cache).and_return({})
+
+      expect { described_class.runtime_bundle(backend: :compile) }.to raise_error(/sv.verbatim/)
+    end
+  end
+
   it 'builds imported parity runtimes from cleaned MLIR via the MLIR frontend', timeout: 360 do
     skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
 
@@ -548,6 +565,12 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
       0xBA, 0x64, 0x00,       # mov dx, 0x64
       0xEC,                   # in al, dx
       0xA2, 0x02, 0x06,       # mov [0x0602], al
+      0xBA, 0x60, 0x00,       # mov dx, 0x60
+      0xEC,                   # in al, dx
+      0xA2, 0x03, 0x06,       # mov [0x0603], al
+      0xBA, 0x64, 0x00,       # mov dx, 0x64
+      0xEC,                   # in al, dx
+      0xA2, 0x04, 0x06,       # mov [0x0604], al
       0xEB, 0xFE              # jmp $
     ]
     base = described_class::DOS_RELOCATED_BOOT_SECTOR_ADDR + 0x5E
@@ -555,10 +578,10 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
       runner.write_memory(base + idx, byte)
     end
 
-    runner.send_keys('d')
+    runner.send_keys('dV')
     runner.run(cycles: 2_500)
 
-    expect(runner.read_bytes(0x0600, 3, mapped: false)).to eq([0x19, 0x20, 0x18])
+    expect(runner.read_bytes(0x0600, 5, mapped: false)).to eq([0x19, 0x20, 0x19, 0x2F, 0x18])
     expect(runner.state[:keyboard_buffer_size]).to eq(0)
   end
 

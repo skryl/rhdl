@@ -26,7 +26,7 @@ module RHDL
             keep_workspace: true,
             import_strategy: :tree,
             patch_profile: :parity,
-            strict: false
+            strict: true
           ).run
           unless result.success?
             raise (Array(result.diagnostics) + Array(result.raise_diagnostics)).join("\n")

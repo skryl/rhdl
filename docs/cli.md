@@ -448,6 +448,12 @@ rhdl examples ao486 <subcommand> [options]
 | `-s`, `--speed CYCLES` | Set cycles per frame. In headless mode this also limits the run when `--cycles` is omitted. |
 | `-d`, `--debug` | Show boxed debug info below the AO486 display |
 
+All three modes start from the same strict CPU import. The host supplies
+the disk, I/O ports and timer interrupts. The guest BIOS advances its clock
+when the CPU services IRQ0. Keyboard input is translated to BIOS keys for
+INT 16h. Software polling the controller can read the corresponding scan
+codes from port 60h. Reading through either interface consumes the key once.
+
 ### Subcommands
 
 | Subcommand | Description |

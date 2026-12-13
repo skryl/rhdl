@@ -172,7 +172,7 @@ module RHDL
               cleaned_mlir,
               namespace: Module.new,
               top: 'ao486',
-              strict: false
+              strict: true
             )
             raise Array(component_result.diagnostics).join("\n") unless component_result.success?
 
@@ -358,6 +358,12 @@ module RHDL
 
         def sim
           @sim
+        end
+
+        def close
+          @sim&.close
+          @sim = nil
+          @runtime_loaded = false
         end
 
         def step(cycle)
