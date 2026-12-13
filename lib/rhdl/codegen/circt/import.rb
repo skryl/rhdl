@@ -3453,6 +3453,16 @@ module RHDL
             end
 
             target_expr = lookup_value(value_map, m[1], width: width)
+            driver = value_map[m[2].strip]
+            if target_expr.is_a?(ArrayForwardRef) && driver.is_a?(ArrayForwardRef) &&
+               memories.any? { |mem| mem.name == driver.name }
+              # Multiple firreg drivers can write a shared LLHD signal through
+              # a probe declared after the writes. Bind the probe to the bank,
+              # never to a packed net with the same name as a memory.
+              nets.reject! { |net| net.name.to_s == target_expr.name.to_s }
+              value_map[m[1]] = driver
+              return
+            end
             target_name = target_expr.is_a?(IR::Signal) ? target_expr.name.to_s : m[1].sub('%', '')
             expr = lookup_expr_value(value_map, m[2].strip, width: width)
             return if expr.is_a?(IR::Signal) && expr.name.to_s == target_name
@@ -4641,6 +4651,25 @@ module RHDL
             return false if parsed[:reset]
 
             array_value = lookup_array_value(value_map, parsed[:data], array_type)
+            if array_value.is_a?(ArrayForwardRef) && memories.any? { |mem| mem.name == array_value.name }
+              # A whole-array pipeline stage samples each row before any
+              # clocked writes. A memory cannot be read as a single signal.
+              depth = array_type[:len]
+              bits = array_type[:element_width]
+              clock = clock_name_for_token(value_map, parsed[:clock])
+              memories << IR::Memory.new(name: reg_name, depth: depth, width: bits, initial_data: initial_data)
+              depth.times do |idx|
+                addr = import_literal(value: idx, width: [Math.log2(depth).ceil, 1].max)
+                data = IR::MemoryRead.new(memory: array_value.name, addr: addr, width: bits)
+                write_ports << IR::MemoryWritePort.new(
+                  memory: reg_name, clock: clock, addr: addr, data: data, enable: import_literal(value: 1, width: 1)
+                )
+              end
+              value_map[out_token] = ArrayForwardRef.new(
+                token: out_token, name: reg_name, length: depth, element_width: bits
+              )
+              return true
+            end
             if array_value.is_a?(ArrayWriteCandidate) &&
                (array_value.base_name.to_s == reg_name ||
                 array_value.hold_token.to_s == out_token.to_s ||

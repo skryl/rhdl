@@ -61,6 +61,84 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     end
   end
 
+  # circt-opt can canonicalize a bank of registers to a whole-array
+  # pipeline stage. Both registers must sample the previous state.
+  let(:snapshot) do
+    <<~MLIR
+      hw.module @snapshot(in %clk : i1, in %we : i1, in %addr : i2, in %data : i8, out y : i8) {
+        %clock = seq.to_clock %clk
+        %updated = hw.array_inject %words[%addr], %data : !hw.array<4xi8>, i2
+        %next = comb.mux %we, %updated, %words : !hw.array<4xi8>
+        %words = seq.firreg %next clock %clock : !hw.array<4xi8>
+        %delayed = seq.firreg %words clock %clock : !hw.array<4xi8>
+        %q = hw.array_get %delayed[%addr] : !hw.array<4xi8>, i2
+        hw.output %q : i8
+      }
+    MLIR
+  end
+
+  def snapshot_trace(payload, backend)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+    [[1, 2, 15], [1, 2, 23], [1, 1, 73], [0, 2, 55], [0, 1, 0], [0, 0, 0]].map do |we, addr, data|
+      sim.poke('we', we)
+      sim.poke('addr', addr)
+      sim.poke('data', data)
+      sim.poke('clk', 0)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      sim.peek('y')
+    end
+  ensure
+    sim&.close
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "snapshots every word on a clock edge on #{backend}" do
+      expect(snapshot_trace(snapshot, backend)).to eq([0, 15, 0, 23, 73, 0])
+    end
+  end
+
+  it 'preserves the previous array value through raising and fresh export' do
+    raised = RHDL::Codegen.raise_circt_components(snapshot, namespace: Module.new, top: 'snapshot', strict: true)
+    expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
+    design = raised.components.fetch('snapshot').to_circt_design(fresh: true)
+    [design.mlir, design.runtime_json].each do |payload|
+      expect(snapshot_trace(payload, :interpreter)).to eq([0, 15, 0, 23, 73, 0])
+    end
+  end
+
+  it 'resolves a shared LLHD array probe declared after both memory write drivers' do
+    mlir = <<~MLIR
+      hw.module @shared(in %clk : i1, in %we : i1, in %addr : i2, in %data : i8, out y : i8) {
+        %delay = llhd.constant_time <0ns, 0d, 1e>
+        %empty = hw.aggregate_constant [0 : i8, 0 : i8, 0 : i8, 0 : i8] : !hw.array<4xi8>
+        %Memory = llhd.sig %empty : !hw.array<4xi8>
+        %clock = seq.to_clock %clk
+        %zero = hw.constant 0 : i2
+        %const = hw.constant 42 : i8
+        %true = hw.constant true
+        %other = comb.xor %we, %true : i1
+        %a = hw.array_inject %probe[%addr], %data : !hw.array<4xi8>, i2
+        %mix = comb.mux %we, %a, %probe : !hw.array<4xi8>
+        %b = comb.mux %we, %mix, %Memory_0 : !hw.array<4xi8>
+        %Memory_0 = seq.firreg %b clock %clock {name = "Memory"} : !hw.array<4xi8>
+        llhd.drv %Memory, %Memory_0 after %delay : !hw.array<4xi8>
+        %c = hw.array_inject %probe[%zero], %const : !hw.array<4xi8>, i2
+        %d = comb.mux %other, %c, %Memory_1 : !hw.array<4xi8>
+        %Memory_1 = seq.firreg %d clock %clock {name = "Memory"} : !hw.array<4xi8>
+        llhd.drv %Memory, %Memory_1 after %delay : !hw.array<4xi8>
+        %probe = llhd.prb %Memory : !hw.array<4xi8>
+        %q = hw.array_get %probe[%addr] : !hw.array<4xi8>, i2
+        hw.output %q : i8
+      }
+    MLIR
+    raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'shared', strict: true)
+    expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
+    fresh = raised.components.fetch('shared').to_circt_design(fresh: true)
+    expect(snapshot_trace(fresh.mlir, :interpreter)).to eq([15, 23, 73, 23, 73, 42])
+  end
+
   it 'preserves initialized words through strict import and DSL regeneration' do
     design = RHDL::SpecFixtures::InitializedRam
     mlir = design.to_mlir_hierarchy

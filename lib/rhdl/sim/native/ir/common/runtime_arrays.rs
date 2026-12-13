@@ -1,9 +1,10 @@
 //! Recognize the array register + guarded insert chains emitted for small
 //! single-clock memories. Reads may occur before the register definition.
 use super::{
-    binary_expr, code_for, comb_operands, literal_expr, memory_addr_width, normalize_value_name,
-    operand_expr, parse_hw_array_type, parse_memory_access_target, resolve_clock_name,
-    split_top_level, unary_expr, FrontendMemory, FrontendModule, FrontendWritePort,
+    binary_expr, code_for, comb_operands, literal_expr, memory_addr_width, memory_read_expr,
+    normalize_value_name, operand_expr, parse_hw_array_type, parse_memory_access_target,
+    resolve_clock_name, split_top_level, unary_expr, FrontendMemory, FrontendModule,
+    FrontendWritePort,
 };
 use crate::runtime_value::RuntimeValue;
 use serde_json::Value;
@@ -186,6 +187,17 @@ impl ArrayRegisters {
                         guard.clone(),
                     );
                     updates.push((base, guard));
+                } else if let Some(source) = module.memories.iter().find(|m| m.name == next) {
+                    if source.width != width || source.depth != depth {
+                        return Err(format!("Incompatible array snapshot {next} into {lhs}"));
+                    }
+                    // A register fed by another array captures every row on
+                    // the same edge, before writes to either bank are committed.
+                    for i in 0..depth {
+                        let addr = literal_expr(&i.to_string(), addr_width);
+                        let data = memory_read_expr(&next, addr.clone(), width);
+                        write(addr, data, guard.clone());
+                    }
                 } else if let Some(values) = aggregates.get(&next) {
                     if values.len() != depth {
                         return Err(format!("Array {next} has the wrong length for {lhs}"));
