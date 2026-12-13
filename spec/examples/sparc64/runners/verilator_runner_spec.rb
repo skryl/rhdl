@@ -138,6 +138,14 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner do
     expect(source_bundle.top_module).to eq('s1_top')
     expect(File).to exist(source_bundle.top_file)
     expect(File.read(source_bundle.top_file)).to include('module s1_top;')
+
+    Dir.mktmpdir do |dir|
+      wrapper = File.join(dir, 'wrapper.cpp')
+      runner.send(:write_std_abi_wrapper, wrapper, File.join(dir, 'wrapper.h'))
+      cpp = File.read(wrapper)
+      expect(cpp).to include('os2wb_inst__DOT__state_q_q', 'thrfsm3__DOT__schedule', 'thr_sched__DOT__req_vec')
+      expect(cpp).not_to include('swl__DOT__resum_thread', 'swl__DOT__retr_thr_wakeup')
+    end
   end
 
   it 'exposes VerilatorRunner as the primary class' do

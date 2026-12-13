@@ -486,10 +486,46 @@ module RHDL
 
         # ---- C++ wrapper generation ----
 
+        # firtool folds the scheduler's intermediate wires. Probe the same
+        # values at the submodule boundaries instead of relying on _GEN names.
+        def debug_signal_expression(name)
+          field = lambda do |path|
+            "root->#{sanitize_identifier(@top_module)}__DOT__#{path.gsub('__', '__DOT__')}"
+          end
+          return field.call(name) unless source_kind == :rhdl_verilog
+
+          case name
+          when /\Aos2wb_inst__(?:state|cpu|pcx_req_d)\z/
+            field.call("#{name}_q_q")
+          when /\A(sparc_[01]__ifu__swl)__(\w+)\z/
+            scope, signal = Regexp.last_match.captures
+            case signal
+            when 'completion', 'retr_thr_wakeup'
+              field.call("#{scope}__compl__#{signal}")
+            when 'rdy'
+              field.call("#{scope}__thr_sched__req_vec")
+            when 'resum_thread'
+              enable = field.call("#{scope}__fcl_dtu_resum_thr_w")
+              "(#{enable} ? #{field.call("#{scope}__thrw_reg__q")} : 0u)"
+            when 'schedule', 'int_activate', 'start_thread', 'thaw_thread'
+              4.times.map do |i|
+                "(#{field.call("#{scope}__thrfsm#{i}__#{signal}")} << #{i})"
+              end.join(' | ')
+            else
+              field.call(name)
+            end
+          else
+            field.call(name)
+          end
+        end
+
         def write_std_abi_wrapper(cpp_file, header_file)
           input_signal_names = INPUT_SIGNAL_WIDTHS.keys
           output_signal_names = OUTPUT_SIGNAL_WIDTHS.keys
           debug_signal_names = DEBUG_SIGNAL_WIDTHS.keys
+          debug_reads = debug_signal_names.map do |name|
+            %(if (!std::strcmp(n, "#{name}")) return static_cast<unsigned long long>(#{debug_signal_expression(name)});)
+          end
           input_names_csv = input_signal_names.join(',')
           output_names_csv = output_signal_names.join(',')
 
@@ -884,52 +920,7 @@ module RHDL
               if (!std::strcmp(n, "wbm_data_o"))   return static_cast<unsigned long long>(ctx->dut->wbm_data_o);
 
               auto* root = ctx->dut->rootp;
-              if (!std::strcmp(n, "os2wb_inst__state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__state);
-              if (!std::strcmp(n, "os2wb_inst__cpx_ready")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__cpx_ready);
-              if (!std::strcmp(n, "os2wb_inst__cpu")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__cpu);
-              if (!std::strcmp(n, "os2wb_inst__pcx_req_d")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__pcx_req_d);
-              if (!std::strcmp(n, "os2wb_inst__wb_cycle")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__wb_cycle);
-              if (!std::strcmp(n, "os2wb_inst__wb_strobe")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__wb_strobe);
-              if (!std::strcmp(n, "os2wb_inst__wb_we")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__wb_we);
-              if (!std::strcmp(n, "os2wb_inst__wb_addr")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__os2wb_inst__DOT__wb_addr);
-              if (!std::strcmp(n, "sparc_0__ifu__errdp__fdp_erb_pc_f")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__errdp__DOT__fdp_erb_pc_f);
-              if (!std::strcmp(n, "sparc_0__tlu__misctl__ifu_npc_w")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__tlu__DOT__misctl__DOT__ifu_npc_w);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__thrfsm0__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__thrfsm0__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__thrfsm1__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__thrfsm1__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__thrfsm2__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__thrfsm2__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__thrfsm3__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__thrfsm3__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__dtu_fcl_nextthr_bf")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__dtu_fcl_nextthr_bf);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__completion")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__completion);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__schedule")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__schedule);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__int_activate")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__int_activate);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__start_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__start_thread);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__thaw_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__thaw_thread);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__resum_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__resum_thread);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__rdy")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__rdy);
-              if (!std::strcmp(n, "sparc_0__ifu__swl__retr_thr_wakeup")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__swl__DOT__retr_thr_wakeup);
-              if (!std::strcmp(n, "sparc_0__ifu__fcl__rune_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__fcl__DOT__rune_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_0__ifu__fcl__rund_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__fcl__DOT__rund_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_0__ifu__fcl__runm_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__fcl__DOT__runm_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_0__ifu__fcl__runw_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_0__DOT__ifu__DOT__fcl__DOT__runw_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_1__ifu__errdp__fdp_erb_pc_f")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__errdp__DOT__fdp_erb_pc_f);
-              if (!std::strcmp(n, "sparc_1__tlu__misctl__ifu_npc_w")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__tlu__DOT__misctl__DOT__ifu_npc_w);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__thrfsm0__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__thrfsm0__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__thrfsm1__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__thrfsm1__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__thrfsm2__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__thrfsm2__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__thrfsm3__thr_state")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__thrfsm3__DOT__thr_state);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__dtu_fcl_nextthr_bf")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__dtu_fcl_nextthr_bf);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__completion")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__completion);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__schedule")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__schedule);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__int_activate")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__int_activate);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__start_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__start_thread);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__thaw_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__thaw_thread);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__resum_thread")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__resum_thread);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__rdy")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__rdy);
-              if (!std::strcmp(n, "sparc_1__ifu__swl__retr_thr_wakeup")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__swl__DOT__retr_thr_wakeup);
-              if (!std::strcmp(n, "sparc_1__ifu__fcl__rune_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__fcl__DOT__rune_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_1__ifu__fcl__rund_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__fcl__DOT__rund_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_1__ifu__fcl__runm_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__fcl__DOT__runm_ff__DOT__q);
-              if (!std::strcmp(n, "sparc_1__ifu__fcl__runw_ff__q")) return static_cast<unsigned long long>(root->#{sanitize_identifier(@top_module)}__DOT__sparc_1__DOT__ifu__DOT__fcl__DOT__runw_ff__DOT__q);
+              #{debug_reads.join("\n  ")}
               return 0ull;
             }
 
