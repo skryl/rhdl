@@ -219,7 +219,7 @@ module RHDL
             log "Warning: DMG boot ROM not found at #{DMG_BOOT_ROM_PATH}"
             return
           end
-        elsif bytes.is_a?(String) && File.exist?(bytes)
+        elsif bytes.is_a?(String) && !bytes.include?("\x00") && File.exist?(bytes)
           bytes = File.binread(bytes)
         end
 
@@ -252,6 +252,8 @@ module RHDL
         @screen_dirty = false
         @lcd_x = 0
         @lcd_y = 0
+        @prev_lcd_clkena = 0
+        @prev_lcd_vsync = 0
         @frame_count = 0
         @last_fetch_addr = 0
         @joystick_state = 0xFF
@@ -283,6 +285,10 @@ module RHDL
         drive_cartridge_input
         verilator_eval
 
+        # The imported PPU updates its output registers on enabled clocks.
+        ce_pin = resolve_port_name('lcd_ce', 'ce')
+        enabled = ce_pin ? verilator_peek(ce_pin) == 1 : @prev_lcd_clkena == 0
+
         # Rising edge
         verilator_poke('clk_sys', 1)
         drive_clock_enable_inputs(falling_edge: false)
@@ -298,24 +304,18 @@ module RHDL
         lcd_vsync = verilator_peek('lcd_vsync')
         lcd_data = verilator_peek('lcd_data_gb') & 0x3
 
-        # Rising edge of lcd_clkena: capture pixel
-        if lcd_clkena == 1 && @prev_lcd_clkena == 0
-          if @lcd_x < SCREEN_WIDTH && @lcd_y < SCREEN_HEIGHT
-            @framebuffer[@lcd_y][@lcd_x] = lcd_data
-            @screen_dirty = true
-          end
+        if lcd_vsync == 1 && @prev_lcd_vsync == 0
+          @lcd_x = 0
+          @lcd_y = 0
+          @frame_count += 1
+        elsif enabled && lcd_clkena == 1 && @lcd_y < SCREEN_HEIGHT
+          @framebuffer[@lcd_y][@lcd_x] = lcd_data
+          @screen_dirty = true
           @lcd_x += 1
           if @lcd_x >= SCREEN_WIDTH
             @lcd_x = 0
             @lcd_y += 1
           end
-        end
-
-        # Rising edge of lcd_vsync: end of frame
-        if lcd_vsync == 1 && @prev_lcd_vsync == 0
-          @lcd_x = 0
-          @lcd_y = 0
-          @frame_count += 1
         end
 
         @prev_lcd_clkena = lcd_clkena
@@ -1424,6 +1424,7 @@ module RHDL
             @import_top_name.to_s,
             direct_verilog_mode? ? 'direct_verilog' : (@use_staged_verilog ? 'staged' : 'generated'),
             selected_verilog_source_path.to_s,
+            Digest::SHA1.file(File.join(__dir__, 'lcd_capture.hpp')).hexdigest,
             native_wrapper_signature
           ]
           if direct_verilog_mode? && @direct_verilog_source_plan[:wrapper_source]
@@ -1798,6 +1799,8 @@ module RHDL
         joypad_feed = c_joypad_drive_lines(indent: '        ')
         # The hand-written DMG top and native runner start at the first instruction.
         # Imported systems still need their external reset and download sequence.
+        lcd_ce_pin = resolve_port_name('lcd_ce', 'ce')
+        lcd_enable = lcd_ce_pin ? "ctx->dut->#{lcd_ce_pin}" : '!ctx->prev_lcd_clkena'
         ce_feed_low = c_ce_drive_lines(indent: '        ')
         ce_feed_high = c_ce_drive_lines(indent: '        ')
         reset_cycle_advance = '              ctx->clk_counter++;'
@@ -1824,6 +1827,7 @@ module RHDL
           #include "verilated.h"
           #include "#{header_basename}"
           #include <cstring>
+          #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
           #include <cstdlib>
           #include <string>
 
@@ -2538,6 +2542,7 @@ module RHDL
           #{write_watch}
                   ctx->dut->eval();
 
+                  const bool lcd_enabled = #{lcd_enable};
                   // Rising edge
                   ctx->dut->clk_sys = 1;
           #{ce_feed_high}
@@ -2552,33 +2557,8 @@ module RHDL
                   ctx->clk_counter++;
                   result->cycles_run++;
 
-                  // Capture LCD output
-                  unsigned char lcd_clkena = ctx->dut->lcd_clkena;
-                  unsigned char lcd_vsync = ctx->dut->lcd_vsync;
-                  unsigned char lcd_data = ctx->dut->lcd_data_gb & 0x3;
-
-                  // Rising edge of lcd_clkena: capture pixel
-                  if (lcd_clkena && !ctx->prev_lcd_clkena) {
-                      if (ctx->lcd_x < 160 && ctx->lcd_y < 144) {
-                          ctx->framebuffer[ctx->lcd_y * 160 + ctx->lcd_x] = lcd_data;
-                      }
-                      ctx->lcd_x++;
-                      if (ctx->lcd_x >= 160) {
-                          ctx->lcd_x = 0;
-                          ctx->lcd_y++;
-                      }
-                  }
-
-                  // Rising edge of lcd_vsync: end of frame
-                  if (lcd_vsync && !ctx->prev_lcd_vsync) {
-                      ctx->lcd_x = 0;
-                      ctx->lcd_y = 0;
-                      ctx->frame_count++;
-                      result->frames_completed++;
-                  }
-
-                  ctx->prev_lcd_clkena = lcd_clkena;
-                  ctx->prev_lcd_vsync = lcd_vsync;
+                  capture_lcd_output(ctx, result, lcd_enabled, ctx->dut->lcd_clkena,
+                                     ctx->dut->lcd_vsync, ctx->dut->lcd_data_gb);
                   cart_advance_read_pipeline(ctx);
               }
           }

@@ -122,7 +122,7 @@ module RHDL
           gb_core_cpu_iorq_n: { name: 'gb_core/cpu/n170', preferred_type: 'register', required: false },
           gb_core_cpu_rd_n: { name: 'gb_core/cpu/n171', preferred_type: 'register', required: false },
           gb_core_cpu_wr_n: { name: 'gb_core/cpu/n172', preferred_type: 'register', required: false },
-          speed_ctrl_ce: { name: 'speed_ctrl/rt_tmp_1_1', preferred_type: 'register', required: false },
+          speed_ctrl_ce: { names: ['lcd_ce', 'speed_ctrl/rt_tmp_1_1'], preferred_type: 'output', required: false },
           speed_ctrl_ce_n: { name: 'speed_ctrl/rt_tmp_2_1', preferred_type: 'register', required: false },
           speed_ctrl_ce_2x: { name: 'speed_ctrl/rt_tmp_3_1', preferred_type: 'register', required: false },
           speed_ctrl_state: { name: 'speed_ctrl/rt_tmp_7_3', preferred_type: 'register', required: false },
@@ -373,7 +373,7 @@ module RHDL
 
             bytes = File.binread(DMG_BOOT_ROM_PATH)
             log "Loading default DMG boot ROM from #{DMG_BOOT_ROM_PATH}"
-          elsif bytes.is_a?(String) && File.exist?(bytes)
+          elsif bytes.is_a?(String) && !bytes.include?("\x00") && File.exist?(bytes)
             bytes = File.binread(bytes)
           end
 
@@ -836,7 +836,10 @@ module RHDL
         end
 
         def runner_source_digest
-          @runner_source_digest ||= Digest::SHA1.file(__FILE__).hexdigest[0, 12]
+          @runner_source_digest ||= Digest::SHA1.hexdigest(
+            [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb')]
+              .map { |path| Digest::SHA1.file(path).hexdigest }.join
+          )[0, 12]
         end
 
         def build_dir
@@ -1099,6 +1102,13 @@ module RHDL
           !(using_import_wrapper? && wrapper_uses_imported_speedcontrol?)
         end
 
+        def lcd_enable_expression(signals)
+          pin = signals[:speed_ctrl_ce] ? 'SPEED_CTRL_CE' : 'CE'
+          return '!ctx->prev_lcd_clkena' unless signals[:speed_ctrl_ce] || signals[:ce]
+
+          "read_bits(ctx->state, OFF_#{pin}, BITS_#{pin}) & 1u"
+        end
+
         def write_arcilator_wrapper(wrapper_path:, state_info:)
           return write_wrapper_top_arcilator_wrapper(wrapper_path: wrapper_path, state_info: state_info) if using_import_wrapper?
 
@@ -1144,6 +1154,7 @@ module RHDL
             #include <stdio.h>
             #include <stdlib.h>
             #include <string.h>
+            #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
 
@@ -1469,39 +1480,6 @@ module RHDL
               }
             }
 
-            static void capture_lcd_output(SimContext* ctx, GbCycleResult* result) {
-              unsigned int lcd_clkena = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_CLKENA, BITS_LCD_CLKENA)) & 0x1u;
-              unsigned int lcd_vsync = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_VSYNC, BITS_LCD_VSYNC)) & 0x1u;
-              unsigned int lcd_data = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_DATA_GB, BITS_LCD_DATA_GB)) & 0x3u;
-              unsigned int pixel_we = lcd_clkena;
-          #{if signals[:speed_ctrl_ce]
-                '    pixel_we &= static_cast<unsigned int>(read_bits(ctx->state, OFF_SPEED_CTRL_CE, BITS_SPEED_CTRL_CE)) & 0x1u;'
-              elsif signals[:ce]
-                '    pixel_we &= static_cast<unsigned int>(read_bits(ctx->state, OFF_CE, BITS_CE)) & 0x1u;'
-              else
-                ''
-              end}
-
-              if (lcd_vsync != 0u && ctx->prev_lcd_vsync == 0u) {
-                ctx->lcd_x = 0u;
-                ctx->lcd_y = 0u;
-                ctx->frame_count++;
-                if (result) result->frames_completed++;
-              } else if (pixel_we != 0u) {
-                if (ctx->lcd_x < 160u && ctx->lcd_y < 144u) {
-                  ctx->framebuffer[(ctx->lcd_y * 160u) + ctx->lcd_x] = static_cast<uint8_t>(lcd_data);
-                }
-                ctx->lcd_x++;
-                if (ctx->lcd_x >= 160u) {
-                  ctx->lcd_x = 0u;
-                  ctx->lcd_y++;
-                }
-              }
-
-              ctx->prev_lcd_clkena = static_cast<uint8_t>(lcd_clkena);
-              ctx->prev_lcd_vsync = static_cast<uint8_t>(lcd_vsync);
-            }
-
             static void run_single_cycle(SimContext* ctx, GbCycleResult* result) {
               write_bits(ctx->state, OFF_CLK_SYS, BITS_CLK_SYS, 0u);
               drive_clock_enable_inputs(ctx);
@@ -1510,6 +1488,7 @@ module RHDL
               drive_cartridge_input(ctx);
               eval_ctx(ctx);
 
+              const bool lcd_enabled = #{lcd_enable_expression(signals)};
               write_bits(ctx->state, OFF_CLK_SYS, BITS_CLK_SYS, 1u);
               drive_clock_enable_inputs(ctx);
               eval_ctx(ctx);
@@ -1517,9 +1496,12 @@ module RHDL
               drive_cartridge_input(ctx);
               eval_ctx(ctx);
 
+              capture_lcd_output(ctx, result, lcd_enabled,
+                                read_bits(ctx->state, OFF_LCD_CLKENA, BITS_LCD_CLKENA) & 1u,
+                                read_bits(ctx->state, OFF_LCD_VSYNC, BITS_LCD_VSYNC) & 1u,
+                                read_bits(ctx->state, OFF_LCD_DATA_GB, BITS_LCD_DATA_GB));
               ctx->clk_counter++;
               if (result) result->cycles_run++;
-              capture_lcd_output(ctx, result);
             }
 
             static void upload_boot_rom(SimContext* ctx) {
@@ -2253,6 +2235,7 @@ module RHDL
             #include <stdio.h>
             #include <stdlib.h>
             #include <string.h>
+            #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
 
@@ -2564,39 +2547,6 @@ module RHDL
               }
             }
 
-            static void capture_lcd_output(SimContext* ctx, GbCycleResult* result) {
-              unsigned int lcd_clkena = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_CLKENA, BITS_LCD_CLKENA)) & 0x1u;
-              unsigned int lcd_vsync = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_VSYNC, BITS_LCD_VSYNC)) & 0x1u;
-              unsigned int lcd_data = static_cast<unsigned int>(read_bits(ctx->state, OFF_LCD_DATA_GB, BITS_LCD_DATA_GB)) & 0x3u;
-              unsigned int pixel_we = lcd_clkena;
-          #{if signals[:speed_ctrl_ce]
-                '    pixel_we &= static_cast<unsigned int>(read_bits(ctx->state, OFF_SPEED_CTRL_CE, BITS_SPEED_CTRL_CE)) & 0x1u;'
-              elsif signals[:ce]
-                '    pixel_we &= static_cast<unsigned int>(read_bits(ctx->state, OFF_CE, BITS_CE)) & 0x1u;'
-              else
-                ''
-              end}
-
-              if (lcd_vsync != 0u && ctx->prev_lcd_vsync == 0u) {
-                ctx->lcd_x = 0u;
-                ctx->lcd_y = 0u;
-                ctx->frame_count++;
-                if (result) result->frames_completed++;
-              } else if (pixel_we != 0u) {
-                if (ctx->lcd_x < 160u && ctx->lcd_y < 144u) {
-                  ctx->framebuffer[(ctx->lcd_y * 160u) + ctx->lcd_x] = static_cast<uint8_t>(lcd_data);
-                }
-                ctx->lcd_x++;
-                if (ctx->lcd_x >= 160u) {
-                  ctx->lcd_x = 0u;
-                  ctx->lcd_y++;
-                }
-              }
-
-              ctx->prev_lcd_clkena = static_cast<uint8_t>(lcd_clkena);
-              ctx->prev_lcd_vsync = static_cast<uint8_t>(lcd_vsync);
-            }
-
             static void capture_vram_writes(SimContext* ctx) {
               #{if signals[:vram0_w0_addr] && signals[:vram0_w0_en] && signals[:vram0_w0_data]
                   <<~CPP.chomp
@@ -2630,25 +2580,23 @@ module RHDL
               write_bits(ctx->state, OFF_CLK_SYS, BITS_CLK_SYS, 0u);
               drive_clock_enable_inputs(ctx);
               eval_ctx(ctx);
-              capture_vram_writes(ctx);
-              capture_lcd_output(ctx, result);
               drive_boot_rom_input(ctx);
               drive_cartridge_input(ctx);
               eval_ctx(ctx);
-              capture_vram_writes(ctx);
-              capture_lcd_output(ctx, result);
 
+              const bool lcd_enabled = #{lcd_enable_expression(signals)};
+              capture_vram_writes(ctx);
               write_bits(ctx->state, OFF_CLK_SYS, BITS_CLK_SYS, 1u);
               drive_clock_enable_inputs(ctx);
               eval_ctx(ctx);
-              capture_vram_writes(ctx);
-              capture_lcd_output(ctx, result);
               drive_boot_rom_input(ctx);
               drive_cartridge_input(ctx);
               eval_ctx(ctx);
-              capture_vram_writes(ctx);
-              capture_lcd_output(ctx, result);
 
+              capture_lcd_output(ctx, result, lcd_enabled,
+                                read_bits(ctx->state, OFF_LCD_CLKENA, BITS_LCD_CLKENA) & 1u,
+                                read_bits(ctx->state, OFF_LCD_VSYNC, BITS_LCD_VSYNC) & 1u,
+                                read_bits(ctx->state, OFF_LCD_DATA_GB, BITS_LCD_DATA_GB));
               ctx->clk_counter++;
               if (result) result->cycles_run++;
             }

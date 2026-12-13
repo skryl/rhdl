@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'rhdl'
+require_relative 'gameboy/import/headless_runtime_support'
 
 require_relative '../../examples/riscv/utilities/assembler'
 require_relative '../../examples/riscv/utilities/runners/verilator_runner'
@@ -14,6 +15,8 @@ require_relative '../../examples/gameboy/utilities/runners/arcilator_runner'
 require_relative '../../examples/gameboy/utilities/runners/headless_runner'
 
 RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
+  include GameboyImportHeadlessRuntimeSupport
+
   def expect_trace_smoke(runner)
     sim = runner.sim
     expect(sim.trace_supported?).to be(true)
@@ -125,7 +128,12 @@ RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
   it 'traces Game Boy Arcilator' do
     skip 'Arcilator not available' unless HdlToolchain.arcilator_available?
 
-    runner = RHDL::Examples::GameBoy::ArcilatorRunner.new
+    require_reference_tree!
+    require_arcilator_aot_toolchain!
+    %w[ghdl circt-verilog].each { |tool| require_tool!(tool) }
+    out_dir, workspace = stable_import_dirs('gameboy_native_trace')
+    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
+    runner = RHDL::Examples::GameBoy::ArcilatorRunner.new(hdl_dir: out_dir, top: 'Gameboy')
     runner.load_rom(RHDL::Examples::GameBoy::HeadlessRunner.create_test_rom)
 
     expect_trace_smoke(runner) do |cpu, sim|

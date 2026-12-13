@@ -1,12 +1,12 @@
 # Status
 
-In Progress - 2026-03-12
+Completed - 2026-12-13
 
 # Context
 
-The Game Boy runtime currently exposes staged-vs-normalized imported Verilog selection only on the direct Verilator path, via `--mode verilog --verilog-dir ... --use-staged-verilog`.
+At the start of this change, the Game Boy runtime exposed staged-vs-normalized imported Verilog selection only on the direct Verilator path, via `--mode verilog --verilog-dir ... --use-staged-verilog`.
 
-That behavior is inconsistent in two ways:
+That behavior was inconsistent in two ways:
 
 1. The direct Verilator path defaults to normalized imported Verilog.
 2. The Arcilator wrapper path rebuilds from staged imported Verilog by default and does not expose a normalized-source override.
@@ -130,4 +130,19 @@ This creates avoidable confusion. Users should be able to select the imported Ve
 - [x] Phase 2 red: add failing Verilator/Arcilator backend selection tests
 - [x] Phase 2 green: implement aligned backend behavior
 - [x] Phase 3 red: add focused command-selection smoke checks
-- [ ] Phase 3 green: run sequential validation and confirm commands for the imported-tree RHDL-source smoke paths
+- [x] Phase 3 green: run sequential validation and confirm commands for the imported-tree RHDL-source smoke paths
+
+
+# Verification
+
+Ran both `--mode verilog` and `--mode circt` on the same mixed-language import.
+Each backend ran the default, `--use-staged-source`, `--use-normalized-source`
+and `--use-rhdl-source` paths. All eight runs reached PC `$8009` after 4,096
+cycles with the following command and the corresponding source flag.
+
+```sh
+bundle exec ruby examples/gameboy/bin/gb --mode verilog --source "$import_dir" --top Gameboy --headless --cycles 4096 --pop
+```
+
+The backend specs check the selected paths. Trace comparisons cover a longer
+boot, and the LCD fixture checks every pixel across two frames.

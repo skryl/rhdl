@@ -157,6 +157,7 @@ module RHDL
               'output wire [7:0] cart_di',
               'output wire [15:0] audio_l',
               'output wire [15:0] audio_r',
+              'output wire lcd_ce',
               'output wire lcd_clkena',
               'output wire [14:0] lcd_data',
               'output wire [1:0] lcd_data_gb',
@@ -168,6 +169,7 @@ module RHDL
             ]
             wrapper_signals = base_gameboy_wrapper_signals + [
               'wire ce;',
+              'assign lcd_ce = ce;',
               'wire ce_n;',
               'wire ce_2x;',
               'wire cart_act = cart_rd | cart_wr;',

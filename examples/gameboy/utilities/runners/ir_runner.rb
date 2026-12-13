@@ -245,7 +245,7 @@ module RHDL
             log "Warning: DMG boot ROM not found at #{DMG_BOOT_ROM_PATH}"
             return
           end
-        elsif bytes.is_a?(String) && File.exist?(bytes)
+        elsif bytes.is_a?(String) && !bytes.include?("\x00") && File.exist?(bytes)
           # If it's a path, read the file
           bytes = File.binread(bytes)
         end

@@ -376,7 +376,7 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
         expect(plan[:support_modules]).to include('speedcontrol')
         expect(plan[:support_verilog_paths]).to include(speedcontrol)
         expect(plan[:dependency_paths]).to include(speedcontrol)
-        expect(plan[:wrapper_source]).to include('speedcontrol speed_ctrl')
+        expect(plan[:wrapper_source]).to include('speedcontrol speed_ctrl', 'output wire lcd_ce', 'assign lcd_ce = ce;')
         expect(plan[:wrapper_source]).to include(".pause(1'b0)")
         expect(plan[:wrapper_source]).to include(".speedup(1'b0)")
         expect(plan[:wrapper_source]).to include(".DMA_on(1'b0)")
@@ -804,6 +804,36 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       runner.send(:initialize_inputs)
 
       expect(pokes).to include(['cart_oe', 1], ['increaseSSHeaderCount', 0])
+    end
+  end
+
+  describe '#run_clock_cycle' do
+    %w[ce lcd_ce].each do |pin|
+      it "samples consecutive pixels on enabled clocks using #{pin} before the rising edge" do
+        runner.instance_variable_set(:@component_ports, [pin])
+        runner.instance_variable_set(:@clock_enable_phase, 0)
+        runner.instance_variable_set(:@framebuffer, [Array.new(160, 0)])
+        %i[lcd_x lcd_y prev_lcd_clkena prev_lcd_vsync cycles].each do |variable|
+          runner.instance_variable_set(:"@#{variable}", 0)
+        end
+        %i[drive_clock_enable_inputs verilator_eval update_joypad_input drive_cartridge_input
+           advance_cartridge_read_pipeline!].each { |method| allow(runner).to receive(method) }
+        clk = 0
+        enable = 0
+        color = 0
+        allow(runner).to receive(:verilator_poke) { |name, value| clk = value if name == 'clk_sys' }
+        allow(runner).to receive(:verilator_peek) do |name|
+          { pin => (clk == 0 ? enable : 1 - enable), 'lcd_data_gb' => color,
+            'lcd_clkena' => 1, 'lcd_vsync' => 0 }.fetch(name)
+        end
+
+        [[1, 2], [0, 3], [0, 3], [1, 1], [1, 3]].each do |ce, pixel|
+          enable = ce
+          color = pixel
+          runner.run_clock_cycle
+        end
+        expect(runner.read_framebuffer.first.first(4)).to eq([2, 1, 3, 0])
+      end
     end
   end
 
