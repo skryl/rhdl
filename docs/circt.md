@@ -96,10 +96,15 @@ execute arbitrary SystemVerilog in `sv.verbatim`.
 For `seq.firmem`, the runtime supports zero- or one-cycle reads and
 one-cycle writes. A one-cycle read samples the previous word before
 writes on that edge and holds the last value while disabled. A disabled
-zero-cycle read returns zero. Strict import rejects unsupported latency
-settings and write-through (`new`) semantics. Check `success?` before
-using a raise result. A failed strict import produces diagnostics without
-installing its partial modules in the caller's namespace.
+zero-cycle read returns zero. CIRCT can give several memory banks the
+same name hint. Their distinct SSA results keep the banks separate.
+Full-word writes work even when the memory type declares a mask width.
+Strict import rejects partial write masks, unsupported latency settings
+and write-through (`new`) semantics.
+
+Check `success?` before using a raise result. A failed strict import
+produces diagnostics without installing its partial modules in the
+caller's namespace.
 
 A raised class can retain its original operations. Pass `core_mlir_path:`
 to reuse unchanged source text, or `fresh: true` to regenerate from the
