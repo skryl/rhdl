@@ -152,10 +152,6 @@ module RHDL
           @runner.memory
         end
 
-        def sim
-          @runner.sim if @runner.respond_to?(:sim)
-        end
-
         def peek(signal_name)
           @runner.peek(signal_name)
         end

@@ -20,6 +20,25 @@ RSpec.describe 'HeadlessRunner trace API' do
       )
     end
 
+    it 'exposes and closes the simulation used by the trace interface' do
+      native = double('native simulator', trace_supported?: true, close: true)
+      runner = klass.allocate
+      runner.instance_variable_set(:@runner, double('backend', sim: native))
+
+      expect(runner.sim).to equal(native)
+      expect(runner.trace_supported?).to be(true)
+      expect(runner.close).to be(true)
+      expect(native).to have_received(:close).once
+    end
+
+    it 'lets the backend release its own simulator and auxiliary state when available' do
+      backend = double('backend', close: true)
+      runner = klass.allocate
+      runner.instance_variable_set(:@runner, backend)
+      expect(runner.close).to be(true)
+      expect(backend).to have_received(:close).once
+    end
+
     it 'delegates to the active runner when trace support is present' do
       runner = klass.allocate
       runner.instance_variable_set(:@runner, trace_backend)
@@ -49,6 +68,7 @@ RSpec.describe 'HeadlessRunner trace API' do
       instance_double(
         'TraceBackend',
         trace_supported?: true,
+        close: true,
         trace_start: true,
         trace_to_vcd: '$timescale 1ns $end'
       )
@@ -65,6 +85,9 @@ RSpec.describe 'HeadlessRunner trace API' do
       expect(runner.trace_supported?).to be(true)
       expect(runner.trace_start).to be(true)
       expect(runner.trace_to_vcd).to include('$timescale')
+      expect(runner.sim).to equal(trace_backend)
+      expect(runner.close).to be(true)
+      expect(trace_backend).to have_received(:close).once
     end
 
     it 'raises an explicit error when the CPU sim does not support tracing' do

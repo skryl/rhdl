@@ -118,12 +118,6 @@ module RHDL
         @runner.native?
       end
 
-      def sim
-        return nil unless @runner.respond_to?(:sim)
-
-        @runner.sim
-      end
-
       # Get simulator type
       def simulator_type
         @runner.simulator_type

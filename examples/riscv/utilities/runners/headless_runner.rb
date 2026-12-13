@@ -67,12 +67,6 @@ module RHDL
           @cpu.native?
         end
 
-        def sim
-          return nil unless @cpu.respond_to?(:sim)
-
-          @cpu.sim
-        end
-
         def simulator_type
           @cpu.simulator_type
         end

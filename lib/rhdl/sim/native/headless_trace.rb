@@ -24,6 +24,23 @@ module RHDL
           trace_set_module_name
         ].freeze
 
+        # Tracing, inspecting the simulator and closing the headless session
+        # must all refer to the same runtime. Some runners own extra handles.
+        def sim
+          backend = headless_backend
+          backend.sim if backend.respond_to?(:sim)
+        end
+
+        def close
+          backend = headless_backend
+          return backend.close if backend.respond_to?(:close)
+
+          runtime = sim
+          return false unless runtime.respond_to?(:close)
+
+          runtime.close
+        end
+
         def trace_supported?
           delegate = trace_delegate
           return false unless delegate
@@ -54,21 +71,20 @@ module RHDL
 
         private
 
+        def headless_backend
+          @runner || @cpu
+        end
+
         def trace_delegate
-          candidates = []
-          candidates << @runner if instance_variable_defined?(:@runner)
-          candidates << @cpu if instance_variable_defined?(:@cpu)
-          candidates.compact.each do |candidate|
-            return candidate if candidate.respond_to?(:trace_supported?) || TRACE_METHODS.any? { |name| candidate.respond_to?(name) }
+          backend = headless_backend
+          return backend if trace_interface?(backend)
 
-            next unless candidate.respond_to?(:sim)
+          runtime = sim
+          runtime if trace_interface?(runtime)
+        end
 
-            sim = candidate.sim
-            next unless sim
-
-            return sim if sim.respond_to?(:trace_supported?) || TRACE_METHODS.any? { |name| sim.respond_to?(name) }
-          end
-          nil
+        def trace_interface?(candidate)
+          candidate.respond_to?(:trace_supported?) || TRACE_METHODS.any? { |name| candidate.respond_to?(name) }
         end
       end
     end
