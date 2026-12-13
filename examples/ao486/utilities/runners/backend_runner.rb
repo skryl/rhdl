@@ -243,17 +243,6 @@ module RHDL
           self
         end
 
-        def run(cycles: nil, speed: nil, headless: @headless, max_cycles: nil)
-          started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          start_cycles = @cycles_run
-          chunk = max_cycles || cycles || @requested_cycles || speed || @speed || DEFAULT_UNLIMITED_CHUNK
-          @cycles_run += tick_backend(chunk.to_i)
-          update_shell_prompt_detection!
-          record_run_stats(operation: :run, cycles: @cycles_run - start_cycles, started_at: started_at)
-
-          state.merge(cycles: @cycles_run, speed: speed || @speed, headless: headless)
-        end
-
         def send_keys(text)
           @keyboard_buffer << text.to_s
           self
@@ -350,10 +339,6 @@ module RHDL
         def shell_prompt_visible?(display_text = nil)
           text = display_text || render_display(debug_lines: [])
           text.match?(SHELL_PROMPT_PATTERN)
-        end
-
-        def tick_backend(cycles)
-          [cycles, 0].max
         end
 
         def rom_store

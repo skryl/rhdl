@@ -7,14 +7,13 @@ require 'etc'
 
 require 'rhdl/codegen'
 
-require_relative 'backend_runner'
-require_relative 'ir_runner'
+require_relative 'hdl_runner'
 require_relative '../../../../lib/rhdl/codegen/circt/tooling'
 
 module RHDL
   module Examples
     module AO486
-      class ArcilatorRunner < BackendRunner
+      class ArcilatorRunner < HdlRunner
         DEFAULT_MAX_CYCLES = IrRunner::PARITY_DEFAULT_MAX_CYCLES
 
         FetchWordEvent = Struct.new(:address, :word, keyword_init: true)
@@ -28,8 +27,14 @@ module RHDL
           end
         end
 
+        def self.runtime_bundle(threads: 1)
+          mutex.synchronize do
+            runtime_cache[:arcilator] ||= HdlModel.build_arcilator(RuntimeDesign.import)
+          end
+        end
+
         def initialize(**kwargs)
-          super(backend: :arcilator, **kwargs)
+          super(runner_backend: :arcilator, **kwargs)
           @work_dir = nil
           @binary_path = nil
           @linked_bc_path = nil
@@ -114,7 +119,7 @@ module RHDL
             mlir_path: prepared.fetch(:arcilator_input_mlir_path),
             state_file: state_path,
             out_path: ll_path,
-            extra_args: ['--observe-ports', '--observe-wires', '--observe-registers']
+            extra_args: HdlModel::ARC_FLAGS
           ))
           raise "Arcilator compile failed:\n#{stdout}\n#{stderr}" unless status.success?
 

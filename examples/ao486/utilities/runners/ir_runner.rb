@@ -7,7 +7,7 @@ require 'rhdl/codegen'
 require 'rhdl/sim/native/ir/simulator'
 
 require_relative 'backend_runner'
-require_relative '../import/cpu_importer'
+require_relative 'runtime_design'
 
 module RHDL
   module Examples
@@ -163,17 +163,7 @@ module RHDL
           end
 
           def build_runtime_bundle(backend:)
-            out_dir = Dir.mktmpdir('rhdl_ao486_ir_runner_out')
-            workspace_dir = Dir.mktmpdir('rhdl_ao486_ir_runner_ws')
-            import_result = RHDL::Examples::AO486::Import::CpuImporter.new(
-              output_dir: out_dir,
-              workspace_dir: workspace_dir,
-              keep_workspace: true,
-              patches_dir: RHDL::Examples::AO486::Import::CpuImporter::DEFAULT_PATCHES_ROOT,
-              strict: false
-            ).run
-            raise Array(import_result.diagnostics).join("\n") unless import_result.success?
-
+            import_result = RuntimeDesign.import
             cleaned_mlir = File.read(import_result.normalized_core_mlir_path)
             component_result = RHDL::Codegen::CIRCT::Raise.to_components(
               cleaned_mlir,
@@ -336,9 +326,9 @@ module RHDL
             key_data = @keyboard_buffer.getbyte(0) || 0
             key_ready = !@keyboard_buffer.empty?
             run_chunk = key_ready ? 1 : remaining
-            result = @sim.runner_run_cycles(run_chunk, key_data, key_ready) || { cycles_run: 0 }
-            cycles_run = result[:cycles_run].to_i
-            break if cycles_run <= 0
+            result = @sim.runner_run_cycles(run_chunk, key_data, key_ready)
+            cycles_run = result && result.fetch(:cycles_run)
+            raise 'AO486 simulator made no progress' unless cycles_run && cycles_run.positive?
 
             remaining -= cycles_run
             @cycles_run += cycles_run
