@@ -346,7 +346,8 @@ RSpec.describe 'RISC-V HDL Runners' do
 
     include_examples 'RISC-V HDL backend', :VerilogRunner
 
-    it 'benchmarks default Verilator against a --threads 4 build on the same workload' do
+    # The two thread counts require independent cold C++ builds.
+    it 'benchmarks default Verilator against a --threads 4 build on the same workload', timeout: 420 do
       skip 'Need at least 4 host CPUs for a meaningful threaded comparison' if Etc.nprocessors < 4
 
       bench_cycles = Integer(ENV.fetch('RHDL_RISCV_VERILATOR_BENCH_CYCLES', '200000'), 10)
