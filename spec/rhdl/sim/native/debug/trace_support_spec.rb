@@ -19,6 +19,10 @@ RSpec.describe RHDL::Sim::Native::Debug::TraceSupport do
         @backend_label = 'dummy'
       end
 
+      def close
+        true
+      end
+
       def peek_by_idx(idx)
         @signal_values.fetch(idx)
       end
@@ -31,6 +35,46 @@ RSpec.describe RHDL::Sim::Native::Debug::TraceSupport do
         (@sim_caps_flags & flag) != 0
       end
     end
+  end
+
+  it 'preserves a native trace implementation even when ports are available' do
+    native = Class.new(sim_class) do
+      def initialize
+        super
+        @sim_caps_flags = RHDL::Sim::Native::ABI::SIM_CAP_TRACE
+      end
+
+      def trace_start
+        :native
+      end
+
+      def trace_streaming_supported?
+        false
+      end
+    end
+    sim = described_class.attach(native.new)
+    expect(sim.trace_start).to eq(:native)
+    expect(sim.trace_streaming_supported?).to be(false)
+  end
+
+  it 'flushes and releases streaming output when the simulator closes' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'clock.vcd')
+      sim = described_class.attach(sim_class.new)
+      sim.trace_start_streaming(path)
+      sim.set_signal_values([1, 5])
+      sim.trace_capture
+      expect(sim.close).to be(true)
+      expect(sim.trace_enabled?).to be(false)
+      expect(File.read(path)).to include('$timescale', 'b00000101')
+    end
+  end
+
+  it 'reports failed reads instead of recording a fabricated zero' do
+    sim = described_class.attach(sim_class.new)
+    sim.trace_start
+    allow(sim).to receive(:peek_by_idx).and_raise(RuntimeError, 'signal read failed')
+    expect { sim.trace_capture }.to raise_error(RuntimeError, /signal read failed/)
   end
 
   it 'adds soft trace support and promotes trace caps' do

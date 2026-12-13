@@ -13,6 +13,13 @@ module RHDL
             simulator
           end
 
+          def close
+            super
+          ensure
+            @soft_trace&.stop
+            @soft_trace&.close_file
+          end
+
           def trace_supported?
             return super if native_trace_capable?
 
@@ -154,6 +161,10 @@ module RHDL
             return if instance_variable_defined?(:@soft_trace_initialized)
 
             @soft_trace_initialized = true
+            # Preserve the original capability before promoting a Ruby trace.
+            @native_trace_capable = (@sim_caps_flags.to_i & RHDL::Sim::Native::ABI::SIM_CAP_TRACE) != 0
+            return if native_trace_capable?
+
             @soft_trace_module_name = (module_name || default_soft_trace_module_name).to_s
             return unless soft_trace_available?
 
@@ -163,23 +174,11 @@ module RHDL
           end
 
           def native_trace_capable?
-            @native_trace_capable ||= begin
-              flags = instance_variable_defined?(:@sim_caps_flags) ? @sim_caps_flags.to_i : 0
-              (flags & RHDL::Sim::Native::ABI::SIM_CAP_TRACE) != 0 && !soft_trace_promoted?
-            end
-          end
-
-          def soft_trace_promoted?
-            @soft_trace_promoted == true
+            @native_trace_capable
           end
 
           def soft_trace_available?
-            return @soft_trace_available unless @soft_trace_available.nil?
-
-            names = safe_trace_signal_names
-            @soft_trace_available = !names.empty?
-            @soft_trace_promoted = @soft_trace_available
-            @soft_trace_available
+            !safe_trace_signal_names.empty?
           end
 
           def ensure_soft_trace!
@@ -235,11 +234,7 @@ module RHDL
 
           def soft_trace_signal_values
             names = safe_trace_signal_names
-            names.each_index.map do |idx|
-              peek_by_idx(idx)
-            rescue StandardError
-              0
-            end
+            names.each_index.map { |idx| peek_by_idx(idx) }
           end
 
           def default_soft_trace_module_name
