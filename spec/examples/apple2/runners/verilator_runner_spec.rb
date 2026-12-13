@@ -7,29 +7,13 @@ require_relative '../../../../examples/apple2/hdl/apple2'
 require_relative '../../../../examples/apple2/utilities/renderers/braille_renderer'
 
 RSpec.describe 'VerilogRunner' do
-  # ROM and memory paths for Karateka tests
-  ROM_PATH = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
-  KARATEKA_MEM_PATH = File.expand_path('../../../../../examples/apple2/software/disks/karateka_mem.bin', __FILE__)
+  include Apple2RomFixtures
 
   before(:all) do
     if HdlToolchain.verilator_available?
       require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
     end
-    @rom_available = File.exist?(ROM_PATH)
-    @karateka_available = File.exist?(KARATEKA_MEM_PATH)
-    if @rom_available
-      @rom_data = File.binread(ROM_PATH).bytes
-    end
-    if @karateka_available
-      @karateka_mem = File.binread(KARATEKA_MEM_PATH).bytes
-    end
-  end
-
-  def create_karateka_rom
-    rom = @rom_data.dup
-    rom[0x2FFC] = 0x2A  # low byte of $B82A
-    rom[0x2FFD] = 0xB8  # high byte of $B82A
-    rom
+    load_karateka_fixtures
   end
 
   def create_verilator_runner

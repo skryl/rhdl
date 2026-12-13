@@ -311,10 +311,7 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
     end
 
     # Game regions where Karateka executes (including IO for soft switch access)
-    GAME_REGIONS = [:rom, :high_ram, :user, :zp_stack, :io].freeze
-
-    # Cycles to run for each test
-    KARATEKA_TEST_CYCLES = 10_000
+    game_regions = [:rom, :high_ram, :user, :zp_stack, :io].freeze
 
     before(:all) do
       @karateka_available = described_class.karateka_available?
@@ -353,9 +350,9 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 
@@ -401,9 +398,9 @@ RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 

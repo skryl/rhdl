@@ -9,13 +9,10 @@ RSpec.describe 'IrCompiler vs IrInterpreter PC Progression' do
   # as the IR Interpreter. Both should execute the same evaluation logic,
   # so their PC sequences must match exactly.
 
-  ROM_PATH = File.expand_path('../../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
+  include Apple2RomFixtures
 
   before(:all) do
-    @rom_available = File.exist?(ROM_PATH)
-    if @rom_available
-      @rom_data = File.binread(ROM_PATH).bytes
-    end
+    load_apple2_rom
   end
 
   def create_ir_json(backend = :interpreter)

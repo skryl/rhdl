@@ -293,10 +293,10 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
     end
 
     # Game regions where Karateka executes (including IO for soft switch access)
-    GAME_REGIONS = [:rom, :high_ram, :user, :zp_stack, :io].freeze
+    game_regions = [:rom, :high_ram, :user, :zp_stack, :io].freeze
 
     # Cycles to run for each test (enough to verify execution)
-    KARATEKA_TEST_CYCLES = 10_000
+    karateka_test_cycles = 10_000
 
     # Fewer cycles for slower backends
     KARATEKA_SLOW_CYCLES = 2_000
@@ -309,7 +309,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
       }
     end
 
-    shared_examples 'karateka pc progression' do |mode, sim, cycles = KARATEKA_TEST_CYCLES|
+    shared_examples 'karateka pc progression' do |mode, sim, cycles = karateka_test_cycles|
       it "advances PC through game regions with #{mode}/#{sim}" do
         skip 'Karateka resources not available' unless @karateka_available
 
@@ -339,9 +339,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 
@@ -389,9 +389,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
 
       it 'marks screen dirty on HIRES writes with verilator' do
@@ -438,9 +438,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
 
       it 'marks screen dirty on HIRES writes with arcilator' do
