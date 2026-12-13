@@ -2192,8 +2192,10 @@ impl CoreSimulator {
                     "*" => format!("({}.wrapping_mul({}) & {})", l, r, m),
                     "/" => format!("(if {} != 0 {{ {} / {} }} else {{ 0u128 }})", r, l, r),
                     "%" => format!("(if {} != 0 {{ {} % {} }} else {{ 0u128 }})", r, l, r),
-                    "<<" => format!("(({} << (({}).min(127u128) as u32)) & {})", l, r, m),
-                    ">>" => format!("({} >> (({}).min(127u128) as u32))", l, r),
+                    // A shift by the word width must discard every bit. Clamp
+                    // before narrowing the count so a huge count cannot wrap.
+                    "<<" => format!("(({}).checked_shl(({}).min(128u128) as u32).unwrap_or(0) & {})", l, r, m),
+                    ">>" => format!("({}).checked_shr(({}).min(128u128) as u32).unwrap_or(0)", l, r),
                     "==" => format!("bool_to_u128({} == {})", l, r),
                     "!=" => format!("bool_to_u128({} != {})", l, r),
                     "<" => format!("bool_to_u128({} < {})", l, r),
@@ -2605,19 +2607,26 @@ impl CoreSimulator {
                         state,
                         emitted_lines,
                     );
-                    let rhs = self.expr_to_rust_ptr_cached_emitting(
-                        right,
-                        signals_ptr,
-                        Some(wide_words_ptr),
-                        Some(overwide_ptrs),
-                        cache,
-                        state,
-                        emitted_lines,
-                    );
+                    let count = if self.expr_width(right) > 128 {
+                        let rhs = self.expr_to_rust_wide_cached_emitting(
+                            right, signals_ptr, wide_words_ptr, overwide_ptrs, cache, state, emitted_lines,
+                        );
+                        // Inspect all limbs before converting to a native index.
+                        // The shift helpers return zero for counts >= 256.
+                        format!(
+                            "{{ let [n, a, b, c] = ({}).words; if a | b | c != 0 {{ 256 }} else {{ n.min(256) as usize }} }}",
+                            rhs
+                        )
+                    } else {
+                        let rhs = self.expr_to_rust_ptr_cached_emitting(
+                            right, signals_ptr, Some(wide_words_ptr), Some(overwide_ptrs), cache, state, emitted_lines,
+                        );
+                        format!("({}).min(256u128) as usize", rhs)
+                    };
                     let helper = if op.as_str() == "<<" { "wide_shift_left" } else { "wide_shift_right" };
                     emitted_lines.push(format!(
-                        "let {} = wide_mask({}({}, (({}).min(255u128) as usize)), {});",
-                        temp, helper, lhs, rhs, width
+                        "let {} = wide_mask({}({}, {}), {});",
+                        temp, helper, lhs, count, width
                     ));
                 } else {
                     let lhs = self.expr_to_rust_wide_cached_emitting(

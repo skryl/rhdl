@@ -349,6 +349,34 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       end
     end
 
+    [128, 145, 256].each do |width|
+      it "honors the full i#{width} shift count on #{backend}" do
+        text = <<~MLIR
+          hw.module @shifts(in %a: i#{width}, in %n: i#{width}, out l: i#{width}, out u: i#{width}, out s: i#{width}) {
+            %l = comb.shl %a, %n : i#{width}
+            %u = comb.shru %a, %n : i#{width}
+            %s = comb.shrs %a, %n : i#{width}
+            hw.output %l, %u, %s : i#{width}, i#{width}, i#{width}
+          }
+        MLIR
+        sign = 1 << (width - 1)
+        mask = (sign << 1) - 1
+        design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+        [text, design.runtime_json].each do |payload|
+          with_sim(backend, payload) do |sim|
+            [0, width - 1, width, width + 1, 1 << 64, sign, sign + 1].each do |count|
+              sim.poke('a', sign + 1)
+              sim.poke('n', count)
+              sim.evaluate
+              k = [count, width].min
+              expected = [((sign + 1) << k) & mask, (sign + 1) >> k, ((1 - sign) >> k) & mask]
+              expect(%w[l u s].map { |name| sim.peek(name) }).to eq(expected), "i#{width} shift by #{count}"
+            end
+          end
+        end
+      end
+    end
+
     [145, 271].each do |width|
       it "divides and reduces all #{width} bits on #{backend}" do
         text = <<~MLIR

@@ -26,7 +26,7 @@
     "ir_compiler/build.rs": "fd302af86ef48efe97eb576c67398026fdb6d047ec3c44a3e92f2b1edc324893",
     "ir_compiler/src/aot_generated.rs": "92a794fd36687cd4ca5cd3b19181f9823c476d53a6ee1faa1bf44cc7168b2d61",
     "ir_compiler/src/bin/aot_codegen.rs": "15bd240c22e92f279957348ef1b1327363383d955c293c0fc907d398ccca4207",
-    "ir_compiler/src/core.rs": "4809c65329ae8a91f593fbe321f1e654449ac70e1526135a5d511796d30c16e1",
+    "ir_compiler/src/core.rs": "aa8e2b01c4e5258d0290e32463715a775e57341eb5314351d6678daa8941e035",
     "ir_compiler/src/extensions/apple2/mod.rs": "fd32579af3c3ff77e7b63498a776a2a5070a0ae39c7976c46a793b548b8baba6",
     "ir_compiler/src/extensions/cpu8bit/mod.rs": "29d874ae65ba2eda7a4c445cff17d2024f0f0cfbfb088d9c80db827f80283933",
     "ir_compiler/src/extensions/gameboy/mod.rs": "94aae4afb72d7303aff9c4f675cb972fe99ae3f1290486b57372bf4edc16cc46",
@@ -68,14 +68,14 @@
   },
   "outputs": {
     "ir_interpreter.wasm": "9f3701300b1d5c986df00240fb2dacccea0e6b9f38d91326513848ea03180965",
-    "ir_compiler.wasm": "70c8e71e2944bc4bfd8e1824809eabae68de7f2258304a62719ffba4bac17624",
-    "ir_compiler_cpu.wasm": "86897a269dc63d1318a7d548b107def91b3d731ac1465178cc06eb703b14f65e",
-    "ir_compiler_mos6502.wasm": "e114a925d02d6ac0dd5d09f9f3c6673f356b9bcbac7b95a75d3f15affeeebc0b",
-    "ir_compiler_gameboy.wasm": "965db75534d900ba693f91851de4bc14c2e8298c8062c4d88f270f576d580f8b",
-    "ir_compiler_riscv.wasm": "cff70924abefdf2a2c2f2355b37b981872f4e37b5d24f13b1d51d39122d67377",
-    "apple2_arcilator.wasm": "ee55024ac3c76e7d498e308659b1c494a3bcbef2569cedd20fd6ab3aebc26dca",
+    "ir_compiler.wasm": "8fe86494440aef827ec4bbf5c86ca4146cae1a96bd8a8d5d11b97456de39d8fd",
+    "ir_compiler_cpu.wasm": "fc3451b43ce4b8038e0ca2f929341b48552728bf7b3cd2f0a00a4ba9cc554a89",
+    "ir_compiler_mos6502.wasm": "6240a7b048a406008a7d83142f096037e918d999ab7df4da78cff2df7f1b2614",
+    "ir_compiler_gameboy.wasm": "0d62d2f36d2972139bf183ee1dc0e8cc3495f87fb0cf0572ff88a4d7eec05e47",
+    "ir_compiler_riscv.wasm": "bc4cb08cad7d74e0e346be7b625ea3c1ae462263d543c13faa9e6b5a2ce8de41",
+    "apple2_arcilator.wasm": "b4c9878ddb83e9773060622b4950e4f93fe3d76f87c4650aaeed90e19ad427bd",
     "apple2_verilator.wasm": "b64fa4348bebee127ce531f6e8d2cd6bab4d82a6cd127679189b3f62df68e202",
-    "riscv_arcilator.wasm": "93a78e1f47e6087287d28565780ee2caeacd13a10b23fad69619bd87fb63c868",
+    "riscv_arcilator.wasm": "c60646a6eb46c7a7fc09bce09724b37165ba4a30788c769a84fa7dbc4b49ebe9",
     "riscv_verilator.wasm": "8dfec55f4637c341f06d667f5b74d32d15cd9c19128b6915f57b5ac9e09ce4f2"
   }
 }

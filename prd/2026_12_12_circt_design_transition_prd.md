@@ -73,13 +73,23 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   and opens the CPU payload in both checked-in WASM engines.
 - **Web** — Rebuilt the interpreter, five AOT compilers and four HDL
   simulators. The verification task exercises every binary and checks
-  fresh design, wrapper and Rust hashes. The 415 web unit tests, all 18 real
+  fresh design, wrapper and Rust hashes. The 416 web unit tests, all 18 real
   browser scenarios, TypeScript, hygiene and the production package checks
   passed. CI now verifies the checked-in artifacts and deployment hashes.
 - **Import** — Compared all 75 Game Boy source components to independently
   regenerated mixed sources and a fresh raised hierarchy. All 29 import
   and roundtrip checks passed. The disk loader now evaluates each file once.
-- **Native** — Built and checked all seven extensions. All 37 native CIRCT
+- **Native** — Built and checked all seven extensions. All 40 native CIRCT
   unit tests and 83 focused array, memory and execution checks passed. JSON
   and MLIR use the same native graph and clock schedule. Both the scalar and
   pipeline RISC-V models reached an xv6 UART shell in all four tested modes.
+  The extra 16 Linux compiler checks passed with `RHDL_LINUX_INCLUDE_COMPILER=1`.
+- **Shift boundaries** — A check against Ruby integers found that the Rust
+  compiler clipped a shift by 128 to 127, clipped 256 to 255 and ignored high
+  words of a wide shift count. Three of nine new regression cases failed.
+  After correcting the emitted code, all nine passed through MLIR and JSON.
+  The wider run passed 169 tests. Independent vectors checked 105,294 native
+  arithmetic results across 18 widths from 2 to 512 bits. All matched.
+- **Packaging** — Built and unpacked a gem outside the source directory.
+  The unpacked CLI exported Counter, `circt-opt` accepted its MLIR and the
+  unpacked library emitted a native runtime payload.
