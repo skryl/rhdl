@@ -668,13 +668,16 @@ See [Performance Guide](docs/performance.md) for detailed benchmarks and optimiz
 
 ## Rake Tasks
 
+See the [verification guide](docs/circt.md#verify-the-transition) for
+the CI checks, optional hardware suites and browser tests.
+
 ```bash
 # Testing
-bundle exec rake spec                  # Run all tests
+bundle exec rake spec                  # Run the default suite sequentially
 bundle exec rake spec[ao486]          # Run AO486 import/parity specs
 bundle exec rake spec[gameboy]        # Run Game Boy specs (including import specs)
 bundle exec rake spec[riscv]           # Run RISC-V specs
-bundle exec rake pspec                 # Run tests in parallel
+bundle exec rake pspec                 # Run the default suite in parallel
 bundle exec rake pspec[ao486]         # Run AO486 specs in parallel
 bundle exec rake pspec[gameboy]       # Run Game Boy specs in parallel
 bundle exec rake pspec[riscv]          # Run RISC-V specs in parallel

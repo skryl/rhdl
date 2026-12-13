@@ -95,3 +95,65 @@ to reuse unchanged source text, or `fresh: true` to regenerate from the
 Ruby declarations. Inspect `design.source_map` to see which modules reused
 text. Use the [web build guide](web_simulator.md#build-pipeline) to refresh
 and verify the precompiled browser runtimes when a design changes.
+
+## Verify the transition
+
+Use a checkout with its submodules initialized. The HDL checks use
+Verilator, GHDL, Arcilator, LLVM and a C++ compiler. For SPARC64, check
+that `llvm-mc --version` lists the SPARC target and that `llvm-objcopy`
+and `ld.lld` are on `PATH`. Use Rust stable for native compilation and
+Bun for the browser tests.
+
+```bash
+git submodule update --init --recursive
+bundle install
+bundle exec rake deps:install
+export PATH="$HOME/.local/bin:$PATH"
+export LD_LIBRARY_PATH="$HOME/.local/lib:${LD_LIBRARY_PATH:-}"
+bundle exec rake native:build native:check
+```
+
+The Apple II diagnostic ROM is distributed separately. Download
+[apple2dead.bin v1.0.1](https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin)
+and set `RHDL_APPLE2_DEADTEST_ROM` to its absolute path. The netlist
+test verifies the digest before executing it.
+
+To repeat the default CI checks locally, run the following from the repository root.
+
+```bash
+for engine in ir_interpreter ir_jit ir_compiler; do
+  cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$engine/Cargo.toml" || exit 1
+done
+(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test)
+bundle exec rake hygiene:check web:check
+bundle exec rake pspec
+```
+
+### Hardware and browser checks
+
+The longer suite includes original HDL comparisons, CPU benchmarks,
+disk boots and operating system shells. It can take several hours. The
+example below limits the number of test workers to reduce peak memory
+during simultaneous hardware builds.
+
+```bash
+INCLUDE_SLOW_TESTS=1 RUN_SLOW_TESTS=1 \
+  RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY=1 RHDL_LINUX_INCLUDE_COMPILER=1 \
+  PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec
+```
+
+For one system, replace `pspec` with a quoted scope such as
+`'pspec[gameboy]'` or `'spec[sparc64]'`. The latter runs sequentially.
+The Game Boy Verilator check compares staged HDL, normalized Verilog
+and regenerated Verilog. Enabling its other backends adds Arcilator and
+compiled IR to the runtime comparison.
+
+Run the browser scenarios after `web:check`. They use Playwright Chromium.
+
+```bash
+(cd web && bunx playwright install chromium && bun run test:integration)
+```
+
+GPU execution is a separate opt-in check. It requires an Arcilator build
+with ArcToGPU support and compatible hardware. Check the toolchain with
+`bundle exec rake deps:check_gpu` before enabling `RHDL_ENABLE_ARCILATOR_GPU=1`.
