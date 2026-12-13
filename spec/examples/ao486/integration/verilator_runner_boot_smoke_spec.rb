@@ -8,6 +8,59 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     File.expand_path('../../../../examples/ao486/software/bin/msdos622_boot.img', __dir__)
   end
 
+  def boot_dos622(runner)
+    # The real CPU can still be echoing AUTOEXEC.BAT at eight million cycles.
+    # Wait for a stable prompt, not the prefix of a command being echoed.
+    state = runner.run(cycles: 8_000_000)
+    previous = nil
+    40.times do
+      display = runner.render_display
+      break if display == previous && runner.send(:shell_prompt_visible?, display)
+
+      previous = display
+      state = runner.run(cycles: 100_000)
+    end
+    state
+  end
+
+  it 'distinguishes an interactive DOS prompt from an echoed startup command' do
+    runner = described_class.new(headless: true)
+    expect(runner.send(:shell_prompt_visible?, "A:\\>ECHO ON\n_")).to be(false)
+    expect(runner.send(:shell_prompt_visible?, "A:\\>ECHO ON\nA:\\>_  \n")).to be(true)
+  end
+
+  it 'builds the simulator from the verified CPU import' do
+    skip 'firtool not available' unless HdlToolchain.which('firtool')
+    skip 'verilator not available' unless HdlToolchain.verilator_available?
+
+    bundle = described_class.runtime_bundle
+    result = bundle.fetch(:import_result)
+    expect(result).to be_success
+    expect(File.read(result.normalized_verilog_path)).to include('module ao486(')
+    expect(File).to exist(bundle.fetch(:library_path))
+  end
+
+  it 'fetches a three-byte instruction straddling the end of a 4 KiB page' do
+    skip 'firtool not available' unless HdlToolchain.which('firtool')
+    skip 'verilator not available' unless HdlToolchain.verilator_available?
+
+    runner = described_class.new(headless: true)
+    runner.load_bios
+    runner.load_dos
+    # This instruction sequence occurs during DOS interrupt-vector setup.
+    # Jump from 7C00 to 7FF9, leaving the immediate of MOV CX on the next page.
+    runner.load_bytes(described_class::DOS_BOOT_SECTOR_ADDR, [0xFA, 0xE9, 0xF5, 0x03])
+    runner.load_bytes(0x7FF9, [
+      0xBF, 0x80, 0x00,       # mov di, 0080h
+      0xB8, 0xD2, 0x40,       # mov ax, 40D2h
+      0xB9, 0x09, 0x00,       # mov cx, 9
+      0x89, 0x0E, 0x00, 0x06, # mov [0600h], cx
+      0xEB, 0xFE              # jmp $
+    ])
+    runner.run(cycles: 5_000)
+    expect(runner.read_bytes(0x0600, 2, mapped: false)).to eq([9, 0])
+  end
+
   it 'preserves SP across repeated DOS INT 13h reads on the real runner path' do
     skip 'firtool not available' unless HdlToolchain.which('firtool')
     skip 'verilator not available' unless HdlToolchain.verilator_available?
@@ -478,7 +531,7 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     expect(state.dig(:pc, :trace)).not_to eq(0x0346)
   end
 
-  it 'boots the verbose DOS 6.22 image to A:\\>', slow: true, timeout: 720 do
+  it 'boots the verbose DOS 6.22 image to A:\\>', slow: true, timeout: 1200 do
     skip 'firtool not available' unless HdlToolchain.which('firtool')
     skip 'verilator not available' unless HdlToolchain.verilator_available?
 
@@ -486,7 +539,7 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     runner.load_bios
     runner.load_dos(path: dos622_disk_path)
 
-    state = runner.run(cycles: 8_000_000)
+    state = boot_dos622(runner)
     final_display = runner.render_display
     pc_tail = runner.sim.runner_ao486_pc_history.last(12)
     int13_tail = runner.sim.runner_ao486_dos_int13_history.last(12)
@@ -508,7 +561,7 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     expect(final_display).to include('A:\\>')
   end
 
-  it 'accepts keyboard input at the DOS 6.22 shell prompt', slow: true, timeout: 900 do
+  it 'accepts keyboard input at the DOS 6.22 shell prompt', slow: true, timeout: 1200 do
     skip 'firtool not available' unless HdlToolchain.which('firtool')
     skip 'verilator not available' unless HdlToolchain.verilator_available?
 
@@ -516,7 +569,7 @@ RSpec.describe RHDL::Examples::AO486::VerilatorRunner, timeout: 360 do
     runner.load_bios
     runner.load_dos(path: dos622_disk_path)
 
-    state = runner.run(cycles: 8_000_000)
+    state = boot_dos622(runner)
     expect(state[:shell_prompt_detected]).to be(true)
 
     runner.send_keys("VER\r")

@@ -7,7 +7,7 @@ module RHDL
     module AO486
       class BackendRunner
         DEFAULT_UNLIMITED_CHUNK = 100_000
-        SHELL_PROMPT_PATTERN = /(?:^|\n)[A-Z](?::\\?)?>/.freeze
+        SHELL_PROMPT_PATTERN = /^[A-Z](?::\\?)?>_?\s*\z/.freeze
         SOFTWARE_ROOT = File.expand_path('../../software', __dir__)
         ROM_ROOT = File.join(SOFTWARE_ROOT, 'rom')
         BIN_ROOT = File.join(SOFTWARE_ROOT, 'bin')

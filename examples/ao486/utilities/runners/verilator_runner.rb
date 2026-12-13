@@ -48,27 +48,18 @@ module RHDL
             build_dir = File.join(BUILD_ROOT, 'ao486_runner')
             FileUtils.mkdir_p(build_dir)
 
-            importer = RHDL::Examples::AO486::Import::CpuImporter.new(
+            import_result = RHDL::Examples::AO486::Import::CpuImporter.new(
               output_dir: out_dir,
               workspace_dir: workspace_dir,
               keep_workspace: true,
               import_strategy: :tree,
               patches_dir: RHDL::Examples::AO486::Import::CpuImporter::DEFAULT_PATCHES_ROOT,
               strict: false
-            )
-            diagnostics = []
-            command_log = []
-            source_prep = importer.send(
-              :prepare_import_source_tree,
-              workspace_dir,
-              diagnostics: diagnostics,
-              command_log: command_log
-            )
-            unless source_prep[:success]
-              raise diagnostics.join("\n")
+            ).run
+            unless import_result.success?
+              raise (Array(import_result.diagnostics) + Array(import_result.raise_diagnostics)).join("\n")
             end
 
-            prepared = importer.send(:prepare_workspace, workspace_dir, strategy: :tree)
             wrapper_path = File.join(build_dir, 'verilog', 'ao486_runner_wrapper.cpp')
             FileUtils.mkdir_p(File.dirname(wrapper_path))
 
@@ -87,19 +78,18 @@ module RHDL
                 '-Wno-UNOPTFLAT',
                 '-Wno-PINMISSING',
                 '-Wno-WIDTHEXPAND',
-                '-Wno-WIDTHTRUNC',
-                *prepared.fetch(:staged_include_dirs).map { |dir| "-I#{dir}" }
+                '-Wno-WIDTHTRUNC'
               ],
               threads: threads
             )
             simulator.prepare_build_dirs!
             simulator.compile_backend(
-              verilog_file: prepared.fetch(:wrapper_path),
+              verilog_file: import_result.normalized_verilog_path,
               wrapper_file: wrapper_path
             )
 
             {
-              prepared: prepared,
+              import_result: import_result,
               build_dir: build_dir,
               library_path: simulator.shared_library_path
             }
@@ -143,6 +133,49 @@ module RHDL
                 auto* ctx = static_cast<SimContext*>(sim);
                 if (!ctx || !ctx->dut) return;
                 ctx->dut->eval();
+              }
+
+              // Keep bus sampling between the two evaluations. Negative values
+              // denote an idle response, leaving all 32 payload bits available.
+              unsigned sim_cycle_low(void* sim, int reset, int irq, int64_t read_data,
+                                     int64_t io_data, int io_write_done) {
+                auto* dut = static_cast<SimContext*>(sim)->dut;
+                dut->clk = 0;
+                dut->rst_n = !reset;
+                dut->a20_enable = 1;
+                dut->cache_disable = 1;
+                dut->interrupt_do = irq >= 0;
+                dut->interrupt_vector = irq >= 0 ? irq : 0;
+                dut->avm_waitrequest = 0;
+                dut->avm_readdatavalid = read_data >= 0;
+                dut->avm_readdata = read_data >= 0 ? read_data : 0;
+                dut->dma_address = 0;
+                dut->dma_16bit = 0;
+                dut->dma_write = 0;
+                dut->dma_writedata = 0;
+                dut->dma_read = 0;
+                dut->io_read_data = io_data >= 0 ? io_data : 0;
+                dut->io_read_done = io_data >= 0;
+                dut->io_write_done = io_write_done;
+                dut->eval();
+                return dut->avm_write | (dut->avm_read << 1) |
+                       (dut->io_read_do << 2) | (dut->io_write_do << 3);
+              }
+
+              unsigned sim_cycle_high(void* sim, uint64_t* last) {
+                auto* dut = static_cast<SimContext*>(sim)->dut;
+                dut->clk = 1;
+                dut->eval();
+                auto* root = dut->rootp;
+                const uint64_t sample[] = {
+                  dut->trace_wr_eip, root->ao486__DOT___pipeline_inst_dec_eip,
+                  dut->trace_arch_eip, dut->trace_cs_cache,
+                  root->ao486__DOT___exception_inst_exc_vector,
+                  root->ao486__DOT___exception_inst_exc_eip
+                };
+                const bool changed = std::memcmp(last, sample, sizeof(sample)) != 0;
+                if (changed) std::memcpy(last, sample, sizeof(sample));
+                return dut->avm_write | (dut->interrupt_done << 1) | (changed << 2);
               }
 
               void sim_poke(void* sim, const char* name, uint32_t value) {
@@ -229,16 +262,16 @@ module RHDL
                 else if (!std::strcmp(name, "global_regs_inst__glob_param_3")) return root->ao486__DOT___global_regs_inst_glob_param_3;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__fetch_valid")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__fetch_valid;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__consume_count;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_count_local")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__consume_count_local;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__consume_one;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_one_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__consume_one_one;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__consume_call_jmp_imm;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decoder_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder_count;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_ready_one_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__dec_ready_one_one;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_ready_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__dec_ready_call_jmp_imm;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_count_local")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_count_local;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_one;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_one_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_one_one;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__consume_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_call_jmp_imm;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decoder_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__decoder_count;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_ready_one_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_one_one;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_ready_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_call_jmp_imm;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_cmd")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__dec_cmd;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_cmdex")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__dec_cmdex;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_exception_ud")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__dec_exception_ud;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__dec_exception_ud")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_commands_inst__DOT__dec_exception_ud;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__decoder_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__decoder_count;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__consume_count_local")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_count_local;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__consume_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_one;
@@ -246,9 +279,17 @@ module RHDL
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__consume_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__consume_call_jmp_imm;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__dec_ready_one_one")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_one_one;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__dec_ready_call_jmp_imm")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_ready_call_jmp_imm;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__call_jmp_imm_len")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__call_jmp_imm_len;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_ready_inst__call_jmp_imm_len")) {
+                  // CIRCT folds these two diagnostic wires into their consumers.
+                  const auto decoder = root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__decoder[0];
+                  const bool op32 = root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_ready_inst__DOT__dec_operand_32bit;
+                  if ((decoder & 3u) == 3u) return 2;
+                  if ((decoder & 2u) && op32) return 7;
+                  if (!(decoder & 2u) && !op32) return 3;
+                  return 5;
+                }
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_regs_inst__decoder_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__decoder_count;
-                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_regs_inst__after_consume_count")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__after_consume_count;
+                else if (!std::strcmp(name, "pipeline_inst__decode_inst__decode_regs_inst__after_consume_count")) return (root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__decoder_count - root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decode_regs_inst__DOT__consume_count) & 0xfu;
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decoder_w0")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[0];
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decoder_w1")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[1];
                 else if (!std::strcmp(name, "pipeline_inst__decode_inst__decoder_w2")) return root->ao486__DOT__pipeline_inst__DOT__decode_inst__DOT__decoder[2];
@@ -345,34 +386,34 @@ module RHDL
                 else if (!std::strcmp(name, "memory_inst__icache_inst__prefetched_length")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__prefetched_length;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__reset_prefetch")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__reset_prefetch;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__prefetchfifo_write_do")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__prefetchfifo_write_do;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__state")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__state;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__fillcount")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__fillcount;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__cache_mux")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__cache_mux;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__memory_addr_a")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__memory_addr_a;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__read_addr")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__read_addr;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__state")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__state_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__fillcount")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__fillcount_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__cache_mux")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__cache_mux_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__memory_addr_a")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__memory_addr_a_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__read_addr")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__read_addr_q;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__CPU_VALID")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__CPU_VALID;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__CPU_DONE")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__CPU_DONE;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__MEM_REQ")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__MEM_REQ;
                 else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__MEM_ADDR")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__MEM_ADDR;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_dirty_out")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__tags_dirty_out;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_addr")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_addr;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_out[0];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_out[1];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_out[2];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_out[3];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__tags_read[0];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__tags_read[1];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__tags_read[2];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__tags_read[3];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__readdata_cache[0];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__readdata_cache[1];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__readdata_cache[2];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__readdata_cache[3];
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram0_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache__BRA__0__KET____DOT__ram__DOT__q_b;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram1_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache__BRA__1__KET____DOT__ram__DOT__q_b;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram2_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache__BRA__2__KET____DOT__ram__DOT__q_b;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram3_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache__BRA__3__KET____DOT__ram__DOT__q_b;
-                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram0_address_b_reg_clock0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache__BRA__0__KET____DOT__ram__DOT__address_b_reg_clock0;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_dirty_out")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___dirtyram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_addr")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__LRU_addr_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_LRUram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_LRUram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_LRUram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__LRU_out_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_LRUram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_tagram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_tagram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_tagram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__tags_read_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_tagram_q;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_0_ram_q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_1")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_1_ram_q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_2")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_2_ram_q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__readdata_cache_3")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT___gcache_3_ram_q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram0_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_0_ram__DOT__q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram1_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_1_ram__DOT__q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram2_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_2_ram__DOT__q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram3_q_b")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_3_ram__DOT__q_b;
+                else if (!std::strcmp(name, "memory_inst__icache_inst__l1_icache_inst__ram0_address_b_reg_clock0")) return root->ao486__DOT__memory_inst__DOT__icache_inst__DOT__l1_icache_inst__DOT__gcache_0_ram__DOT__address_b_reg_clock0_q;
                 else if (!std::strcmp(name, "memory_inst__avalon_mem_inst__readcode_do")) return root->ao486__DOT__memory_inst__DOT__avalon_mem_inst__DOT__readcode_do;
                 else if (!std::strcmp(name, "memory_inst__avalon_mem_inst__readcode_address")) return root->ao486__DOT__memory_inst__DOT__avalon_mem_inst__DOT__readcode_address;
                 else if (!std::strcmp(name, "memory_inst__avalon_mem_inst__readcode_done")) return root->ao486__DOT__memory_inst__DOT__avalon_mem_inst__DOT__readcode_done;
@@ -485,6 +526,15 @@ module RHDL
         private
 
         class SimBridge
+          # Event bits returned by sim_cycle_low and sim_cycle_high.
+          MEMORY_WRITE = 1
+          LOW_MEMORY_READ = 2
+          LOW_IO_READ = 4
+          LOW_IO_WRITE = 8
+          HIGH_IRQ_DONE = 2
+          HIGH_TRACE_CHANGE = 4
+          TRACE_BYTES = 6 * 8
+
           BIOS_TICKS_PER_DAY = 0x0018_00B0
           DMA_FDC_CHANNEL = 2
           DEFAULT_FLOPPY_GEOMETRY = {
@@ -610,6 +660,17 @@ module RHDL
             @sim_poke = Fiddle::Function.new(@lib['sim_poke'], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_UINT], Fiddle::TYPE_VOID)
             @sim_peek_u32 = Fiddle::Function.new(@lib['sim_peek_u32'], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_UINT)
             @sim_peek_u64 = Fiddle::Function.new(@lib['sim_peek_u64'], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_LONG_LONG)
+            @cycle_low = Fiddle::Function.new(
+              @lib['sim_cycle_low'],
+              [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT, Fiddle::TYPE_INT,
+               Fiddle::TYPE_LONG_LONG, Fiddle::TYPE_LONG_LONG, Fiddle::TYPE_INT],
+              Fiddle::TYPE_UINT, need_gvl: true
+            )
+            @cycle_high = Fiddle::Function.new(
+              @lib['sim_cycle_high'], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_UINT, need_gvl: true
+            )
+            @trace_sample = Fiddle::Pointer.malloc(TRACE_BYTES, Fiddle::RUBY_FREE)
+            @trace_sample[0, TRACE_BYTES] = "\0".b * TRACE_BYTES
             @ctx = @sim_create.call
             @memory = Hash.new(0)
             @rom = {}
@@ -735,7 +796,7 @@ module RHDL
             key_cleared = key_ready ? enqueue_keyboard_byte(key_data.to_i & 0xFF) : false
 
             n.times do
-              committed_writes = {}
+              committed_writes = nil
               reset_active = @reset_cycles_remaining.positive?
               irq_vector = reset_active ? nil : active_irq_vector
               @last_irq_vector = irq_vector if irq_vector
@@ -750,38 +811,30 @@ module RHDL
                 @pending_io_write_ack.tap { @pending_io_write_ack = false }
               end
 
-              apply_default_inputs(reset_active, irq_vector)
-              unless read_response.nil?
-                poke('avm_readdatavalid', 1)
-                poke('avm_readdata', read_response)
-              end
-              unless io_read_response.nil?
-                poke('io_read_data', io_read_response)
-                poke('io_read_done', 1)
-              end
-              poke('io_write_done', 1) if io_write_done
-
-              evaluate
-              commit_memory_write_if_needed(committed_writes) unless reset_active
-              current_io_read_do = !reset_active && peek('io_read_do') != 0
-              current_io_write_do = !reset_active && peek('io_write_do') != 0
-
+              low = @cycle_low.call(
+                @ctx, reset_active ? 1 : 0, irq_vector || -1, read_response || -1,
+                io_read_response.nil? ? -1 : io_read_response & 0xFFFF_FFFF, io_write_done ? 1 : 0
+              )
+              current_io_read_do = !reset_active && low.anybits?(LOW_IO_READ)
+              current_io_write_do = !reset_active && low.anybits?(LOW_IO_WRITE)
               unless reset_active
-                arm_read_burst_if_needed
+                if low.anybits?(MEMORY_WRITE)
+                  committed_writes = {}
+                  commit_memory_write(committed_writes)
+                end
+                arm_read_burst_if_needed if low.anybits?(LOW_MEMORY_READ)
                 queue_io_requests_if_needed(current_io_read_do, current_io_write_do)
               end
 
-              poke('clk', 1)
-              evaluate
-              record_pc_history unless reset_active
-
+              high = @cycle_high.call(@ctx, @trace_sample)
               unless reset_active
-                commit_memory_write_if_needed(committed_writes)
+                record_pc_history if high.anybits?(HIGH_TRACE_CHANGE) || @pc_history.empty?
+                commit_memory_write(committed_writes) if high.anybits?(MEMORY_WRITE)
                 maybe_repair_generic_dos_stage_vars
                 maybe_repair_dos_int12_wrapper_chain
                 maybe_install_late_dos_int2a_fallback
                 maybe_install_late_dos_int2f_fallback
-                handle_interrupt_ack
+                handle_interrupt_ack if high.anybits?(HIGH_IRQ_DONE)
                 maybe_seed_post_init_ivt
                 advance_timers
               end
@@ -952,29 +1005,7 @@ module RHDL
             end
           end
 
-          def apply_default_inputs(reset_active, irq_vector)
-            poke('clk', 0)
-            poke('rst_n', reset_active ? 0 : 1)
-            poke('a20_enable', 1)
-            poke('cache_disable', 1)
-            poke('interrupt_do', irq_vector ? 1 : 0)
-            poke('interrupt_vector', irq_vector || 0)
-            poke('avm_waitrequest', 0)
-            poke('avm_readdatavalid', 0)
-            poke('avm_readdata', 0)
-            poke('dma_address', 0)
-            poke('dma_16bit', 0)
-            poke('dma_write', 0)
-            poke('dma_writedata', 0)
-            poke('dma_read', 0)
-            poke('io_read_data', 0)
-            poke('io_read_done', 0)
-            poke('io_write_done', 0)
-          end
-
-          def commit_memory_write_if_needed(committed_writes = nil)
-            return if peek('avm_write').zero?
-
+          def commit_memory_write(committed_writes)
             addr = peek('avm_address') << 2
             data = peek('avm_writedata') & 0xFFFF_FFFF
             byteenable = peek('avm_byteenable') & 0xF
@@ -994,7 +1025,7 @@ module RHDL
           end
 
           def arm_read_burst_if_needed
-            return if @pending_read_burst || peek('avm_read').zero?
+            return if @pending_read_burst
 
             # Avalon accepts a single outstanding burst. Give the L1 instruction
             # cache one cycle to select the replacement way before returning the
@@ -1015,6 +1046,9 @@ module RHDL
 
           def queue_io_requests_if_needed(current_io_read_do, current_io_write_do)
             @last_io_read_sig = nil unless current_io_read_do
+            @last_io_write_sig = nil unless current_io_write_do
+            return unless current_io_read_do || current_io_write_do
+
             read_addr = peek('io_read_address') & 0xFFFF
             read_len = [peek('io_read_length') & 0x7, 1].max
             read_sig = [read_addr, read_len]
@@ -1024,7 +1058,6 @@ module RHDL
               @last_io_read_meta = { address: read_addr, length: read_len }
             end
 
-            @last_io_write_sig = nil unless current_io_write_do
             write_addr = peek('io_write_address') & 0xFFFF
             write_len = [peek('io_write_length') & 0x7, 1].max
             write_data = peek('io_write_data') & 0xFFFF_FFFF
@@ -1045,8 +1078,6 @@ module RHDL
           end
 
           def handle_interrupt_ack
-            return if peek('interrupt_done').zero?
-
             ready = @pic_master_pending & ~@pic_master_mask & ~@pic_master_in_service
             return if ready.zero?
 
@@ -1074,7 +1105,7 @@ module RHDL
           def maybe_seed_post_init_ivt
             return if @post_init_ivt_seeded
 
-            helper_active = [peek('trace_wr_eip'), peek('pipeline_inst__decode_inst__eip')].any? do |value|
+            helper_active = @pc_history.last.values_at(:trace, :decode).any? do |value|
               (0x8BF3..0x8C03).cover?(value) || (0xE0CC..0xE0D4).cover?(value) || (0x1080..0x10EE).cover?(value)
             end
             return unless helper_active
@@ -1447,18 +1478,12 @@ module RHDL
           end
 
           def record_pc_history
-            entry = {
-              trace: peek('trace_wr_eip') & 0xFFFF_FFFF,
-              decode: peek('pipeline_inst__decode_inst__eip') & 0xFFFF_FFFF,
-              arch: peek('trace_arch_eip') & 0xFFFF_FFFF,
-              cs_cache: peek('trace_cs_cache'),
-              exception_vector: peek('exception_inst__exc_vector') & 0xFF,
-              exception_eip: peek('exception_inst__exc_eip') & 0xFFFF_FFFF
+            trace, decode, arch, cs_cache, vector, eip = @trace_sample.to_s(TRACE_BYTES).unpack('Q3qQ2')
+            @pc_history << {
+              trace: trace, decode: decode, arch: arch, cs_cache: cs_cache,
+              exception_vector: vector, exception_eip: eip
             }
-            return if @pc_history.last == entry
-
-            @pc_history << entry
-            @pc_history.shift while @pc_history.length > 2048
+            @pc_history.shift if @pc_history.length > 2048
           end
 
           def maybe_repair_generic_dos_stage_vars
@@ -1515,7 +1540,7 @@ module RHDL
           end
 
           def current_stage_cs_base
-            cache = peek('trace_cs_cache')
+            cache = @pc_history.last.fetch(:cs_cache)
             base_high = (cache >> 56) & 0xFF
             base_low = (cache >> 16) & 0xFFFFFF
             (base_high << 24) | base_low
