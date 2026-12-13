@@ -3,6 +3,7 @@
 require 'digest'
 require 'fileutils'
 require 'json'
+require 'rhdl/codegen/atomic_file'
 
 require_relative '../import/system_importer'
 require_relative 'import_patch_set'
@@ -50,9 +51,30 @@ module RHDL
           def build
             build_dir = File.join(cache_root, bundle_digest)
             manifest_path = File.join(build_dir, 'bundle.json')
-            return load_result(manifest_path) if File.file?(manifest_path)
-
             FileUtils.mkdir_p(build_dir)
+            File.open(File.join(build_dir, '.stage.lock'), 'a') do |lock|
+              lock.flock(File::LOCK_EX)
+              cached_bundle(build_dir, manifest_path) || stage_bundle(build_dir, manifest_path)
+            end
+          end
+
+          private
+
+          def cached_bundle(build_dir, manifest_path)
+            return unless File.file?(manifest_path)
+
+            result = load_result(manifest_path)
+            return unless result.build_dir == build_dir && File.file?(result.top_file)
+            return unless result.source_files.is_a?(Array) && result.source_files.any?
+            return unless result.source_files.all? { |path| File.file?(path) }
+            return unless result.include_dirs.is_a?(Array) && result.include_dirs.all? { |dir| File.directory?(dir) }
+
+            result
+          rescue JSON::ParserError, KeyError, TypeError, Errno::ENOENT
+            nil
+          end
+
+          def stage_bundle(build_dir, manifest_path)
             importer = build_importer(workspace_dir: build_dir)
             resolved = importer.resolve_sources(workspace: build_dir)
             bundle = importer.write_import_source_bundle(workspace: build_dir, resolved: resolved)
@@ -66,11 +88,9 @@ module RHDL
               verilator_args: bundle.fetch(:tool_args),
               fast_boot: fast_boot
             )
-            File.write(manifest_path, JSON.pretty_generate(result.to_h))
+            RHDL::Codegen::AtomicFile.write(manifest_path) { |io| io.write(JSON.pretty_generate(result.to_h)) }
             result
           end
-
-          private
 
           def build_importer(workspace_dir: nil)
             Import::SystemImporter.new(
@@ -81,7 +101,7 @@ module RHDL
               workspace_dir: workspace_dir,
               keep_workspace: true,
               clean_output: false,
-              strict: false,
+              strict: true,
               patches_dir: patches_dir,
               force_stub_hierarchy_sources: force_stub_hierarchy_sources,
               emit_runtime_json: false,
@@ -91,6 +111,7 @@ module RHDL
 
           def load_result(manifest_path)
             data = JSON.parse(File.read(manifest_path))
+            raise TypeError unless data.is_a?(Hash)
             Result.new(
               build_dir: data.fetch('build_dir'),
               staged_root: data.fetch('staged_root'),

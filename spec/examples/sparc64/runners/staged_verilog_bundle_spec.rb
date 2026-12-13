@@ -86,6 +86,19 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::StagedVerilogBundle do
     expect(second.source_files).to eq(first.source_files)
   end
 
+  it 'recovers from a partial manifest and missing staged sources', timeout: 120 do
+    bundle = described_class.new(cache_root: cache_root)
+    first = bundle.build
+    manifest = File.join(first.build_dir, 'bundle.json')
+
+    File.write(manifest, '{')
+    expect(bundle.build.to_h).to eq(first.to_h)
+    File.unlink(first.top_file)
+    repaired = bundle.build
+    expect(File).to exist(repaired.top_file)
+    expect(repaired.source_files).to all(satisfy { |path| File.file?(path) })
+  end
+
   it 'uses the same minimal patch set when fast_boot is false', timeout: 120 do
     result = described_class.new(cache_root: cache_root, fast_boot: false).build
     expect_minimally_patched_bundle(result)

@@ -90,7 +90,7 @@ module RHDL
                   output_dir: build_dir,
                   keep_workspace: false,
                   clean_output: true,
-                  strict: false,
+                  strict: true,
                   patches_dir: resolved_patches_dir,
                   emit_runtime_json: true,
                   progress: ->(_message) {}
@@ -133,6 +133,7 @@ module RHDL
               Digest::SHA256.hexdigest(
                 JSON.generate(
                   reference_root: reference_root,
+                  strict: true,
                   source_files: sources.uniq.sort.map { |path| [path, Digest::SHA256.file(path).hexdigest] },
                   import_top: import_top,
                   import_top_file: import_top_file,
