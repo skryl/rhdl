@@ -1,10 +1,7 @@
 //! Common executable representation for native and WebAssembly backends.
 //! Operands retain expression sharing and arbitrary-width literal text.
 use crate::runtime_value::RuntimeValue;
-use crate::signal_value::{
-    deserialize_integer_text, deserialize_signal_values,
-    SignalValue,
-};
+use crate::signal_value::{deserialize_integer_text, deserialize_signal_values, SignalValue};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -513,7 +510,7 @@ impl ModuleIR {
 
     // Registers, including synchronous reads, break combinational paths. Keep
     // the declaration order for unresolved feedback (for example SR latches).
-    fn schedule_assignments(&mut self) {
+    fn assignment_order(&self) -> (Vec<usize>, Vec<usize>) {
         let mut writers: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, assign) in self.assigns.iter().enumerate() {
             writers.entry(&assign.target).or_default().push(i);
@@ -555,8 +552,134 @@ impl ModuleIR {
             next.sort_unstable();
             std::mem::swap(&mut ready, &mut next);
         }
-        ordered.extend((0..len).filter(|&i| pending[i] != 0));
-        if !ordered.iter().copied().eq(0..len) {
+        (ordered, pending)
+    }
+
+    // A pair of buses may carry disjoint bits in opposite directions.
+    // Follow only copies, concatenations and slices through single-driver
+    // wires. Stop at real logic, mismatched widths or actual feedback.
+    fn forward_packed_slices(&mut self, pending: &[usize]) -> bool {
+        let mut drivers = HashMap::new();
+        for (i, assign) in self.assigns.iter().enumerate() {
+            drivers
+                .entry(assign.target.as_str())
+                .and_modify(|v| *v = None)
+                .or_insert((pending[i] != 0).then_some(&assign.expr));
+        }
+        drivers.retain(|_, driver| driver.is_some());
+
+        let project = |base: &ExprDef, low: usize, width: usize| -> Option<ExprDef> {
+            let mut work = vec![(base, low, width)];
+            let mut result = Vec::new();
+            let mut seen = HashSet::new();
+            let mut packed = false;
+            let mut emitted = 0;
+            while let Some((expr, low, bits)) = work.pop() {
+                let end = low.checked_add(bits)?;
+                if bits == 0 || end > expr.width() {
+                    return None;
+                }
+                match expr {
+                    ExprDef::Signal { name, .. } if drivers.contains_key(name.as_str()) => {
+                        let driver = drivers[name.as_str()]?;
+                        // Each destination interval may independently repeat a source.
+                        if driver.width() != expr.width()
+                            || !seen.insert((name.as_str(), low, bits, emitted))
+                        {
+                            return None;
+                        }
+                        work.push((driver, low, bits));
+                    }
+                    ExprDef::ExprRef { id, .. } => work.push((&self.exprs[*id], low, bits)),
+                    ExprDef::Slice {
+                        base, low: offset, ..
+                    } => work.push((base, low.checked_add(*offset)?, bits)),
+                    ExprDef::Concat { parts, .. } => {
+                        // Push intersections from low to high so the stack
+                        // emits the most significant fragment first.
+                        packed = true;
+                        let mut offset = 0usize;
+                        for part in parts.iter().rev() {
+                            let next = offset.checked_add(part.width())?;
+                            let start = low.max(offset);
+                            let stop = end.min(next);
+                            if start < stop {
+                                work.push((part, start - offset, stop - start));
+                            }
+                            if next >= end {
+                                break;
+                            }
+                            offset = next;
+                        }
+                    }
+                    ExprDef::Signal { .. } | ExprDef::Literal { .. } => {
+                        emitted += bits;
+                        result.push(if expr.width() == bits {
+                            expr.clone()
+                        } else {
+                            ExprDef::Slice {
+                                base: Box::new(expr.clone()),
+                                low,
+                                high: end - 1,
+                                width: bits,
+                            }
+                        });
+                    }
+                    _ => return None,
+                }
+            }
+            if !packed || emitted != width {
+                return None;
+            }
+            if result.len() == 1 {
+                result.pop()
+            } else {
+                Some(ExprDef::Concat {
+                    parts: result,
+                    width,
+                })
+            }
+        };
+
+        // Collect changes first so rewrites never depend on statement order.
+        let rewrite = |(i, expr): (usize, &ExprDef)| {
+            if matches!(
+                expr,
+                ExprDef::Signal { .. } | ExprDef::ExprRef { .. } | ExprDef::Literal { .. }
+            ) {
+                return None;
+            }
+            let mut new = expr.clone();
+            new.rewrite_slices(&project).then_some((i, new))
+        };
+        let pool: Vec<_> = self.exprs.iter().enumerate().filter_map(rewrite).collect();
+        let assigns: Vec<_> = self
+            .assigns
+            .iter()
+            .map(|a| &a.expr)
+            .enumerate()
+            .filter(|(i, _)| pending[*i] != 0)
+            .filter_map(rewrite)
+            .collect();
+        if pool.is_empty() && assigns.is_empty() {
+            return false;
+        }
+        for (i, expr) in pool {
+            self.exprs[i] = expr;
+        }
+        for (i, expr) in assigns {
+            self.assigns[i].expr = expr;
+        }
+        true
+    }
+
+    fn schedule_assignments(&mut self) {
+        let (mut ordered, mut pending) = self.assignment_order();
+        if ordered.len() < self.assigns.len() && self.forward_packed_slices(&pending) {
+            (ordered, pending) = self.assignment_order();
+        }
+        ordered.extend((0..self.assigns.len()).filter(|&i| pending[i] != 0));
+        if !ordered.iter().copied().eq(0..self.assigns.len()) {
             let mut entries: Vec<_> = self.assigns.drain(..).map(Some).collect();
             self.assigns
                 .extend(ordered.into_iter().map(|i| entries[i].take().unwrap()));
@@ -565,6 +688,45 @@ impl ModuleIR {
 }
 
 impl ExprDef {
+    // Compiled artifacts can contain both inline and shared expressions.
+    // Walk each pool entry separately, never expanding expression references.
+    fn rewrite_slices(
+        &mut self,
+        project: &impl Fn(&ExprDef, usize, usize) -> Option<ExprDef>,
+    ) -> bool {
+        match self {
+            Self::Slice {
+                base, low, width, ..
+            } => {
+                if let Some(replacement) = project(base, *low, *width) {
+                    *self = replacement;
+                    return true;
+                }
+                base.rewrite_slices(project)
+            }
+            Self::UnaryOp { operand, .. } => operand.rewrite_slices(project),
+            Self::BinaryOp { left, right, .. } => {
+                left.rewrite_slices(project) | right.rewrite_slices(project)
+            }
+            Self::Mux {
+                condition,
+                when_true,
+                when_false,
+                ..
+            } => {
+                condition.rewrite_slices(project)
+                    | when_true.rewrite_slices(project)
+                    | when_false.rewrite_slices(project)
+            }
+            Self::Concat { parts, .. } => parts.iter_mut().fold(false, |changed, part| {
+                changed | part.rewrite_slices(project)
+            }),
+            Self::Resize { expr, .. } => expr.rewrite_slices(project),
+            Self::MemRead { addr, .. } => addr.rewrite_slices(project),
+            _ => false,
+        }
+    }
+
     pub fn width(&self) -> usize {
         match self {
             Self::Signal { width, .. }
