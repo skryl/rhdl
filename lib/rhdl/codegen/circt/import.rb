@@ -147,6 +147,8 @@ module RHDL
             body_depth = 1
             Thread.current[:rhdl_circt_import_forward_refs_seen] = false
             process_results = {}
+            signal_seeds = {}
+            initial_drives = {}
             unresolved = strict ? {} : nil
             Thread.current[:rhdl_circt_unresolved] = unresolved
             while idx < lines.length && body_depth.positive?
@@ -187,6 +189,7 @@ module RHDL
                 )
                 handled = parse_resultful_llhd_process_block(
                   process_token: resultful_process[:token],
+                  signal_seeds: signal_seeds, initial_drives: initial_drives,
                   process_lines: process_lines,
                   drive_lines: drive_lines,
                   value_map: value_map,
@@ -374,6 +377,7 @@ module RHDL
 
               parse_body_line(
                 body,
+                signal_seeds: signal_seeds,
                 value_map: value_map,
                 array_meta: array_meta,
                 array_element_refs: array_element_refs,
@@ -461,6 +465,7 @@ module RHDL
               )
             end
 
+            apply_llhd_initial_drives!(initial_drives, regs, memories, assigns) unless initial_drives.empty?
             modules << IR::ModuleOp.new(
               name: mod_name,
               ports: input_ports + output_ports,
@@ -860,7 +865,6 @@ module RHDL
             check_block: check_block,
             value_map: seeded_entry_map
           )
-          clock_name = resolve_existing_seq_clock(clock_name, processes)
           return false unless clock_name
 
           seq_statements = lower_llhd_clocked_process_statements(
@@ -910,7 +914,7 @@ module RHDL
             name: :"llhd_proc_#{processes.length}",
             statements: seq_statements,
             clocked: true,
-            clock: clock_name,
+            clock: llhd_edge_clock(clock_name, wait_term, check_block, assigns, nets, input_ports + output_ports, regs),
             sensitivity_list: [],
             reset: reset_info&.fetch(:name, nil),
             reset_active_low: reset_info&.fetch(:active_low, false) || false,
@@ -929,6 +933,7 @@ module RHDL
         end
 
         def parse_resultful_llhd_process_block(process_token:, process_lines:, drive_lines:, value_map:, array_meta:,
+                                               signal_seeds:, initial_drives:,
                                                array_element_refs:, assigns:, regs:, nets:, memories:, write_ports:,
                                                sync_read_ports:, processes:, instances:, input_ports:, output_ports:,
                                                diagnostics:, line_no:, strict:)
@@ -950,10 +955,14 @@ module RHDL
 
           wait_term = parse_llhd_wait(wait_block[:terminator])
           unless wait_term
-            return false unless ignorable_one_shot_resultful_array_init_process?(
-              process_lines,
-              result_drive_lines: result_drive_lines,
-              value_map: value_map
+            return false if blocks.any? { |_, block| parse_llhd_wait(block[:terminator]) }
+            return false unless blocks.any? { |_, block| parse_llhd_halt(block[:terminator]) }
+
+            collect_llhd_initial_drives!(
+              process_token: process_token, drive_lines: result_drive_lines, initial_drives: initial_drives,
+              blocks: blocks, entry_target: entry_target, value_map: seeded_entry_map, signal_seeds: signal_seeds,
+              array_meta: array_meta, array_element_refs: array_element_refs, diagnostics: diagnostics,
+              line_no: line_no, strict: strict
             )
 
             passthrough_drive_lines.each do |line|
@@ -991,13 +1000,12 @@ module RHDL
           edge_term = parse_cf_cond_br(check_block[:terminator])
           clock_name =
             if edge_term && edge_term[:false_target] == entry_target && edge_term[:true_target] != entry_target
-              inferred_clock = infer_llhd_clock_signal(
+              infer_llhd_clock_signal(
                 wait_term: wait_term,
                 wait_block: wait_block,
                 check_block: check_block,
                 value_map: seeded_entry_map
               )
-              resolve_existing_seq_clock(inferred_clock, processes)
             end
 
           stop_env_start_label =
@@ -1080,7 +1088,7 @@ module RHDL
               name: :"llhd_proc_#{processes.length}",
               statements: seq_statements,
               clocked: true,
-              clock: clock_name,
+              clock: llhd_edge_clock(clock_name, wait_term, check_block, assigns, nets, input_ports + output_ports, regs),
               sensitivity_list: [],
               reset: reset_info&.fetch(:name, nil),
               reset_active_low: reset_info&.fetch(:active_low, false) || false,
@@ -1155,20 +1163,80 @@ module RHDL
           false
         end
 
-        def ignorable_one_shot_resultful_array_init_process?(process_lines, result_drive_lines:, value_map:)
-          lines = Array(process_lines).map { |line| line.to_s.strip }.reject(&:empty?)
-          return false if lines.empty?
-          return false unless llhd_process_opener?(lines.first)
-          return false unless lines.last == '}'
+        # A one-shot process has no wait edge. Evaluate its bounded control
+        # flow once, using the initial samples of llhd.sig, including arrays.
+        def collect_llhd_initial_drives!(process_token:, drive_lines:, initial_drives:, blocks:, entry_target:,
+                                         value_map:, signal_seeds:, array_meta:, array_element_refs:, diagnostics:,
+                                         line_no:, strict:)
+          inputs = value_map.transform_values do |value|
+            if value.is_a?(IR::Signal) || value.is_a?(ArrayForwardRef)
+              signal_seeds.fetch(value.name.to_s, value)
+            else
+              value
+            end
+          end
+          results = resolve_llhd_stop_env(
+            blocks: blocks, current_label: entry_target, stop_label: nil, stop_block: nil,
+            value_map: inputs, array_meta: array_meta, array_element_refs: array_element_refs,
+            diagnostics: diagnostics, line_no: line_no, strict: strict, stack: []
+          )
+          drive_lines.each do |line|
+            drive = parse_llhd_drive(line)
+            enable = drive[:enable_token]
+            if enable
+              enabled = enable.start_with?("#{process_token}#") ? results[enable.split('#').last.to_i] : inputs[enable]
+              next if literal_zero?(enabled)
+              unless literal_one?(enabled)
+                diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
+                                              message: 'Nonconstant LLHD initial drive enable')
+                next
+              end
+            end
+            value = results[drive[:value_token].split('#').last.to_i]
+            value = simplify_expr(pack_array_value(value), assume_mux_condition_truth: false) if value.is_a?(ArrayValue)
+            target = value_map[drive[:target_token]]
+            if (target.is_a?(IR::Signal) || target.is_a?(ArrayForwardRef)) && value.is_a?(IR::Literal)
+              initial_drives[target.name.to_s] = value
+            else
+              diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
+                                            message: "Nonconstant LLHD initial drive for #{drive[:target_token]}")
+            end
+          end
+        end
 
-          body = lines[1...-1]
-          return false if body.nil? || body.empty?
-          return false if body.any? { |line| line.start_with?('llhd.wait ') }
-          return false unless body.any? { |line| parse_llhd_halt(line) }
+        def unpack_initial_words(packed, depth, width)
+          return [] if packed.nil?
 
-          Array(result_drive_lines).all? do |line|
-            parsed = parse_llhd_drive(line)
-            parsed && value_map[parsed[:target_token]].is_a?(ArrayForwardRef)
+          mask = (1 << width) - 1
+          Array.new(depth) { |i| (packed >> (i * width)) & mask }
+        end
+
+        def apply_llhd_initial_drives!(initial_drives, regs, memories, assigns)
+          # LLHD names the sampled wire. A later seq.firreg can drive
+          # it under a different SSA name. Initialize the actual storage.
+          names = (regs + memories).map { |reg| reg.name.to_s }.to_set
+          assigns.each do |assign|
+            target = assign.target.to_s
+            next unless initial_drives.key?(target) && !names.include?(target)
+            next unless assign.expr.is_a?(IR::Signal) && names.include?(assign.expr.name.to_s)
+
+            initial_drives[assign.expr.name.to_s] = initial_drives.delete(target)
+          end
+          regs.map! do |reg|
+            initial = initial_drives.delete(reg.name.to_s)
+            next reg unless initial
+
+            IR::Reg.new(name: reg.name, width: reg.width, reset_value: reg.reset_value, initial_value: initial.value)
+          end
+          memories.map! do |memory|
+            initial = initial_drives.delete(memory.name.to_s)
+            next memory unless initial
+
+            IR::Memory.new(name: memory.name, depth: memory.depth, width: memory.width,
+                           initial_data: unpack_initial_words(initial.value, memory.depth, memory.width))
+          end
+          initial_drives.each do |name, value|
+            assigns << IR::Assign.new(target: name, expr: value)
           end
         end
 
@@ -1210,7 +1278,14 @@ module RHDL
             return {} unless visited.add?(state_key)
 
             terminator = block[:terminator].to_s.strip
-            return {} if terminator == 'llhd.yield' || parse_llhd_halt(terminator)
+            if (halt = parse_llhd_halt(terminator))
+              return {} unless stop_label.nil?
+
+              return halt[:result_tokens].each_with_index.to_h do |token, index|
+                [index, simplify_value(local_map[token], assume_mux_condition_truth: false)]
+              end
+            end
+            return {} if terminator == 'llhd.yield'
 
             if (cond_br = parse_cf_cond_br(terminator))
               cond_expr = simplify_expr(lookup_value(local_map, cond_br[:cond_token], width: 1))
@@ -1272,8 +1347,35 @@ module RHDL
           rhs = branch[:false_target]
           return if lhs == stop_label || rhs == stop_label
 
-          return rhs if lhs == rhs || parse_cf_br(blocks.dig(lhs, :terminator))&.fetch(:target) == rhs
-          return lhs if parse_cf_br(blocks.dig(rhs, :terminator))&.fetch(:target) == lhs
+          return lhs if lhs == rhs
+
+          # A diamond can have separate update blocks on both sides, and a
+          # case ladder may nest more conditionals in one of those arms. A
+          # join is safe only if every path reaches it before the wait block.
+          [[lhs, rhs], [rhs, lhs]].each do |arm, other|
+            target = parse_cf_br(blocks.dig(arm, :terminator))&.fetch(:target)
+            next unless target && target != stop_label
+            return target if llhd_all_paths_reach?(blocks, other, target, stop_label)
+          end
+          nil
+        end
+
+        def llhd_all_paths_reach?(blocks, label, target, stop_label, memo = {})
+          return true if label == target
+          return false if label == stop_label
+          return memo[label] if memo.key?(label)
+
+          memo[label] = false # A back edge cannot prove convergence.
+          terminator = blocks.dig(label, :terminator)
+          memo[label] =
+            if (br = parse_cf_br(terminator))
+              llhd_all_paths_reach?(blocks, br[:target], target, stop_label, memo)
+            elsif (cond = parse_cf_cond_br(terminator))
+              llhd_all_paths_reach?(blocks, cond[:true_target], target, stop_label, memo) &&
+                llhd_all_paths_reach?(blocks, cond[:false_target], target, stop_label, memo)
+            else
+              false
+            end
         end
 
         def resolve_llhd_branch_stop_env(blocks:, target_label:, branch_args:, stop_label:, stop_block:, local_map:,
@@ -1857,23 +1959,41 @@ module RHDL
           nil
         end
 
-        def resolve_existing_seq_clock(clock_name, processes)
-          resolved = clock_name.to_s
-          seen = Set.new
+        # circt-verilog detects a falling edge as previous & ~current,
+        # and a rising edge as ~previous & current.
+        def llhd_edge_kind(token, check_block)
+          return unless token
 
-          while !resolved.empty? && !seen.include?(resolved)
-            seen << resolved
-            source_process = Array(processes).find do |process|
-              process.clocked && Array(process.statements).any? do |statement|
-                statement.is_a?(IR::SeqAssign) && statement.target.to_s == resolved
-              end
-            end
-            break unless source_process&.clock
-
-            resolved = source_process.clock.to_s
+          instructions = check_block[:instructions]
+          inversion = instructions.find do |line|
+            line.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*comb\.xor\s+(?:bin\s+)?#{Regexp.escape(token)}\s*,\s*%true\s*:\s*i1\z/)
+          end
+          edge_token = inversion ? inversion.split.first : token
+          return unless instructions.any? do |line|
+            line.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*comb\.and\s+(?:bin\s+)?#{SSA_TOKEN_PATTERN}\s*,\s*#{Regexp.escape(edge_token)}\s*:\s*i1\z/)
           end
 
-          resolved
+          inversion ? :falling : :rising
+        end
+
+        def llhd_edge_clock(clock_name, wait_term, check_block, assigns, nets, ports, regs)
+          return clock_name unless llhd_edge_kind(wait_term[:value_tokens].first, check_block) == :falling
+
+          # Keep the actual sampled clock, including a divider or a gate.
+          inverted = assigns.find do |assign|
+            op = assign.expr
+            op.is_a?(IR::UnaryOp) && op.op == :'~' && op.operand.is_a?(IR::Signal) &&
+              op.operand.name.to_s == clock_name && op.width == 1
+          end
+          return inverted.target.to_s if inverted
+
+          used = (nets + ports + regs).map { |signal| signal.name.to_s }.to_set
+          name = "#{clock_name}_inverted"
+          name = "#{name}_" while used.include?(name)
+          nets << IR::Net.new(name: name, width: 1)
+          signal = IR::Signal.new(name: clock_name, width: 1)
+          assigns << IR::Assign.new(target: name, expr: IR::UnaryOp.new(op: :'~', operand: signal, width: 1))
+          name
         end
 
         def lower_llhd_clocked_process_statements(blocks:, start_label:, stop_label:, value_map:, array_meta:,
@@ -2161,28 +2281,30 @@ module RHDL
           [current_label, arg_state, external_state]
         end
 
-        def llhd_state_key_expr?(expr)
-          return false if expr.nil?
-          return false if expr.width.to_i > 128
+        def llhd_state_key_expr?(expr, memo = {}.compare_by_identity)
+          return false if expr.nil? || expr.width.to_i > 128
+          return memo[expr] if memo.key?(expr)
 
-          case expr
-          when IR::Signal, IR::Literal
-            true
-          when IR::UnaryOp
-            llhd_state_key_expr?(expr.operand)
-          when IR::BinaryOp
-            llhd_state_key_expr?(expr.left) && llhd_state_key_expr?(expr.right)
-          when IR::Mux
-            llhd_state_key_expr?(expr.condition) &&
-              llhd_state_key_expr?(expr.when_true) &&
-              llhd_state_key_expr?(expr.when_false)
-          when IR::Slice
-            llhd_state_key_expr?(expr.base)
-          when IR::Resize
-            llhd_state_key_expr?(expr.expr)
-          else
-            false
-          end
+          memo[expr] = false
+          memo[expr] =
+            case expr
+            when IR::Signal, IR::Literal
+              true
+            when IR::UnaryOp
+              llhd_state_key_expr?(expr.operand, memo)
+            when IR::BinaryOp
+              llhd_state_key_expr?(expr.left, memo) && llhd_state_key_expr?(expr.right, memo)
+            when IR::Mux
+              llhd_state_key_expr?(expr.condition, memo) &&
+                llhd_state_key_expr?(expr.when_true, memo) &&
+                llhd_state_key_expr?(expr.when_false, memo)
+            when IR::Slice
+              llhd_state_key_expr?(expr.base, memo)
+            when IR::Resize
+              llhd_state_key_expr?(expr.expr, memo)
+            else
+              false
+            end
         end
 
         def llhd_block_external_state_tokens(block)
@@ -2407,8 +2529,6 @@ module RHDL
           value_tokens = Array(wait_term[:value_tokens])
           return nil if value_tokens.length < 2
 
-          instructions = Array(check_block[:instructions]).map(&:to_s)
-
           value_tokens.each do |token|
             signal_expr = lookup_value(value_map, token, width: 1)
             next unless signal_expr.is_a?(IR::Signal)
@@ -2416,17 +2536,8 @@ module RHDL
             signal_name = signal_expr.name.to_s
             next if signal_name == clock_name.to_s
 
-            inverted_match = instructions.find do |instruction|
-              instruction.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.xor\s+bin\s+#{Regexp.escape(token)}\s*,\s*%true\s*:\s*i1\z/)
-            end
-            # circt-verilog checks previous & ~current for negedge and
-            # ~previous & current for posedge.
-            edge_token = inverted_match ? inverted_match.split.first : token
-            next unless instructions.any? do |instruction|
-              instruction.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*comb\.and\s+bin\s+#{SSA_TOKEN_PATTERN}\s*,\s*#{Regexp.escape(edge_token)}\s*:\s*i1\z/)
-            end
-
-            return { name: signal_name, active_low: !inverted_match.nil? }
+            edge = llhd_edge_kind(token, check_block)
+            return { name: signal_name, active_low: edge == :falling } if edge
           end
 
           nil
@@ -3173,7 +3284,7 @@ module RHDL
           end
         end
 
-        def parse_body_line(body, value_map:, array_meta:, array_element_refs:, assigns:, regs:, nets:,
+        def parse_body_line(body, signal_seeds: nil, value_map:, array_meta:, array_element_refs:, assigns:, regs:, nets:,
                             memories:, write_ports:, sync_read_ports:, processes:, instances:, output_ports:,
                             diagnostics:, line_no:, strict: false)
           body = normalize_body_line(body)
@@ -3404,7 +3515,8 @@ module RHDL
             # signal as a live array-backed reference so later array_get/array_inject
             # operations can preserve memory structure instead of flattening to a
             # packed vector immediately.
-            lookup_value(value_map, m[3].strip, width: array_type[:total_width])
+            seed = lookup_value(value_map, m[3].strip, width: array_type[:total_width])
+            signal_seeds[signal_name] = seed if signal_seeds && seed.is_a?(ArrayValue)
             value_map[m[1]] = ArrayForwardRef.new(
               token: m[1],
               name: signal_name.to_s,
@@ -3426,8 +3538,8 @@ module RHDL
             signal_name = (m[2] && !m[2].empty?) ? m[2] : m[1].sub('%', '')
             value_map[m[1]] = IR::Signal.new(name: signal_name, width: width)
             nets << IR::Net.new(name: signal_name, width: width) unless nets.any? { |n| n.name.to_s == signal_name.to_s }
-            # Force parsing of initializers to populate map when the initializer is literal/SSA.
-            lookup_value(value_map, m[3].strip, width: width)
+            seed = lookup_value(value_map, m[3].strip, width: width)
+            signal_seeds[signal_name] = seed if signal_seeds && seed.is_a?(IR::Literal)
             return
           end
 
@@ -4677,8 +4789,7 @@ module RHDL
             packed = Integer(preset[1])
             if array_type
               bits = array_type.fetch(:element_width)
-              mask = (1 << bits) - 1
-              initial_data = Array.new(array_type.fetch(:len)) { |i| (packed >> (i * bits)) & mask }
+              initial_data = unpack_initial_words(packed, array_type.fetch(:len), bits)
             else
               initial_value = packed & ((1 << width) - 1)
             end
@@ -6402,12 +6513,13 @@ module RHDL
           memories = Array(mod.memories).dup
           write_ports = Array(mod.write_ports).dup
 
+          initial_values = mod.regs.to_h { |reg| [reg.name.to_s, reg.initial_value] }
           recovered.each_value do |info|
             memories << IR::Memory.new(
               name: info[:memory],
               depth: info[:depth],
               width: info[:element_width],
-              initial_data: []
+              initial_data: unpack_initial_words(initial_values[info[:memory].to_s], info[:depth], info[:element_width])
             )
 
             if info[:copy_from_memory]
@@ -6931,7 +7043,12 @@ module RHDL
             else
               expr
             end
-          cache[cache_key] = simplified if cache
+          if cache
+            cache[cache_key] = simplified
+            # An unconditional fold is already a fixed point. Reuse the
+            # result when a loop carries it through another block argument.
+            cache[[simplified.object_id, false]] = simplified unless assume_mux_condition_truth
+          end
           simplified
         ensure
           active.delete(cache_key) if active

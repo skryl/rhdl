@@ -31,6 +31,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
         state_key = lambda do |name|
           expr = ir::Signal.new(name: name, width: 8)
           32.times { expr = ir::BinaryOp.new(op: :+, left: expr, right: expr, width: 8) }
+          expect(described_class.send(:llhd_state_key_expr?, expr)).to be(true)
           described_class.send(:llhd_block_state_key, current_label: 'loop',
                                block: { args: [{ name: '%arg' }], instructions: [] },
                                value_map: { '%arg' => expr })
@@ -506,6 +507,43 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       end
     end
 
+    it 'samples the falling edge of a derived LLHD clock instead of the parent clock' do
+      mlir = <<~MLIR
+        hw.module @divider(in %clk : i1, in %d : i1, out y : i1) {
+          %t = llhd.constant_time <0ns, 1d, 0e>
+          %true = hw.constant true
+          %false = hw.constant false
+          %clock = seq.to_clock %clk
+          %toggle = comb.xor %divided, %true : i1
+          %divided = seq.firreg %toggle clock %clock : i1
+          %q = llhd.sig %false : i1
+          %p:2 = llhd.process -> i1, i1 {
+            cf.br ^bb1(%false, %false : i1, i1)
+          ^bb1(%v: i1, %e: i1):
+            llhd.wait yield (%v, %e : i1, i1), (%divided : i1), ^bb2(%divided : i1)
+          ^bb2(%prev: i1):
+            %low = comb.xor bin %divided, %true : i1
+            %fall = comb.and bin %prev, %low : i1
+            cf.cond_br %fall, ^bb3, ^bb1(%false, %false : i1, i1)
+          ^bb3:
+            cf.br ^bb1(%d, %true : i1, i1)
+          }
+          llhd.drv %q, %p#0 after %t if %p#1 : i1
+          %sample = llhd.prb %q : i1
+          hw.output %sample : i1
+        }
+      MLIR
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      mod = result.modules.first
+      expect(mod.processes.first.clock).to eq('clk')
+      clock = mod.processes.last.clock
+      inversion = mod.assigns.find { |assign| assign.target.to_s == clock.to_s }
+      expect(inversion&.expr).to be_a(RHDL::Codegen::CIRCT::IR::UnaryOp)
+      expect(inversion.expr.op).to eq(:'~')
+      expect(inversion.expr.operand.name).to eq('divided')
+    end
+
     it 'captures active-low LLHD wait/reset metadata on imported clocked processes' do
       mlir = <<~MLIR
         hw.module @result_yield_bind(in %din : i1, in %clk : i1, in %rst_l : i1, in %se : i1, in %si : i1, out q : i1) {
@@ -652,7 +690,46 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(statement.else_statements).to be_empty
     end
 
-    it 'parses one-shot resultful llhd array init processes with intervening drives' do
+    it 'folds a one-shot LLHD register loop into a power-on value', timeout: 10 do
+      mlir = <<~MLIR
+        hw.module @init_bits(in %clk : i1, in %d : i8, out y : i8) {
+          %time = llhd.constant_time <0ns, 1d, 0e>
+          %zero = hw.constant 0 : i8
+          %seed = hw.constant 128 : i8
+          %one = hw.constant 1 : i8
+          %limit = hw.constant 4 : i8
+          %true = hw.constant true
+          %q = llhd.sig %seed : i8
+          %old = llhd.prb %q : i8
+          %init:2 = llhd.process -> i8, i1 {
+            cf.br ^bb1(%zero, %old : i8, i8)
+          ^bb1(%i: i8, %bits: i8):
+            %more = comb.icmp ult %i, %limit : i8
+            cf.cond_br %more, ^bb2, ^bb3
+          ^bb2:
+            %mask = comb.shl %one, %i : i8
+            %set = comb.or %bits, %mask : i8
+            %next = comb.add %i, %one : i8
+            cf.br ^bb1(%next, %set : i8, i8)
+          ^bb3:
+            llhd.halt %bits, %true : i8, i1
+          }
+          llhd.drv %q, %init#0 after %time if %init#1 : i8
+          %clock = seq.to_clock %clk
+          %reg = seq.firreg %d clock %clock {name = "q"} : i8
+          llhd.drv %q, %reg after %time : i8
+          hw.output %old : i8
+        }
+      MLIR
+
+      result = described_class.from_mlir(mlir, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      mod = result.modules.first
+      expect(mod.regs.map(&:initial_value)).to eq([0x8f])
+      expect(mod.processes.map(&:reset)).to eq([nil])
+    end
+
+    it 'retains one-shot array updates across intervening drives and a later seq.firreg' do
       mlir = <<~MLIR
         hw.module @resultful_array_init(in %clk : i1, in %rd : i1, out y : i8) {
           %t0 = llhd.constant_time <0ns, 1d, 0e>
@@ -660,19 +737,22 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
           %c1_i32 = hw.constant 1 : i32
           %c2_i32 = hw.constant 2 : i32
           %c0_i8 = hw.constant 0 : i8
+          %c42_i8 = hw.constant 42 : i8
           %true = hw.constant true
           %false = hw.constant false
           %zero_arr = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
           %q_sig = llhd.sig %c0_i8 : i8
           %mem = llhd.sig %zero_arr : !hw.array<2xi8>
-          %proc:2 = llhd.process -> i32, !hw.array<2xi8>, i1 {
+          %proc:3 = llhd.process -> i32, !hw.array<2xi8>, i1 {
             cf.br ^bb1(%c0_i32, %zero_arr, %false : i32, !hw.array<2xi8>, i1)
           ^bb1(%i: i32, %acc: !hw.array<2xi8>, %done: i1):
             %lt = comb.icmp slt %i, %c2_i32 : i32
             cf.cond_br %lt, ^bb2, ^bb3
           ^bb2:
             %idx = comb.extract %i from 0 : (i32) -> i1
-            %next = hw.array_inject %acc[%idx], %c0_i8 : !hw.array<2xi8>, i1
+            %off = comb.extract %i from 0 : (i32) -> i8
+            %data = comb.add %c42_i8, %off : i8
+            %next = hw.array_inject %acc[%idx], %data : !hw.array<2xi8>, i1
             %i_next = comb.add %i, %c1_i32 : i32
             cf.br ^bb1(%i_next, %next, %true : i32, !hw.array<2xi8>, i1)
           ^bb3:
@@ -693,6 +773,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
 
       mod = result.modules.first
+      expect(mod.regs.find { |reg| reg.name == 'mem_next' }.initial_value).to eq(0x2b2a)
       expect(mod.assigns.map(&:target)).to include('q_sig', 'y')
       y_assign = mod.assigns.find { |assign| assign.target == 'y' }
       expect(y_assign).not_to be_nil
@@ -879,10 +960,10 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       expect(contains_array_forward_ref.call(process)).to be(false)
     end
 
-    it 'merges conditional loop updates before following the shared continuation' do
+    let(:last_match_loop) do
       # Enumerating the paths through 14 independent updates used to exhaust
       # the block budget and silently discard the later control-flow arms.
-      mlir = <<~MLIR
+      <<~MLIR
         hw.module @last_match(in %clk : i1, in %sel : i14, out y : i4) {
           %t = llhd.constant_time <0ns, 1d, 0e>
           %one = hw.constant 1 : i4
@@ -918,6 +999,31 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
           hw.output %q : i4
         }
       MLIR
+    end
+
+    it 'merges conditional loop updates before following the shared continuation' do
+      expect_last_match_priority(last_match_loop)
+    end
+
+    it 'joins both sides of a diamond before the next loop iteration' do
+      mlir = last_match_loop.sub('^bb5, ^bb6(%acc : i4)', '^bb5, ^bb7')
+                           .sub('^bb6(%next: i4):', "^bb7:\n      cf.br ^bb6(%acc : i4)\n    ^bb6(%next: i4):")
+      expect_last_match_priority(mlir)
+    end
+
+    it 'joins nested arms at their common continuation' do
+      mlir = last_match_loop.sub('^bb5, ^bb6(%acc : i4)', '^bb5, ^bb7')
+                           .sub('^bb6(%next: i4):', <<~BRANCH)
+                             ^bb7:
+                               cf.cond_br %match, ^bb8, ^bb6(%acc : i4)
+                             ^bb8:
+                               cf.br ^bb6(%acc : i4)
+                             ^bb6(%next: i4):
+                           BRANCH
+      expect_last_match_priority(mlir)
+    end
+
+    def expect_last_match_priority(mlir)
       result = described_class.from_mlir(mlir, strict: true)
       expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
       expr = result.modules.first.processes.first.statements.first.expr
@@ -2168,6 +2274,10 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
         expect(first).to equal(second)
         expect(first).to be_a(RHDL::Codegen::CIRCT::IR::BinaryOp)
         expect(first.op).to eq(:and)
+
+        # Loop-carried values come back as the next block's inputs.
+        folded = described_class.send(:simplify_expr, expr, assume_mux_condition_truth: false)
+        expect(described_class.send(:simplify_expr, folded, assume_mux_condition_truth: false)).to equal(folded)
       end
     end
 
