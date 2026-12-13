@@ -60,6 +60,33 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     sim&.close
   end
 
+  it 'resolves disjoint slices of mutually referenced concatenations' do
+    # Each extraction reads independent bits. Traversing the whole source
+    # expression introduces a spurious combinational loop after hw-flatten.
+    mlir = <<~MLIR
+      hw.module @routed(in %a: i1, in %b: i1, in %c: i1, out y: i3) {
+        %lo = comb.extract %right from 0 : (i3) -> i2
+        %left = comb.concat %late, %lo : i1, i2
+        %hi = comb.extract %left from 2 : (i3) -> i1
+        %right = comb.concat %hi, %b, %c : i1, i1, i1
+        %late = comb.xor %a, %b : i1
+        hw.output %right : i3
+      }
+    MLIR
+    raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'routed', strict: true)
+    expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
+    component = raised.components.fetch('routed')
+    [component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true)].each do |payload|
+      with_sim(:interpreter, payload) do |sim|
+        8.times do |n|
+          %w[a b c].each_with_index { |name, i| sim.poke(name, n[2 - i]) }
+          sim.evaluate
+          expect(sim.peek('y')).to eq(((n[2] ^ n[1]) << 2) | (n & 3))
+        end
+      end
+    end
+  end
+
   it 'exports the DSL reduction as a single comb.parity' do
     stub_const('ParityReduction', Class.new(RHDL::Sim::Component) do
       input :bits, width: 17

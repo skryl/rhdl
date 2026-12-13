@@ -5323,6 +5323,37 @@ module RHDL
           end
         end
 
+        # hw-flatten can wire independent lanes of two buses to each other.
+        # Following every concat operand before applying the extract would
+        # treat that legal routing as a cycle and leave unresolved SSA names.
+        def project_concat_slice(expr, value_map, declared_names)
+          base = expr.base
+          if base.is_a?(IR::Signal) && !declared_names.include?(base.name.to_s)
+            base = value_map["%#{base.name}"]
+          end
+          return unless base.is_a?(IR::Concat) && expr.width < base.width
+
+          low = expr.range.begin
+          high = low + expr.width
+          offset = base.width
+          parts = []
+          base.parts.each do |part|
+            top = offset
+            offset -= part.width
+            next if offset >= high
+            break if top <= low
+
+            start = [low - offset, 0].max
+            stop = [high, top].min - offset
+            parts << if start.zero? && stop == part.width
+                       part
+                     else
+                       IR::Slice.new(base: part, range: (start..(stop - 1)), width: stop - start)
+                     end
+          end
+          parts.length == 1 ? parts.first : IR::Concat.new(parts: parts, width: expr.width)
+        end
+
         def resolve_forward_expr(expr, value_map:, declared_names:, memory_names:, signal_memo:, expr_memo:,
                                  visiting: Set.new)
           expr_key = expr.object_id
@@ -5429,19 +5460,17 @@ module RHDL
               width: expr.width
             )
           when IR::Slice
-            resolved = IR::Slice.new(
-              base: resolve_forward_expr(
-                expr.base,
-                value_map: value_map,
-                declared_names: declared_names,
-                memory_names: memory_names,
-                signal_memo: signal_memo,
-                expr_memo: expr_memo,
-                visiting: visiting
-              ),
-              range: expr.range,
-              width: expr.width
+            projected = project_concat_slice(expr, value_map, declared_names)
+            base = resolve_forward_expr(
+              projected || expr.base,
+              value_map: value_map,
+              declared_names: declared_names,
+              memory_names: memory_names,
+              signal_memo: signal_memo,
+              expr_memo: expr_memo,
+              visiting: visiting
             )
+            resolved = projected ? base : IR::Slice.new(base: base, range: expr.range, width: expr.width)
           when IR::Concat
             resolved = IR::Concat.new(
               parts: Array(expr.parts).map do |part|
