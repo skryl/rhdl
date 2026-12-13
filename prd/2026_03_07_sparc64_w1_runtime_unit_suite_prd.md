@@ -4,7 +4,13 @@
 
 In Progress - 2026-03-09
 
-Execution notes:
+The sequential `bundle exec rake 'spec[sparc64]'` run passed all 21
+importer checks and 485 unit checks. The session built W1 once, matched
+the inventory and ran all 240 source-backed module comparisons, including
+`Top/W1.v` and `os2wb/s1_top.v`. None were pending. Rake interface coverage
+also passed. The parallel command is `bundle exec rake 'pspec[sparc64]'`.
+
+Earlier execution notes
 1. Phase 1 and Phase 2 infrastructure are implemented and covered with targeted specs.
 2. Phase 3 staged-Verilog checks now normalize the full dependency closure, preserve the requested source file as the semantic-compare primary input, and fall back to source-local comparison when the full closure itself is not CIRCT-importable.
 3. Phase 4 raised-RHDL checks now correctly allow outputless sink-style modules to remain structural/no-op and allow active-low async-reset cells to remain behavioral when the current sequential DSL cannot express them directly.
@@ -26,7 +32,7 @@ Execution notes:
 19. The mirrored SPARC64 unit suite now lives under `spec/examples/sparc64/import/unit` to align with the repository's other import-backed unit suites.
 20. `T1-common/u1/u1.V` is now part of the mirrored import/unit coverage set, and the shared staged-Verilog semantic comparer now rewrites simple gate primitives plus escaped identifiers like `\vdd!` so that source file imports from `u1.V` run green end to end.
 21. `sparc_tlu_penc64.v` now normalizes to an explicit priority chain before CIRCT import, which clears the last hard `import/unit` parity failure that surfaced after `sparc_tlu_dec64.v`.
-22. The suite no longer has a known hard parity failure in `import/unit`, and the parallel importer integration spec has additional timeout headroom for `pspec:sparc64`, but the PRD remained open because shared IR-compiler parity still pended on wide-signal coverage and board-level runtime-export timeouts such as `W1`, `S1Top`, and `bw_r_scm`.
+22. The suite no longer has a known hard parity failure in `import/unit`, and the parallel importer integration spec has additional timeout headroom for `pspec[sparc64]`, but the PRD remained open because shared IR-compiler parity still pended on wide-signal coverage and board-level runtime-export timeouts such as `W1`, `S1Top`, and `bw_r_scm`.
 23. The shared IR compiler now carries runtime signal values up to 128 bits, exports the wide-signal FFI that the Ruby wrapper already expects, and preserves wide internal packed-bus slices in compiler-generated code. The former JIT-routed `import/unit` cases at 65..128 bits now resolve to `:compiler`; targeted compiler regressions and a 35-example former-JIT SPARC64 batch are green. The remaining Phase 5 blocker is now the >128-bit / board-level runtime-export path rather than the old 64-bit compiler ceiling.
 24. The latest full sequential `spec/examples/sparc64/import/unit` sweep advanced to a parity-harness red instead of a source-import parity red. Shared fixes since then now keep explicit-width sequential locals masked in simulation, keep LLHD sensitivity-loop mux cells like `dp_mux2es` combinational instead of spuriously clocking them on `sel`, and rank real reset pins like `arst_l` above reset-enable controls like `rst_tri_en` when building deterministic parity vectors. The targeted `os2wb_dual`, `sparc_exu_alu`, `swrvr_dlib`, and full `parity_helper_spec` checks are green again, but the full sequential sweep still needs another end-to-end rerun before Phase 5 can be marked green.
 25. The SPARC64 parity helper no longer goes through `to_circt_runtime_json` for native-IR runtime export. It now builds flat CIRCT nodes once and serializes them through the same compact `RHDL::Sim::Native::IR.sim_json` path used by the native IR simulator more broadly, so compiler-backed and JIT-backed SPARC64 parity runs share one standard runtime payload shape. The full `parity_helper_spec`, plus representative compiler-backed (`sparc_exu_alu`) and Ruby-fallback (`os2wb_dual`) source specs, are green on that path.
@@ -57,7 +63,7 @@ The suite should not build a committed secondary import corpus. It should import
 5. For each covered module, prove the staged Verilog remains semantically close to the original source.
 6. For each covered module, prove the raised RHDL uses the highest DSL level currently available.
 7. For each covered module, prove the imported RHDL matches the original Verilog under deterministic behavioral parity checks.
-8. Keep the suite in the normal `spec` run and add focused `spec:sparc64` / `pspec:sparc64` scopes.
+8. Keep the suite in the normal `spec` run and add focused `spec[sparc64]` / `pspec[sparc64]` scopes.
 
 ## Non-Goals
 
@@ -71,8 +77,8 @@ The suite should not build a committed secondary import corpus. It should import
 1. New unit spec tree:
    - `spec/examples/sparc64/import/unit/`
 2. New SPARC64 spec scopes:
-   - `bundle exec rake spec:sparc64`
-   - `bundle exec rake pspec:sparc64`
+   - `bundle exec rake spec[sparc64]`
+   - `bundle exec rake pspec[sparc64]`
 3. New shared SPARC64 spec support:
    - one-time runtime import fixture
    - emitted-module coverage inventory
@@ -131,7 +137,7 @@ The suite should not build a committed secondary import corpus. It should import
    - missing modules
    - extra modules
    - source-file regrouping
-4. Add `spec:sparc64` and `pspec:sparc64` Rake scopes while keeping the suite in the default spec run.
+4. Add `spec[sparc64]` and `pspec[sparc64]` Rake scopes while keeping the suite in the default spec run.
 
 #### Exit Criteria
 
@@ -223,7 +229,7 @@ The suite should not build a committed secondary import corpus. It should import
 4. Every covered source file passes the staged-Verilog semantic-closeness gate.
 5. Every covered module passes the raised-RHDL highest-DSL gate.
 6. Every covered module passes IR compiler vs Verilator behavioral parity.
-7. `bundle exec rake spec:sparc64` and `bundle exec rake pspec:sparc64` exist and run the SPARC64 suite.
+7. `bundle exec rake spec[sparc64]` and `bundle exec rake pspec[sparc64]` exist and run the SPARC64 suite.
 8. Existing touched SPARC64 importer coverage remains green.
 
 ## Risks And Mitigations
@@ -248,6 +254,6 @@ The suite should not build a committed secondary import corpus. It should import
 - [x] Phase 4 red: add failing raised-RHDL highest-DSL checks
 - [x] Phase 4 green: raised-RHDL checks pass for every covered module
 - [x] Phase 5 red: add failing IR compiler vs Verilator parity support checks
-- [ ] Phase 5 green: parity checks pass for every covered module
-- [ ] Regression: touched SPARC64 importer and Rake interface coverage are green
+- [x] Phase 5 green: parity checks pass for every covered module
+- [x] Regression: touched SPARC64 importer and Rake interface coverage are green
 - [x] PRD status and checklist updated to match the current state

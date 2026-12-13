@@ -105,3 +105,60 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   Both full-chip trace tests and 213 runner, ABI and trace tests passed.
   Four injected incorrect results with empty traces reproduced a gap in
   parity checks. All four now fail on the independent mailbox expectation.
+- **Interrupt delivery** — The compiled AO486 reached the DOS 6.22 shell
+  and reported a divide overflow on keyboard input. All three backends
+  originally sampled interrupt vector zero when IRQ0 was acknowledged.
+  They now keep the vector stable until the rising edge on which the CPU
+  consumes it. Only the guest timer handler updates the BIOS clock.
+  Dispatching an extra IRQ1 for a translated BIOS key lost the first
+  character. The three interrupt cases, 100 PIT periods with interrupts
+  masked and five keyboard cases all passed after the corrections.
+- **Strict runtime imports** — Unsupported `sv.verbatim` initially passed
+  the AO486 runtime import. A corrupted SPARC64 manifest stopped staging.
+  Both strict-mode tests and all four staging tests passed after the fix.
+  Two concurrent SPARC64 builders agreed on the same 190 files. Strict
+  SPARC64 import loaded 490 modules without diagnostics. The AO486 import
+  and hierarchy checks covered 55 modules.
+- **Game Boy comparisons** — The previous tests could accept an incomplete
+  run with matching early trace samples. Six regression cases exposed
+  missing checks. The harness now compares the last CPU state, the full
+  cycle count and the video frames. All eight helper examples and all
+  three Verilator runs at four million cycles passed.
+- **Web reproducibility** — Six Arcilator compilations of identical
+  RISC-V input differed only in the order of named model globals. Five
+  tests reproduced nondeterministic metadata and local paths in the
+  build inputs. All 69 web task tests passed after restricting sorting to
+  adjacent model metadata and remapping paths for C++ and Rust.
+  Two binary checks still found generated Rust paths under a temporary
+  directory. Moving the generated module into Cargo's build directory
+  fixed those leaks. Two consecutive builds produced identical hashes
+  for all ten simulators and their stamp. TypeScript, 416 web tests,
+  hygiene, design verification and production package checks passed.
+- **Memory ports** — Twelve failures exposed dropped read latency, an
+  enable parsed as a clock name and unchecked timing settings. Another
+  nine covered writes without an explicit enable. All three engines
+  now sample one-cycle reads before writes. The strict importer and
+  native MLIR frontend reject unrepresentable memory configurations.
+  Three further failures showed that a failed import could install a
+  partial class and a verified design could silently raise no classes.
+  The import and raise suite passed all 162 checks after correction.
+- **Game Boy falling edges** — The long compiled run reached the same
+  boot loop as the staged design but the LCD stayed off. A short
+  diagnostic reproduced a register value of 0 instead of 145 on all
+  three engines. The native bus and unbatched Ruby drivers now step
+  both clock edges. Batched compilation preserves clock state across
+  calls. All 229 focused import, memory, bus and engine checks passed.
+- **Large hierarchies** — A parallel SPARC64 run exceeded 240 seconds
+  during export. Profiling the 490-module hierarchy showed repeated
+  linear searches for signal widths and sequential targets. The same
+  workload now uses indexes and a streaming JSON generator. Measured
+  CPU time for design construction fell from 19.37 to 9.29 seconds and
+  serialization fell from 45.70 to 28.08 seconds. The 84,648,847-byte
+  payload retained its SHA-256. Four additional designs, including the
+  raised Game Boy, produced byte-identical payloads. The focused
+  serialization and simulation suite passed 153 examples.
+- **SSA names** — A user input named `u__y_8` collided with the name
+  generated for an 8-bit child output. The emitter now reserves instance
+  outputs alongside the module's declared names. All 401 CIRCT examples
+  passed. The only change to the SPARC64 assembly was the resulting
+  disambiguation of one definition and its use.

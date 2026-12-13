@@ -2,7 +2,20 @@
 
 ## Status
 
-In Progress - 2026-03-09
+In Progress - 2026-12-13
+
+The startup check passed flash handoff, DRAM execution, secondary-core
+parking and mailbox completion. The IR correctness run passed all three
+benchmarks, with no unmapped requests. The integration suite now compares
+the full acknowledged bus trace of each candidate to staged Verilator
+and independently checks each mailbox. Four empty-trace regressions
+reproduced a false match before the independent checks were added. The
+integration runner contract also caught lost high bits on Wishbone
+inputs. The two affected trace cases passed with the native bridge fix.
+
+The scoped task tests cover integration file isolation, reuse of the
+W1 unit tree and the outer timeout for slow profiles. The earlier
+investigation notes below describe intermediate results.
 
 ## Context
 
@@ -26,7 +39,7 @@ The integration suite should follow the repository's existing benchmark pattern 
 
 Each program must live in DRAM, execute through the real `s1_top` Wishbone master interface, and report completion through a stable mailbox contract. The boot path may use a flash-resident shim, but the benchmark itself must be memory-backed and runtime-loaded through the runner ABI.
 
-## Current Execution Notes
+## Earlier Execution Notes
 
 1. Phase 1 is implemented and validated locally:
    - native compiler `:sparc64` runner detection is in place
@@ -585,7 +598,7 @@ Each program must live in DRAM, execute through the real `s1_top` Wishbone maste
 #### Exit Criteria
 
 1. `spec/examples/sparc64/integration` is green sequentially.
-2. `bundle exec rake spec:sparc64` is green sequentially.
+2. `bundle exec rake spec[sparc64]` is green sequentially.
 3. PRD status and checklist match reality.
 
 ## Acceptance Criteria
@@ -613,7 +626,7 @@ Each program must live in DRAM, execute through the real `s1_top` Wishbone maste
 
 1. `bundle exec rspec spec/examples/sparc64/integration --order defined`
 2. `bundle exec rspec spec/examples/sparc64/import/unit/parity_helper_spec.rb --order defined`
-3. `bundle exec rake spec:sparc64`
+3. `bundle exec rake spec[sparc64]`
 
 ## Latest Findings
 
@@ -778,11 +791,11 @@ Each program must live in DRAM, execute through the real `s1_top` Wishbone maste
 - [x] Phase 2 green: `HeadlessRunner`, `IrRunner`, `VerilatorRunner`, and benchmark builder implemented
 - [x] Phase 2 exit criteria validated
 - [x] Phase 3 red: boot handoff, parked-core, and mailbox smoke specs added
-- [ ] Phase 3 green: boot shim and minimal DRAM benchmark flow implemented
-- [ ] Phase 3 exit criteria validated
+- [x] Phase 3 green: boot shim and minimal DRAM benchmark flow implemented
+- [x] Phase 3 exit criteria validated
 - [x] Phase 4 red: benchmark parity/correctness specs added
 - [ ] Phase 4 green: `prime_sieve`, `mandelbrot`, and `game_of_life` five-artifact parity is green
 - [ ] Phase 4 exit criteria validated
-- [ ] Phase 5 red: regression/task-level checks added
+- [x] Phase 5 red: regression/task-level checks added
 - [ ] Phase 5 green: sequential SPARC64 regression closure complete
 - [ ] Acceptance criteria validated

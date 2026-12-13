@@ -143,8 +143,8 @@ Exit criteria:
    Mitigation: Capture exact failing files/examples and classify as migration vs pre-existing.
 
 ## Implementation Checklist
-- [ ] Phase 1: Add `RHDL::Sim.gate_level` and remove `RHDL::Codegen.gate_level`.
-- [ ] Phase 2: Hard-cut legacy namespaces and remove `lib/rhdl/export.rb`.
-- [ ] Phase 3: Fix CLI gate paths and relocate AO486 shared task.
-- [ ] Phase 4: Sync docs and hygiene guardrails.
+- [x] Phase 1: Add `RHDL::Sim.gate_level` and remove `RHDL::Codegen.gate_level`.
+- [x] Phase 2: Hard-cut legacy namespaces and remove `lib/rhdl/export.rb`.
+- [x] Phase 3: Fix CLI gate paths and relocate AO486 shared task.
+- [x] Phase 4: Sync docs and hygiene guardrails.
 - [ ] Phase 5: Run full slow+full test validation and mark PRD completed.

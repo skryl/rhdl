@@ -77,17 +77,17 @@
 ## Implementation checklist
 - [x] Create/update PRD with exact command and failing counts.
 - [x] [Phase 1] Enumerate all 42 failing tests and classify by root cause.
-- [ ] [Phase 2] Align import task mixed config normalization and staged entrypoint generation.
-- [ ] [Phase 2] Fix source_schematic export regression.
-- [ ] [Phase 3] Address CIRCT API/assign preservation regressions (array_get/concat/import roundtrip).
-- [ ] [Phase 3] Resolve ALU and barrel shifter codegen compatibility with Verilog backends.
-- [ ] [Phase 4] Correct IR extension generated ABI in Apple2/MOS6502 Rust outputs.
+- [x] [Phase 2] Align import task mixed config normalization and staged entrypoint generation.
+- [x] [Phase 2] Fix source_schematic export regression.
+- [x] [Phase 3] Address CIRCT API/assign preservation regressions (array_get/concat/import roundtrip).
+- [x] [Phase 3] Resolve ALU and barrel shifter codegen compatibility with Verilog backends.
+- [x] [Phase 4] Correct IR extension generated ABI in Apple2/MOS6502 Rust outputs.
 - [ ] [Phase 5] Re-run scoped test command and record final outcome.
 
-## Latest scoped rerun summary (2026-03-11)
+## Earlier scoped rerun (2026-03-11)
 - Command re-run:
   - `INCLUDE_SLOW_TESTS=1 bundle exec rake spec:lib spec:hdl spec:apple2 spec:mos6502 spec:riscv`
-- Current rerun still aborts inside `spec:rhdl`, so `spec:hdl`, `spec:apple2`, `spec:mos6502`, and `spec:riscv` never start.
+- The March run aborted inside `spec:rhdl`, so `spec:hdl`, `spec:apple2`, `spec:mos6502`, and `spec:riscv` never start.
 - The progress formatter showed multiple ordinary failures before the abort, but the native crash prevented a complete named failure summary for this rerun.
 - Latest hard crash signature:
   - crashing example: `spec/rhdl/sim/native/ir/ir_compiler_spec.rb:353`
