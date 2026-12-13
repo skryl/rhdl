@@ -192,7 +192,7 @@ RSpec.describe RHDL::Examples::SPARC64::Import::SystemImporter do
   end
 
   describe '#write_import_source_bundle' do
-    it 'emits a semantic bw_r_tlb_fpga hierarchy stub for the import path' do
+    it 'stages the real TLB and instruction-cache memories for CIRCT' do
       require_reference_tree!
 
       Dir.mktmpdir('sparc64_import_bundle_out') do |out_dir|
@@ -205,15 +205,13 @@ RSpec.describe RHDL::Examples::SPARC64::Import::SystemImporter do
 
           aggregate_failures do
             expect(bundle.fetch(:tool_args)).to include('-DFPGA_SYN', '-DNO_SCAN')
-            expect(support_stubs_source).to include('module bw_r_tlb_fpga(')
-            expect(support_stubs_source).to include('output [39:10] tlb_pgnum_crit;')
-            expect(support_stubs_source).to include('output [39:10] tlb_pgnum;')
-            expect(support_stubs_source).to include('reg [30:0] va_tag_plus;')
-            expect(support_stubs_source).to include('reg [29:0] vrtl_pgnum_m;')
-            expect(support_stubs_source).to include('wire [26:0] tlb_cam_comp_key;')
-            expect(support_stubs_source).to include('assign tlb_pgnum_crit = pgnum_m;')
-            expect(support_stubs_source).to include('assign pgnum_m[29:18] = ~bypass_d ? phy_pgnum_m[29:18] : vrtl_pgnum_m[29:18];')
-            expect(support_stubs_source).not_to include('assign tlb_pgnum_crit = virtual_pgnum;')
+            %w[bw_r_tlb_fpga bw_r_icd bw_r_idct].each do |mod|
+              source = bundle.fetch(:tool_args).find { |arg| arg.end_with?("/#{mod}.v") }
+              expect(source).not_to be_nil
+              expect(support_stubs_source).not_to include("module #{mod}(")
+            end
+            tlb = File.join(workspace, 'mixed_sources', 'T1-common', 'srams', 'bw_r_tlb_fpga.v')
+            expect(File.read(tlb)).to include('tte_tag_ram2[rhdl_index]', 'assign pgnum_g[29:0] = pgnum_m[29:0];')
           end
         end
       end

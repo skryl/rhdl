@@ -32,14 +32,6 @@ module RHDL
             File.join(DEFAULT_REFERENCE_ROOT, 'OC-UART'),
             File.join(DEFAULT_REFERENCE_ROOT, 'OC-Ethernet')
           ].freeze
-          FORCE_STUB_SOURCE_PATHS = [
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_tlb_fpga.v'),
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_frf.v'),
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_icd.v'),
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_idct.v'),
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_rf16x32.v'),
-            File.join(DEFAULT_REFERENCE_ROOT, 'T1-common', 'srams', 'bw_r_rf16x160.v')
-          ].freeze
           INSTANCE_KEYWORDS = %w[
             module if else for case while begin end always always_ff always_comb
             assign wire reg logic input output inout localparam parameter generate
@@ -364,8 +356,6 @@ module RHDL
 
           def force_stubbed_hierarchy_source?(path)
             absolute = File.expand_path(path)
-            return true if force_stub_source_paths.include?(absolute)
-
             force_stub_source_prefixes.any? do |prefix|
               absolute.start_with?("#{File.expand_path(prefix)}/")
             end
@@ -576,173 +566,7 @@ module RHDL
 	                  end
 	                endmodule
 	              VERILOG
-	            when 'bw_r_tlb_fpga'
-	              <<~VERILOG
-	                module bw_r_tlb_fpga(
-	                  tlb_pgnum_crit, tlb_rd_tte_tag, tlb_rd_tte_data, tlb_pgnum,
-	                  tlb_cam_hit, cache_way_hit, cache_hit, so, rclk, rst_tri_en,
-	                  tlb_cam_vld, tlb_cam_key, tlb_cam_pid, tlb_demap_key,
-	                  tlb_addr_mask_l, tlb_ctxt, tlb_wr_vld, tlb_wr_tte_tag,
-	                  tlb_wr_tte_data, tlb_rd_tag_vld, tlb_rd_data_vld,
-	                  tlb_rw_index_vld, tlb_rw_index, tlb_demap, tlb_demap_all,
-	                  tlb_demap_auto, cache_ptag_w3, cache_ptag_w2, cache_ptag_w1,
-	                  cache_ptag_w0, cache_set_vld, tlb_bypass, tlb_bypass_va, si,
-	                  se, hold, adj, arst_l, rst_soft_l
-	                );
-	                  output [39:10] tlb_pgnum_crit;
-	                  output [58:0] tlb_rd_tte_tag;
-	                  output [42:0] tlb_rd_tte_data;
-	                  output [39:10] tlb_pgnum;
-	                  output tlb_cam_hit;
-	                  output [3:0] cache_way_hit;
-	                  output cache_hit;
-	                  output so;
-	                  input rclk;
-	                  input rst_tri_en;
-	                  input tlb_cam_vld;
-	                  input [40:0] tlb_cam_key;
-	                  input [2:0] tlb_cam_pid;
-	                  input [40:0] tlb_demap_key;
-	                  input tlb_addr_mask_l;
-	                  input [12:0] tlb_ctxt;
-	                  input tlb_wr_vld;
-	                  input [58:0] tlb_wr_tte_tag;
-	                  input [42:0] tlb_wr_tte_data;
-	                  input tlb_rd_tag_vld;
-	                  input tlb_rd_data_vld;
-	                  input tlb_rw_index_vld;
-	                  input [5:0] tlb_rw_index;
-	                  input tlb_demap;
-	                  input tlb_demap_all;
-	                  input tlb_demap_auto;
-	                  input [39:10] cache_ptag_w3;
-	                  input [39:10] cache_ptag_w2;
-	                  input [39:10] cache_ptag_w1;
-	                  input [39:10] cache_ptag_w0;
-	                  input [3:0] cache_set_vld;
-	                  input tlb_bypass;
-	                  input [12:10] tlb_bypass_va;
-	                  input si;
-	                  input se;
-	                  input hold;
-	                  input [7:0] adj;
-	                  input arst_l;
-	                  input rst_soft_l;
-
-	                  reg [58:0] rd_tte_tag_g;
-	                  reg [42:0] rd_tte_data_g;
-	                  reg [58:0] tte_tag_ram [0:63];
-	                  reg [42:0] tte_data_ram [0:63];
-	                  reg [30:0] va_tag_plus;
-	                  reg [29:0] vrtl_pgnum_m;
-	                  reg bypass_d;
-	                  reg [29:0] pgnum_g;
-	                  reg [3:0] cache_set_vld_g;
-	                  reg [29:0] cache_ptag_w0_g;
-	                  reg [29:0] cache_ptag_w1_g;
-	                  reg [29:0] cache_ptag_w2_g;
-	                  reg [29:0] cache_ptag_w3_g;
-	                  reg cam_hit_any_or_bypass;
-
-	                  wire [7:0] masked_va_39_32;
-	                  wire [26:0] tlb_cam_comp_key;
-	                  wire [29:3] phy_pgnum_m;
-	                  wire [29:0] pgnum_m;
-	                  wire tlb_cam_hit_raw;
-
-	                  assign masked_va_39_32 = {8{tlb_addr_mask_l}} & tlb_cam_key[32:25];
-	                  assign tlb_cam_comp_key = tlb_demap ?
-	                    {
-	                      tlb_demap_key[32:25],
-	                      tlb_demap_key[24:21],
-	                      tlb_demap_key[19:14],
-	                      tlb_demap_key[12:7],
-	                      tlb_demap_key[5:3]
-	                    } :
-	                    {
-	                      masked_va_39_32,
-	                      tlb_cam_key[24:21],
-	                      tlb_cam_key[19:14],
-	                      tlb_cam_key[12:7],
-	                      tlb_cam_key[5:3]
-	                    };
-	                  assign phy_pgnum_m = {
-	                    rd_tte_data_g[41:30],
-	                    rd_tte_data_g[29:24],
-	                    rd_tte_data_g[22:17],
-	                    rd_tte_data_g[15:13]
-	                  };
-
-	                  assign pgnum_m[2:0] = vrtl_pgnum_m[2:0];
-	                  assign pgnum_m[5:3] = (~rd_tte_data_g[12] & ~bypass_d) ? phy_pgnum_m[5:3] : vrtl_pgnum_m[5:3];
-	                  assign pgnum_m[11:6] = (~rd_tte_data_g[16] & ~bypass_d) ? phy_pgnum_m[11:6] : vrtl_pgnum_m[11:6];
-	                  assign pgnum_m[17:12] = (~rd_tte_data_g[23] & ~bypass_d) ? phy_pgnum_m[17:12] : vrtl_pgnum_m[17:12];
-	                  assign pgnum_m[29:18] = ~bypass_d ? phy_pgnum_m[29:18] : vrtl_pgnum_m[29:18];
-
-	                  assign tlb_pgnum_crit = pgnum_m;
-	                  assign tlb_pgnum = pgnum_g;
-	                  assign tlb_rd_tte_tag = rd_tte_tag_g;
-	                  assign tlb_rd_tte_data = rd_tte_data_g;
-	                  assign tlb_cam_hit_raw = tlb_bypass | tlb_cam_vld;
-	                  assign tlb_cam_hit = tlb_cam_hit_raw;
-	                  assign cache_way_hit[0] = rst_tri_en ? 1'b0 : ((cache_ptag_w0_g == pgnum_g) & cache_set_vld_g[0] & cam_hit_any_or_bypass);
-	                  assign cache_way_hit[1] = rst_tri_en ? 1'b0 : ((cache_ptag_w1_g == pgnum_g) & cache_set_vld_g[1] & cam_hit_any_or_bypass);
-	                  assign cache_way_hit[2] = rst_tri_en ? 1'b0 : ((cache_ptag_w2_g == pgnum_g) & cache_set_vld_g[2] & cam_hit_any_or_bypass);
-	                  assign cache_way_hit[3] = rst_tri_en ? 1'b0 : ((cache_ptag_w3_g == pgnum_g) & cache_set_vld_g[3] & cam_hit_any_or_bypass);
-	                  assign cache_hit = |cache_way_hit;
-	                  assign so = si;
-
-	                  always @(posedge rclk or negedge arst_l) begin
-	                    if (!arst_l || !rst_soft_l) begin
-	                      rd_tte_tag_g <= 59'b0;
-	                      rd_tte_data_g <= 43'b0;
-	                      va_tag_plus <= 31'b0;
-	                      vrtl_pgnum_m <= 30'b0;
-	                      bypass_d <= 1'b0;
-	                      pgnum_g <= 30'b0;
-	                      cache_set_vld_g <= 4'b0;
-	                      cache_ptag_w0_g <= 30'b0;
-	                      cache_ptag_w1_g <= 30'b0;
-	                      cache_ptag_w2_g <= 30'b0;
-	                      cache_ptag_w3_g <= 30'b0;
-	                      cam_hit_any_or_bypass <= 1'b0;
-	                    end else if (!hold) begin
-	                      va_tag_plus <= {tlb_cam_comp_key, tlb_bypass_va, tlb_bypass};
-	                      vrtl_pgnum_m <= va_tag_plus[30:1];
-	                      bypass_d <= va_tag_plus[0];
-	                      pgnum_g <= pgnum_m;
-	                      cache_set_vld_g <= cache_set_vld;
-	                      cache_ptag_w0_g <= cache_ptag_w0;
-	                      cache_ptag_w1_g <= cache_ptag_w1;
-	                      cache_ptag_w2_g <= cache_ptag_w2;
-	                      cache_ptag_w3_g <= cache_ptag_w3;
-	                      cam_hit_any_or_bypass <= tlb_cam_hit_raw;
-
-	                      if (tlb_wr_vld && tlb_rw_index_vld) begin
-	                        tte_tag_ram[tlb_rw_index] <= tlb_wr_tte_tag;
-	                        tte_data_ram[tlb_rw_index] <= tlb_wr_tte_data;
-	                      end
-
-	                      if (tlb_rd_tag_vld && tlb_rw_index_vld) begin
-	                        if (tlb_wr_vld) begin
-	                          rd_tte_tag_g <= tlb_wr_tte_tag;
-	                        end else begin
-	                          rd_tte_tag_g <= tte_tag_ram[tlb_rw_index];
-	                        end
-	                      end
-
-	                      if (tlb_rd_data_vld && tlb_rw_index_vld) begin
-	                        if (tlb_wr_vld) begin
-	                          rd_tte_data_g <= tlb_wr_tte_data;
-	                        end else begin
-	                          rd_tte_data_g <= tte_data_ram[tlb_rw_index];
-	                        end
-	                      end
-	                    end
-	                  end
-	                endmodule
-	              VERILOG
-	            end
+		            end
 	          end
 
 	          def header_dependency_paths(files)
@@ -828,6 +652,8 @@ module RHDL
               text = ensure_lsu_imiss_ack_staging(text)
             when 'lsu.v'
               text = ensure_lsu_imiss_ack_wiring(text)
+            when 'bw_r_tlb_fpga.v'
+              text = elaborate_tlb_comparators(text)
             when 'bw_r_irf.v'
               text = preprocess_irf_source_variants(text)
             when 'bw_r_irf_register.v'
@@ -1015,6 +841,37 @@ module RHDL
             )
 
             text
+          end
+
+          # The CAM compares every tag in parallel. With a procedural loop,
+          # firtool-1.143.0 hoists a seq.firmem read out of its index's region.
+          # Use a generate loop to give each comparator a constant read port.
+          def elaborate_tlb_comparators(text)
+            read = text.index(/tag\[58:0\]\s*=\s*tte_tag_ram2\[n\]/)
+            return text unless read
+
+            start = text.rindex(/\balways\s*@/, read)
+            body = text.index(/mismatch_va_b47_28\[n\]\s*=/, read)
+            finish = text.index(/\bend\s+end\s*\/\/\s*always/, read)
+            tail = text.index(/\bassign\s+demap_hit/, read)
+            unless start && body && finish && tail && body < finish && finish < tail
+              raise ArgumentError, 'Unexpected SPARC64 TLB comparator loop'
+            end
+
+            comparisons = text[body...finish].strip
+              .gsub(/(\w+)\[n\]\s*=/, 'assign \1[n] =')
+              .gsub('[n]', '[rhdl_index]')
+              .gsub(/\btag\[/, 'rhdl_tag[')
+            generated = <<~VERILOG
+              genvar rhdl_index;
+              generate
+                for (rhdl_index = 0; rhdl_index < `TLB_ENTRIES; rhdl_index = rhdl_index + 1) begin : tlb_compare
+                  wire [58:0] rhdl_tag = tte_tag_ram2[rhdl_index];
+                  #{comparisons}
+                end
+              endgenerate
+            VERILOG
+            text[0...start] + generated + text[tail..]
           end
 
           def preprocess_irf_source_variants(text)
@@ -1422,10 +1279,6 @@ module RHDL
 
           def force_stub_source_prefixes
             FORCE_STUB_SOURCE_PREFIXES.map { |path| remap_default_reference_path(path) }
-          end
-
-          def force_stub_source_paths
-            FORCE_STUB_SOURCE_PATHS.map { |path| remap_default_reference_path(path) }
           end
 
           def remap_default_reference_path(path)
