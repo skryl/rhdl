@@ -4699,7 +4699,14 @@ module RHDL
         def parse_seq_firmem_line(body, value_map:, memories:)
           # These are the latencies and read-before-write policies supported
           # by the memory ports. Do not silently drop other timing or init data.
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\s+([01]),\s*1,\s*(?:undefined|old),\s*(?:undefined|port_order)\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/)
+          # CIRCT can assign the same display name to several memory banks.
+          # Only the SSA result identifies the bank referenced by each port.
+          m = body.match(/
+            \A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\s+
+            (?:name\s+"(?:[^"\\]|\\.)*"\s+)?
+            ([01]),\s*1,\s*(?:undefined|old),\s*(?:undefined|port_order)
+            \s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z
+          /x)
           return false unless m
 
           mem_type = parse_firmem_type(m[3])

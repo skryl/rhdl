@@ -802,6 +802,31 @@ RSpec.describe 'IR simulator input formats' do
       end
 
       %i[mlir design].each do |input|
+        it "keeps named seq.firmem banks distinct by SSA identity on #{backend} (#{input})" do
+          # CIRCT emits identical name hints for separate SPARC64 SRAM banks.
+          mlir = <<~MLIR
+            hw.module @banks(in %clk: i1, in %addr: i2, in %a: i8, in %b: i8, out x: i8, out y: i8) {
+              %clock = seq.to_clock %clk
+              %mem_0 = seq.firmem name "mem" 0, 1, undefined, undefined : <4 x 8, mask 1>
+              %mem_1 = seq.firmem name "mem" 0, 1, undefined, undefined : <4 x 8, mask 1>
+              seq.firmem.write_port %mem_0[%addr] = %a, clock %clock : <4 x 8, mask 1>
+              seq.firmem.write_port %mem_1[%addr] = %b, clock %clock : <4 x 8, mask 1>
+              %rd0 = seq.firmem.read_port %mem_0[%addr], clock %clock : <4 x 8, mask 1>
+              %rd1 = seq.firmem.read_port %mem_1[%addr], clock %clock : <4 x 8, mask 1>
+              hw.output %rd0, %rd1 : i8, i8
+            }
+          MLIR
+          payload = input == :mlir ? mlir : RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+          sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+          sim.poke('addr', 2)
+          sim.poke('a', 17)
+          sim.poke('b', 94)
+          step_clock_only(sim)
+          expect([sim.peek('x'), sim.peek('y')]).to eq([17, 94])
+        ensure
+          sim&.close
+        end
+
         it "clocks enabled seq.firmem reads once per rising edge on #{backend} (#{input})" do
           mlir = firmem_mlir('1, 1, old, port_order')
           payload = input == :mlir ? mlir : RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
@@ -853,6 +878,20 @@ RSpec.describe 'IR simulator input formats' do
           sim&.close
         end
       end
+    end
+
+    it 'rejects an explicit partial write mask instead of writing the entire word' do
+      mlir = firmem_mlir('0, 1, undefined, port_order', enable: false)
+             .sub('in %re: i1', 'in %mask: i2')
+             .gsub('<4 x 8>', '<4 x 8, mask 2>')
+             .sub('enable %we : <4 x 8, mask 2>', 'enable %we mask %mask : <4 x 8, mask 2>, i2')
+      RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
+      expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
+      next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+
+      expect do
+        RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
+      end.to raise_error(RuntimeError, /seq\.firmem\.write_port/)
     end
 
     ['2, 1, undefined, port_order', '1, 2, undefined, port_order', '1, 1, new, port_order'].each do |settings|

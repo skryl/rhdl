@@ -931,6 +931,12 @@ fn parse_seq_compreg(
 
 fn parse_memory_decl(lhs: &str, rhs: &str, module: &mut FrontendModule) -> Result<(), String> {
     let rest = rhs.trim_start_matches("seq.firmem ").trim();
+    // A display name can be shared by multiple banks. Retain the SSA name
+    // from the left-hand side as the identity used by all memory ports.
+    let rest = match rest.strip_prefix("name ") {
+        Some(named) => parse_quoted_string(named)?.1.trim_start(),
+        None => rest,
+    };
     let (params, type_text) = split_once_required(rest, ':', "seq.firmem")?;
     // As in the typed importer, accept only representable memory timings.
     let settings: Vec<_> = params.split(',').map(str::trim).collect();
@@ -975,6 +981,9 @@ fn parse_memory_write_port(
 ) -> Result<(), String> {
     let rest = line.trim_start_matches("seq.firmem.write_port ").trim();
     let (before_type, _) = split_once_required(rest, ':', "seq.firmem.write_port")?;
+    if before_type.split_whitespace().any(|part| part == "mask") {
+        return Err("Unsupported seq.firmem.write_port mask operand".into());
+    }
     let (target_text, rhs_text) = split_once_required(before_type, '=', "seq.firmem.write_port")?;
     let (memory_name, addr_text) = parse_memory_access_target(target_text.trim())?;
     let (data_text, clock_and_enable) = rhs_text
@@ -1905,7 +1914,19 @@ fn parse_firmem_type(ty: &str) -> Result<(usize, usize), String> {
         .strip_prefix('<')
         .and_then(|value| value.strip_suffix('>'))
         .ok_or_else(|| format!("Invalid seq.firmem type {}", trimmed))?;
-    let (depth_text, width_text) = inner
+    // The type can declare a mask width even when every write is a full
+    // word. Actual per-port mask operands must be handled separately.
+    let shape = match inner.split_once(',') {
+        Some((shape, attr)) => {
+            let mut parts = attr.split_whitespace();
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some("mask"), Some(bits), None) if bits.parse::<usize>().is_ok() => shape,
+                _ => return Err(format!("Invalid seq.firmem type {trimmed}")),
+            }
+        }
+        None => inner,
+    };
+    let (depth_text, width_text) = shape
         .split_once('x')
         .ok_or_else(|| format!("Invalid seq.firmem shape {}", trimmed))?;
     let width = width_text

@@ -141,6 +141,21 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect(File.read(core_mlir)).to match(/seq\.firreg .* clock .* : i61/)
   end
 
+  it 'includes the failing operation in cleanup errors for callers that capture CLI output' do
+    path = File.join(tmp_dir, 'invalid_memory.mlir')
+    File.write(path, <<~MLIR)
+      hw.module @bad() {
+        %a = seq.firmem 2, 1, undefined, port_order : <4 x 8>
+        %time = llhd.constant_time <0ns, 0d, 1e>
+      }
+    MLIR
+    task = described_class.new(strict: true)
+    allow(RHDL::Codegen::CIRCT::Tooling).to receive(:lower_core_control_flow).and_return(File.read(path))
+    expect do
+      task.send(:cleanup_imported_core_mlir!, mlir_out: path, top_name: 'bad')
+    end.to raise_error(RuntimeError, /Imported CIRCT core cleanup failed.*seq\.firmem/m)
+  end
+
   it 'skips imported core cleanup when circt-verilog already emitted pure core MLIR' do
     input = File.join(tmp_dir, 'simple.v')
     core_mlir = File.join(tmp_dir, 'simple.core.mlir')

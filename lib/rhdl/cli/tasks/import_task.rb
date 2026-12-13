@@ -1125,7 +1125,8 @@ module RHDL
           end
           emit_diagnostics(cleanup.import_result.diagnostics)
           unless cleanup.success?
-            raise RuntimeError, 'Imported CIRCT core cleanup failed'
+            error = cleanup.import_result.diagnostics.find { |diag| diag.severity.to_s == 'error' }
+            raise RuntimeError, ['Imported CIRCT core cleanup failed', error&.message].compact.join(': ')
           end
 
           RHDL::Codegen::CIRCT::Verifier.verify!(cleanup.cleaned_text)
