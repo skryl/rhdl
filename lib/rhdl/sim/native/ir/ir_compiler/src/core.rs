@@ -36,7 +36,9 @@ const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;
 const LARGE_RUSTC_SOURCE_BYTES_THRESHOLD: usize = 8 * 1024 * 1024;
 const RUNTIME_RUSTC_OPT_LEVEL: &str = "2";
 const RUNTIME_RUSTC_CODEGEN_UNITS: &str = "64";
-const LARGE_RUNTIME_RUSTC_OPT_LEVEL: &str = "0";
+// Large netlists execute many generated mask, shift and array accesses.
+// Level 1 folds these without the cost of full optimization on huge units.
+const LARGE_RUNTIME_RUSTC_OPT_LEVEL: &str = "1";
 const LARGE_RUNTIME_RUSTC_CODEGEN_UNITS: &str = "256";
 const RUNTIME_RUSTC_TARGET_CPU: &str = "native";
 const COMPILED_WIDE_SIGNAL_WORDS: usize = 2;
