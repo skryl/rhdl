@@ -397,6 +397,24 @@ RSpec.describe 'Rakefile interface' do
     end
   end
 
+  describe 'sequential import suites' do
+    it 'shares each expensive import inventory while keeping unrelated specs isolated' do
+      sparc = %w[WB/bus Top/core].map { |name| "spec/examples/sparc64/import/unit/#{name}_spec.rb" }
+      ao = 'spec/examples/ao486/import/unit/pipeline_spec.rb'
+      smoke = 'spec/examples/sparc64/integration/startup_smoke_spec.rb'
+      other = 'spec/rhdl/codegen/circt/design_spec.rb'
+      groups = wrapped_spec_groups([*sparc, ao, smoke, other])
+      expect(groups.values).to eq([sparc, [ao], [smoke], [other]])
+    end
+
+    it 'allows the full import and opt-in runtime checks to finish within the outer timeout' do
+      expect(wrapped_spec_timeout(1, env: {})).to eq(600)
+      expect(wrapped_spec_timeout(202, env: {})).to be > 600
+      expect(wrapped_spec_timeout(1, env: { 'INCLUDE_SLOW_TESTS' => '1' })).to be > 10_800
+      expect(wrapped_spec_timeout(202, env: { 'RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS' => '37' })).to eq(37)
+    end
+  end
+
   describe 'legacy ao486 rake tasks' do
     %w[ao486:import ao486:parity ao486:verify].each do |task_name|
       it "does not define #{task_name}" do

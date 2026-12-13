@@ -87,7 +87,6 @@ def load_cli_tasks
 end
 
 WRAPPED_SPEC_RESULTS = []
-WRAPPED_SPEC_TIMEOUT_SECONDS = Integer(ENV.fetch('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS', '600'))
 
 def rspec_cmd
   binstub = File.expand_path('bin/rspec', __dir__)
@@ -100,6 +99,25 @@ def spec_files_for_pattern(pattern)
   return [pattern] if File.file?(pattern)
 
   Dir.glob(File.join(pattern, '**', '*_spec.rb')).sort
+end
+
+# Mirrored import specs share one expensive source inventory per system.
+# Preserve the exact file list and process isolation for all other specs.
+def wrapped_spec_groups(files)
+  files.group_by { |file| file[%r{\A.*?/examples/[^/]+/import/unit/}] || file }
+end
+
+def wrapped_spec_timeout(file_count, env: ENV)
+  # Examples retain their individual RSpec deadlines. The outer watchdog
+  # must also accommodate the long, explicitly enabled hardware suites.
+  default = if env['INCLUDE_SLOW_TESTS']
+              4 * 60 * 60
+            elsif file_count > 1
+              60 * 60
+            else
+              600
+            end
+  Integer(env.fetch('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS', default))
 end
 
 def run_wrapped_rspec(scope, pattern)
@@ -122,14 +140,15 @@ def run_wrapped_rspec(scope, pattern)
     return result
   end
 
-  files.each do |file|
+  wrapped_spec_groups(files).each do |file, group|
     puts "==> #{file}"
-    pid = spawn(*rspec_cmd, file, '--format', 'progress')
+    timeout = wrapped_spec_timeout(group.size)
+    pid = spawn(*rspec_cmd, *group, '--format', 'progress')
     status = nil
     timed_out = false
 
     begin
-      Timeout.timeout(WRAPPED_SPEC_TIMEOUT_SECONDS) do
+      Timeout.timeout(timeout) do
         _, status = Process.wait2(pid)
       end
     rescue Timeout::Error
@@ -159,7 +178,7 @@ def run_wrapped_rspec(scope, pattern)
 
     entry = { file: file, status: status }
     if timed_out
-      entry[:reason] = "timeout after #{WRAPPED_SPEC_TIMEOUT_SECONDS}s"
+      entry[:reason] = "timeout after #{timeout}s"
       result[:crashed_files] << entry
     elsif status&.signaled? || (status&.exitstatus && status.exitstatus != 1)
       result[:crashed_files] << entry
