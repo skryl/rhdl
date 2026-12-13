@@ -1,7 +1,14 @@
 # AO486 CPU Runtime Parity PRD
 
 ## Status
-In Progress
+Completed on 2026-12-13
+
+The imported CPU now runs the same assembled reset program through the
+JIT, Verilator and Arcilator. All four comparisons passed with
+`AO486_IR_BACKEND=jit` in `spec/examples/ao486/import/cpu_parity_verilator_runtime_spec.rb`.
+They check the reset program's exact retired EIP and instruction bytes,
+fetch groups and the byte stream across the benchmark programs. The
+compiler path also passed these checks in the AO486 suite.
 
 ## Context
 AO486 currently has:
@@ -149,10 +156,10 @@ Exit Criteria:
 - [x] Phase 2 red specs added.
 - [x] Phase 2 green implementation complete.
 - [x] Phase 2 exit criteria validated.
-- [ ] Phase 3 red spec added.
-- [ ] Phase 3 green implementation complete.
-- [ ] Phase 3 exit criteria validated.
-- [ ] Acceptance criteria validated.
+- [x] Phase 3 red spec added.
+- [x] Phase 3 green implementation complete.
+- [x] Phase 3 exit criteria validated.
+- [x] Acceptance criteria validated.
 
 ## Execution Notes (2026-03-06)
 Completed in this iteration:
