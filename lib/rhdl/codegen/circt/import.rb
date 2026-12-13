@@ -2289,7 +2289,9 @@ module RHDL
             return cache[cache_key]
           end
           if active && active[cache_key]
-            return [:cycle, expr.class.name, expr.width.to_i, cache_key]
+            cycle = [:cycle, expr.class.name, expr.width.to_i, cache_key]
+            cache[cache_key] = cycle if cache
+            return cycle
           end
 
           active[cache_key] = true if active
@@ -2356,8 +2358,14 @@ module RHDL
             else
               [:unknown, expr.class.name, expr.to_s]
             end
-          cache[cache_key] = signature if cache
-          signature
+          return signature unless cache
+
+          # A visited LLHD block hashes its argument signatures. Memoizing
+          # nested arrays alone still hashes every path through a shared DAG.
+          # Intern each node within this module so parent keys are shallow and
+          # equal subexpressions share an ID even across different objects.
+          ids = cache[:ids] ||= {}
+          cache[cache_key] ||= ids[signature] ||= ids.size
         ensure
           active.delete(cache_key) if active
         end

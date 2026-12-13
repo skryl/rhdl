@@ -25,6 +25,22 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
   end
 
   describe '.from_mlir' do
+    it 'compares shared LLHD loop arguments without expanding their expression trees', timeout: 5 do
+      with_import_expr_caches do
+        ir = RHDL::Codegen::CIRCT::IR
+        state_key = lambda do |name|
+          expr = ir::Signal.new(name: name, width: 8)
+          32.times { expr = ir::BinaryOp.new(op: :+, left: expr, right: expr, width: 8) }
+          described_class.send(:llhd_block_state_key, current_label: 'loop',
+                               block: { args: [{ name: '%arg' }], instructions: [] },
+                               value_map: { '%arg' => expr })
+        end
+        visited = Set.new([state_key.call('x')])
+        expect(visited.include?(state_key.call('x'))).to be(true)
+        expect(visited.include?(state_key.call('y'))).to be(false)
+      end
+    end
+
     it 'imports combinational and sequential modules' do
       mlir = <<~MLIR
         hw.module @adder(%a: i8, %b: i8) -> (y: i8) {
