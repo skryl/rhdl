@@ -31,7 +31,8 @@ RSpec.describe 'AO486 runner interface' do
     end
   end
 
-  it 'transfers full unsigned 64-bit vectors through the Verilator system runner' do
+  # Each temporary system includes a cold Verilator and C++ build.
+  it 'transfers full unsigned 64-bit vectors through the Verilator system runner', timeout: 120 do
     skip 'Verilator not available' unless HdlToolchain.verilator_available?
 
     Dir.mktmpdir('ao486_vectors') do |dir|

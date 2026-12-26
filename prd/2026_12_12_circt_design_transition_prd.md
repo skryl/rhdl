@@ -411,9 +411,13 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 - [ ] Compare the imported program counter exposed to the terminal with
   the CPU register during data reads and at address zero. Verify the
   display and the fallback for designs without a probe.
-- [ ] Recheck the two AO486 interface examples and the Apple II shift-key
-  release example that timed out under concurrent builds. Keep the real
-  runner and unsigned vectors.
+- [x] Reproduce the AO486 unsigned vector timeout in CI and locally.
+  Job `160788605717` timed out during the C++ build of the test system.
+  A local run with the compiler cache disabled took 39.45 seconds and
+  passed all four unsigned vectors. Allow this test 120 seconds for
+  Verilator and make. Keep the default timeout for the other unit tests.
+- [ ] Recheck the AO486 headless runner and the Apple II shift-key
+  release example that timed out under concurrent builds.
 
 ## Cost of verification and execution
 
