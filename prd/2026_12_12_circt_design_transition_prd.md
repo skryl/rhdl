@@ -81,8 +81,10 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   and roundtrip checks passed. The disk loader now evaluates each file once.
 - **Native** — Built and checked all seven extensions. All 40 native CIRCT
   unit tests and 83 focused array, memory and execution checks passed. JSON
-  and MLIR use the same native graph and clock schedule. Both the scalar and
-  pipeline RISC-V models reached an xv6 UART shell in all four tested modes.
+  and MLIR use the same native graph and clock schedule. The original xv6
+  checks covered the scalar and pipelined models, with Verilator and
+  Arcilator exercised on the scalar model. The AOT check needed isolation
+  to establish which compiled design actually ran.
   The extra 16 Linux compiler checks passed with `RHDL_LINUX_INCLUDE_COMPILER=1`.
 - **Shift boundaries** — A check against Ruby integers found that the Rust
   compiler clipped a shift by 128 to 127, clipped 256 to 255 and ignored high
@@ -212,3 +214,103 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   libraries passed together. An isolated installation failed the Rake
   check for an absent library, an invalid shared object and an unknown
   target. All 107 native task and Rake interface examples passed.
+- **Memory images** — Loading a raised RAM with 39 at address one produced
+  no initialized word. Two nested ROMs loaded with 42 and 99 shared one
+  definition. Instance compilation now captures the hierarchy, preserves
+  caller ownership and specializes distinct images. Icarus failed to
+  elaborate the generated ROM assignment pattern. The packed constant and
+  bitcast pass strict import and Icarus simulation with both enables.
+- **Memory widths** — Six new examples failed to load or preserve the
+  declared words. JSON now encodes wide values losslessly. The shared native
+  model decodes them before building the engine-specific storage. All 63
+  memory examples and 19 serialization examples passed. An independent
+  sweep checked 8,880 reads across 444 RAM and ROM instances at 37 widths
+  from 1 to 512 bits, including negative initial data, writes and resets.
+  The interpreter, JIT and compiler agreed through MLIR and runtime JSON.
+- **Library parity** — A reset-priority SR latch lost its hold state in
+  MLIR. Mixed-width expressions lost high bits, arithmetic flags assumed
+  eight bits and full stacks and FIFOs could overwrite data. The fixes
+  passed 1,307 focused examples. For each of the three native engines,
+  59,392 output comparisons across the 57 library components matched
+  through runtime JSON, MLIR, reimported designs, gates and Ruby.
+  Independent expectations for all 16 ALU operations and the latch
+  matched in Icarus, the interpreter and gates, including reimport.
+  The 110,780 checks covered widths 1, 2, 3, 4, 5, 8, 9, 12, 15 and 16.
+- **Import stability** — The LLHD loop importer could retry a timed-out
+  traversal and overflow the stack. It now propagates cancellation and
+  reuses constant patterns and unchanged array elements. Caching patterns
+  with variable signal names dropped 21 AO486 resets in a trial run.
+  A regression now imports two different reset names in succession. Fresh
+  AO486 normalization reproduced the reference core byte for byte. Two
+  12,000-cycle runs also reproduced the reference architectural state.
+- **Runtime tests** — The interpreter, JIT and compiler passed 49 Rust
+  unit tests. All six simulation crates passed `cargo test --locked`.
+  The headless runner checks passed 19 native trace and Karateka tests
+  and 40 Game Boy tests, including a real Verilator boot comparison.
+- **CI diagnostic** — A native probe terminated by a signal could lose its
+  error under `RUBYOPT=-W0`. The failure reproduced with warnings disabled.
+  All 25 task examples passed after sending the error to standard error.
+- **RISC-V shells** — The original AOT tests could load the dynamic
+  library and the UART assertion could match the terminal echo. Each
+  CPU now builds its own AOT library and verifies that it rejects a
+  different design. JIT and AOT boots exceeded the shorter scalar time
+  limits on the shared host. All eight tests passed with the existing
+  pipeline wall time applied uniformly and the same guest cycle limits.
+  Scalar and pipeline each executed the command under JIT, dynamic and
+  ahead-of-time compilation. Scalar Verilator and Arcilator also passed.
+- **Independent reproduction** — All 79 checks passed on the revised
+  branch. They exercised 90 simulator inputs, checked the library inventory
+  against the source files and verified the single, library and combined
+  CLI outputs (1, 57 and 73 files) with Icarus. The reproduction also
+  checked an independently authored MLIR hierarchy, failed compilation
+  without the tools, and successful tool-free execution of an existing
+  payload and the pure Ruby simulator.
+
+## Cost of verification and execution
+
+Compared `002c650` with `e46084f1` on Linux x86-64, Ruby 3.3.9 and
+Rust 1.101.0, using the same Cargo dependencies for both. Each design
+ran in 12 pairs of fresh Ruby processes with alternating order, a fresh
+temporary directory per process and the same CPU affinity. Other tests
+shared the host. Values are medians in milliseconds except peak resident
+memory of the Ruby process in MiB. The compiler subprocess is excluded
+from that memory figure.
+
+| Design | Revision | Cold export | Warm export | First native load | Cached load | 100k ticks | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Counter | Before | 13.0 | 2.8 | 170.7 | 0.82 | 48.7 | 35.4 |
+| Counter | After | 342.5 | 7.0 | 132.3 | 0.54 | 1.7 | 34.0 |
+| 8-bit CPU | Before | 167.9 | 146.6 | 372.9 | 15.37 | 945.8 | 41.2 |
+| 8-bit CPU | After | 597.6 | 68.9 | 422.0 | 10.13 | 23.6 | 39.9 |
+| MOS6502 | Before | 1003.9 | 740.4 | 2784.8 | 90.92 | 308.6 | 67.1 |
+| MOS6502 | After | 1323.9 | 513.8 | 2665.5 | 65.65 | 84.3 | 68.9 |
+
+Export calls `to_mlir_hierarchy` and
+`IR.sim_json(klass.to_flat_circt_nodes, backend: :compiler)`.
+Each process checked deterministic output over five warm exports.
+The first load used `IR::Simulator.new` with the JSON and compiler backend.
+Three more loads reused the compiled library. The tick benchmark resets
+before each of five batches of 100,000 ticks. It measures synthetic
+stepping, not instruction throughput or boot speed.
+
+| Design | MLIR bytes before | MLIR bytes after | JSON bytes before | JSON bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| Counter | 1,503 | 1,452 | 2,494 | 2,494 |
+| 8-bit CPU | 67,857 | 58,474 | 93,067 | 81,291 |
+| MOS6502 | 497,807 | 497,144 | 510,073 | 512,459 |
+
+Three regressions exceeded 10% in these runs.
+
+- **Cold export** — Version checking and emitting verified bytecode
+  cost 185 ms and 173 ms respectively on Counter in 16 separate trials.
+  This explains most of the initial cost. Reuse the verified `Design`
+  across consumers. The version and content checks are cached per process.
+- **Warm Counter export** — The first five iterations were noisy. In two
+  further runs of 201 exports per version with reversed order, the medians
+  improved from 3.45 and 3.42 ms to 2.16 and 2.24 ms. Reusing one design
+  measured 1.09 and 0.74 ms. The larger designs improved in both cases.
+- **First 8-bit CPU load** — The generated Rust source shrank from 26,427
+  to 22,431 bytes. Compiling it directly with identical flags in 40
+  alternating pairs took 285 and 311 ms. Keep the optimized build for
+  long runs and reuse the compiled library. Cached loads improved for
+  all three designs.

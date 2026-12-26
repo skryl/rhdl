@@ -45,6 +45,12 @@ Here `component` is a component class. The module functions
 instance and use its parameter values. For a design that references child
 modules, use `to_mlir_hierarchy` when writing a standalone MLIR file.
 
+Use `RHDL::Codegen::CIRCT::Design.from_instance(board)` to compile a board
+after loading its memories. The design captures the parameters and memory
+contents of the board and its declared children at that point. Two otherwise
+identical ROM instances with different images get separate definitions.
+Load the next image into the instance and compile again to get a new design.
+
 ## Compile once and run
 
 ```ruby
@@ -80,7 +86,10 @@ and `invert.y`. Set the top name and parameters when compiling. Changing
 either requires a new design.
 
 In another process, `RHDL::Sim::Native::IR::Simulator.new(File.read('invert.json'))`
-loads the existing payload without invoking CIRCT.
+loads the existing payload without invoking CIRCT. When consuming this JSON
+outside RHDL, accept decimal strings for integer values beyond the range of
+a 64-bit JSON integer. This includes literals, reset values and initial memory
+words. Decode each word at its declared bit width.
 
 ## Import and regeneration
 
@@ -163,6 +172,12 @@ For one system, replace `pspec` with a quoted scope such as
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and
 compiled IR to the runtime comparison.
+
+The xv6 suite runs JIT, dynamic and ahead-of-time compilation for both
+scalar and pipelined RISC-V, plus scalar Verilator and Arcilator. Each AOT
+test builds an isolated library for its CPU and checks that the library
+rejects an unrelated design. The UART test requires the command's output
+on its own line and a new shell prompt, so a terminal echo alone cannot pass.
 
 Run the browser scenarios after `web:check`. They use Playwright Chromium.
 
