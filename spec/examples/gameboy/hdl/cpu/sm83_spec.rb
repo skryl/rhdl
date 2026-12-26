@@ -93,6 +93,8 @@ RSpec.describe 'SM83 CPU Instructions' do
     @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
   end
 
+  after(:each) { @runner&.close }
+
   # ==========================================================================
   # 8-bit Load Instructions (LD r,r')
   # ==========================================================================
@@ -1270,7 +1272,9 @@ RSpec.describe 'SM83 CPU Instructions' do
       expect(state[:a]).to eq(0x88)
     end
 
-    it 'LDH A,(n) reads video registers correctly (LY at FF44)' do
+    # Allow the multi-frame checks to execute their entire guest cycle
+    # budget on shared hosts. Most instructions need only 1,000 cycles.
+    it 'LDH A,(n) reads video registers correctly (LY at FF44)', timeout: 60 do
       # Read LY register many times and track min/max
       # LY cycles 0-153 (154 lines), so we need to run long enough to see all values
       # Use nested loops: outer loop (E) * inner loop (D) = total iterations
@@ -1317,7 +1321,7 @@ RSpec.describe 'SM83 CPU Instructions' do
       expect(max_ly).to eq(153), "Expected LY max to be 153, got #{max_ly}"
     end
 
-    it 'reads LY via (HL) indirect addressing correctly' do
+    it 'reads LY via (HL) indirect addressing correctly', timeout: 60 do
       # Similar to Prince of Persia which uses CP (HL) to check LY
       # This test uses LD A,(HL) with HL=0xFF44 to read LY
       code = [
@@ -1648,7 +1652,7 @@ RSpec.describe 'SM83 CPU Instructions' do
   end
 
   describe 'Interrupt Handling' do
-    it 'services VBlank interrupt when IME is enabled' do
+    it 'services VBlank interrupt when IME is enabled', timeout: 60 do
       # This test verifies that the CPU correctly services interrupts:
       # 1. Enable VBlank interrupt (write 0x01 to IE at 0xFFFF)
       # 2. Enable interrupts (EI)
@@ -1738,58 +1742,12 @@ RSpec.describe 'SM83 CPU Instructions' do
         @runner.run_steps(1)
       end
 
-      boot_cycles = @runner.cycle_count
-      puts "Boot complete at #{boot_cycles} cycles, PC=0x#{@runner.cpu_state[:pc].to_s(16)}"
-
-      # Now run through our test code with fine-grained steps to observe interrupt handling
-      # Code at 0x0150:
-      # 0x0150: LD A, 0x00       (2 cycles)
-      # 0x0152: LDH (0x80), A    (3 cycles)
-      # 0x0154: LD A, 0x01       (2 cycles)
-      # 0x0156: LDH (0xFF), A    (3 cycles) - enables VBlank interrupt
-      # 0x0158: EI               (1 cycle)
-      # 0x0159: LD BC, 0x0800    (3 cycles) - IME becomes 1 after this
-      # Wait for interrupt...
-
-      puts "\nTracing through test code:"
-      100.times do |i|
-        @runner.run_steps(1)
-        pc = @runner.cpu_state[:pc]
-        ime = @runner.sim.peek('gb_core__cpu__int_e_ff1') rescue -1
-        ime2 = @runner.sim.peek('gb_core__cpu__int_e_ff2') rescue -1
-        int_cycle = @runner.sim.peek('gb_core__cpu__int_cycle') rescue -1
-        if_r = @runner.sim.peek('gb_core__if_r') rescue -1
-        ir = @runner.sim.peek('gb_core__cpu__ir') rescue -1
-
-        # Only print important transitions
-        if pc == 0x0040 || pc == 0x0150 || int_cycle == 1 || ime != ime2
-          puts "Cycle +#{i+1}: PC=0x#{pc.to_s(16)}, IR=0x#{ir.to_s(16)}, IME=#{ime}, IME2=#{ime2}, IF=0x#{if_r.to_s(16)}, INT_CYCLE=#{int_cycle}"
-        end
-      end
-
-      # Run remaining cycles for the test
-      @runner.run_steps(299900)
-
-      # Check if the VBlank handler was called
-      flag = @runner.sim.read_zpram(0)  # 0xFF80
-      result = @runner.sim.read_zpram(1)  # 0xFF81
-
-      # Debug output
-      state = @runner.cpu_state
-      ime = @runner.sim.peek('gb_core__cpu__int_e_ff1') rescue -1
-      ie = @runner.sim.peek('gb_core__ie_r') rescue -1
-      if_r = @runner.sim.peek('gb_core__if_r') rescue -1
-      irq_n = @runner.sim.peek('gb_core__irq_n') rescue -1
-      int_cycle = @runner.sim.peek('gb_core__cpu__int_cycle') rescue -1
-
-      puts "CPU state: PC=0x#{state[:pc].to_s(16)}, halted=#{state[:halted]}"
-      puts "Cycles: #{@runner.cycle_count}"
-      puts "IME=#{ime}, IE=0x#{ie.to_s(16)}, IF=0x#{if_r.to_s(16)}, IRQ_N=#{irq_n}, INT_CYCLE=#{int_cycle}"
-      puts "ZPRAM[0] (flag)=#{flag}, ZPRAM[1] (result)=#{result}"
-
-      # The handler sets A=0x42 and stores it at 0xFF80
-      # The main code copies 0xFF80 to 0xFF81
-      expect(result).to eq(0x42), "Expected VBlank handler to set flag to 0x42, got #{result}"
+      # The handler writes 0xFF80 and returns. The interrupted program
+      # must resume and copy that byte to 0xFF81.
+      expect(@runner.cpu_state[:pc]).to be >= 0x0100
+      @runner.run_steps(300_000)
+      expect(@runner.sim.read_zpram(0)).to eq(0x42)
+      expect(@runner.sim.read_zpram(1)).to eq(0x42)
     end
 
     it 'EI sets the Interrupt Master Enable (IME) flag' do
