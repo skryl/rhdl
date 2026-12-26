@@ -73,8 +73,19 @@ RSpec.describe 'AO486 native HDL runtime', timeout: 420 do
 
     it "holds the timer interrupt vector through the CPU sampling edge on #{backend}" do
       runner = boot_runner(backend)
-      runner.run(cycles: 65_000)
+      # At this boundary dec_eip already points at the POST handoff,
+      # while the registered decoder EIP will reach it on the next edge.
+      runner.run(cycles: 1_000)
       sim = runner.sim
+      expect(sim.peek('pipeline_inst__decode_inst__eip')).to eq(sim.peek('trace_arch_eip'))
+
+      # The first timer period starts at the handoff. One cycle early
+      # changes which instruction is interrupted during a FreeDOS boot.
+      sim.runner_run_cycles(65_536)
+      expect(sim.peek('interrupt_do')).to eq(0)
+      sim.runner_run_cycles(1)
+      expect(sim.peek('interrupt_do')).to eq(1)
+      expect(sim.peek('interrupt_vector')).to eq(8)
       done = sim.get_signal_idx('interrupt_done')
       10_000.times do
         sim.runner_run_cycles(1)

@@ -198,7 +198,9 @@ module RHDL
           'pipeline_inst__decode_inst__dec_ready_one_one' => 'pipeline_inst__decode_inst__decode_ready_inst__dec_ready_one_one',
           'pipeline_inst__decode_inst__dec_ready_call_jmp_imm' => 'pipeline_inst__decode_inst__decode_ready_inst__dec_ready_call_jmp_imm',
           'pipeline_inst__decode_inst__dec_exception_ud' => 'pipeline_inst__decode_inst__decode_commands_inst__dec_exception_ud',
-          'pipeline_inst__decode_inst__eip' => '_pipeline_inst_dec_eip',
+          # trace_arch_eip exports decode.eip, the registered PC. dec_eip
+          # is the next PC and can start the BIOS timer one edge early.
+          'pipeline_inst__decode_inst__eip' => 'trace_arch_eip',
           'pipeline_inst__read_inst__rd_eip' => '_pipeline_inst_rd_eip',
           'pipeline_inst__read_inst__rd_busy' => 'pipeline_inst___read_inst_rd_busy',
           'pipeline_inst__read_inst__rd_ready' => 'pipeline_inst___read_inst_rd_ready',

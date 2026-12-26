@@ -277,6 +277,16 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   the packaged IR interpreter with its lock file. A 257-bit ROM worked
   through MLIR and saved JSON. With an empty `PATH`, the saved payload and
   Ruby ALU ran and a new design reported the missing pinned compiler.
+- **AO486 timer edge** — During the FreeDOS boot, Verilator first
+  differed at the 1.3-million-cycle sample. A cycle replay found that its
+  timer requested IRQ 8 one clock early at cycle 1,246,184. The decoder
+  probe was reading the next instruction pointer. At cycle 1,000 it read
+  `0xE0CC` while the registered pointer was `0xE0C9`. The probe now uses
+  the exported registered EIP. All three backends raised the first request
+  at cycle 66,537. All nine focused tests passed. From cycle 1,243,400 a
+  second replay matched Arcilator and Verilator at every edge for 26,000
+  cycles, including 1,389 instruction events and 211 writes. All 640 KiB
+  of conventional memory matched at both ends of the interval.
 
 ## Cost of verification and execution
 
