@@ -17,6 +17,7 @@
 require_relative '../../../../lib/rhdl'
 require_relative '../../../../lib/rhdl/dsl/behavior'
 require_relative '../../../../lib/rhdl/dsl/sequential'
+require_relative '../../../../lib/rhdl/dsl/memory'
 
 module RHDL
   module Examples
@@ -24,6 +25,10 @@ module RHDL
       class Video < RHDL::HDL::SequentialComponent
     include RHDL::DSL::Behavior
     include RHDL::DSL::Sequential
+    include RHDL::DSL::Memory
+
+    # Standalone tests start after boot. The board supplies a cold reset value.
+    parameter :reset_lcdc, default: 0x91
 
     input :reset
     input :clk
@@ -103,7 +108,9 @@ module RHDL
     # FF44 - LY (Line counter, read-only)
     wire :h_cnt, width: 7      # Horizontal counter (0-113 at 1MHz)
     wire :h_div_cnt, width: 2  # Divide by 4
-    wire :v_cnt, width: 8      # Vertical counter (0-153)
+    wire :v_cnt, width: 8      # Physical line (0-153)
+    wire :ly, width: 8         # CPU-visible line
+    wire :lyc_match
 
     # FF45 - LYC (LY Compare)
     wire :lyc, width: 8
@@ -128,39 +135,109 @@ module RHDL
     wire :obpi, width: 6
     wire :obpi_ai
 
+    wire :opri
+    wire :prio_dmg
+    wire :palette_wr
+    wire :palette_addr, width: 7
+    wire :palette_data, width: 8
+    wire :color_lo, width: 8
+    wire :color_hi, width: 8
+
+    # FF69 and FF6B expose two banks of 32 little-endian RGB555 colors.
+    memory :palettes, depth: 128, width: 8 do |m|
+      m.write_port clock: :clk, enable: :palette_wr, addr: :palette_addr, data: :cpu_di
+    end
+
     # Mode signals
+    wire :stat_level
+    wire :stat_last
     wire :mode_wire, width: 2
     wire :vblank
     wire :oam_eval
     wire :mode3
-    wire :hblank
+    wire :drawing_last_dot
+    wire :line_end
+    wire :dot, width: 9
+    wire :fetch_active
+    wire :row_valid
+    wire :window_start
+    wire :window_active
+    wire :window_carry
+    wire :window_clip, width: 3
+    wire :pcnt, width: 8        # Visible dots emitted on the current line
+    wire :win_line, width: 8    # Counts only lines on which the window drew
+    wire :discard, width: 3
+    wire :fetch_phase, width: 3
+    wire :fetch_col, width: 5
+    wire :tile_num, width: 8
+    wire :tile_attr, width: 8
+    wire :tile_lo, width: 8
+    wire :tile_byte, width: 8
+    wire :fifo_lo, width: 8
+    wire :fifo_hi, width: 8
+    wire :fifo_attr, width: 8
+    wire :pixel_color, width: 2
+    wire :palette_color, width: 2
 
-    # Rendering state
-    wire :pcnt, width: 8       # Pixel counter (0-159)
-    wire :win_line, width: 8   # Window line counter
-    wire :win_col, width: 5    # Window column counter
+    # OAM search, DMA and OBJ tile fetch. Each queue entry carries
+    # the rank, BG priority, CGB palette, DMG palette and color (4+1+3+1+2).
+    wire :draw_dot, width: 9    # Current dot excluding waits for OBJ data
+    wire :obj_ce
+    wire :obj_scan_ready
+    wire :obj_x, width: 8
+    wire :obj_tile, width: 6
+    wire :last_obj_tile, width: 6
+    wire :obj_elapsed, width: 4
+    wire :obj_delay, width: 3
+    wire :obj_reset
+    wire :obj_match
+    wire :obj_active
+    wire :obj_done
+    wire :obj_addr, width: 11
+    wire :obj_attr, width: 8
+    wire :obj_index, width: 4
+    wire :obj_clip, width: 3
+    wire :obj_phase, width: 3
+    wire :obj_byte, width: 8
+    wire :obj_lo, width: 8
+    wire :obj_bits_lo, width: 8
+    wire :obj_bits_hi, width: 8
+    wire :obj_visible
+    wire :oam_we
+    wire :oam_addr, width: 8
+    wire :oam_data, width: 8
+    wire :oam_byte, width: 8
+    8.times { |lane| wire :"fifo_obj_#{lane}", width: 11 }
 
-    # Tile fetcher state
-    wire :fetch_phase, width: 3     # 0-7: fetch phase within 8-pixel tile
-    wire :tile_num, width: 8        # Current tile number from tile map
-    wire :tile_data_lo, width: 8    # Low byte of tile row data
-    wire :tile_data_hi, width: 8    # High byte of tile row data
-
-    # Calculated addresses and pixel data
-    wire :bg_x, width: 8            # BG X position (SCX + pcnt)
-    wire :bg_y, width: 8            # BG Y position (SCY + v_cnt)
-    wire :tile_map_addr, width: 13  # Address in tile map
-    wire :tile_data_addr, width: 13 # Address of tile data
-    wire :pixel_in_tile, width: 3   # Which pixel in tile (0-7)
-    wire :pixel_color, width: 2     # Raw 2-bit color from tile
-    wire :palette_color, width: 2   # Color after palette lookup
-
-    # Sprite instance
     instance :sprites_unit, Sprites
-
-    # Clock to sprites
     port :clk => [:sprites_unit, :clk]
-    port :ce => [:sprites_unit, :ce]
+    port :obj_ce => [:sprites_unit, :ce]
+    port :ce_cpu => [:sprites_unit, :ce_cpu]
+    port :lcdc_spr_siz => [:sprites_unit, :size16]
+    port :lcdc_spr_ena => [:sprites_unit, :sprite_en]
+    port :is_gbc => [:sprites_unit, :is_gbc]
+    port :lcdc_on => [:sprites_unit, :lcd_on]
+    port :v_cnt => [:sprites_unit, :v_cnt]
+    port :obj_x => [:sprites_unit, :h_cnt]
+    port :oam_eval => [:sprites_unit, :oam_eval]
+    port :obj_match => [:sprites_unit, :oam_fetch]
+    port :obj_reset => [:sprites_unit, :oam_eval_reset]
+    port :obj_done => [:sprites_unit, :sprite_fetch_done]
+    port [:sprites_unit, :sprite_fetch] => :obj_active
+    port [:sprites_unit, :sprite_index] => :obj_index
+    port [:sprites_unit, :sprite_addr] => :obj_addr
+    port [:sprites_unit, :sprite_attr] => :obj_attr
+    port [:sprites_unit, :sprite_clip] => :obj_clip
+
+    port :dma_active => [:sprites_unit, :dma_active]
+    port :oam_we => [:sprites_unit, :oam_wr]
+    port :oam_addr => [:sprites_unit, :oam_addr_in]
+    port :oam_data => [:sprites_unit, :oam_di]
+    port [:sprites_unit, :oam_do] => :oam_byte
+    port :savestate_oamram_addr => [:sprites_unit, :savestate_oamram_addr]
+    port :savestate_oamram_wren => [:sprites_unit, :savestate_oamram_wren]
+    port :savestate_oamram_write_data => [:sprites_unit, :savestate_oamram_write_data]
+    port [:sprites_unit, :savestate_oamram_read_data] => :savestate_oamram_read_data
 
     # Combinational logic
     behavior do
@@ -177,94 +254,117 @@ module RHDL
       # LCD on output
       lcd_on <= lcdc_on
 
-      # VBlank detection
-      vblank <= (v_cnt >= lit(144, width: 8))
-
-      # Mode timing (at 1MHz h_cnt rate, 114 values per line)
-      # Mode 2 (OAM Search): h_cnt 0-19 (80 dots)
-      # Mode 3 (Drawing):    h_cnt 20-62 (variable, ~172 dots)
-      # Mode 0 (HBlank):     h_cnt 63-113
-      # OAM eval only active when LCD is on
+      # Each scanline is 456 dots. Mode 2 lasts 80 dots. Mode 3 ends
+      # after 160 pixels regardless of scroll, window and object stalls.
+      dot <= cat(h_cnt, h_div_cnt)
+      line_end <= ce & (dot == lit(455, width: 9))
+      vblank <= lcdc_on & (v_cnt >= lit(144, width: 8))
       oam_eval <= lcdc_on & ~vblank & (h_cnt < lit(20, width: 7))
-      # Mode3 only active when LCD is on (allowing VRAM access when LCD is disabled)
-      mode3 <= lcdc_on & ~vblank & (h_cnt >= lit(20, width: 7)) & (h_cnt < lit(63, width: 7))
+      mode3 <= lcdc_on & ~vblank & ~oam_eval & (pcnt < lit(160, width: 8))
+      fetch_active <= mode3 & (draw_dot >= lit(86, width: 9))
 
-      # LCD pixel output during mode 3
-      # lcd_clkena pulses when we output a pixel (during visible drawing)
-      lcd_clkena <= mode3 & lcdc_on & (pcnt < lit(160, width: 8)) & ce & (h_div_cnt == lit(0, width: 2))
+      # A window left of X=0 starts fetching during the hidden dots.
+      # In the WX=0 case the first SCX step delays the fetch by a dot,
+      # and SCX=7 keeps the same first pixel as SCX=6.
+      fine = scx[2..0]
+      wx_zero = (wx == lit(0, width: 8)) & (fine != lit(0, width: 3))
+      clipped = mux(wx < lit(7, width: 8), lit(7, width: 3) - wx[2..0], lit(0, width: 3))
+      window_clip <= mux(wx_zero, mux(fine == lit(7, width: 3), lit(6, width: 3), fine), clipped)
+      first_dot = lit(92, width: 9) + fine + wx_zero - window_clip
+      visible = row_valid & (discard == lit(0, width: 3))
+      before_left = (wx < lit(8, width: 8)) & (draw_dot == first_dot)
+      onscreen = (wx >= lit(8, width: 8)) & visible & (pcnt == (wx - lit(7, width: 8))[7..0])
+      # On DMG the WX=166 match survives HBlank and VBlank. The next
+      # line begins with a window tile in place of the first BG tile.
+      ordinary = (before_left | onscreen) & (v_cnt >= wy) & (is_gbc | (wx != lit(166, width: 8)))
+      carried = window_carry & (draw_dot == lit(86, width: 9))
+      window_start <= mode3 & lcdc_win_ena & lcdc_bg_ena & ~window_active & (ordinary | carried)
+      # The first line following LCD enable bypasses OAM search.
+      # Otherwise mode 2 evaluates one entry every two dots.
+      obj_ce <= ce & (~oam_eval | (obj_scan_ready & h_div_cnt[0]))
+      obj_reset <= reset | ~lcdc_on | line_end
 
-      # =======================================================================
-      # Tile Fetcher - Calculate VRAM addresses for BG tiles
-      # =======================================================================
+      # Compare the eight hidden X positions in order before X=8
+      # reaches the first visible dot. X=0 stalls but emits no pixels.
+      hidden = (draw_dot >= lit(84, width: 9)) & (draw_dot < lit(92, width: 9))
+      obj_x <= mux(hidden, (draw_dot - lit(84, width: 9))[7..0], (pcnt + lit(8, width: 8))[7..0])
+      obj_match <= mode3 & (hidden | (visible & ~window_start))
 
-      # Background position calculation
-      bg_x <= (scx + pcnt)[7..0]
-      bg_y <= (scy + v_cnt)[7..0]
+      # The first object on a tile waits 0–5 dots for its background
+      # fetch to finish. Subsequent objects there cost only six dots.
+      position = mux(window_active, (obj_x - wx - lit(1, width: 8))[7..0],
+                     (obj_x + scx[2..0])[7..0])
+      obj_tile <= cat(window_active, position[7..3])
+      wait_bg = (obj_tile != last_obj_tile) & (position[2..0] < lit(5, width: 3))
+      obj_delay <= mux(wait_bg, lit(5, width: 3) - position[2..0], lit(0, width: 3))
+      obj_phase <= mux(obj_elapsed < obj_delay, lit(0, width: 3), (obj_elapsed - obj_delay)[2..0])
+      obj_done <= ce & obj_active & (obj_phase == lit(5, width: 3))
+      lcd_clkena <= ce & mode3 & visible & ~window_start & ~obj_active
 
-      # Pixel position within tile (0-7), from right to left for bit extraction
-      pixel_in_tile <= lit(7, width: 3) - bg_x[2..0]
+      # Synchronous VRAM needs one address cycle and one data cycle.
+      # Fetch the next tile in parallel with draining the current row.
+      window = window_start | window_active
+      map_bit = mux(window, lcdc_win_tile_map, lcdc_bg_tile_map)
+      col = mux(window_start, lit(0, width: 5), fetch_col)
+      y = mux(window, win_line, (v_cnt + scy)[7..0])
+      map_addr = cat(lit(3, width: 2), map_bit, y[7..3], col)
+      row = mux(tile_attr[6], ~y[2..0], y[2..0])
+      # Signed IDs 80..FF refer to the same bytes as unsigned 80..FF.
+      tile_page = ~lcdc_tile_data_sel & ~tile_num[7]
+      tile_addr = cat(tile_page, tile_num, row, fetch_phase[2])
+      tile_read = (fetch_phase[2..1] == lit(1, width: 2)) | (fetch_phase[2..1] == lit(2, width: 2))
+      bg_addr = mux(tile_read & ~window_start, tile_addr, map_addr)
+      # Restore the stalled BG address on the last sprite dot so the
+      # synchronous port is ready when the background fetch resumes.
+      # The RAM clocks even when CE is low. Keep driving the high
+      # plane through every intervening system clock.
+      reading_obj = obj_active & ~obj_done
+      vram_addr <= mux(reading_obj, cat(lit(0, width: 1), obj_addr, obj_phase[2]), bg_addr)
+      tile_byte <= mux(tile_attr[3], vram1_data, vram_data)
 
-      # Tile map address calculation
-      # Tile map is 32x32 tiles, each tile is 8x8 pixels
-      # Tile map 0: 0x9800 = VRAM 0x1800
-      # Tile map 1: 0x9C00 = VRAM 0x1C00
-      # Address = base + (y_tile * 32) + x_tile
-      # where y_tile = bg_y[7:3], x_tile = bg_x[7:3]
-      tile_map_addr <= mux(lcdc_bg_tile_map,
-                           cat(lit(0b111, width: 3), bg_y[7..3], bg_x[7..3]),    # 0x1C00 + offset
-                           cat(lit(0b110, width: 3), bg_y[7..3], bg_x[7..3]))    # 0x1800 + offset
+      cgb = is_gbc & isGBC_mode
+      obj_byte <= mux(cgb & obj_attr[3], vram1_data, vram_data)
+      obj_bits_lo <= mux(obj_attr[5], cat(*8.times.map { |i| obj_lo[i] }), obj_lo) << obj_clip
+      obj_bits_hi <= mux(obj_attr[5], cat(*8.times.map { |i| obj_byte[i] }), obj_byte) << obj_clip
 
-      # Tile data address calculation
-      # Each tile is 16 bytes (2 bytes per row, 8 rows)
-      # When LCDC bit 4 = 1: tiles 0-255 at 0x8000 (VRAM 0x0000)
-      # When LCDC bit 4 = 0: tiles -128 to 127 at 0x8800 (VRAM 0x0800), tile 0 at 0x9000
-      # Address = base + tile_num * 16 + (bg_y % 8) * 2
-      tile_data_addr <= mux(lcdc_tile_data_sel,
-                            # Mode 1: unsigned, base 0x0000
-                            cat(lit(0, width: 1), tile_num, bg_y[2..0], lit(0, width: 1)),
-                            # Mode 0: signed, base 0x1000 (tile 0 at 0x1000)
-                            # For signed: tile_num is treated as signed, add 0x80 for unsigned offset
-                            cat(lit(1, width: 1), (tile_num ^ lit(0x80, width: 8)), bg_y[2..0], lit(0, width: 1)))
+      bg_color = cat(fifo_hi[7], fifo_lo[7])
+      bg_opaque = lcdc_bg_ena & (bg_color != lit(0, width: 2))
+      behind = mux(cgb, lcdc[0] & (fifo_obj_0[6] | fifo_attr[7]), fifo_obj_0[6])
+      obj_visible <= lcdc_spr_ena & (fifo_obj_0[1..0] != lit(0, width: 2)) & ~(bg_opaque & behind)
+      pixel_color <= mux(obj_visible, fifo_obj_0[1..0], bg_color)
 
-      # VRAM address mux based on fetch phase
-      # Phase 0: Read tile map entry
-      # Phase 2: Read tile data low byte
-      # Phase 4: Read tile data high byte
-      vram_addr <= mux(fetch_phase[2..1] == lit(0, width: 2), tile_map_addr,
-                   mux(fetch_phase[2..1] == lit(1, width: 2), tile_data_addr,
-                   mux(fetch_phase[2..1] == lit(2, width: 2), tile_data_addr + lit(1, width: 13),
-                       tile_map_addr)))
+      # The DMG resolves transparency and priority before looking up
+      # the shade in BGP, OBP0 or OBP1.
+      palette = mux(obj_visible, mux(fifo_obj_0[2], obp1, obp0), bgp)
+      palette_color <= mux(pixel_color == lit(0, width: 2), palette[1..0],
+                       mux(pixel_color == lit(1, width: 2), palette[3..2],
+                       mux(pixel_color == lit(2, width: 2), palette[5..4], palette[7..6])))
+      lcd_data_gb <= mux(lcd_clkena & (lcdc_bg_ena | obj_visible), palette_color, lit(0, width: 2))
 
-      # Extract 2-bit pixel color from tile data
-      # Low bit from tile_data_lo, high bit from tile_data_hi
-      pixel_color <= cat(tile_data_hi[pixel_in_tile], tile_data_lo[pixel_in_tile])
+      palette_addr <= cat(cpu_addr[1], mux(cpu_addr[1], obpi, bgpi))
+      palette_reg = (cpu_addr == lit(0x69, width: 8)) | (cpu_addr == lit(0x6b, width: 8))
+      palette_wr <= is_gbc & isGBC_mode & ce_cpu & cpu_sel_reg & cpu_wr & palette_reg & ~mode3
+      palette_data <= mem_read_expr(:palettes, palette_addr)
 
-      # Apply BGP palette
-      # BGP register: bits 7-6 = color 3, bits 5-4 = color 2, bits 3-2 = color 1, bits 1-0 = color 0
-      palette_color <= mux(pixel_color == lit(0, width: 2), bgp[1..0],
-                       mux(pixel_color == lit(1, width: 2), bgp[3..2],
-                       mux(pixel_color == lit(2, width: 2), bgp[5..4],
-                           bgp[7..6])))
-
-      # Output pixel data
-      # When BG is disabled, output color 0 (white on DMG)
-      lcd_data_gb <= mux(lcd_clkena,
-                        mux(lcdc_bg_ena, palette_color, lit(0, width: 2)),
-                        lit(0, width: 2))
-
-      # RGB555 output (for GBC compatibility - just grayscale for now)
-      lcd_data <= mux(lcd_clkena,
-                     mux(palette_color == lit(0, width: 2), lit(0x7FFF, width: 15),  # White
-                     mux(palette_color == lit(1, width: 2), lit(0x5294, width: 15),  # Light gray
-                     mux(palette_color == lit(2, width: 2), lit(0x294A, width: 15),  # Dark gray
-                         lit(0x0000, width: 15)))),  # Black
-                     lit(0, width: 15))
+      color = cat(obj_visible, mux(obj_visible, fifo_obj_0[5..3], fifo_attr[2..0]), pixel_color)
+      color_lo <= mem_read_expr(:palettes, cat(color, lit(0, width: 1)))
+      color_hi <= mem_read_expr(:palettes, cat(color, lit(1, width: 1)))
+      grayscale = case_select(lcd_data_gb, {
+        0 => lit(0x7fff, width: 15),
+        1 => lit(0x5294, width: 15),
+        2 => lit(0x294a, width: 15)
+      }, default: lit(0, width: 15))
+      lcd_data <= mux(lcd_clkena, mux(is_gbc & isGBC_mode, cat(color_hi[6..0], color_lo), grayscale),
+                      lit(0, width: 15))
 
       # VSync signal - high during first line of VBlank
       lcd_vsync <= (v_cnt == lit(144, width: 8)) & (h_cnt < lit(20, width: 7))
 
       # Mode calculation
-      mode_wire <= mux(vblank,
+      # On the DMG, STAT exposes mode zero for the last blanking dot.
+      # VBlank still asserts the shared interrupt line until mode 2.
+      dmg_gap = ~is_gbc & (v_cnt == lit(153, width: 8)) & (dot == lit(455, width: 9))
+      mode_wire <= mux(vblank & ~dmg_gap,
                        lit(1, width: 2),  # Mode 1: VBlank
                        mux(oam_eval,
                            lit(2, width: 2),  # Mode 2: OAM search
@@ -274,36 +374,73 @@ module RHDL
 
       mode <= mode_wire
 
-      # CPU access control
-      oam_cpu_allow <= ~(oam_eval | mode3 | dma_active)
-      vram_cpu_allow <= ~mode3
+      # STAT and the RAM arbiter switch at different times. The first
+      # and last fetch guard dots bracket mode 3 even when OBJ stalls it.
+      last_line = v_cnt == lit(153, width: 8)
+      next_visible = (v_cnt < lit(143, width: 8)) | last_line
+      before_search = next_visible & (dot == lit(455, width: 9))
+      before_draw = ~vblank & (dot == lit(79, width: 9))
+      video_bus = lcdc_on & (before_draw | mode3 | drawing_last_dot)
+      oam_cpu_allow <= ~(oam_eval | (lcdc_on & before_search) | video_bus | dma_active)
+      vram_cpu_allow <= ~video_bus
 
       # VRAM read always active during mode 3
       vram_rd <= mode3
 
-      # DMA address
+      # DMA takes the OAM bus from the CPU for 160 four-clock reads.
+      cpu_oam = oam_cpu_allow & (cpu_addr < lit(160, width: 8))
+      dma_write = dma_active & (dma_cnt[1..0] == lit(3, width: 2))
+      oam_we <= ce_cpu & (dma_write | (cpu_sel_oam & cpu_wr & cpu_oam))
+      oam_addr <= mux(dma_active, dma_cnt[9..2], cpu_addr)
+      oam_data <= mux(dma_active, dma_data, cpu_di)
       dma_addr <= cat(dma_reg, dma_cnt[9..2])
       dma_rd <= dma_active
 
+      # FF44 advances three dots ahead of the physical line. It briefly
+      # shows 153, then returns to zero while VBlank stays active.
+      early = mux(dot >= lit(453, width: 9), v_cnt + lit(1, width: 8), v_cnt)
+      zero_dot = mux(is_gbc, lit(5, width: 9), lit(3, width: 9))
+      ly <= mux(last_line & (dot >= zero_dot), lit(0, width: 8), early)
+
+      # LYC compares at the mode boundary, plus a second comparison
+      # eight dots into the last line. DMG clears a match one dot early.
+      compared = mux(last_line & (dot >= lit(8, width: 9)), lit(0, width: 8), v_cnt)
+      gap = mux(last_line, dot == lit(7, width: 9), dot == lit(455, width: 9))
+      lyc_match <= (compared == lyc) & (is_gbc | ~gap)
+
       # Interrupts
       vblank_irq <= (v_cnt == lit(144, width: 8)) & (h_cnt == lit(0, width: 7)) & (h_div_cnt == lit(0, width: 2))
-      irq <= vblank_irq  # Simplified - real GB has more STAT interrupt sources
+      # All four STAT sources share one line. Switching between asserted
+      # sources without dropping the line does not request a second IRQ.
+      stat_write = ce_cpu & cpu_sel_reg & cpu_wr & (cpu_addr == lit(0x41, width: 8))
+      sources = mux(stat_write & ~is_gbc, lit(0xff, width: 8), stat)
+      hblank = ~vblank & ~oam_eval & ~mode3
+      stat_level <= lcdc_on & ((sources[6] & lyc_match) | (sources[5] & oam_eval) |
+                               (sources[4] & vblank) | (sources[3] & hblank))
+      irq <= stat_level & ~stat_last
 
       # CPU read data mux
-      cpu_do <= mux(cpu_sel_oam, lit(0xFF, width: 8),  # OAM read handled by sprites
+      unavailable = lit(0xff, width: 8)
+      color_data = mux(is_gbc & isGBC_mode & ~mode3, palette_data, unavailable)
+      cpu_do <= mux(cpu_sel_oam, mux(cpu_oam, oam_byte, unavailable),
                 case_select(cpu_addr, {
                   0x40 => lcdc,
-                  0x41 => cat(lit(1, width: 1), stat[6..3], lyc == v_cnt, mode_wire),
+                  0x41 => cat(lit(1, width: 1), stat[6..3], lyc_match, mode_wire),
                   0x42 => scy,
                   0x43 => scx,
-                  0x44 => v_cnt,
+                  0x44 => ly,
                   0x45 => lyc,
                   0x46 => dma_reg,
                   0x47 => bgp,
                   0x48 => obp0,
                   0x49 => obp1,
                   0x4A => wy,
-                  0x4B => wx
+                  0x4B => wx,
+                  0x68 => mux(is_gbc, cat(bgpi_ai, lit(1, width: 1), bgpi), unavailable),
+                  0x69 => color_data,
+                  0x6a => mux(is_gbc, cat(obpi_ai, lit(1, width: 1), obpi), unavailable),
+                  0x6b => color_data,
+                  0x6c => mux(is_gbc, cat(lit(0x7f, width: 7), opri), unavailable)
                 }, default: lit(0xFF, width: 8)))
     end
 
@@ -311,8 +448,15 @@ module RHDL
     # Note: LCDC initialized to 0x91 (post-boot-ROM state: LCD on, BG enabled)
     # This allows simulation without running the boot ROM
     sequential clock: :clk, reset: :reset, reset_values: {
-      lcdc: 0x91,
+      lcdc: :reset_lcdc,
       stat: 0x00,
+      stat_last: 0,
+      bgpi: 0,
+      bgpi_ai: 0,
+      obpi: 0,
+      obpi_ai: 0,
+      opri: 0,
+      prio_dmg: 0,
       scy: 0x00,
       scx: 0x00,
       lyc: 0x00,
@@ -329,74 +473,107 @@ module RHDL
       dma_cnt: 0,
       pcnt: 0,
       win_line: 0,
-      win_col: 0,
+      window_active: 0,
+      window_carry: 0,
+      discard: 0,
       fetch_phase: 0,
+      fetch_col: 0,
       tile_num: 0,
-      tile_data_lo: 0,
-      tile_data_hi: 0
-    } do
-      # Horizontal counter (0-113 at 1MHz, so 0-454 at 4MHz with h_div_cnt)
-      # Note: Counters run even when LCD is off - only rendering is disabled
-      h_div_cnt <= mux(ce, h_div_cnt + lit(1, width: 2), h_div_cnt)
+      tile_attr: 0,
+      tile_lo: 0,
+      row_valid: 0,
+      fifo_lo: 0,
+      fifo_hi: 0,
+      fifo_attr: 0,
+      draw_dot: 80,
+      drawing_last_dot: 0,
+      obj_scan_ready: 1,
+      obj_elapsed: 0,
+      last_obj_tile: 31,
+      obj_lo: 0
+    }.merge(8.times.to_h { |lane| [:"fifo_obj_#{lane}", 0] }) do
+      # Stop and clear the scan position with LCDC.7 low.
+      h_div_cnt <= mux(~lcdc_on, lit(0, width: 2), mux(ce, h_div_cnt + lit(1, width: 2), h_div_cnt))
+      h_cnt <= mux(~lcdc_on | line_end, lit(0, width: 7),
+                   mux(ce & (h_div_cnt == lit(3, width: 2)), h_cnt + lit(1, width: 7), h_cnt))
+      v_cnt <= mux(~lcdc_on, lit(0, width: 8),
+               mux(line_end, mux(v_cnt == lit(153, width: 8), lit(0, width: 8), v_cnt + lit(1, width: 8)), v_cnt))
+      pcnt <= mux(~lcdc_on | line_end, lit(0, width: 8), mux(lcd_clkena, pcnt + lit(1, width: 8), pcnt))
 
-      h_cnt <= mux(ce & (h_div_cnt == lit(3, width: 2)),
-                   mux(h_cnt == lit(113, width: 7),
-                       lit(0, width: 7),
-                       h_cnt + lit(1, width: 7)),
-                   h_cnt)
+      draw_dot <= mux(~mode3, lit(80, width: 9), mux(ce & ~obj_active, draw_dot + lit(1, width: 9), draw_dot))
+      drawing_last_dot <= lcdc_on & mux(ce, mode3, drawing_last_dot)
+      obj_scan_ready <= lcdc_on & (obj_scan_ready | line_end)
+      start_window = ce & window_start & ~obj_active
+      window_active <= mux(~lcdc_on | line_end, lit(0, width: 1), window_active | start_window)
+      win_line <= mux(~lcdc_on | vblank, lit(0, width: 8),
+                      mux(line_end & window_active, win_line + lit(1, width: 8), win_line))
+      window_carry <= mux(~lcdc_on, lit(0, width: 1),
+                      mux(line_end & ~vblank, ~is_gbc & (wx == lit(166, width: 8)) & (v_cnt >= wy), window_carry))
 
-      # Vertical counter (0-153)
-      v_cnt <= mux(ce & (h_div_cnt == lit(3, width: 2)) & (h_cnt == lit(113, width: 7)),
-                   mux(v_cnt == lit(153, width: 8),
-                       lit(0, width: 8),
-                       v_cnt + lit(1, width: 8)),
-                   v_cnt)
+      fetch = ce & fetch_active & ~window_start & ~obj_active
+      read_id = fetch & (fetch_phase == lit(1, width: 3))
+      read_lo = fetch & (fetch_phase == lit(3, width: 3))
+      push = fetch & (fetch_phase == lit(5, width: 3))
+      fetch_phase <= mux(~mode3, lit(0, width: 3), mux(start_window, lit(1, width: 3),
+                         mux(fetch, fetch_phase + lit(1, width: 3), fetch_phase)))
+      fetch_col <= mux(~mode3, scx[7..3], mux(start_window, lit(0, width: 5),
+                       mux(push, fetch_col + lit(1, width: 5), fetch_col)))
+      tile_num <= mux(read_id, vram_data, tile_num)
+      tile_attr <= mux(read_id, mux(is_gbc & isGBC_mode, vram1_data, lit(0, width: 8)), tile_attr)
+      tile_lo <= mux(read_lo, tile_byte, tile_lo)
 
-      # Pixel counter for Mode 3 rendering
-      # Reset at start of mode 3 (h_cnt == 20), increment when outputting pixels
-      pcnt <= mux(~lcdc_on,
-                  lit(0, width: 8),
-                  mux(ce & (h_div_cnt == lit(0, width: 2)) & (h_cnt == lit(20, width: 7)),
-                      lit(0, width: 8),  # Reset at start of mode 3
-                      mux(ce & (h_div_cnt == lit(0, width: 2)) &
-                          (h_cnt >= lit(20, width: 7)) & (h_cnt < lit(63, width: 7)) &
-                          (pcnt < lit(160, width: 8)) & ~vblank,
-                          pcnt + lit(1, width: 8),  # Increment during mode 3
-                          pcnt)))
+      # Fine scrolling consumes pixels without advancing the LCD column.
+      shift = fetch & row_valid
+      discard <= mux(~mode3, scx[2..0], mux(start_window, window_clip,
+                     mux(shift & (discard != lit(0, width: 3)), discard - lit(1, width: 3), discard)))
+      row_valid <= mux(~mode3 | start_window, lit(0, width: 1), row_valid | push)
+      fifo_attr <= mux(push, tile_attr, fifo_attr)
+      next_lo = mux(tile_attr[5], cat(*8.times.map { |i| tile_lo[i] }), tile_lo)
+      next_hi = mux(tile_attr[5], cat(*8.times.map { |i| tile_byte[i] }), tile_byte)
+      fifo_lo <= mux(push, next_lo, mux(shift, cat(fifo_lo[6..0], lit(0, width: 1)), fifo_lo))
+      fifo_hi <= mux(push, next_hi, mux(shift, cat(fifo_hi[6..0], lit(0, width: 1)), fifo_hi))
 
-      # Tile fetcher phase counter
-      # Cycles through 0-7 for each 8-pixel tile
-      # Phase 0-1: Fetch tile map entry
-      # Phase 2-3: Fetch tile data low
-      # Phase 4-5: Fetch tile data high
-      # Phase 6-7: Output pixels (data already fetched)
-      fetch_phase <= mux(~lcdc_on | ~mode3,
-                         lit(0, width: 3),
-                         mux(ce,
-                             mux(fetch_phase == lit(7, width: 3),
-                                 lit(0, width: 3),
-                                 fetch_phase + lit(1, width: 3)),
-                             fetch_phase))
+      obj_elapsed <= mux(~obj_active | obj_done, lit(0, width: 4),
+                         mux(ce, obj_elapsed + lit(1, width: 4), obj_elapsed))
+      # Non-window tile 31 is outside the fetched range of X + fine scroll.
+      last_obj_tile <= mux(~mode3, lit(31, width: 6), mux(obj_done, obj_tile, last_obj_tile))
+      obj_lo <= mux(ce & obj_active & (obj_phase == lit(3, width: 3)), obj_byte, obj_lo)
 
-      # Capture tile number from VRAM read
-      tile_num <= mux(ce & mode3 & (fetch_phase == lit(1, width: 3)),
-                      vram_data,
-                      tile_num)
+      # The first opaque sprite wins on DMG. CGB rank priority lets
+      # an earlier entry in OAM overwrite pixels queued by a lower X.
+      rank_order = is_gbc & isGBC_mode & ~prio_dmg
+      8.times do |lane|
+        entry = send(:"fifo_obj_#{lane}")
+        shifted = lane == 7 ? lit(0, width: 11) : send(:"fifo_obj_#{lane + 1}")
+        pixel = cat(obj_bits_hi[7 - lane], obj_bits_lo[7 - lane])
+        take = (entry[1..0] == lit(0, width: 2)) | (rank_order & (obj_index < entry[10..7]))
+        insert = obj_done & (obj_x != lit(0, width: 8)) & (pixel != lit(0, width: 2)) & take
+        data = cat(obj_index, obj_attr[7], obj_attr[2..0], obj_attr[4], pixel)
+        entry <= mux(~mode3, lit(0, width: 11), mux(insert, data, mux(lcd_clkena, shifted, entry)))
+      end
 
-      # Capture tile data low byte
-      tile_data_lo <= mux(ce & mode3 & (fetch_phase == lit(3, width: 3)),
-                          vram_data,
-                          tile_data_lo)
+      # IF samples requests only on a CPU enable. Hold the edge until
+      # that sample, including when the clock divider is active.
+      stat_last <= mux(ce_cpu, stat_level, stat_last)
 
-      # Capture tile data high byte
-      tile_data_hi <= mux(ce & mode3 & (fetch_phase == lit(5, width: 3)),
-                          vram_data,
-                          tile_data_hi)
+      # The CGB auto-increment still fires on writes blocked by mode 3.
+      color_wr = ce_cpu & cpu_sel_reg & cpu_wr & is_gbc
+      set_bg = color_wr & (cpu_addr == lit(0x68, width: 8))
+      set_obj = color_wr & (cpu_addr == lit(0x6a, width: 8))
+      next_bg = color_wr & isGBC_mode & (cpu_addr == lit(0x69, width: 8)) & bgpi_ai
+      next_obj = color_wr & isGBC_mode & (cpu_addr == lit(0x6b, width: 8)) & obpi_ai
+      bgpi <= mux(set_bg, cpu_di[5..0], mux(next_bg, bgpi + lit(1, width: 6), bgpi))
+      bgpi_ai <= mux(set_bg, cpu_di[7], bgpi_ai)
+      obpi <= mux(set_obj, cpu_di[5..0], mux(next_obj, obpi + lit(1, width: 6), obpi))
+      obpi_ai <= mux(set_obj, cpu_di[7], obpi_ai)
+      set_opri = color_wr & (cpu_addr == lit(0x6c, width: 8))
+      opri <= mux(set_opri & (boot_rom_en | isGBC_mode), cpu_di[0], opri)
+      prio_dmg <= mux(set_opri & boot_rom_en, cpu_di[0], prio_dmg)
 
       # DMA engine
       dma_active <= mux(ce_cpu & cpu_sel_reg & cpu_wr & (cpu_addr == lit(0x46, width: 8)),
                         lit(1, width: 1),
-                        mux(dma_cnt == lit(639, width: 10),  # 160*4-1
+                        mux(ce_cpu & (dma_cnt == lit(639, width: 10)),  # 160*4-1
                             lit(0, width: 1),
                             dma_active))
 

@@ -69,6 +69,13 @@ impl GbPorts {
             zpram_we: find(&["gb_core__zpram_wren", "zpram_wren", "zpram__wren_a__bridge"]),
             wram_addr: find(&["gb_core__wram_addr", "wram_addr", "wram__address_a__bridge"]),
             wram_we: find(&["gb_core__wram_wren", "wram_wren", "wram__wren_a__bridge"]),
+            // The handheld board owns this clock. Sampling it must never
+            // make the runner drive it as an external divider input.
+            lcd_ce: if core.output_names.iter().any(|name| name == "lcd_ce") {
+                find(&["lcd_ce"])
+            } else {
+                None
+            },
             lcd_enable: find(&["lcd_clkena"]),
             lcd_vsync: find(&["lcd_vsync"]),
             lcd_data: find(&["lcd_data_gb"]),

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative 'component_clock'
+require_relative 'test_cartridge'
 require_relative '../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy Link Port Unit Tests
@@ -17,6 +19,38 @@ require_relative '../../../../examples/gameboy/hdl/gameboy'
 #   - Bit 0: Shift Clock Select (0=External, 1=Internal 8192Hz)
 
 RSpec.describe 'GameBoy Link Port' do
+  include GameBoyTestCartridge
+
+  it 'holds the serial completion request until the next divider enable', timeout: 30 do
+    GameboyComponentClock.run(RHDL::Examples::GameBoy::Link, reset: :rst, ce: 1, cpu_wr_n: 1) do |link|
+      link.tick(sel_sc: 1, cpu_wr_n: 0, sc_start_in: 1, sc_int_clock_in: 0)
+      7.downto(0) do |bit|
+        link.tick(sel_sc: 0, cpu_wr_n: 1, serial_clk_in: 1)
+        link.tick(serial_clk_in: 0, serial_data_in: 0xa5[bit])
+        expect(link[:serial_irq]).to eq(bit.zero? ? 1 : 0)
+      end
+      expect(link[:sb]).to eq(0xa5)
+      expect(link[:sc_start]).to eq(0)
+      link.tick(7, ce: 0)
+      expect(link[:serial_irq]).to eq(1)
+      link.tick(ce: 1)
+      expect(link[:serial_irq]).to eq(0)
+    end
+  end
+
+  it 'samples the external link clock at divider enables even if the edge arrived earlier', timeout: 30 do
+    GameboyComponentClock.run(RHDL::Examples::GameBoy::Link, reset: :rst, ce: 1, cpu_wr_n: 1) do |link|
+      link.tick(sel_sc: 1, cpu_wr_n: 0, sc_start_in: 1, sc_int_clock_in: 0)
+      7.downto(0) do |bit|
+        link.tick(ce: 1, sel_sc: 0, cpu_wr_n: 1, serial_clk_in: 1)
+        link.tick(7, ce: 0, serial_clk_in: 0, serial_data_in: 0x5a[bit])
+        link.tick(ce: 1)
+      end
+      expect(link[:sb]).to eq(0x5a)
+      expect(link[:sc_start]).to eq(0)
+    end
+  end
+
   describe 'Module Loading' do
     it 'defines the Link class' do
       expect(defined?(RHDL::Examples::GameBoy::Link)).to eq('constant')
@@ -129,25 +163,7 @@ RSpec.describe 'GameBoy Link Port' do
   end
 
   describe 'Link Integration Tests' do
-    before(:all) do
-      begin
-        require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-        @ir_available = RHDL::Sim::Native::IR::COMPILER_AVAILABLE rescue false
-        # Try to actually initialize a runner to verify it works
-        if @ir_available
-          test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-          test_runner = nil
-        end
-      rescue LoadError, NameError, RuntimeError => e
-        @ir_available = false
-        @ir_error = e.message
-      end
-    end
-
-    before(:each) do
-      skip "IR compiler not available: #{@ir_error}" unless @ir_available
-      @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-    end
+    include_context 'compiled Game Boy board'
 
     # Helper to create ROM that accesses serial registers
     def create_link_test_rom(code_bytes, entry: 0x0100)
@@ -179,16 +195,8 @@ RSpec.describe 'GameBoy Link Port' do
       rom.pack('C*')
     end
 
-    def run_test_code(code_bytes, cycles: 1000, skip_boot: true)
-      @runner.load_rom(create_link_test_rom(code_bytes))
-      @runner.reset
-
-      if skip_boot
-        while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-          @runner.run_steps(1000)
-        end
-      end
-
+    def run_test_code(code_bytes, cycles: 1000)
+      boot_test_cartridge(@runner, create_link_test_rom(code_bytes))
       @runner.run_steps(cycles)
       @runner.cpu_state
     end

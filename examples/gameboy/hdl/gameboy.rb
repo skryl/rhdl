@@ -52,6 +52,7 @@ module RHDL
     output :cart_di, width: 8
 
     # LCD interface
+    output :lcd_ce
     output :lcd_clkena
     output :lcd_data, width: 15
     output :lcd_data_gb, width: 2
@@ -238,6 +239,7 @@ module RHDL
 
       # Cart activity for speed control
       cart_act <= cart_rd | cart_wr
+      lcd_ce <= ce
 
       # Joypad logic
       # joystick input: bits 0-3 = Right,Left,Up,Down, bits 4-7 = A,B,Select,Start

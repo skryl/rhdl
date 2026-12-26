@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../test_cartridge'
 
 # SM83 (LR35902) CPU Instruction Tests
 # Tests all instructions supported by the Game Boy CPU
 
 RSpec.describe 'SM83 CPU Instructions' do
+  include GameBoyTestCartridge
+
   # Test helper to create a minimal ROM with test code
   def create_test_rom(code_bytes, entry: 0x0100)
     rom = Array.new(32 * 1024, 0x00)
@@ -41,59 +44,14 @@ RSpec.describe 'SM83 CPU Instructions' do
   end
 
   # Run test ROM and return CPU state after specified cycles
-  def run_test_code(code_bytes, cycles: 1000, skip_boot: true)
-    @runner.load_rom(create_test_rom(code_bytes))
-    @runner.reset
-
-    if skip_boot
-      # Directly set CPU to post-boot state instead of running the boot ROM.
-      # This is much faster and avoids depending on the boot ROM completing
-      # within a cycle budget.
-      sim = @runner.sim
-      sim.poke('gb_core__cpu__pc', 0x0100)
-      sim.poke('gb_core__cpu__acc', 0x00)
-      sim.poke('gb_core__cpu__f_reg', 0x00)
-      sim.poke('gb_core__cpu__b_reg', 0x00)
-      sim.poke('gb_core__cpu__c_reg', 0x00)
-      sim.poke('gb_core__cpu__d_reg', 0x00)
-      sim.poke('gb_core__cpu__e_reg', 0x00)
-      sim.poke('gb_core__cpu__h_reg', 0x00)
-      sim.poke('gb_core__cpu__l_reg', 0x00)
-      sim.poke('gb_core__cpu__sp', 0xFFFE)
-      sim.poke('gb_core__cpu__m_cycle', 1)
-      sim.poke('gb_core__cpu__t_state', 1)
-      sim.poke('gb_core__cpu__ir', 0x00)
-      sim.poke('gb_core__cpu__halt_ff', 0)
-      sim.poke('gb_core__cpu__int_cycle', 0)
-      sim.poke('gb_core__cpu__cb_prefix', 0)
-      sim.poke('boot_off', 1)
-      sim.poke('boot_rom_disable', 1)
-    end
-
+  def run_test_code(code_bytes, cycles: 1000)
+    boot_test_cartridge(@runner, create_test_rom(code_bytes))
     yield @runner if block_given?
     @runner.run_steps(cycles)
     @runner.cpu_state
   end
 
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      require_relative '../../../../../examples/gameboy/utilities/runners/ir_runner'
-
-      # Check if IR compiler is available
-      @ir_available = RHDL::Sim::Native::IR::COMPILER_AVAILABLE rescue false
-    rescue LoadError => e
-      @ir_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'IR compiler not available' unless @ir_available
-
-    @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-  end
-
-  after(:each) { @runner&.close }
+  include_context 'compiled Game Boy board'
 
   # ==========================================================================
   # 8-bit Load Instructions (LD r,r')
@@ -669,6 +627,23 @@ RSpec.describe 'SM83 CPU Instructions' do
   # Bit Operations (CB-prefixed)
   # ==========================================================================
   describe 'Bit Instructions (CB prefix)' do
+    it 'writes RES and SET results back to (HL) and preserves carry' do
+      state = run_test_code([
+        0x21, 0x80, 0xFF, 0x36, 0xC5, # LD HL,$FF80 and LD (HL),$C5
+        0x37, 0xCB, 0x86, 0x46,        # SCF and RES 0,(HL), then read B
+        0xCB, 0xCE, 0x7E, 0x76         # SET 1,(HL), read A and halt
+      ])
+      expect(state).to include(b: 0xC4, a: 0xC6, f: 0x10)
+    end
+
+    it 'latches the (HL) rotation before updating the carry flag' do
+      state = run_test_code([
+        0x21, 0x10, 0xC0, 0x36, 0x80, # LD HL,$C010 and LD (HL),$80
+        0xAF, 0xCB, 0x16, 0x7E, 0x76  # Clear carry, RL (HL), read A and halt
+      ])
+      expect(state).to include(a: 0, f: 0x90)
+    end
+
     it 'BIT 0,A (0xCB 0x47) tests bit 0 of A' do
       code = [
         0x3E, 0x01,     # LD A, 0x01 (bit 0 set)
@@ -878,35 +853,42 @@ RSpec.describe 'SM83 CPU Instructions' do
     end
   end
 
-  # ============================================================================
-  # Missing functionality tests (from reference comparison)
-  # These tests verify features that should be implemented to match the
-  # MiSTer reference implementation (reference/rtl/T80/*.vhd)
-  # ============================================================================
+  # The CPU bus tests in sm83_bus_spec.rb also exercise every machine
+  # cycle, all interrupt pins and complete CB rotate/shift coverage.
 
   describe 'Instruction Timing' do
-    it 'conditional JP takes fewer cycles when condition is false' do
-      # Reference: T80 reduces cycles when conditional branches not taken
-      pending 'Conditional jump cycle reduction'
-      fail
+    it 'LD (HL),r and LD r,(HL) each take two machine cycles' do
+      program = [
+        0x21, 0x82, 0xFF, # LD HL,$FF82
+        0x06, 0x47,       # LD B,$47
+        0x70, 0x4E, 0x0C  # LD (HL),B, LD C,(HL), INC C
+      ]
+      state = run_test_code(program, cycles: 12 + 8 + 8)
+      expect(state).to include(pc: 0x0106, b: 0x47)
+      @runner.run_steps(8)
+      expect(@runner.cpu_state).to include(pc: 0x0107, c: 0x47)
+      @runner.run_steps(4)
+      expect(@runner.cpu_state).to include(pc: 0x0108, c: 0x48)
     end
 
-    it 'conditional CALL takes fewer cycles when condition is false' do
-      # Reference: T80 reduces cycles for untaken conditional calls
-      pending 'Conditional call cycle reduction'
-      fail
+    # XOR A then CP 0 sets Z and clears C. CP 1 does the opposite.
+    { 'NZ' => [0xC2, 1], 'Z' => [0xCA, 0], 'NC' => [0xD2, 0], 'C' => [0xDA, 1] }.each do |name, (opcode, match)|
+      it "conditional JP #{name} takes 16 clocks when taken and 12 on fallthrough" do
+        [false, true].each do |taken|
+          compare = taken ? match : 1 - match
+          program = [0xAF, 0xFE, compare, opcode, 0x08, 0x01, 0x3C, 0x76, 0x3C, 0x76]
+          state = run_test_code(program, cycles: 12 + (taken ? 16 : 12))
+          target = taken ? 0x0108 : 0x0106
+          expect(state).to include(pc: target, a: 0)
+          @runner.run_steps(4) # INC A at the selected address
+          expect(@runner.cpu_state).to include(pc: target + 1, a: 1)
+        end
+      end
     end
 
-    it 'conditional RET takes fewer cycles when condition is false' do
-      # Reference: T80 reduces cycles for untaken conditional returns
-      pending 'Conditional return cycle reduction'
-      fail
-    end
-
-    it 'applies proper M-cycle timing for each instruction' do
-      # Reference: Different instructions have different cycle counts
-      pending 'M-cycle timing per instruction'
-      fail
+    it 'JP (HL) uses HL in one machine cycle even after another immediate load' do
+      state = run_test_code([0x21, 0x22, 0x01, 0x01, 0x40, 0x01, 0xE9], cycles: 12 + 12 + 4)
+      expect(state).to include(pc: 0x0122, h: 0x01, l: 0x22)
     end
   end
 
@@ -1653,101 +1635,24 @@ RSpec.describe 'SM83 CPU Instructions' do
 
   describe 'Interrupt Handling' do
     it 'services VBlank interrupt when IME is enabled', timeout: 60 do
-      # This test verifies that the CPU correctly services interrupts:
-      # 1. Enable VBlank interrupt (write 0x01 to IE at 0xFFFF)
-      # 2. Enable interrupts (EI)
-      # 3. Wait for VBlank (polling LY until line 144+)
-      # 4. Verify the CPU jumps to VBlank handler at 0x0040
-      #
-      # The VBlank interrupt fires when LY transitions to 144.
-      # Test ROM layout:
-      # - 0x0040: VBlank handler (set A=0x42 and store to ZPRAM, then RETI)
-      # - 0x0100: Main code (enable interrupts, wait for VBlank, check result)
-      rom = Array.new(32 * 1024, 0x00)
+      rom = create_test_rom([
+        0x3E, 0x01, 0xE0, 0xFF, # IE = 1
+        0xFB, 0x00, 0x76,       # EI, NOP, HALT until the first VBlank
+        0xF0, 0x80, 0xE0, 0x81, # Copy the handler's flag to $FF81
+        0x76
+      ], entry: 0x0150)
+      # LD A,$42 / LDH [$FF80],A / RETI at the VBlank vector
+      rom[0x0040, 5] = [0x3E, 0x42, 0xE0, 0x80, 0xD9].pack('C*')
+      boot_test_cartridge(@runner, rom)
 
-      # Nintendo logo (required for boot)
-      nintendo_logo = [
-        0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
-        0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
-        0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
-        0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
-        0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
-        0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E
-      ]
-      nintendo_logo.each_with_index { |b, i| rom[0x104 + i] = b }
-
-      # Title
-      "INTTEST".bytes.each_with_index { |b, i| rom[0x134 + i] = b }
-
-      # Header checksum
-      checksum = 0
-      (0x134...0x14D).each { |i| checksum = (checksum - rom[i] - 1) & 0xFF }
-      rom[0x14D] = checksum
-
-      # VBlank interrupt handler at 0x0040
-      # Set A = 0x42, store at 0xFF80, then RETI
-      handler_code = [
-        0x3E, 0x42,        # LD A, 0x42
-        0xE0, 0x80,        # LDH (0x80), A - store flag
-        0xD9               # RETI
-      ]
-      handler_code.each_with_index { |b, i| rom[0x0040 + i] = b }
-
-      # Main code at 0x0100
-      main_code = [
-        # Entry point jump
-        0xC3, 0x50, 0x01,  # JP 0x0150
-
-        # Code at 0x0150:
-        # 1. Clear flag at 0xFF80
-        # 2. Enable VBlank interrupt
-        # 3. Enable IME
-        # 4. Wait long enough for VBlank to fire
-        # 5. Check if handler was called
-      ]
-      rom[0x100] = main_code[0]
-      rom[0x101] = main_code[1]
-      rom[0x102] = main_code[2]
-
-      code_at_150 = [
-        0x3E, 0x00,        # LD A, 0x00
-        0xE0, 0x80,        # LDH (0x80), A - clear flag
-        0x3E, 0x01,        # LD A, 0x01 (VBlank enable bit)
-        0xE0, 0xFF,        # LDH (0xFF), A - IE = 0x01 (enable VBlank)
-        0xFB,              # EI - enable interrupts
-        # Wait loop - run for about 2 frames worth of cycles
-        0x01, 0x00, 0x08,  # LD BC, 0x0800 (2048 iterations)
-        # wait_loop:
-        0x0B,              # DEC BC
-        0x78,              # LD A, B
-        0xB1,              # OR C
-        0x20, 0xFB,        # JR NZ, wait_loop (-5)
-        # Check result
-        0xF0, 0x80,        # LDH A, (0x80) - load flag
-        0xE0, 0x81,        # LDH (0x81), A - copy to 0xFF81 for test
-        0x76               # HALT
-      ]
-      code_at_150.each_with_index { |b, i| rom[0x0150 + i] = b }
-
-      @runner.load_rom(rom.pack('C*'))
-      @runner.reset
-
-      # Run through boot ROM with coarse steps first
-      while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 300_000
-        @runner.run_steps(1000)
-      end
-
-      # Fine-grained stepping to catch exact boot exit
-      while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-        @runner.run_steps(1)
-      end
-
-      # The handler writes 0xFF80 and returns. The interrupted program
-      # must resume and copy that byte to 0xFF81.
-      expect(@runner.cpu_state[:pc]).to be >= 0x0100
-      @runner.run_steps(300_000)
-      expect(@runner.sim.read_zpram(0)).to eq(0x42)
-      expect(@runner.sim.read_zpram(1)).to eq(0x42)
+      # VBlank begins at dot 144 * 456. Check both sides of the edge.
+      @runner.run_steps(64_000)
+      expect(@runner.cpu_state).to include(halted: true, pc: 0x0157)
+      expect(@runner.read(0xFF80)).to eq(0)
+      @runner.run_steps(6_000)
+      expect(@runner.read(0xFF80)).to eq(0x42)
+      expect(@runner.read(0xFF81)).to eq(0x42)
+      expect(@runner.cpu_state).to include(halted: true, pc: 0x015C, sp: 0xFFFE)
     end
 
     it 'EI sets the Interrupt Master Enable (IME) flag' do
@@ -1761,13 +1666,7 @@ RSpec.describe 'SM83 CPU Instructions' do
       ]
 
       # Run the test
-      @runner.load_rom(create_test_rom(code))
-      @runner.reset
-
-      # Run through boot ROM
-      while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-        @runner.run_steps(1000)
-      end
+      boot_test_cartridge(@runner, create_test_rom(code))
 
       # Run just enough to execute EI and NOP
       # At 0x0100: EI (1 cycle = 4 T-states)
@@ -1800,13 +1699,7 @@ RSpec.describe 'SM83 CPU Instructions' do
         0x76               # HALT
       ]
 
-      @runner.load_rom(create_test_rom(code))
-      @runner.reset
-
-      # Run through boot ROM
-      while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-        @runner.run_steps(1000)
-      end
+      boot_test_cartridge(@runner, create_test_rom(code))
 
       # Check IME immediately after boot loop
       ime0 = @runner.sim.peek('gb_core__cpu__int_e_ff1') rescue -1
@@ -1825,24 +1718,6 @@ RSpec.describe 'SM83 CPU Instructions' do
       expect(ime).to eq(1), "Expected IME to be 1 after EI with preceding LDH, got #{ime}"
     end
 
-    it 'disables interrupts for one instruction after DI' do
-      # Reference: IntE_FF1, IntE_FF2 interaction
-      pending 'DI interrupt delay testing requires external interrupt injection'
-      fail
-    end
-
-    it 'enables interrupts for one instruction after EI' do
-      # Reference: EI enables interrupts after next instruction
-      pending 'EI interrupt delay testing requires external interrupt injection'
-      fail
-    end
-
-    it 'handles interrupt during HALT correctly' do
-      # Reference: Complex timing for interrupt during HALT
-      pending 'Interrupt during HALT testing requires external interrupt injection'
-      fail
-    end
-
     describe 'RETI instruction' do
       it 'RETI returns from subroutine like RET' do
         # RETI (0xD9) works like RET but also enables interrupts.
@@ -1859,23 +1734,21 @@ RSpec.describe 'SM83 CPU Instructions' do
     end
 
     describe 'RST instructions' do
-      # RST vectors push PC and jump to fixed address
-      # Testing RST directly requires placing code at low memory addresses
-
-      it 'RST 00H jumps to address 0x0000' do
-        # RST requires code at vector address 0x0000 which conflicts with header
-        pending 'RST vectors require handler code at low addresses (conflicts with ROM header)'
-        fail
-      end
-
-      it 'RST 38H (0xFF) pushes PC and jumps to 0x0038' do
-        pending 'RST vectors require handler code at low addresses'
-        fail
+      [0x00, 0x38].each do |vector|
+        it format('executes the cartridge handler at RST $%02X and returns to the next instruction', vector) do
+          rom = create_test_rom([0xc7 | vector, 0x76])
+          rom[vector, 3] = [0x06, 0x42, 0xc9].pack('C*') # LD B,$42 then RET
+          boot_test_cartridge(@runner, rom)
+          @runner.run_steps(16)
+          expect(@runner.cpu_state).to include(pc: vector, sp: 0xfffc)
+          @runner.run_steps(8 + 16)
+          expect(@runner.cpu_state).to include(pc: 0x101, sp: 0xfffe, b: 0x42)
+        end
       end
     end
   end
 
-  describe 'HALT and STOP Modes' do
+  describe 'HALT mode' do
     it 'HALT stops execution until interrupt' do
       # HALT (0x76) stops execution - our tests actually rely on this to stop
       # We already use HALT at the end of all our tests
@@ -1890,37 +1763,6 @@ RSpec.describe 'SM83 CPU Instructions' do
       expect(state[:halted]).to be(true)
       @runner.run_steps(200)
       expect(@runner.cpu_state[:pc]).to eq(0x103)
-    end
-
-    it 'STOP enters low-power mode' do
-      pending 'STOP mode requires Game Boy Color mode checking'
-      fail
-    end
-
-    it 'HALT bug: skips next byte when IME=0 and interrupt pending' do
-      # Reference: DMG HALT bug
-      pending 'HALT bug testing requires external interrupt injection with IME=0'
-      fail
-    end
-  end
-
-  describe 'Microcode Coverage' do
-    # These tests verify that all opcodes are properly decoded
-    # Individual instruction tests above cover most opcodes
-    # These serve as comprehensive coverage checks
-
-    it 'handles undefined opcodes gracefully' do
-      # Undefined opcodes (0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD)
-      # Should either NOP or freeze - we just test that CPU doesn't crash
-      pending 'Undefined opcode behavior testing'
-      fail
-    end
-
-    it 'all CB-prefix rotate/shift opcodes work' do
-      # CB 00-3F: Rotate/Shift operations
-      # Already tested individual operations, this would be exhaustive
-      pending 'Exhaustive CB rotate/shift testing'
-      fail
     end
   end
 
@@ -2067,14 +1909,6 @@ RSpec.describe 'SM83 CPU Instructions' do
       state = run_test_code(code)
       expect(state[:a]).to eq(0x55)  # Verify PUSH/POP worked
       expect(state[:sp]).to eq(0xFF83)  # SP should be 0xFF83 after POP
-    end
-  end
-
-  describe 'Savestate Support' do
-    it 'has savestate interface for CPU state preservation' do
-      # Reference: T80 has comprehensive savestate interface
-      pending 'CPU savestate interface'
-      fail
     end
   end
 end

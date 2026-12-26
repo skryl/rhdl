@@ -98,6 +98,7 @@ pub struct GbPorts {
     pub zpram_we: Option<usize>,
     pub wram_addr: Option<usize>,
     pub wram_we: Option<usize>,
+    pub lcd_ce: Option<usize>,
     pub lcd_enable: Option<usize>,
     pub lcd_vsync: Option<usize>,
     pub lcd_data: Option<usize>,
@@ -139,7 +140,9 @@ impl GbBus<'_> {
         let enable = read(signals, ports.lcd_enable) as u32;
         let vsync = read(signals, ports.lcd_vsync) as u32;
         let lcd = &mut self.state.lcd;
-        let sample = match ports.ce {
+        // Consecutive display dots can keep lcd_clkena high. Only older
+        // tops without either clock enable require edge detection.
+        let sample = match ports.lcd_ce.or(ports.ce) {
             Some(index) => signals[index].into() != 0,
             None => lcd.prev_clkena == 0,
         };

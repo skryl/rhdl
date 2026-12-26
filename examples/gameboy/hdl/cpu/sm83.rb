@@ -138,6 +138,9 @@ module RHDL
     wire :int_e_ff1             # Interrupt enable flag 1 (IME)
     wire :int_e_ff2             # Interrupt enable flag 2
     wire :halt_ff               # Halt flag
+    wire :halt_bug              # Suppress exactly one opcode PC increment
+    wire :illegal
+    wire :locked                # Undocumented opcodes lock until reset
     wire :int_cycle             # Interrupt cycle active
     wire :prefix, width: 2      # Instruction prefix (CB)
     wire :cb_prefix             # CB prefix active (latched)
@@ -158,7 +161,8 @@ module RHDL
     wire :write_sig             # Memory write
     wire :ldz                   # Load WZ low byte
     wire :ldw                   # Load WZ high byte
-    wire :jump                  # Jump instruction
+    wire :jump                  # Absolute jump taken
+    wire :jump_hl               # Single-cycle indirect JP
     wire :jump_e                # Relative jump
     wire :call                  # Call instruction
     wire :ret                   # Return instruction
@@ -199,6 +203,7 @@ module RHDL
     wire :cb_rot_op             # CB rotate/shift operation
     wire :cb_set_op             # CB SET operation
     wire :cb_res_op             # CB RES operation
+    wire :cb_memory_data, width: 8
     wire :cb_result, width: 8   # Result of CB operation
     wire :cb_rot_flags, width: 8  # Flags for CB rotate/shift operations
 
@@ -279,17 +284,48 @@ module RHDL
       set_addr_to <= lit(0, width: 3)   # PC
       no_read <= lit(0, width: 1)
       write_sig <= lit(0, width: 1)
+
+      # Conditional JR detection (needed for cycle count)
+      # JR NZ/Z/NC/C - 0x20/0x28/0x30/0x38
+      # 2 cycles if condition false, 3 cycles if condition true
+      is_cond_jr <= (ir == lit(0x20, width: 8)) | (ir == lit(0x28, width: 8)) |
+                    (ir == lit(0x30, width: 8)) | (ir == lit(0x38, width: 8))
+
+      # Conditional JP detection - JP NZ/Z/NC/C,nn (0xC2/0xCA/0xD2/0xDA)
+      # 4 cycles if condition true (jump taken), 3 cycles if condition false
+      is_cond_jp <= (ir == lit(0xC2, width: 8)) | (ir == lit(0xCA, width: 8)) |
+                    (ir == lit(0xD2, width: 8)) | (ir == lit(0xDA, width: 8))
+
+      # The same condition codes apply to JR, JP, CALL and RET.
+      # ir[4:3] = condition code: 00=NZ, 01=Z, 10=NC, 11=C
+      cond_true <= mux(ir[4..3] == lit(0, width: 2), ~f_reg[FLAG_Z],     # NZ
+                   mux(ir[4..3] == lit(1, width: 2), f_reg[FLAG_Z],      # Z
+                   mux(ir[4..3] == lit(2, width: 2), ~f_reg[FLAG_C],     # NC
+                   mux(ir[4..3] == lit(3, width: 2), f_reg[FLAG_C],      # C
+                       lit(0, width: 1)))))
+
+      # CALL cc reads both operands even when the condition fails.
+      # RET cc spends M2 evaluating its condition before any stack read.
+      conditional_call = (ir[7..5] == lit(6, width: 3)) & (ir[2..0] == lit(4, width: 3))
+      conditional_ret = (ir[7..5] == lit(6, width: 3)) & (ir[2..0] == lit(0, width: 3))
+      call_operand = (ir == lit(0xCD, width: 8)) | conditional_call
+      call <= (ir == lit(0xCD, width: 8)) | (conditional_call & cond_true)
+      ret <= (ir == lit(0xC9, width: 8)) | (ir == lit(0xD9, width: 8)) | (conditional_ret & cond_true)
+      ret_low = ret & (m_cycle == mux(conditional_ret, lit(3, width: 3), lit(2, width: 3)))
+      ret_high = ret & (m_cycle == mux(conditional_ret, lit(4, width: 3), lit(3, width: 3)))
+
+      # Both paths of JP cc,nn consume the 16-bit target in M2/M3.
+      absolute_jp = (ir == lit(0xC3, width: 8)) | is_cond_jp
       # ldz - Load WZ low byte (consolidated from all instruction handlers)
       ldz <= # LD rr,nn M2
              ((ir[3..0] == lit(1, width: 4)) & (ir[7..6] == lit(0, width: 2)) & (m_cycle == lit(2, width: 3))) |
              # JR e M2
              ((ir == lit(0x18, width: 8)) & (m_cycle == lit(2, width: 3))) |
-             # RET/RETI M2
-             (((ir == lit(0xC9, width: 8)) | (ir == lit(0xD9, width: 8))) & (m_cycle == lit(2, width: 3))) |
+             ret_low |
              # JP nn M2
-             ((ir == lit(0xC3, width: 8)) & (m_cycle == lit(2, width: 3))) |
+             (absolute_jp & (m_cycle == lit(2, width: 3))) |
              # CALL nn M2
-             ((ir == lit(0xCD, width: 8)) & (m_cycle == lit(2, width: 3))) |
+             (call_operand & (m_cycle == lit(2, width: 3))) |
              # LDH (a8),A M2
              ((ir == lit(0xE0, width: 8)) & (m_cycle == lit(2, width: 3))) |
              # LDH A,(a8) M2
@@ -310,28 +346,27 @@ module RHDL
       # ldw - Load WZ high byte (consolidated from all instruction handlers)
       ldw <= # LD rr,nn M3
              ((ir[3..0] == lit(1, width: 4)) & (ir[7..6] == lit(0, width: 2)) & (m_cycle == lit(3, width: 3))) |
-             # RET/RETI M3
-             (((ir == lit(0xC9, width: 8)) | (ir == lit(0xD9, width: 8))) & (m_cycle == lit(3, width: 3))) |
+             ret_high |
              # JP nn M3
-             ((ir == lit(0xC3, width: 8)) & (m_cycle == lit(3, width: 3))) |
+             (absolute_jp & (m_cycle == lit(3, width: 3))) |
              # CALL nn M3
-             ((ir == lit(0xCD, width: 8)) & (m_cycle == lit(3, width: 3))) |
+             (call_operand & (m_cycle == lit(3, width: 3))) |
              # LD (a16),A / LD A,(a16) M3
              (((ir == lit(0xEA, width: 8)) | (ir == lit(0xFA, width: 8))) & (m_cycle == lit(3, width: 3))) |
              # LD (a16),SP M3
              ((ir == lit(0x08, width: 8)) & (m_cycle == lit(3, width: 3)))
 
-      # jump - Absolute jump (consolidated from JP nn and JP (HL))
-      jump <= (ir == lit(0xC3, width: 8)) | (ir == lit(0xE9, width: 8))
+      jump_hl <= (ir == lit(0xE9, width: 8))
+      jump <= (ir == lit(0xC3, width: 8)) | (is_cond_jp & cond_true) | jump_hl
 
       # jump_e - Relative jump (consolidated from JR e and conditional JR)
       jump_e <= (ir == lit(0x18, width: 8)) | (is_cond_jr & cond_true)
-      call <= lit(0, width: 1)
-      ret <= lit(0, width: 1)
       halt <= lit(0, width: 1)
       set_di <= lit(0, width: 1)
       set_ei <= lit(0, width: 1)
-      is_stop <= lit(0, width: 1)
+      is_stop <= (ir == lit(0x10, width: 8))
+      illegal <= [0xd3, 0xdb, 0xdd, 0xe3, 0xe4, 0xeb, 0xec, 0xed, 0xf4, 0xfc, 0xfd]
+                 .map { |opcode| ir == lit(opcode, width: 8) }.reduce(:|)
       prefix <= lit(0, width: 2)
       load_sp_wz <= lit(0, width: 1)
       load_bc_wz <= lit(0, width: 1)
@@ -340,8 +375,6 @@ module RHDL
       inc_hl <= lit(0, width: 1)
       dec_hl <= lit(0, width: 1)
       write_hl <= lit(0, width: 1)
-      cond_true <= lit(0, width: 1)
-      is_cond_jr <= lit(0, width: 1)
       cb_bit <= lit(0, width: 1)
       read_to_reg <= lit(0, width: 1)
       write_reg <= lit(0, width: 3)
@@ -365,36 +398,14 @@ module RHDL
       # m_cycles calculation - categorize all GB instructions by cycle count
       # Reference: T80_MCode.vhd Mode=3 timings
 
-      # 6-cycle instructions: CALL nn (CD)
-      is_6_cycles <= (ir == lit(0xCD, width: 8))
-
-      # 5-cycle instructions: LD (a16),SP (08)
-      is_5_cycles <= (ir == lit(0x08, width: 8))
-
-      # Conditional JR detection (needed for cycle count)
-      # JR NZ/Z/NC/C - 0x20/0x28/0x30/0x38
-      # 2 cycles if condition false, 3 cycles if condition true
-      is_cond_jr <= (ir == lit(0x20, width: 8)) | (ir == lit(0x28, width: 8)) |
-                    (ir == lit(0x30, width: 8)) | (ir == lit(0x38, width: 8))
-
-      # Conditional JP detection - JP NZ/Z/NC/C,nn (0xC2/0xCA/0xD2/0xDA)
-      # 4 cycles if condition true (jump taken), 3 cycles if condition false
-      is_cond_jp <= (ir == lit(0xC2, width: 8)) | (ir == lit(0xCA, width: 8)) |
-                    (ir == lit(0xD2, width: 8)) | (ir == lit(0xDA, width: 8))
-
-      # Condition evaluation: applies to both JR and JP conditional instructions
-      # ir[4:3] = condition code: 00=NZ, 01=Z, 10=NC, 11=C
-      cond_true <= mux(ir[4..3] == lit(0, width: 2), ~f_reg[FLAG_Z],     # NZ
-                   mux(ir[4..3] == lit(1, width: 2), f_reg[FLAG_Z],      # Z
-                   mux(ir[4..3] == lit(2, width: 2), ~f_reg[FLAG_C],     # NC
-                   mux(ir[4..3] == lit(3, width: 2), f_reg[FLAG_C],      # C
-                       lit(0, width: 1)))))
+      is_6_cycles <= call
+      is_5_cycles <= (ir == lit(0x08, width: 8)) | (conditional_ret & cond_true)
 
       # 4-cycle instructions: PUSH (C5/D5/E5/F5), RET (C9), RST (C7/CF/D7/DF/E7/EF/F7/FF),
       # RETI (D9), JP nn (C3), LD A,(a16) (FA), LD (a16),A (EA)
       # Also: CB rotate/set/res with (HL) operand (cb_ir[2:0] = 6, cb_ir[7:6] != 01)
       is_push <= (ir[3..0] == lit(5, width: 4)) & (ir[7..6] == lit(3, width: 2))
-      is_rst <= (ir[3..0] == lit(7, width: 4)) & (ir[7..6] == lit(3, width: 2))
+      is_rst <= (ir[2..0] == lit(7, width: 3)) & (ir[7..6] == lit(3, width: 2))
 
       # CB (HL) instruction detection - cb_ir is available from M2/T2
       # cb_ir[2:0] = 6 means (HL) operand
@@ -414,19 +425,17 @@ module RHDL
                      (is_cond_jp & cond_true)  # Conditional JP taken = 4 cycles
 
       # 3-cycle instructions: LDH (E0, F0), LD rr,nn (01, 11, 21, 31), POP (C1/D1/E1/F1)
-      # LD r,(HL) (46/4E/56/5E/66/6E/7E), LD (HL),r (70-77 except 76=HALT)
       # INC/DEC (HL) (34/35), LD (HL),n (36), JR e (18), LD HL,SP+n (F8)
       # Also: conditional JR when condition is TRUE (extra cycle for displacement add)
       is_pop = (ir[3..0] == lit(1, width: 4)) & (ir[7..6] == lit(3, width: 2))
-      is_ld_r_hl <= (ir[7..6] == lit(1, width: 2)) & (ir[2..0] == lit(6, width: 3)) & (ir != lit(0x76, width: 8))
-      is_ld_hl_r <= (ir[7..6] == lit(1, width: 2)) & (ir[5..3] == lit(6, width: 3)) & (ir != lit(0x76, width: 8))
       is_3_cycles <= (ir == lit(0xE0, width: 8)) | (ir == lit(0xF0, width: 8)) |
                      ((ir[3..0] == lit(1, width: 4)) & (ir[7..6] == lit(0, width: 2))) |
-                     is_pop | is_ld_r_hl | is_ld_hl_r |
+                     is_pop |
                      (ir == lit(0x34, width: 8)) | (ir == lit(0x35, width: 8)) |
                      (ir == lit(0x36, width: 8)) | (ir == lit(0x18, width: 8)) |
                      (ir == lit(0xF8, width: 8)) |
                      (is_cond_jr & cond_true) |  # Conditional JR taken = 3 cycles
+                     (conditional_call & ~cond_true) |
                      (is_cond_jp & ~cond_true) |  # Conditional JP not taken = 3 cycles
                      is_cb_bit_hl  # CB BIT (HL) = 3 cycles (read from memory, no write)
 
@@ -434,6 +443,9 @@ module RHDL
       # LDD/LDI (HL),A (32/22), LDD/LDI A,(HL) (3A/2A), CB prefix (without (HL))
       # conditional JR when NOT taken (20, 28, 30, 38), ALU A,n ops, INC/DEC rr (03/13/23/33, 0B/1B/2B/3B)
       # ADD HL,rr (09/19/29/39), LD SP,HL (F9), LD (C),A (E2), LD A,(C) (F2)
+      # LD r,(HL) and LD (HL),r complete on the memory transfer in M2.
+      is_ld_r_hl <= (ir[7..6] == lit(1, width: 2)) & (ir[2..0] == lit(6, width: 3)) & (ir != lit(0x76, width: 8))
+      is_ld_hl_r <= (ir[7..6] == lit(1, width: 2)) & (ir[5..3] == lit(6, width: 3)) & (ir != lit(0x76, width: 8))
       is_ld_r_n <= (ir[2..0] == lit(6, width: 3)) & (ir[7..6] == lit(0, width: 2)) & (ir[5..3] != lit(6, width: 3))
       is_inc_rr = (ir[3..0] == lit(3, width: 4)) & (ir[7..6] == lit(0, width: 2))
       is_dec_rr = (ir[3..0] == lit(0xB, width: 4)) & (ir[7..6] == lit(0, width: 2))
@@ -449,11 +461,13 @@ module RHDL
       is_cb_reg = is_cb & ~is_cb_hl
 
       # 2-cycle instructions including CB prefix with register operands
-      is_2_cycles <= (ir == lit(0x02, width: 8)) | (ir == lit(0x12, width: 8)) |
+      is_2_cycles <= is_stop | (ir == lit(0x02, width: 8)) | (ir == lit(0x12, width: 8)) |
                      (ir == lit(0x0A, width: 8)) | (ir == lit(0x1A, width: 8)) |
                      (ir == lit(0x32, width: 8)) | (ir == lit(0x22, width: 8)) |
                      (ir == lit(0x3A, width: 8)) | (ir == lit(0x2A, width: 8)) |
+                     is_ld_r_hl | is_ld_hl_r |
                      is_cb_reg |  # CB with register operand = 2 cycles
+                     (conditional_ret & ~cond_true) |
                      (is_cond_jr & ~cond_true) |
                      is_alu_imm | is_alu_hl | is_ld_r_n | is_inc_rr | is_dec_rr | is_add_hl_rr |
                      (ir == lit(0xF9, width: 8)) |
@@ -549,37 +563,24 @@ module RHDL
                           lit(6, width: 4),  # 6 = di_reg (data input register)
                           set_bus_b_to)
 
-      # RET - Return from call (4 cycles: M1=fetch, M2=read low from SP, M3=read high from SP+1, M4=jump)
-      ret <= mux((ir == lit(0xC9, width: 8)) | (ir == lit(0xD9, width: 8)), lit(1, width: 1), lit(0, width: 1))
-      # ldz/ldw consolidated above
-      # RET reads from SP during M2 and M3 (handled via set_addr_to below)
-
-      # JP nn - jump/ldz/ldw consolidated above
-
       # CB prefix
       prefix <= mux(ir == lit(0xCB, width: 8), lit(1, width: 2), lit(0, width: 2))
 
-      # CALL nn - set call signal and load address
-      # M1: fetch, M2: read low addr, M3: read high addr, M4: push PC high, M5: push PC low, M6: jump
-      call <= mux(ir == lit(0xCD, width: 8), lit(1, width: 1), lit(0, width: 1))
-      # ldz/ldw consolidated above
-      # CALL M4 and M5: write return address to stack
-      write_sig <= mux((ir == lit(0xCD, width: 8)) & ((m_cycle == lit(4, width: 3)) | (m_cycle == lit(5, width: 3))),
-                       lit(1, width: 1), write_sig)
-      no_read <= mux((ir == lit(0xCD, width: 8)) & ((m_cycle == lit(4, width: 3)) | (m_cycle == lit(5, width: 3))),
-                     lit(1, width: 1), no_read)
+      # M4 is internal. M5 and M6 push the address after the operand.
+      call_high = call & (m_cycle == lit(5, width: 3))
+      call_low = call & (m_cycle == lit(6, width: 3))
+      write_sig <= write_sig | call_high | call_low
+      no_read <= no_read | (call & (m_cycle >= lit(4, width: 3))) |
+                 (conditional_ret & (m_cycle == lit(2, width: 3))) | (ret & (m_cycle == m_cycles))
 
-      # JP (HL) - 1 cycle jump using HL address (jump consolidated above)
-      set_addr_to <= mux(ir == lit(0xE9, width: 8), lit(ADDR_HL, width: 3), set_addr_to)
+      # The final machine cycle of JP nn is internal.
+      no_read <= no_read | (absolute_jp & (m_cycle == lit(4, width: 3)))
 
       # DI - disable interrupts
       set_di <= (ir == lit(0xF3, width: 8))
 
       # EI - enable interrupts
       set_ei <= (ir == lit(0xFB, width: 8))
-
-      # STOP
-      is_stop <= (ir == lit(0x10, width: 8))
 
       # LDH (a8), A (E0) - Write A to (0xFF00 + n)
       # M2: Read immediate n from (PC), store in wz[7:0] (ldz consolidated above)
@@ -806,7 +807,7 @@ module RHDL
       # RST M3 and M4: write to stack
       write_sig <= mux(is_rst & ((m_cycle == lit(3, width: 3)) | (m_cycle == lit(4, width: 3))),
                        lit(1, width: 1), write_sig)
-      no_read <= mux(is_rst & ((m_cycle == lit(3, width: 3)) | (m_cycle == lit(4, width: 3))),
+      no_read <= mux(is_rst & (m_cycle != lit(1, width: 3)),
                      lit(1, width: 1), no_read)
 
       # -----------------------------------------------------------------------
@@ -814,8 +815,6 @@ module RHDL
       # Same as RET but also enables interrupts
       # -----------------------------------------------------------------------
       reti_op <= (ir == lit(0xD9, width: 8))
-      set_ei <= mux((ir == lit(0xD9, width: 8)) & (m_cycle == lit(3, width: 3)),
-                    lit(1, width: 1), set_ei)
 
       # -----------------------------------------------------------------------
       # LD SP,HL - Load SP from HL (F9)
@@ -882,10 +881,12 @@ module RHDL
       # For CB (HL) operations, M3 reads from (HL) address
       cb_bit <= cb_prefix & (cb_ir[7..6] == lit(1, width: 2))
 
-      # CB (HL) - set address bus to HL during M3 for memory read
-      # is_cb_hl is defined in the cycle count section above
-      set_addr_to <= mux(is_cb_hl & (m_cycle == lit(3, width: 3)),
-                         lit(ADDR_HL, width: 3), set_addr_to)
+      # All CB (HL) operations read memory in M3. BIT is read-only.
+      cb_memory_read = is_cb_hl & (m_cycle == lit(3, width: 3))
+      cb_memory_write = is_cb_rw_hl & (m_cycle == lit(4, width: 3))
+      set_addr_to <= mux(cb_memory_read | cb_memory_write, lit(ADDR_HL, width: 3), set_addr_to)
+      write_sig <= write_sig | cb_memory_write
+      no_read <= no_read | halt_ff | locked
 
       # PC increment during M1 (when not halted) or during operand reads
       # Also increment during operand reads when reading from instruction stream
@@ -893,7 +894,9 @@ module RHDL
       # IMPORTANT: All conditions are gated by ~int_cycle to prevent PC changes during interrupt handling
       inc_pc <= ~int_cycle & (
                 # Fetch HALT once. Hold the following address while injecting idle NOPs.
-                ((m_cycle == lit(1, width: 3)) & ~halt_ff) |
+                ((m_cycle == lit(1, width: 3)) & ~halt_ff & ~locked & ~halt_bug & ~jump_hl) |
+                # T80 GB mode consumes the padding byte before STOP.
+                (is_stop & (m_cycle == lit(2, width: 3))) |
                 # LD r, n (0x06, 0x0E, 0x16, 0x1E, 0x26, 0x2E, 0x3E) - M2 reads immediate
                 (is_ld_r_n & (m_cycle == lit(2, width: 3))) |
                 # LD (HL), n (0x36) - M2 reads immediate
@@ -904,12 +907,10 @@ module RHDL
                 ((ir == lit(0xF0, width: 8)) & (m_cycle == lit(2, width: 3))) |
                 # LD rr, nn - M2 and M3 read 16-bit immediate
                 ((ir[3..0] == lit(1, width: 4)) & (ir[7..6] == lit(0, width: 2)) & (m_cycle >= lit(2, width: 3))) |
-                # JP nn (0xC3) - M2 and M3 read address (not M4 which jumps)
-                ((ir == lit(0xC3, width: 8)) & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
-                # Conditional JP (0xC2, 0xCA, 0xD2, 0xDA) - M2 and M3 read 16-bit address
-                (is_cond_jp & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
-                # CALL nn (0xCD) - M2 and M3 read address (not M4-M6 which push/jump)
-                ((ir == lit(0xCD, width: 8)) & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
+                # JP nn and JP cc,nn consume both bytes before any jump.
+                (absolute_jp & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
+                # Conditional and unconditional CALL both read a full target address.
+                (call_operand & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
                 # LD (nn), A (0xEA) / LD A, (nn) (0xFA) - M2 and M3 read 16-bit address
                 (((ir == lit(0xEA, width: 8)) | (ir == lit(0xFA, width: 8))) & ((m_cycle == lit(2, width: 3)) | (m_cycle == lit(3, width: 3)))) |
                 # JR e (0x18) - M2 reads displacement
@@ -1001,8 +1002,9 @@ module RHDL
       # Combinational Outputs
       # -----------------------------------------------------------------------
 
-      # STOP instruction detection
-      stop_out <= is_stop
+      # The board either suspends the CPU clock or consumes a prepared
+      # CGB speed switch when the second byte of STOP retires.
+      stop_out <= is_stop & (m_cycle == lit(2, width: 3)) & (t_state == lit(4, width: 3))
 
       # Bus acknowledge (always ready in this implementation)
       busak_n <= lit(1, width: 1)
@@ -1030,7 +1032,7 @@ module RHDL
 
       # RST/CALL/PUSH stack push addresses - pre-compute for stack operations
       # RST: M3 write high byte to SP-1, M4 write low byte to SP-2
-      # CALL: M4 write high byte to SP-1, M5 write low byte to SP-2
+      # CALL: M5 write high byte to SP-1, M6 write low byte to SP-2
       # PUSH: M3 write high byte to SP-1, M4 write low byte to SP-2
       # POP: M2 read low byte from SP, M3 read high byte from SP+1
       sp_minus_1 = sp - lit(1, width: 16)
@@ -1038,10 +1040,6 @@ module RHDL
       sp_plus_1 = sp + lit(1, width: 16)
       is_rst_m3 = is_rst & (m_cycle == lit(3, width: 3))
       is_rst_m4 = is_rst & (m_cycle == lit(4, width: 3))
-      is_call_m4 = call & (m_cycle == lit(4, width: 3))
-      is_call_m5 = call & (m_cycle == lit(5, width: 3))
-      is_ret_m2 = ret & (m_cycle == lit(2, width: 3))
-      is_ret_m3 = ret & (m_cycle == lit(3, width: 3))
       is_push_m3 = is_push & (m_cycle == lit(3, width: 3))
       is_push_m4 = is_push & (m_cycle == lit(4, width: 3))
       is_pop_m2 = pop_op & (m_cycle == lit(2, width: 3))
@@ -1068,10 +1066,10 @@ module RHDL
                   mux(is_ldh_m3, io_addr,  # Direct override for LDH instructions
                   mux(is_rst_m3, sp_minus_1,  # RST M3: Write PC high to SP-1
                   mux(is_rst_m4, sp_minus_2,  # RST M4: Write PC low to SP-2
-                  mux(is_call_m4, sp_minus_1, # CALL M4: Write PC high to SP-1
-                  mux(is_call_m5, sp_minus_2, # CALL M5: Write PC low to SP-2
-                  mux(is_ret_m2, sp,          # RET M2: Read low byte from SP
-                  mux(is_ret_m3, sp_plus_1,   # RET M3: Read high byte from SP+1
+                  mux(call_high, sp_minus_1, # CALL M5: Write PC high to SP-1
+                  mux(call_low, sp_minus_2, # CALL M6: Write PC low to SP-2
+                  mux(ret_low, sp,          # RET: Read low byte from SP
+                  mux(ret_high, sp_plus_1,   # RET: Read high byte from SP+1
                   mux(is_push_m3, sp_minus_1, # PUSH M3: Write high byte to SP-1
                   mux(is_push_m4, sp_minus_2, # PUSH M4: Write low byte to SP-2
                   mux(is_pop_m2, sp,          # POP M2: Read low byte from SP
@@ -1093,7 +1091,7 @@ module RHDL
       # For LD (HL),r, use the source register from bus_b
       # For LD (HL),n, use wz[7:0] (the immediate value)
       # For RST: M3 outputs PC[15:8], M4 outputs PC[7:0]
-      # For CALL: M4 outputs PC[15:8], M5 outputs PC[7:0]
+      # For CALL: M5 outputs PC[15:8], M6 outputs PC[7:0]
       # For PUSH: M3 outputs high byte, M4 outputs low byte
       #   ir[5:4] = 00: BC, 01: DE, 10: HL, 11: AF
       push_pair = ir[5..4]
@@ -1110,8 +1108,8 @@ module RHDL
                   mux(is_int_m3, pc[7..0],   # Int M3: Push PC low byte
                   mux(is_rst_m3, pc[15..8],  # RST M3: Push PC high byte
                   mux(is_rst_m4, pc[7..0],   # RST M4: Push PC low byte
-                  mux(is_call_m4, pc[15..8], # CALL M4: Push PC high byte
-                  mux(is_call_m5, pc[7..0],  # CALL M5: Push PC low byte
+                  mux(call_high, pc[15..8], # CALL M5: Push PC high byte
+                  mux(call_low, pc[7..0],  # CALL M6: Push PC low byte
                   mux(is_push_m3, push_high, # PUSH M3: Push high byte
                   mux(is_push_m4, push_low,  # PUSH M4: Push low byte
                   mux(is_ld_hl_r, bus_b,
@@ -1120,7 +1118,7 @@ module RHDL
                       incdec_result,  # INC/DEC (HL) - write back the M2 result
                   mux(is_ld_nn_sp_m4, sp[7..0],  # LD (nn),SP M4: SP low byte
                   mux(is_ld_nn_sp_m5, sp[15..8], # LD (nn),SP M5: SP high byte
-                      acc)))))))))))))
+                      mux(cb_memory_write, cb_memory_data, acc))))))))))))))
 
       # -----------------------------------------------------------------------
       # CB BIT instruction - compute flags
@@ -1261,12 +1259,13 @@ module RHDL
       ir: 0x00, wz: 0x0000,
       m_cycle: 1, t_state: 1,
       int_e_ff1: 0, int_e_ff2: 0,
-      halt_ff: 0, int_cycle: 0,
+      halt_ff: 0, halt_bug: 0, locked: 0, int_cycle: 0,
       cb_prefix: 0, cb_ir: 0x00,
 
       # Bus control
       m1_n: 1, mreq_n: 1, rd_n: 1, wr_n: 1,
       incdec_result: 0x00,
+      cb_memory_data: 0x00,
       di_reg: 0x00
     } do
 
@@ -1333,7 +1332,7 @@ module RHDL
 
       # Latch instruction during M1, T2 (data will be stable, latch before T3)
       ir <= mux(clken & (m_cycle == lit(1, width: 3)) & (t_state == lit(2, width: 3)),
-                mux(halt_ff, lit(0x00, width: 8), data_in),  # NOP if halted
+                mux(halt_ff | locked | int_cycle, lit(0x00, width: 8), data_in),
                 ir)
 
       # Increment PC at end of T3 (pre-edge timing), or jump to target address
@@ -1346,12 +1345,12 @@ module RHDL
                 mux(clken & int_cycle & (m_cycle == lit(5, width: 3)) & (t_state == lit(3, width: 3)),
                     cat(lit(0, width: 8), wz[7..0]),  # Interrupt: vector at 0x00XX (low byte from M4)
                 mux(clken & jump & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
-                    wz,  # Jump address stored in WZ (loaded during M2/M3)
+                    mux(jump_hl, hl, wz),  # JP (HL) bypasses the immediate target register
                 mux(clken & jump_e & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
                     pc_rel,  # Relative jump: PC + signed displacement
                 mux(clken & call & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
                     wz,  # CALL: jump to address stored in WZ
-                mux(clken & ret & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
+                mux(clken & ret & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
                     wz,  # RET: jump to address popped from stack (stored in WZ)
                 mux(clken & is_rst & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
                     cat(lit(0, width: 8), rst_addr),  # RST jump address: 0x00nn
@@ -1404,36 +1403,23 @@ module RHDL
       # CPL flags: N=1, H=1, Z and C preserved
       cpl_flags_local = cat(f_reg[FLAG_Z], lit(1, width: 1), lit(1, width: 1), f_reg[FLAG_C], lit(0, width: 4))
 
-      # CCF flags: N=0, H=prev_C, C=~C, Z unchanged
-      ccf_flags_local = cat(f_reg[FLAG_Z], lit(0, width: 1), f_reg[FLAG_C], ~f_reg[FLAG_C], lit(0, width: 4))
+      # CCF clears N and H on SM83, complements C and preserves Z
+      ccf_flags_local = cat(f_reg[FLAG_Z], lit(0, width: 2), ~f_reg[FLAG_C], lit(0, width: 4))
 
       # SCF flags: N=0, H=0, C=1, Z unchanged
       scf_flags_local = cat(f_reg[FLAG_Z], lit(0, width: 1), lit(0, width: 1), lit(1, width: 1), lit(0, width: 4))
 
-      # DAA - Decimal Adjust Accumulator
-      # Game Boy mode: H is always cleared after DAA
-      # After ADD (N=0): if low nibble > 9 or H=1, add 6; if high nibble > 9 or C=1, add 0x60
-      # After SUB (N=1): if H=1, subtract 6; if C=1, subtract 0x60
-      daa_acc_9bit = cat(lit(0, width: 1), acc)  # 9-bit for carry detection
-
-      # Step 1: Low nibble adjustment
-      daa_add_low = (acc[3..0] > lit(9, width: 4)) | f_reg[FLAG_H]
-      daa_sub_low = f_reg[FLAG_H]
-      daa_after_low = mux(f_reg[FLAG_N],
-                          mux(daa_sub_low, daa_acc_9bit - lit(6, width: 9), daa_acc_9bit),
-                          mux(daa_add_low, daa_acc_9bit + lit(6, width: 9), daa_acc_9bit))
-
-      # Step 2: High nibble adjustment (check after low adjustment)
-      daa_add_high = (daa_after_low[7..4] > lit(9, width: 4)) | f_reg[FLAG_C] | daa_after_low[8]
-      daa_sub_high = f_reg[FLAG_C]
-      daa_result_9bit = mux(f_reg[FLAG_N],
-                            mux(daa_sub_high, daa_after_low - lit(0x60, width: 9), daa_after_low),
-                            mux(daa_add_high, daa_after_low + lit(0x60, width: 9), daa_after_low))
-
-      daa_result_local = daa_result_9bit[7..0]
-      daa_carry = f_reg[FLAG_C] | daa_result_9bit[8]
-      daa_z = mux(daa_result_local == lit(0, width: 8), lit(1, width: 1), lit(0, width: 1))
-      daa_flags_local = cat(daa_z, f_reg[FLAG_N], lit(0, width: 1), daa_carry, lit(0, width: 4))
+      # DAA uses the original A and flags to select two decimal corrections.
+      # After subtraction only H and C select the corrections. Borrowing
+      # during the adjustment itself must not change the incoming carry.
+      daa_sub = f_reg[FLAG_N]
+      daa_low = f_reg[FLAG_H] | (~daa_sub & (acc[3..0] > lit(9, width: 4)))
+      daa_carry = f_reg[FLAG_C] | (~daa_sub & (acc > lit(0x99, width: 8)))
+      daa_correction = cat(mux(daa_carry, lit(6, width: 4), lit(0, width: 4)),
+                           mux(daa_low, lit(6, width: 4), lit(0, width: 4)))
+      daa_result_local = mux(daa_sub, acc - daa_correction, acc + daa_correction)[7..0]
+      daa_z = daa_result_local == lit(0, width: 8)
+      daa_flags_local = cat(daa_z, daa_sub, lit(0, width: 1), daa_carry, lit(0, width: 4))
 
       # LD HL,SP+n (0xF8) - add signed offset to SP and store in HL
       # The offset is in wz[7..0] (read at M2)
@@ -1474,11 +1460,35 @@ module RHDL
       is_cb_res_seq = cb_prefix & (cb_op_type_seq == lit(2, width: 2))  # RES
       is_cb_write_seq = is_cb_rot_seq | is_cb_set_seq | is_cb_res_seq
       is_cb_write_m2_seq = is_cb_write_seq & ~cb_is_hl_operand_seq & (m_cycle == lit(2, width: 3))
+      cb_memory_result = is_cb_write_seq & cb_is_hl_operand_seq & (m_cycle == lit(3, width: 3))
+      # Preserve the M3 result through the M4 write, including the original
+      # carry used by RL/RR before the flags register changes.
+      cb_memory_data <= mux(clken & cb_memory_result & (t_state == lit(3, width: 3)),
+                            cb_result, cb_memory_data)
 
       # The read and write phases of INC/DEC (HL) use different ALU inputs.
       incdec_hl = (is_inc_r | is_dec_r) & (ir[5..3] == lit(6, width: 3))
       incdec_result <= mux(clken & incdec_hl & (m_cycle == lit(2, width: 3)) & (t_state == lit(3, width: 3)),
                            alu_result, incdec_result)
+
+      bc_16 = cat(b_reg, c_reg)
+      de_16 = cat(d_reg, e_reg)
+      hl_16 = cat(h_reg, l_reg)
+
+      # -----------------------------------------------------------------------
+      # ADD HL,rr - Add 16-bit register pair to HL (00xx1001)
+      # ir[5:4] selects source: 00=BC, 01=DE, 10=HL, 11=SP
+      # -----------------------------------------------------------------------
+      is_add_hl_rr_seq = (ir[3..0] == lit(9, width: 4)) & (ir[7..6] == lit(0, width: 2))
+      add_hl_pair = ir[5..4]
+      add_hl_src = mux(add_hl_pair == lit(0, width: 2), bc_16,
+                   mux(add_hl_pair == lit(1, width: 2), de_16,
+                   mux(add_hl_pair == lit(2, width: 2), hl_16,
+                       sp)))
+      add_hl_result = cat(lit(0, width: 1), hl_16) + cat(lit(0, width: 1), add_hl_src)
+      # The carry into bit 12 is the XOR of the operands and result at bit 12.
+      add_hl_half = hl_16[12] ^ add_hl_src[12] ^ add_hl_result[12]
+      add_hl_flags = cat(f_reg[FLAG_Z], lit(0, width: 1), add_hl_half, add_hl_result[16], lit(0, width: 4))
 
       # Combined f_reg update - all conditions in priority order
       # POP AF loads F from memory at M2 (low byte, with lower 4 bits masked to 0)
@@ -1502,9 +1512,11 @@ module RHDL
                    ld_hl_sp_n_flags,  # LD HL,SP+n flags (Z=0, N=0, H, C)
                mux(clken & is_add_sp_n & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
                    add_sp_n_flags,  # ADD SP,n flags (Z=0, N=0, H, C)
-               mux(clken & is_cb_rot_seq & is_cb_write_m2_seq & (t_state == lit(3, width: 3)),
-                   cb_rot_flags,  # CB rotate/shift flags at M2
-                   f_reg)))))))))))
+               mux(clken & is_cb_rot_seq & (is_cb_write_m2_seq | cb_memory_result) & (t_state == lit(3, width: 3)),
+                   cb_rot_flags,  # Register operands complete in M2, memory operands in M3
+               mux(clken & is_add_hl_rr_seq & (m_cycle == lit(2, width: 3)) & (t_state == lit(3, width: 3)),
+                   add_hl_flags,
+                   f_reg))))))))))))
 
       # -----------------------------------------------------------------------
       # Register Pair Updates from WZ (for LD rr,nn instructions)
@@ -1579,26 +1591,10 @@ module RHDL
       is_incdec_sp = (incdec_16[1..0] == lit(3, width: 2)) & (incdec_16 != lit(0, width: 4))
       is_dec_16 = incdec_16[3]
 
-      bc_16 = cat(b_reg, c_reg)
-      de_16 = cat(d_reg, e_reg)
-      hl_16 = cat(h_reg, l_reg)
-
       bc_16_new = mux(is_dec_16, bc_16 - lit(1, width: 16), bc_16 + lit(1, width: 16))
       de_16_new = mux(is_dec_16, de_16 - lit(1, width: 16), de_16 + lit(1, width: 16))
       hl_16_new = mux(is_dec_16, hl_16 - lit(1, width: 16), hl_16 + lit(1, width: 16))
       sp_16_new = mux(is_dec_16, sp - lit(1, width: 16), sp + lit(1, width: 16))
-
-      # -----------------------------------------------------------------------
-      # ADD HL,rr - Add 16-bit register pair to HL (00xx1001)
-      # ir[5:4] selects source: 00=BC, 01=DE, 10=HL, 11=SP
-      # -----------------------------------------------------------------------
-      is_add_hl_rr_seq = (ir[3..0] == lit(9, width: 4)) & (ir[7..6] == lit(0, width: 2))
-      add_hl_pair = ir[5..4]
-      add_hl_src = mux(add_hl_pair == lit(0, width: 2), bc_16,
-                   mux(add_hl_pair == lit(1, width: 2), de_16,
-                   mux(add_hl_pair == lit(2, width: 2), hl_16,
-                       sp)))
-      add_hl_result = hl_16 + add_hl_src
 
       # CB destination register is cb_ir[2:0]
       cb_dest_reg = cb_ir[2..0]
@@ -1708,8 +1704,8 @@ module RHDL
       # 2. LD SP,HL (ld_sp_hl)
       # 3. INC/DEC SP (is_incdec_sp)
       # 4. RST (decrement by 2 at end of M4)
-      # 5. CALL (decrement by 2 at end of M5)
-      # 6. RET (increment by 2 at end of M4)
+      # 5. CALL (decrement by 2 at end of M6)
+      # 6. RET (increment by 2 on the final machine cycle)
       # 7. PUSH (decrement by 2 at end of M4)
       # 8. POP (increment by 2 at end of M3)
       # 9. Interrupt cycle (decrement by 2 at end of M3)
@@ -1723,9 +1719,9 @@ module RHDL
                 sp_16_new,              # INC/DEC SP
             mux(clken & is_rst & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
                 sp - lit(2, width: 16), # RST: decrement SP by 2
-            mux(clken & call & (m_cycle == lit(5, width: 3)) & (t_state == lit(3, width: 3)),
+            mux(clken & call & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
                 sp - lit(2, width: 16), # CALL: decrement SP by 2
-            mux(clken & ret & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
+            mux(clken & ret & (m_cycle == m_cycles) & (t_state == lit(3, width: 3)),
                 sp + lit(2, width: 16), # RET: increment SP by 2
             mux(clken & push_op & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
                 sp - lit(2, width: 16), # PUSH: decrement SP by 2
@@ -1776,65 +1772,23 @@ module RHDL
       # M4: Read vector low byte from GB (iorq_n asserted)
       # M5: Read vector high byte, jump to vector
 
-      # Detect when we should enter interrupt cycle
-      int_pending = int_e_ff1 & (int_n == lit(0, width: 1))
-      instruction_ending = (m_cycle == m_cycles) & (t_state == lit(4, width: 3))
-      enter_interrupt = clken & int_pending & instruction_ending & ~int_cycle
+      # Count EI's one-instruction delay at instruction boundaries. The
+      # pending enable is visible to interrupt arbitration on *this* edge
+      # unless DI cancels it. RETI enables IME as it restores the PC.
+      boundary = clken & (m_cycle == m_cycles) & (t_state == lit(4, width: 3))
+      retire = boundary & ~int_cycle
+      enable = (int_e_ff1 | int_e_ff2 | reti_op) & ~set_di
+      enter_interrupt = retire & enable & ~int_n & ~locked & ~illegal
+      int_cycle <= mux(boundary, enter_interrupt, int_cycle)
+      int_e_ff1 <= mux(retire, enable & ~enter_interrupt, int_e_ff1)
+      int_e_ff2 <= mux(retire, set_ei & ~enter_interrupt, int_e_ff2)
 
-      # int_cycle: set when entering interrupt, clear when M5 completes
-      int_cycle <= mux(enter_interrupt,
-                       lit(1, width: 1),
-                       mux(clken & int_cycle & (m_cycle == lit(5, width: 3)) & (t_state == lit(4, width: 3)),
-                           lit(0, width: 1),  # Clear at end of M5
-                           int_cycle))
-
-      # -----------------------------------------------------------------------
-      # Interrupt Enable
-      # -----------------------------------------------------------------------
-      # IME (int_e_ff1) is:
-      # - Set by EI delay (int_e_ff2) when the NEXT instruction ends
-      # - Set by RETI (at instruction completion)
-      # - Cleared by DI
-      # - Cleared when entering interrupt cycle
-      #
-      # int_e_ff2 is a delay flip-flop for EI:
-      # - Set by EI at the end of EI instruction
-      # - Cleared when copied to int_e_ff1 (at end of next instruction)
-      # - Cleared by DI
-      #
-      # SM83/LR35902 behavior: EI enables interrupts AFTER the following instruction
-
-      # Condition for copying EI delay to IME: instruction is ending, delay is set,
-      # and we're NOT currently executing EI (set_ei would be high during EI)
-      ei_delay_copy = instruction_ending & int_e_ff2 & ~set_ei
-
-      int_e_ff1 <= mux(enter_interrupt,
-                       lit(0, width: 1),  # Clear IME when entering interrupt
-                       mux(ei_delay_copy,
-                           lit(1, width: 1),  # Copy EI delay to IME
-                           mux(clken & reti_op & (m_cycle == lit(4, width: 3)) & (t_state == lit(3, width: 3)),
-                               lit(1, width: 1),  # RETI enables interrupts immediately
-                               mux(clken & set_di & (t_state == lit(3, width: 3)),
-                                   lit(0, width: 1),  # DI clears IME
-                                   int_e_ff1))))
-
-      int_e_ff2 <= mux(clken & set_ei & (t_state == lit(3, width: 3)),
-                       lit(1, width: 1),  # EI sets delay flag
-                       mux(ei_delay_copy,
-                           lit(0, width: 1),  # Clear after copied to IME
-                           mux(clken & set_di & (t_state == lit(3, width: 3)),
-                               lit(0, width: 1),  # DI clears delay
-                               int_e_ff2)))
-
-      # -----------------------------------------------------------------------
-      # Halt
-      # -----------------------------------------------------------------------
-
-      halt_ff <= mux(clken & halt & (t_state == lit(3, width: 3)),
-                     lit(1, width: 1),
-                     mux(int_cycle | (int_n == lit(0, width: 1)),
-                         lit(0, width: 1),  # Exit halt on interrupt
-                         halt_ff))
+      # A request that arrives while halted wakes the CPU without
+      # executing an extra instruction. A pending request at HALT with
+      # IME clear instead suppresses just the next opcode PC increment.
+      halt_ff <= mux(retire, (halt | halt_ff) & int_n, halt_ff)
+      halt_bug <= mux(retire, halt & ~int_n & ~enable, halt_bug)
+      locked <= locked | (retire & illegal)
 
       # -----------------------------------------------------------------------
       # Accumulator - Combined update at T3

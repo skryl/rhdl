@@ -25,6 +25,30 @@ module RHDL::SpecFixtures
     end
   end
 
+  # The handwritten top owns the clock divider. lcd_clkena may remain
+  # asserted for an entire scanline, including across host batches.
+  class GameBoyLCDClock < RHDL::HDL::SequentialComponent
+    include RHDL::DSL::Behavior
+    include RHDL::DSL::Sequential
+
+    input :clk_sys
+    input :speedup
+    input :hold
+    input :pixel, width: 2
+    output :lcd_ce
+    output :lcd_clkena
+    output :lcd_data_gb, width: 2
+
+    behavior do
+      lcd_ce <= speedup & ~hold
+      lcd_clkena <= lit(1, width: 1)
+    end
+
+    sequential clock: :clk_sys do
+      lcd_data_gb <= pixel
+    end
+  end
+
   class GameBoyBus < RHDL::HDL::SequentialComponent
     include RHDL::DSL::Behavior
     include RHDL::DSL::Sequential
@@ -77,6 +101,25 @@ RSpec.describe 'Game Boy CIRCT cartridge interface' do
   end
 
   %i[interpreter jit compiler].each do |backend|
+    it "captures consecutive enabled LCD dots from the internal divider on #{backend}" do
+      sim = RHDL::Sim::Native::IR::Simulator.new(
+        RHDL::SpecFixtures::GameBoyLCDClock.to_circt_design, backend: backend,
+        trim_batched_gameboy_state: backend == :compiler
+      )
+      expect(sim.gameboy_mode?).to be(true)
+      sim.poke('pixel', 2)
+      sim.run_gb_cycles(2)
+      sim.poke('hold', 1)
+      sim.poke('pixel', 1)
+      sim.run_gb_cycles(3)
+      sim.poke('hold', 0)
+      sim.poke('pixel', 3)
+      sim.run_gb_cycles(158)
+      expect(sim.read_framebuffer.first(161)).to eq([2, 2] + [3] * 158 + [0])
+    ensure
+      sim&.close
+    end
+
     it "commits falling-edge LCD control writes across batch boundaries on #{backend}" do
       component = stub_const('FallingGameBoyClock', Class.new(RHDL::Sim::Component))
       component.include(RHDL::DSL::Sequential)
