@@ -229,6 +229,74 @@ RSpec.describe 'Verified CIRCT designs' do
     expect(updated.fingerprint).not_to eq(design.fingerprint)
   end
 
+  it 'compiles a raised RAM instance with the loaded image instead of its original source' do
+    source = RHDL::HDL::RAM.to_mlir
+    raised = RHDL::Codegen.raise_circt_components(source, namespace: Module.new, strict: true)
+    ram = raised.components.fetch('ram').new
+    ram.mem_write(:mem, 1, 39, 8)
+
+    design = circt::Design.from_instance(ram)
+    expect(design.top.memories.first.initial_data[1]).to eq(39)
+    expect(RHDL::Codegen.mlir(ram)).to eq(design.mlir)
+    [design.mlir, design.runtime_json].each do |payload|
+      sim = simulator.new(payload, backend: :interpreter)
+      sim.poke('addr', 1)
+      sim.evaluate
+      expect(sim.peek('dout')).to eq(39)
+    ensure
+      sim&.close
+    end
+  end
+
+  it 'specializes nested instances by their memory images and shares identical bindings' do
+    bank = stub_const('MemoryBank', Class.new(RHDL::Sim::Component))
+    bank.input :en
+    bank.output :data, width: 8
+    bank.instance :rom, RHDL::HDL::ROM
+    bank.port :en => [:rom, :en]
+    bank.port [:rom, :dout] => :data
+    bank.attr_reader :rom
+    board = stub_const('MemoryBoard', Class.new(RHDL::Sim::Component))
+    board.input :en
+    %i[left right].each do |side|
+      board.output side, width: 8
+      board.instance :"#{side}_bank", bank
+      board.port :en => [:"#{side}_bank", :en]
+      board.port [:"#{side}_bank", :data] => side
+      board.attr_reader :"#{side}_bank"
+    end
+
+    instance = board.new('board')
+    instance.left_bank.rom.write_mem(0, 42)
+    instance.right_bank.rom.write_mem(0, 99)
+    design = circt::Design.from_instance(instance)
+    expect(design.modules.size).to eq(5)
+
+    gates = RHDL::Sim.gate_level([instance], lanes: 1)
+    gates.poke('board.en', 1)
+    gates.evaluate
+    expect(gates.peek('board.left')).to eq(Array.new(8) { |i| 42[i] })
+    expect(gates.peek('board.right')).to eq(Array.new(8) { |i| 99[i] })
+
+    instance.right_bank.rom.write_mem(0, 42)
+    updated = circt::Design.from_instance(instance)
+    expect(updated.modules.size).to eq(3)
+    expect(updated.fingerprint).not_to eq(design.fingerprint)
+
+    [[design, 99], [updated, 42]].each do |unit, right|
+      [unit.mlir, unit.runtime_json].each do |payload|
+        sim = simulator.new(payload, backend: :interpreter)
+        sim.poke('en', 1)
+        sim.evaluate
+        expect([sim.peek('left'), sim.peek('right')]).to eq([42, right])
+      ensure
+        sim&.close
+      end
+    end
+  ensure
+    gates&.close
+  end
+
   it 'does not silently drive an undeclared operand with zero' do
     invalid = stub_const('InvalidReference', Class.new(RHDL::Sim::Component))
     invalid.output :y

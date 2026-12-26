@@ -4007,12 +4007,13 @@ module RHDL
         end
 
         def fast_parse_hw_constant_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.constant\s+(-?\d+|true|false)(?:\s*:\s*i(\d+))?\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.constant\s+(0x[\da-fA-F]+|-?\d+|true|false)(?:\s*:\s*i(\d+))?\z/)
           return false unless m
 
           literal_value = case m[2]
                           when 'true' then 1
                           when 'false' then 0
+                          when /\A0x/ then m[2].to_i(16)
                           else m[2].to_i
                           end
 
@@ -5036,6 +5037,10 @@ module RHDL
           end
 
           elements = case value
+                     when IR::Literal
+                       Array.new(length) do |idx|
+                         import_literal(value: value.value.to_i[idx * element_width, element_width], width: element_width)
+                       end
                      when ArrayValue
                        elems = value.elements.first(length)
                        if elems.length < length

@@ -1071,7 +1071,7 @@ module GameBoyImportUnitSupport
     when :reduce_and
       (value % (1 << operand.width.to_i)) == ((1 << operand.width.to_i) - 1) ? 1 : 0
     when :reduce_xor
-      (value % (1 << operand.width.to_i)).digits(2).sum & 1
+      (value % (1 << operand.width.to_i)).to_s(2).count('1') & 1
     when :-@
       normalize_const(-value, width)
     else

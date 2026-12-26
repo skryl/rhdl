@@ -147,6 +147,56 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     expect(result.sources.values.first).to include("initial: #{(2032..2047).to_a.reverse}")
   end
 
+  def simulate_memory_verilog(dut, bench)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'mem.sv'), "#{dut}\n#{bench}")
+      log, status = Open3.capture2e('iverilog', '-g2012', '-o', 'mem.vvp', 'mem.sv', chdir: dir)
+      expect(status).to be_success, log
+      log, status = Open3.capture2e('vvp', 'mem.vvp', chdir: dir)
+      expect(status).to be_success, log
+    end
+  end
+
+  it 'addresses initialized ROM words in firtool output with Icarus' do
+    skip 'Icarus Verilog is required' unless HdlToolchain.iverilog_available?
+
+    dut = RHDL::SpecFixtures::SynthRom.to_verilog_hierarchy(top_name: 'rom')
+    simulate_memory_verilog(dut, <<~SV)
+      module bench;
+        reg [1:0] addr;
+        wire [7:0] q;
+        rom dut(.*);
+        initial begin
+          addr = 0; #1 if (q !== 1) $fatal(1, "Incorrect first word");
+          addr = 2; #1 if (q !== 254) $fatal(1, "Incorrect high bit");
+          addr = 3; #1 if (q !== 4) $fatal(1, "Incorrect last word");
+        end
+      endmodule
+    SV
+  end
+
+  it 'imports an integer bitcast into an array without dropping high ROM words' do
+    mlir = <<~MLIR
+      hw.module @image(in %a: i4, out q: i11) {
+        %packed = hw.constant 0xffe00000000000000000000000000000000000000005 : i176
+        %rom = hw.bitcast %packed : (i176) -> !hw.array<16xi11>
+        %word = hw.array_get %rom[%a] : !hw.array<16xi11>, i4
+        hw.output %word : i11
+      }
+    MLIR
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+    [mlir, design.runtime_json].each do |payload|
+      sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
+      [5, *Array.new(14, 0), 2047].each_with_index do |word, address|
+        sim.poke('a', address)
+        sim.evaluate
+        expect(sim.peek('q')).to eq(word)
+      end
+    ensure
+      sim&.close
+    end
+  end
+
   it 'initializes the same writable image in firtool output' do
     skip 'Icarus Verilog is required' unless HdlToolchain.iverilog_available?
 
@@ -172,14 +222,7 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
         end
       endmodule
     SV
-
-    Dir.mktmpdir do |dir|
-      File.write(File.join(dir, 'mem.sv'), "#{dut}\n#{bench}")
-      log, status = Open3.capture2e('iverilog', '-g2012', '-o', 'mem.vvp', 'mem.sv', chdir: dir)
-      expect(status).to be_success, log
-      log, status = Open3.capture2e('vvp', 'mem.vvp', chdir: dir)
-      expect(status).to be_success, log
-    end
+    simulate_memory_verilog(dut, bench)
   end
 
   %i[interpreter jit compiler].each do |backend|

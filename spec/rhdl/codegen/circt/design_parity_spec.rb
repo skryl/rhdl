@@ -155,7 +155,7 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     [0, 1, 3, 0x10000, 0x1ffff].each do |value|
       dut.set_input(:bits, value)
       dut.propagate
-      expect(dut.get_output(:result)).to eq(value.digits(2).sum & 1)
+      expect(dut.get_output(:result)).to eq(value.to_s(2).count('1') & 1)
     end
   end
 
@@ -316,7 +316,7 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
             [0, 1, 2, 3, 1 << (width - 1), (1 << width) - 1].each do |bits|
               sim.poke('bits', bits)
               sim.evaluate
-              expect(sim.peek('result')).to eq(bits.digits(2).sum & 1)
+              expect(sim.peek('result')).to eq(bits.to_s(2).count('1') & 1)
             end
           end
         end

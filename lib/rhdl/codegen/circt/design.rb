@@ -99,18 +99,18 @@ module RHDL
             raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"
           end
 
-          parameters = klass._parameter_defs.keys.to_h do |name|
-            [name, component.instance_variable_get(:"@#{name}")]
-          end
-          memory_data = component.instance_variable_get(:@_memory_arrays) || {}
-          compile(klass, top_name: top_name, parameters: parameters, memory_data: memory_data)
+          hierarchy = Elaboration.new(klass, top_name, **Elaboration.capture(component))
+          cached_design(hierarchy.build({}, false))
         end
 
         def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
           source = fresh ? {} : component.extract_module_texts_from_mlir(core_mlir_path)
-          entries = Elaboration.new(component, top_name, parameters).build(source, fresh, memory_data)
-          return new(entries) if fresh
+          hierarchy = Elaboration.new(component, top_name, parameters: parameters, memory_data: memory_data)
+          entries = hierarchy.build(source, fresh)
+          fresh ? new(entries) : cached_design(entries)
+        end
 
+        def self.cached_design(entries)
           key, size = graph_key(entries)
           return new(entries) if !key || size > MAX_CACHE_BYTES
 
@@ -135,6 +135,8 @@ module RHDL
           end
           design
         end
+
+        private_class_method :cached_design
 
         def self.graph_key(entries)
           # Marshal captures widths, literal defaults, memory images and
@@ -214,23 +216,42 @@ module RHDL
         # Assign symbols after discovery to keep names independent of which
         # specialization happened to be encountered first.
         class Elaboration
-          Definition = Struct.new(:component, :parameters, :children, :name)
+          Definition = Struct.new(:component, :parameters, :children, :name, :memory_data)
 
-          def initialize(component, top_name, parameters)
+          # Capture declared instances only. A simulation may also have
+          # helper objects that are not part of the hardware hierarchy.
+          def self.capture(instance)
+            klass = instance.class
+            parameters = klass._parameter_defs.keys.to_h do |name|
+              [name, instance.instance_variable_get(:"@#{name}")]
+            end
+            memories = instance.instance_variable_get(:@_memory_arrays) || {}
+            children = instance.instance_variable_get(:@subcomponents) || {}
+            bindings = {}
+            klass._instance_defs.each do |decl|
+              name = decl.fetch(:name)
+              bindings[name] = capture(children.fetch(name)) if children.key?(name)
+            end
+            { parameters: parameters, memory_data: memories.transform_values(&:dup), child_bindings: bindings }
+          end
+
+          def initialize(component, top_name, **bindings)
             @definitions = {}
             @active = {}
-            @root = visit(component, parameters, top_name)
+            @root = visit(component, top_name, **bindings)
             assign_names
           end
 
-          def build(source, fresh, memory_data)
+          def build(source, fresh)
             @modules = {}.compare_by_identity
             @definitions.values.map do |definition|
               component = definition.component
               children = definition.children.transform_values { |child| @modules.fetch(child) }
               args = { top_name: definition.name, parameters: definition.parameters, children: children }
-              args[:memory_data] = memory_data if definition.equal?(@root) && memory_data.any?
-              mod, text = if fresh
+              args[:memory_data] = definition.memory_data if definition.memory_data.any?
+              # Imported operations and source text describe the original
+              # memory contents. Regenerate any module with a loaded image.
+              mod, text = if fresh || definition.memory_data.any?
                             [component.build_circt_module(**args), nil]
                           else
                             component.mlir_hierarchy_entry(source_module_texts: source, **args)
@@ -244,9 +265,9 @@ module RHDL
 
           private
 
-          def visit(component, parameters, name_override = nil)
+          def visit(component, name_override = nil, parameters:, memory_data: {}, child_bindings: {})
             binding = component.resolve_codegen_parameters(parameters)
-            key = [component, binding]
+            key = [component, binding, memory_data, child_bindings]
             return @definitions.fetch(key) if @definitions.key?(key)
             raise ArgumentError, "Recursive CIRCT hierarchy at #{component}" if @active[component]
 
@@ -256,25 +277,29 @@ module RHDL
               name = instance.fetch(:name).to_s
               raise ArgumentError, "Duplicate instance #{component}.#{name}" if children.key?(name)
 
-              args = component.resolve_child_parameters(instance, binding)
-              children[name] = visit(instance.fetch(:component_class), args)
+              args = child_bindings.fetch(instance.fetch(:name)) do
+                { parameters: component.resolve_child_parameters(instance, binding) }
+              end
+              children[name] = visit(instance.fetch(:component_class), **args)
             end
             @active.delete(component)
             name = name_override&.to_s || component.verilog_module_name
-            @definitions[key] = Definition.new(component, binding, children, name.dup)
+            @definitions[key] = Definition.new(component, binding, children, name.dup, memory_data)
           end
 
           def assign_names
-            @definitions.values.group_by(&:name).each do |name, definitions|
-              next if definitions.size == 1
+            # Definitions are in postorder. If two parents bind different
+            # versions of a child, their symbols must differ as well.
+            groups = @definitions.values.group_by(&:name)
+            @definitions.each_value do |definition|
+              next if definition.equal?(@root) || groups.fetch(definition.name).size == 1
 
-              definitions.each do |definition|
-                next if definition.equal?(@root)
-
-                params = definition.parameters.sort_by { |key, _| key.to_s }
-                digest = Digest::SHA256.hexdigest(JSON.generate([definition.component.name, params]))
-                definition.name = "#{name}__#{digest[0, 12]}"
-              end
+              params = definition.parameters.sort_by { |key, _| key.to_s }
+              signature = [definition.component.name, params]
+              signature << definition.memory_data if definition.memory_data.any?
+              signature << definition.children.transform_values(&:name) if definition.children.any?
+              digest = Digest::SHA256.hexdigest(JSON.generate(signature))
+              definition.name = "#{definition.name}__#{digest[0, 12]}"
             end
             names = @definitions.values.map(&:name)
             raise ArgumentError, 'Conflicting CIRCT module names' unless names.uniq.length == names.length
