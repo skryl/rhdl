@@ -11,6 +11,16 @@ module RHDL
   module Sim
     module Native
       module Netlist
+        ABI_PROBE = <<~'RUBY'.freeze
+          require 'fiddle'
+          lib = Fiddle::Handle.new(ARGV.fetch(0), Fiddle::RTLD_LAZY)
+          %w[
+            sim_create sim_destroy sim_free_error sim_poke_bus sim_poke_scalar
+            sim_peek_bus sim_exec sim_query sim_blob
+          ].each { |symbol| lib[symbol] }
+        RUBY
+        private_constant :ABI_PROBE
+
         class << self
           def native_lib_candidates(base)
             case RbConfig::CONFIG['host_os']
@@ -37,33 +47,24 @@ module RHDL
           end
 
           def sim_backend_available?(lib_path, timeout: 5)
-            return false unless lib_path && File.exist?(lib_path)
+            return false unless lib_path && File.file?(lib_path)
 
-            # Use a subprocess with timeout to avoid hanging if dlopen deadlocks
-            rd, wr = IO.pipe
+            # Isolate dlopen, including hangs, without re-running application
+            # startup hooks or Bundler. Use the parent's resolved Fiddle paths.
             pid = Process.spawn(
-              RbConfig.ruby, '-e',
-              "require 'fiddle'; lib = Fiddle::Handle.new(#{lib_path.inspect}, Fiddle::RTLD_LAZY); " \
-              "%w[sim_create sim_destroy sim_poke_bus sim_peek_bus sim_exec sim_query sim_blob].each { |s| lib[s] }; " \
-              "print 'ok'",
-              out: wr, err: '/dev/null'
+              RbConfig.ruby, '--disable=gems,rubyopt', '-I', $LOAD_PATH.join(File::PATH_SEPARATOR),
+              '-e', ABI_PROBE, '--', lib_path, out: File::NULL, err: File::NULL
             )
-            wr.close
-            result = nil
-            begin
-              Timeout.timeout(timeout) { result = rd.read }
-            rescue Timeout::Error
-              Process.kill('KILL', pid) rescue nil
-            ensure
-              rd.close
-              Process.wait(pid) rescue nil
-            end
-            result == 'ok'
-          rescue StandardError
+            _, status = Timeout.timeout(timeout) { Process.wait2(pid) }
+            status.success?
+          rescue Timeout::Error
+            Process.kill('KILL', pid) rescue nil
+            Process.wait(pid) rescue nil
+            false
+          rescue SystemCallError, ArgumentError
             false
           end
         end
-
 
       INTERPRETER_EXT_DIR = File.expand_path('netlist_interpreter/lib', __dir__)
       INTERPRETER_LIB_NAME, INTERPRETER_LIB_PATH = resolve_native_lib_path(INTERPRETER_EXT_DIR, 'netlist_interpreter')
@@ -798,7 +799,7 @@ module RHDL
           message
         end
       end
+      end
     end
   end
-end
 end

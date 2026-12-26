@@ -287,6 +287,15 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   second replay matched Arcilator and Verilator at every edge for 26,000
   cycles, including 1,389 instruction events and 211 writes. All 640 KiB
   of conventional memory matched at both ends of the interval.
+- **Native test discovery** — Under CPU contention the netlist probe timed
+  out while reloading the application and 32 examples disappeared. An
+  application startup hook reproduced the false negative. A test library
+  missing two required symbols also passed the old check. The isolated
+  probe now checks all nine bindings, including scalar poke and error
+  cleanup. All three installed libraries passed, the incomplete library failed
+  and a stalled loader was reaped. All 62 focused checks passed. Both the
+  default and slow inventories retained every original example at reduced
+  priority. A missing library now leaves a visible prerequisite in RSpec.
 
 ## Cost of verification and execution
 

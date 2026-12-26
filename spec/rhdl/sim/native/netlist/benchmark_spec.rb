@@ -4,7 +4,9 @@ require 'spec_helper'
 require 'rhdl/codegen'
 require 'benchmark'
 
-RSpec.describe 'SimCPU vs SimCPUNative benchmark', if: RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE do
+RSpec.describe 'SimCPU vs SimCPUNative benchmark' do
+  include_context 'native netlist interpreter'
+
   # Create a moderately complex circuit for benchmarking
   # This simulates a simple ALU-like structure
   def create_alu_ir(width: 8)
@@ -15,7 +17,6 @@ RSpec.describe 'SimCPU vs SimCPUNative benchmark', if: RHDL::Sim::Native::Netlis
     # op is 2-bit operation selector
     # result is width-bit output
 
-    net_idx = 0
     a_nets = width.times.map { ir.new_net }
     b_nets = width.times.map { ir.new_net }
     op_nets = 2.times.map { ir.new_net }

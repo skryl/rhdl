@@ -5,6 +5,17 @@
 require "fileutils"
 require "open3"
 
+# Register these examples even if a backend is missing. An installed
+# library that failed the isolated ABI probe must fail before dlopen.
+RSpec.shared_context 'native netlist interpreter' do
+  before do
+    netlist = RHDL::Sim::Native::Netlist
+    skip 'Run rake native:build to install the netlist interpreter' unless File.file?(netlist::INTERPRETER_LIB_PATH)
+
+    expect(netlist::INTERPRETER_AVAILABLE).to be(true), 'Installed netlist interpreter failed its ABI probe'
+  end
+end
+
 module NetlistHelper
   module_function
 

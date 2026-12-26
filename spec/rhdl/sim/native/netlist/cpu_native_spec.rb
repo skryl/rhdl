@@ -3,12 +3,9 @@
 require 'spec_helper'
 require 'rhdl/codegen'
 
-# Only run these tests if the native simulator is available
-# SimCPUNative may not be defined if the native library failed to load
-native_available = RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE
-native_class = native_available ? RHDL::Sim::Native::Netlist::Interpreter : Object
+RSpec.describe RHDL::Sim::Native::Netlist::Interpreter do
+  include_context 'native netlist interpreter'
 
-RSpec.describe native_class, if: native_available do
   # Helper to create a simple IR JSON
   def make_ir_json(name: 'test', net_count: 0, gates: [], dffs: [], inputs: {}, outputs: {}, schedule: [])
     {
@@ -418,7 +415,9 @@ RSpec.describe RHDL::Sim::Native::Netlist::Simulator do
     ir
   end
 
-  describe 'when native is available', if: RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE do
+  describe 'when native is available' do
+    include_context 'native netlist interpreter'
+
     let(:sim) { described_class.new(ir, backend: :interpreter, lanes: 64) }
 
     it 'uses native implementation' do
@@ -433,17 +432,16 @@ RSpec.describe RHDL::Sim::Native::Netlist::Simulator do
     end
   end
 
-  describe 'unified simulator behavior',
-           if: (RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE ||
-                RHDL::Sim::Native::Netlist::JIT_AVAILABLE ||
-                RHDL::Sim::Native::Netlist::COMPILER_AVAILABLE) do
+  describe 'unified simulator behavior' do
     let(:backend) do
       if RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE
         :interpreter
       elsif RHDL::Sim::Native::Netlist::JIT_AVAILABLE
         :jit
-      else
+      elsif RHDL::Sim::Native::Netlist::COMPILER_AVAILABLE
         :compiler
+      else
+        skip 'Run rake native:build to install a native netlist backend'
       end
     end
 
