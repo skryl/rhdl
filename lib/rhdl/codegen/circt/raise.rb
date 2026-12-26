@@ -1021,6 +1021,7 @@ module RHDL
             values = reset_values.empty? ? default_reset_values_for_targets(target_order) : reset_values
             reset = sanitize_name(process.reset)
             header << ", reset: :#{reset}"
+            header << ", reset_kind: :sync" if process.reset_kind == :sync
             if process.reset_active_low != RHDL::DSL::Sequential.active_low_reset_name?(reset)
               header << ", reset_active_low: #{!!process.reset_active_low}"
             end

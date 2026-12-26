@@ -837,7 +837,13 @@ fn parse_seq_firreg(
     let (input_text, after_clock) = operands
         .split_once(" clock ")
         .ok_or_else(|| format!("Invalid seq.firreg syntax: {}", rhs))?;
-    let (clock_text, reset_signal, reset_expr, reset_value) = if let Some((clock_part, reset_part)) = after_clock.split_once(" reset async ") {
+    // Both reset modes select the reset input at a rising clock edge.
+    // Keep the timing qualifier out of the clock and reset signal names.
+    let (clock_text, reset_signal, reset_expr, reset_value) = if let Some((clock_part, reset_part)) = after_clock.split_once(" reset ") {
+        let reset_part = reset_part
+            .strip_prefix("async ")
+            .or_else(|| reset_part.strip_prefix("sync "))
+            .ok_or_else(|| format!("Invalid seq.firreg reset timing: {rhs}"))?;
         let (signal_text, value_text) = split_once_required(reset_part, ',', "seq.firreg reset")?;
         let reset_name = normalize_value_name(value_text.trim());
         (

@@ -317,6 +317,23 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   to the FreeDOS test input, and a 57-component check agreed on 29,696
   outputs. The web stamp correctly detected the changed Apple II and
   RISC-V hierarchies. Both Verilator and Arcilator binaries were rebuilt.
+- **SPARC64 execution** — The native compiler completed Game of Life,
+  prime sieve and Mandelbrot with the expected boot handoff, mailbox
+  transactions and values. There were no unmapped accesses.
+- **Game Boy interrupts** — The VBlank check timed out both in the
+  combined run and alone under load. Multi-frame checks now allow a
+  minute for the same cycle budgets. The handler write and the resumed
+  program's copy are both checked. All 154 SM83 examples finished with
+  zero failures and 14 existing pending cases.
+- **Reset timing** — A `seq.compreg` rebuilt as asynchronous changed from
+  17 to 3 before the rising edge, and the valid `seq.firreg reset sync`
+  spelling failed in both readers. Five timing checks failed initially.
+  Synchronous and asynchronous controls now survive raising, flattening,
+  fresh builds and netlist lowering. A variable synchronous reset uses
+  its actual data input. Unsupported variable asynchronous values produce
+  a diagnostic. An independent Icarus trace verified reset pulses between
+  edges. All 570 focused tests passed, and the six sequential examples
+  in the DSL documentation compiled to MLIR and Verilog.
 
 ## Cost of verification and execution
 

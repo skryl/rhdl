@@ -185,16 +185,7 @@ module RHDL
                            end
                          end
 
-          IR::Process.new(
-            name: process.name,
-            statements: rewrite_runtime_seq_target_statements(process.statements, backing_names),
-            clocked: process.clocked,
-            clock: process.clock,
-            sensitivity_list: process.sensitivity_list,
-            reset: process.reset,
-            reset_active_low: process.reset_active_low,
-            reset_values: reset_values
-          )
+          process.with_statements(rewrite_runtime_seq_target_statements(process.statements, backing_names), reset_values: reset_values)
         end
 
         def rewrite_runtime_seq_target_statements(statements, backing_names)
@@ -298,16 +289,7 @@ module RHDL
             if hoisted_assigns.empty? && statements == Array(process.statements)
               process
             else
-              IR::Process.new(
-                name: process.name,
-                statements: statements,
-                clocked: process.clocked,
-                clock: process.clock,
-                sensitivity_list: process.sensitivity_list,
-                reset: process.reset,
-                reset_active_low: process.reset_active_low,
-                reset_values: process.reset_values
-              )
+              process.with_statements(statements)
             end
           end
 
@@ -2084,16 +2066,7 @@ module RHDL
             )
             next process if statements == Array(process.statements)
 
-            IR::Process.new(
-              name: process.name,
-              statements: statements,
-              clocked: process.clocked,
-              clock: process.clock,
-              sensitivity_list: process.sensitivity_list,
-              reset: process.reset,
-              reset_active_low: process.reset_active_low,
-              reset_values: process.reset_values
-            )
+            process.with_statements(statements)
           end
 
           rewritten_instances = Array(mod.instances).map do |instance|

@@ -2614,15 +2614,29 @@ module RHDL
             end
         end
 
-        def explicit_register_reset(value_map, token, reset_value)
-          # Inverted resets are inlined expressions, not named wires. Recover
-          # the input and its polarity before the SSA temporary disappears.
-          expr = lookup_value(value_map, token, width: 1)
-          if expr.is_a?(IR::BinaryOp) && (signal = expr.inverted_bit_signal)
-            return { name: signal.name.to_s, active_low: true, reset_value: reset_value || 0 }
+        def explicit_register_reset(value_map, token, reset_value, kind, nets:, assigns:)
+          # A synchronous reset can use a variable value. The process data
+          # mux already represents it, without a constant register reset.
+          if reset_value.nil?
+            return if kind == :sync
+
+            raise ArgumentError, 'an asynchronous reset requires a constant reset value'
           end
 
-          { name: clock_name_for_token(value_map, token), active_low: false, reset_value: reset_value || 0 }
+          expr = lookup_value(value_map, token, width: 1)
+          if expr.is_a?(IR::BinaryOp) && (signal = expr.inverted_bit_signal)
+            return { name: signal.name.to_s, active_low: true, reset_value: reset_value }
+          end
+
+          # A hardware reset must name a wire even if the input is an SSA
+          # expression. Keep the expression on the wire for all its users.
+          unless expr.is_a?(IR::Signal)
+            return if kind == :sync
+
+            expr = materialize_control_signal(token, expr, nets: nets, assigns: assigns)
+            value_map[token] = expr
+          end
+          { name: expr.name.to_s, active_low: false, reset_value: reset_value }
         end
 
         def infer_implicit_clocked_reset(expr, reg_name:, clock_name:)
@@ -3937,6 +3951,8 @@ module RHDL
             return if parse_seq_compreg_line(
               body,
               value_map: value_map,
+              nets: nets,
+              assigns: assigns,
               regs: regs,
               processes: processes,
               diagnostics: diagnostics,
@@ -3957,6 +3973,8 @@ module RHDL
             return if parse_seq_firreg_line(
               body,
               value_map: value_map,
+              nets: nets,
+              assigns: assigns,
               regs: regs,
               memories: memories,
               write_ports: write_ports,
@@ -4610,7 +4628,39 @@ module RHDL
           parts
         end
 
-        def parse_seq_compreg_line(body, value_map:, regs:, processes:, diagnostics:, line_no:)
+        # seq.compreg and scalar seq.firreg differ in assembly syntax,
+        # but share one model for startup, reset polarity and clocked data.
+        def record_scalar_register(parsed, out_token, reg_name:, width:, value_map:, nets:, assigns:, regs:, processes:,
+                                   initial_value: nil)
+          clock = clock_name_for_token(value_map, parsed.fetch(:clock))
+          expr = lookup_expr_value(value_map, parsed.fetch(:data), width: width)
+          kind = parsed.fetch(:reset_kind, :async)
+          if (token = parsed[:reset])
+            clear = lookup_expr_value(value_map, parsed.fetch(:reset_value), width: width)
+            reg_reset = clear.value if clear.is_a?(IR::Literal)
+            reset = explicit_register_reset(value_map, token, reg_reset, kind, nets: nets, assigns: assigns)
+            expr = IR::Mux.new(condition: lookup_value(value_map, token, width: 1),
+                               when_true: clear, when_false: expr, width: width)
+          end
+          expr = simplify_expr(expr, assume_mux_condition_truth: false)
+          reset = infer_implicit_clocked_reset(expr, reg_name: reg_name, clock_name: clock) unless token
+
+          regs << IR::Reg.new(name: reg_name, width: width, reset_value: reg_reset, initial_value: initial_value)
+          processes << IR::Process.new(
+            name: :seq_logic,
+            statements: [IR::SeqAssign.new(target: reg_name, expr: expr)],
+            clocked: true,
+            clock: clock,
+            reset: reset&.fetch(:name),
+            reset_kind: kind,
+            reset_active_low: reset&.fetch(:active_low) || false,
+            reset_values: reset ? { reg_name => reset.fetch(:reset_value) } : {}
+          )
+          value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
+          true
+        end
+
+        def parse_seq_compreg_line(body, value_map:, nets:, assigns:, regs:, processes:, diagnostics:, line_no:)
           m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.compreg\s+(.+)\s*:\s*i(\d+)\z/o)
           return false unless m
 
@@ -4628,58 +4678,22 @@ module RHDL
                        reset: nil,
                        reset_value: nil
                      }
-                   elsif (with_reset = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
+                   elsif (with_reset = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+(async|sync))?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
                      {
                        data: with_reset[1],
                        clock: with_reset[2],
-                       reset: with_reset[3],
-                       reset_value: with_reset[4]
+                       reset_kind: with_reset[3] == 'async' ? :async : :sync,
+                       reset: with_reset[4],
+                       reset_value: with_reset[5]
                      }
                    end
 
           return false unless parsed
 
-          reg_name = out_token.sub('%', '')
-          reset_expr = parsed[:reset_value] ? lookup_value(value_map, parsed[:reset_value], width: width) : nil
-
-          reg_reset = case reset_expr
-                      when IR::Literal then reset_expr.value
-                      else nil
-                      end
-
-          regs << IR::Reg.new(name: reg_name, width: width, reset_value: reg_reset)
-
-          data_expr = lookup_value(value_map, parsed[:data], width: width)
-          clock_name = clock_name_for_token(value_map, parsed[:clock])
-          seq_expr = if parsed[:reset]
-                       IR::Mux.new(
-                         condition: lookup_value(value_map, parsed[:reset], width: 1),
-                         when_true: reset_expr || IR::Literal.new(value: 0, width: width),
-                         when_false: data_expr,
-                         width: width
-                       )
-                     else
-                       data_expr
-                     end
-          seq_expr = simplify_expr(seq_expr, assume_mux_condition_truth: false)
-          reset = if parsed[:reset]
-                    explicit_register_reset(value_map, parsed[:reset], reg_reset)
-                  else
-                    infer_implicit_clocked_reset(seq_expr, reg_name: reg_name, clock_name: clock_name)
-                  end
-
-          seq_stmt = IR::SeqAssign.new(target: reg_name, expr: seq_expr)
-          processes << IR::Process.new(
-            name: :seq_logic,
-            statements: [seq_stmt],
-            clocked: true,
-            clock: clock_name,
-            reset: reset&.fetch(:name),
-            reset_active_low: reset&.fetch(:active_low) || false,
-            reset_values: reset ? { reg_name => reset.fetch(:reset_value) } : {}
+          record_scalar_register(
+            parsed, out_token, reg_name: out_token.sub('%', ''), width: width,
+            value_map: value_map, nets: nets, assigns: assigns, regs: regs, processes: processes
           )
-          value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
-          true
         rescue StandardError => e
           raise if e.is_a?(Timeout::Error)
 
@@ -4703,14 +4717,15 @@ module RHDL
             return true
           end
 
-          clock_name = m[1].sub('%', '')
-          nets << IR::Net.new(name: clock_name, width: 1) unless nets.any? { |net| net.name.to_s == clock_name }
-          assigns << IR::Assign.new(
-            target: clock_name,
-            expr: ensure_expr_with_width(clock_expr, width: 1)
-          )
-          value_map[m[1]] = IR::Signal.new(name: clock_name, width: 1)
+          value_map[m[1]] = materialize_control_signal(m[1], clock_expr, nets: nets, assigns: assigns)
           true
+        end
+
+        def materialize_control_signal(token, expr, nets:, assigns:)
+          name = token.sub('%', '')
+          nets << IR::Net.new(name: name, width: 1) unless nets.any? { |net| net.name.to_s == name }
+          assigns << IR::Assign.new(target: name, expr: ensure_expr_with_width(expr, width: 1))
+          IR::Signal.new(name: name, width: 1)
         end
 
         def parse_seq_clock_inv_line(body, value_map:, nets:, assigns:)
@@ -4825,7 +4840,7 @@ module RHDL
           true
         end
 
-        def parse_seq_firreg_line(body, value_map:, regs:, memories:, write_ports:, processes:, diagnostics:, line_no:)
+        def parse_seq_firreg_line(body, value_map:, nets:, assigns:, regs:, memories:, write_ports:, processes:, diagnostics:, line_no:)
           m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firreg\s+(.+)\s*:\s*(.+)\z/o)
           return false unless m
 
@@ -4857,12 +4872,13 @@ module RHDL
                        reset: nil,
                        reset_value: nil
                      }
-                   elsif (with_reset = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
+                   elsif (with_reset = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+(async|sync))?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
                      {
                        data: with_reset[1],
                        clock: with_reset[2],
-                       reset: with_reset[3],
-                       reset_value: with_reset[4]
+                       reset_kind: with_reset[3] == 'sync' ? :sync : :async,
+                       reset: with_reset[4],
+                       reset_value: with_reset[5]
                      }
                    end
           return false unless parsed
@@ -4927,44 +4943,10 @@ module RHDL
             end
           end
 
-          data_expr = lookup_expr_value(value_map, parsed[:data], width: width)
-          reset_expr = parsed[:reset_value] ? lookup_value(value_map, parsed[:reset_value], width: width) : nil
-          reg_reset = case reset_expr
-                      when IR::Literal then reset_expr.value
-                      else nil
-                      end
-          regs << IR::Reg.new(name: reg_name, width: width, reset_value: reg_reset, initial_value: initial_value)
-
-          clock_name = clock_name_for_token(value_map, parsed[:clock])
-          seq_expr = if parsed[:reset]
-                       IR::Mux.new(
-                         condition: lookup_value(value_map, parsed[:reset], width: 1),
-                         when_true: reset_expr || IR::Literal.new(value: 0, width: width),
-                         when_false: data_expr,
-                         width: width
-                       )
-                     else
-                       data_expr
-                     end
-          seq_expr = simplify_expr(seq_expr, assume_mux_condition_truth: false)
-          reset = if parsed[:reset]
-                    explicit_register_reset(value_map, parsed[:reset], reg_reset)
-                  else
-                    infer_implicit_clocked_reset(seq_expr, reg_name: reg_name, clock_name: clock_name)
-                  end
-
-          seq_stmt = IR::SeqAssign.new(target: reg_name, expr: seq_expr)
-          processes << IR::Process.new(
-            name: :seq_logic,
-            statements: [seq_stmt],
-            clocked: true,
-            clock: clock_name,
-            reset: reset&.fetch(:name),
-            reset_active_low: reset&.fetch(:active_low) || false,
-            reset_values: reset ? { reg_name => reset.fetch(:reset_value) } : {}
+          record_scalar_register(
+            parsed, out_token, reg_name: reg_name, width: width, initial_value: initial_value,
+            value_map: value_map, nets: nets, assigns: assigns, regs: regs, processes: processes
           )
-          value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
-          true
         rescue StandardError => e
           raise if e.is_a?(Timeout::Error)
 
@@ -5393,16 +5375,7 @@ module RHDL
               )
             end
 
-            IR::Process.new(
-              name: process.name,
-              statements: statements,
-              clocked: process.clocked,
-              clock: process.clock,
-              sensitivity_list: process.sensitivity_list,
-              reset: process.reset,
-              reset_active_low: process.reset_active_low,
-              reset_values: process.reset_values
-            )
+            process.with_statements(statements)
           end
         end
 
@@ -6124,16 +6097,7 @@ module RHDL
             statements = rewrite_shadow_alias_statements(process.statements, aliases)
             next if statements.empty?
 
-            IR::Process.new(
-              name: process.name,
-              statements: statements,
-              clocked: process.clocked,
-              clock: process.clock,
-              sensitivity_list: process.sensitivity_list,
-              reset: process.reset,
-              reset_active_low: process.reset_active_low,
-              reset_values: process.reset_values
-            )
+            process.with_statements(statements)
           end.compact
 
           [
@@ -6556,16 +6520,7 @@ module RHDL
 
             next if remaining_statements.empty?
 
-            remaining_processes << IR::Process.new(
-              name: process.name,
-              statements: remaining_statements,
-              clocked: process.clocked,
-              clock: process.clock,
-              sensitivity_list: process.sensitivity_list,
-              reset: process.reset,
-              reset_active_low: process.reset_active_low,
-              reset_values: process.reset_values
-            )
+            remaining_processes << process.with_statements(remaining_statements)
           end
 
           return [mod, false] if recovered.empty?
@@ -6624,16 +6579,7 @@ module RHDL
                 )
               end,
               processes: Array(remaining_processes).map do |process|
-                IR::Process.new(
-                  name: process.name,
-                  statements: rewrite_memory_like_register_statements(process.statements, recovered, memo),
-                  clocked: process.clocked,
-                  clock: process.clock,
-                  sensitivity_list: process.sensitivity_list,
-                  reset: process.reset,
-                  reset_active_low: process.reset_active_low,
-                  reset_values: process.reset_values
-                )
+                process.with_statements(rewrite_memory_like_register_statements(process.statements, recovered, memo))
               end,
               instances: mod.instances,
               memories: memories,

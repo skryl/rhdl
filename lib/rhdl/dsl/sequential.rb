@@ -133,11 +133,15 @@ module RHDL
 
       # Sequential block definition
       class SequentialBlock
-        attr_reader :clock, :reset, :reset_active_low, :reset_values, :block
+        attr_reader :clock, :reset, :reset_kind, :reset_active_low, :reset_values, :block
 
-        def initialize(clock:, reset: nil, reset_active_low: Sequential.active_low_reset_name?(reset), reset_values: {}, &block)
+        def initialize(clock:, reset: nil, reset_kind: :async, reset_values: {},
+                       reset_active_low: Sequential.active_low_reset_name?(reset), &block)
+          raise ArgumentError, 'reset_kind must be :async or :sync' unless %i[async sync].include?(reset_kind)
+
           @clock = clock
           @reset = reset
+          @reset_kind = reset_kind
           @reset_active_low = reset_active_low
           @reset_values = reset_values
           @block = block
@@ -154,17 +158,18 @@ module RHDL
       # These internal values are also loaded by the browser's minimal mruby
       # runtime, which has positional Struct constructors.
       SequentialAssign = Struct.new(:target, :expr)
-      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low)
+      SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low, :reset_kind)
 
       # Context for sequential evaluation
       class SequentialContext < Behavior::BehaviorContext
         attr_reader :registers
 
-        def initialize(component_class, clock:, reset: nil, reset_values: {}, parameters: {},
+        def initialize(component_class, clock:, reset: nil, reset_kind: :async, reset_values: {}, parameters: {},
                        reset_active_low: Sequential.active_low_reset_name?(reset))
           super(component_class, parameters: parameters)
           @clock = clock
           @reset = reset
+          @reset_kind = reset_kind
           @reset_active_low = reset_active_low
           @reset_values = reset_values
           @registers = {}
@@ -203,7 +208,7 @@ module RHDL
           assignments = @assignments.map do |a|
             SequentialAssign.new(a.target.name, a.expr.to_ir(ir_cache))
           end
-          SequentialIR.new(@clock, @reset, @reset_values, assignments, @reset_active_low)
+          SequentialIR.new(@clock, @reset, @reset_values, assignments, @reset_active_low, @reset_kind)
         end
       end
 
@@ -261,7 +266,8 @@ module RHDL
         # Define a sequential (clocked) behavior block
         #
         # @param clock [Symbol] The clock signal name
-        # @param reset [Symbol, nil] Optional async reset signal
+        # @param reset [Symbol, nil] Optional reset signal
+        # @param reset_kind [Symbol] :async (default) or :sync to sample reset only on the rising edge
         # @param reset_active_low [Boolean] Override reset polarity inferred from the signal name
         # @param reset_values [Hash] Values to set on reset
         # @param initial_values [Hash] Explicit power-on values, independent of the reset input
@@ -276,12 +282,13 @@ module RHDL
         #     q <= d
         #   end
         #
-        def sequential(clock:, reset: nil, reset_values: {}, initial_values: {},
+        def sequential(clock:, reset: nil, reset_kind: :async, reset_values: {}, initial_values: {},
                        reset_active_low: Sequential.active_low_reset_name?(reset), &block)
           @_sequential_blocks ||= []
           @_sequential_blocks << SequentialBlock.new(
             clock: clock,
             reset: reset,
+            reset_kind: reset_kind,
             reset_active_low: reset_active_low,
             reset_values: reset_values,
             &block
@@ -348,7 +355,7 @@ module RHDL
 
               clock_name = seq_block.clock.to_sym
               rising = rising_by_clock.fetch(clock_name, false)
-              next unless needs_reset || rising
+              next unless rising || (needs_reset && seq_block.reset_kind == :async)
 
               @_pending_sequential_blocks << {
                 block: seq_block,
@@ -561,6 +568,7 @@ module RHDL
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
+              reset_kind: sequential_block.reset_kind,
               reset_active_low: sequential_block.reset_active_low,
               reset_values: sequential_block.resolved_reset_values(component.parameter_values),
               parameters: component.parameter_values
@@ -581,6 +589,7 @@ module RHDL
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
+              reset_kind: sequential_block.reset_kind,
               reset_active_low: sequential_block.reset_active_low,
               reset_values: sequential_block.resolved_reset_values(parameters),
               parameters: parameters

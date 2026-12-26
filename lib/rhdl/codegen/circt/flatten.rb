@@ -192,6 +192,7 @@ module RHDL
             clock: process.clock ? "#{prefix}__#{process.clock}" : nil,
             sensitivity_list: Array(process.sensitivity_list).map { |entry| "#{prefix}__#{entry}" },
             reset: process.reset ? "#{prefix}__#{process.reset}" : nil,
+            reset_kind: process.reset_kind,
             reset_active_low: process.reset_active_low,
             reset_values: process.reset_values.transform_keys { |name| :"#{prefix}__#{name}" }
           )

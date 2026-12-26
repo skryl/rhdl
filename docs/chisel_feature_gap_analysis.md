@@ -282,14 +282,13 @@ class MyModule extends Module with RequireAsyncReset { ... }
 
 Explicit control over reset type with type-safe reset signals.
 
-**RHDL Status:** Partial. Sequential DSL supports `reset_values` but no explicit async/sync distinction.
+The RHDL Sequential DSL selects reset timing per block. It defaults to
+`reset_kind: :async`. Reset signals are still ordinary single-bit signals,
+so the type system does not enforce timing across a hierarchy.
 
-**Gap:** No type-level distinction; reset behavior is implicit.
-
-**Recommendation:** Add reset type specifier:
 ```ruby
-sequential clock: :clk, reset: :rst, reset_type: :async do
-  ...
+sequential clock: :clk, reset: :rst, reset_kind: :sync, reset_values: { q: 0 } do
+  q <= d
 end
 ```
 

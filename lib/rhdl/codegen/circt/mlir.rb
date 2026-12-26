@@ -183,14 +183,7 @@ module RHDL
 
               clock_name = process.clock ? process.clock.to_s : 'clk'
               clock_value = resolve_clock(clock_name)
-              emit_seq_statements(
-                process.statements, clock_value,
-                shared_reg_tokens: shared_reg_tokens,
-                reset: process.reset,
-                reset_active_low: process.reset_active_low,
-                reset_values: process.reset_values,
-                clock_name: clock_name
-              )
+              emit_seq_statements(process, clock_value, shared_reg_tokens)
             end
           end
 
@@ -416,13 +409,13 @@ module RHDL
             @instance_output_tokens[key] ||= named_token("#{sanitize(key)}_#{width}", width)
           end
 
-          def emit_seq_statements(statements, clock_value, shared_reg_tokens: nil,
-                                   reset: nil, reset_active_low: false, reset_values: {},
-                                   clock_name: nil)
+          def emit_seq_statements(process, clock_value, shared_reg_tokens)
+            reset = process.reset
+            reset_values = process.reset_values
             seq_state = {}
             target_order = []
             lower_seq_statements(
-              Array(statements),
+              Array(process.statements),
               seq_state: seq_state,
               target_order: target_order
             )
@@ -431,14 +424,14 @@ module RHDL
             target_order.each do |target|
               next unless seq_state.key?(target)
               width = find_width(target)
-              reg_tokens[target] = shared_reg_tokens&.fetch(target, nil) || fresh(width)
+              reg_tokens[target] = shared_reg_tokens[target] || fresh(width)
               # Make current-cycle register values available while emitting next-state logic.
               @values[target.to_s] = reg_tokens[target]
             end
 
-            # Resolve async reset signal once if present.
+            # Resolve the register reset signal once if present.
             reset_signal = reset ? resolve_signal(reset.to_s, 1) : nil
-            if reset_signal && reset_active_low
+            if reset_signal && process.reset_active_low
               true_const = emit_const(1, 1)
               reset_signal = emit_comb('xor', reset_signal, true_const, 1)
             end
@@ -450,7 +443,7 @@ module RHDL
               has_reset = reset_signal && reset_values&.key?(target)
               if has_reset && expr.is_a?(IR::Mux) && expr.width == width
                 expr = expr.without_reset_guard(
-                  reset_name: reset, active_low: reset_active_low, reset_value: reset_values[target]
+                  reset_name: reset, active_low: process.reset_active_low, reset_value: reset_values[target]
                 )
               end
               input_raw = emit_expr(expr)
@@ -462,7 +455,7 @@ module RHDL
               if has_reset
                 reset_val = reset_values[target].to_i
                 reset_const = emit_const(reset_val, width)
-                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} reset async #{reset_signal}, #{reset_const}#{preset} : #{iwidth(width)}"
+                @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} reset #{process.reset_kind} #{reset_signal}, #{reset_const}#{preset} : #{iwidth(width)}"
               else
                 # Use seq.firreg (not seq.compreg) to preserve register semantics.
                 # seq.compreg with clock-as-data mux patterns gets aggressively

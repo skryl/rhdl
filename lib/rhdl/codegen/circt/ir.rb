@@ -92,18 +92,26 @@ module RHDL
 
         class Process
           attr_reader :name, :clock, :sensitivity_list, :statements, :clocked,
-                      :reset, :reset_active_low, :reset_values
+                      :reset, :reset_kind, :reset_active_low, :reset_values
 
           def initialize(name:, statements:, clocked:, clock: nil, sensitivity_list: [],
-                         reset: nil, reset_active_low: false, reset_values: {})
+                         reset: nil, reset_kind: :async, reset_active_low: false, reset_values: {})
             @name = name
             @statements = statements
             @clocked = clocked
             @clock = clock
             @sensitivity_list = sensitivity_list
             @reset = reset
+            @reset_kind = reset_kind
             @reset_active_low = !!reset_active_low
             @reset_values = (reset_values || {}).each_with_object({}) { |(key, value), acc| acc[key.to_s] = value }
+          end
+
+          # Transforming a statement must preserve the entire event control.
+          def with_statements(statements, reset_values: @reset_values)
+            self.class.new(name: name, statements: statements, clocked: clocked, clock: clock,
+                           sensitivity_list: sensitivity_list, reset: reset, reset_kind: reset_kind,
+                           reset_active_low: reset_active_low, reset_values: reset_values)
           end
         end
 

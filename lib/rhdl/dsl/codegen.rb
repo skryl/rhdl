@@ -410,6 +410,7 @@ module RHDL
             clocked: true,
             clock: seq_ir.clock,
             reset: seq_ir.reset,
+            reset_kind: seq_ir.reset_kind,
             reset_active_low: !!(seq_ir.reset && seq_ir.reset_active_low),
             reset_values: seq_ir.reset_values.dup
           )

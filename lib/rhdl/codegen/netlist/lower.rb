@@ -232,7 +232,7 @@ module RHDL
             preset = presets[name.to_s]
             signal(name).each_with_index do |out, i|
               @ir.add_dff(d: bits[i], q: out, clock: clock, rst: reset_value.nil? ? nil : reset,
-                          async_reset: !reset.nil? && !reset_value.nil?,
+                          async_reset: process.reset_kind == :async && !reset.nil? && !reset_value.nil?,
                           reset_value: reset_value.to_i[i], initial_value: preset&.[](i))
             end
           end

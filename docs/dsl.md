@@ -445,15 +445,30 @@ sequential clock: :clk, reset: :rst, reset_values: { output: 0 } do
 end
 ```
 
-**Parameters:**
-- `clock:` (Symbol) - Clock signal name
-- `reset:` (Symbol, optional) - Reset signal name
-- `reset_values:` (Hash) - Values on reset `{ signal: value }`
+Use `include RHDL::DSL::Sequential` in a `SequentialComponent`. Include
+`RHDL::DSL::Behavior` when the class also declares combinational outputs.
+
+| Option | Meaning |
+| --- | --- |
+| `clock:` | The signal whose rising edge samples the block. |
+| `reset:` | Optional reset signal. |
+| `reset_kind:` | `:async` by default. Use `:sync` to sample reset only on the rising edge. |
+| `reset_active_low:` | Set to `true` or `false` to override polarity inferred from the name. For example, `rst_n` defaults to active low. |
+| `reset_values:` | A hash mapping each reset target to a constant or parameter. |
+| `initial_values:` | Optional initial register values. An explicit value overrides the reset value at startup without changing hardware reset behavior. |
+
+The flip-flop below resets immediately when `rst` rises. The register
+in the following example holds its previous value until the next rising
+clock edge. CIRCT import preserves this distinction for `seq.firreg` and
+treats the reset on `seq.compreg` as synchronous.
 
 ### D Flip-Flop
 
 ```ruby
 class DFlipFlop < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   input :d
   input :clk
   input :rst
@@ -475,6 +490,8 @@ end
 
 ```ruby
 class Register < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :d, width: :width
@@ -483,7 +500,7 @@ class Register < RHDL::Sim::SequentialComponent
   input :en, default: 0
   output :q, width: :width
 
-  sequential clock: :clk, reset: :rst, reset_values: { q: 0 } do
+  sequential clock: :clk, reset: :rst, reset_kind: :sync, reset_values: { q: 0 } do
     q <= mux(en, d, q)
   end
 end
@@ -493,6 +510,9 @@ end
 
 ```ruby
 class Counter < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :clk
@@ -527,6 +547,8 @@ end
 
 ```ruby
 class ProgramCounter < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 16
 
   input :clk
@@ -551,6 +573,9 @@ end
 
 ```ruby
 class ShiftRegister < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :clk
@@ -581,6 +606,9 @@ end
 
 ```ruby
 class JKFlipFlop < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   input :j
   input :k
   input :clk
