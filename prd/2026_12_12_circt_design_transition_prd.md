@@ -398,6 +398,23 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   shell, ran `VER` and produced identical screens at 202.1 million cycles.
   The CPU and display checkpoints agreed throughout the run.
 
+### Additional import and runtime checks
+
+- [x] Remove leaked Ruby constants from uppercase DSL temporaries.
+  Repeated Game Boy elaboration produced 120 redefinition warnings. A
+  focused test reproduced both short and multiline bindings. Raised locals
+  referenced via `self.send` now use the DSL binding directly. All 53
+  raising and hierarchy tests passed. Regenerating and loading only the
+  76 Ruby files removed every warning. The MLIR sent to firtool matched a
+  fresh elaboration byte for byte (6,954,161 bytes). Both firtool output
+  and simulator Verilog matched the original gameplay build.
+- [ ] Compare the imported program counter exposed to the terminal with
+  the CPU register during data reads and at address zero. Verify the
+  display and the fallback for designs without a probe.
+- [ ] Recheck the two AO486 interface examples and the Apple II shift-key
+  release example that timed out under concurrent builds. Keep the real
+  runner and unsigned vectors.
+
 ## Cost of verification and execution
 
 Compared `002c650` with `e44670f7` on Linux x86-64, Ruby 3.3.9 and

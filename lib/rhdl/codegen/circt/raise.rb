@@ -1500,7 +1500,11 @@ module RHDL
           return if expr_text.nil? || expr_text.empty?
 
           prefix = ' ' * indent
-          inline = "#{name} = local(:#{name}, #{expr_text}, width: #{width.to_i})"
+          # References emitted as self.send(:name) already look up the DSL
+          # local. An uppercase assignment would create a Ruby constant and
+          # retain a proxy from the current elaboration on the component.
+          binding = signal_ref(name) == name ? "#{name} = local" : 'local'
+          inline = "#{binding}(:#{name}, #{expr_text}, width: #{width.to_i})"
           if prefix.length + inline.length <= MAX_EMITTED_LINE_LENGTH
             lines << "#{prefix}#{inline}"
             return
@@ -1515,7 +1519,7 @@ module RHDL
           )
           append_suffix_to_last_line(expr_lines, ',')
 
-          lines << "#{prefix}#{name} = local("
+          lines << "#{prefix}#{binding}("
           lines << "#{prefix}  :#{name},"
           lines.concat(expr_lines)
           lines << "#{prefix}  width: #{width.to_i}"

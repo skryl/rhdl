@@ -996,6 +996,27 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(emitted_mlir).to include('hw.module @caps')
     end
 
+    it 'keeps uppercase expression temporaries out of the Ruby constant table' do
+      value = ir::Signal.new(name: :data, width: 2)
+      shared = ir::Slice.new(base: value, range: 0..0, width: 1)
+      concat = ir::Concat.new(parts: [shared, shared], width: 2)
+      outputs = %i[Y BUS_Dout_with_a_long_hardware_signal_name]
+      mod = ir::ModuleOp.new(
+        name: 'upper_locals',
+        ports: [ir::Port.new(name: :data, direction: :in, width: 2)] +
+          outputs.map { |name| ir::Port.new(name: name, direction: :out, width: 2) },
+        nets: [], regs: [], processes: [],
+        assigns: outputs.map { |name| ir::Assign.new(target: name, expr: concat) }
+      )
+      result = described_class.to_components(mod, namespace: Module.new, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      top = result.components.fetch('upper_locals')
+      first = top.to_mlir_hierarchy(fresh: true)
+      expect(first).to include('comb.concat')
+      expect(top.constants(false)).to be_empty
+      expect(top.to_mlir_hierarchy(fresh: true)).to eq(first)
+    end
+
     it 'rebuilds fresh CIRCT modules when re-emitting raised components' do
       mod = ir::ModuleOp.new(
         name: 'cached_roundtrip',
