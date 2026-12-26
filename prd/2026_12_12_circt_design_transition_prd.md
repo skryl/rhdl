@@ -342,6 +342,22 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   and reset tests passed, including the active-low 257-bit hierarchy
   and a cascaded reset. The new WebAssembly pulse check returned 165
   with the previous binary when the expected value was 3.
+- **Mixed-width execution** — Three wide Game Boy destinations forced
+  runtime sampling for all 473 registers. The scheduler also sampled
+  inactive domains and released the expression reuse counts prematurely.
+  Two regressions failed. Both now pass. The compiler emits 470 scalar
+  samples, uses the runtime evaluator on the active wide destinations
+  and commits both sets only after sampling. In three consecutive
+  2,048-cycle batches with the same boot ROM and game, CPU time fell
+  from 30.47 to 2.61 seconds. The PC and opcode matched after each
+  batch. These timings exclude cold compilation.
+- **Mixed-width verification** — A two-clock trace with a 257-bit
+  asynchronous reset matched an independent model on 30,720 outputs.
+  This includes all three engines with MLIR, compact JSON and standard
+  JSON, plus a separate AOT library loaded from JSON with an empty
+  `PATH`. The six locked Rust suites passed, including 52 IR tests.
+  The 196 focused native checks passed and the 57-component compiler
+  sweep matched all 59,392 outputs.
 
 ## Cost of verification and execution
 

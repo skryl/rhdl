@@ -141,6 +141,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("This batched runner requires compiled tick helpers".into());
     }
     code.push_str(&core.generate_core_code(needs_tick_helpers));
+    let sample = if !needs_tick_helpers && core.has_compiled_samples() {
+        "Some(sample_inputs)"
+    } else {
+        "None"
+    };
+    code.push_str(&format!("pub const COMPILED_SAMPLE: Option<crate::core::CompiledSampleFn> = {sample};\n"));
     let tick = if needs_tick_helpers { "Some(tick)" } else { "None" };
     code.push_str(&format!("pub const DESIGN_ID: u64 = {};\n", CoreSimulator::design_id(&ir_json)));
     code.push_str(&format!("pub const COMPILED_TICK: Option<crate::core::CompiledTickFn> = {tick};\n"));

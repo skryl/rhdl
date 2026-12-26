@@ -27,6 +27,8 @@ type CompiledLibrary = ();
 type CompiledLibrary = libloading::Library;
 #[cfg(not(feature = "aot"))]
 type CompiledEvalFn = unsafe extern "C" fn(*mut SignalValue, *const u64, *const *const u64, usize);
+pub(crate) type CompiledSampleFn =
+    unsafe extern "C" fn(*mut SignalValue, *const u64, *const *const u64, *mut SignalValue);
 pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue, bool);
 
 const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
@@ -186,6 +188,10 @@ pub struct CoreSimulator {
     #[cfg(not(feature = "aot"))]
     /// Cached compiled tick entry point when generated tick helpers are available
     pub compiled_tick_fn: Option<CompiledTickFn>,
+    // A model with wide state still has many scalar register inputs that
+    // the expression compiler can evaluate. Keep the shared clock scheduler.
+    compiled_sample_fn: Option<CompiledSampleFn>,
+    compiled_samples: Vec<bool>,
     /// Whether compilation succeeded
     pub compiled: bool,
     /// Design contains over-128-bit state that the generated tick-helper path
@@ -492,6 +498,11 @@ impl CoreSimulator {
             compiled_eval_fn: None,
             #[cfg(not(feature = "aot"))]
             compiled_tick_fn: None,
+            #[cfg(not(feature = "aot"))]
+            compiled_sample_fn: None,
+            #[cfg(feature = "aot")]
+            compiled_sample_fn: crate::aot_generated::COMPILED_SAMPLE,
+            compiled_samples: Vec::new(),
             compiled: cfg!(feature = "aot"),
             has_overwide_tick_helper_state,
         };
@@ -511,6 +522,15 @@ impl CoreSimulator {
             sim.partition_compiled_comb_assigns(&flat_assign_indices);
         sim.compiled_comb_assign_indices = compiled_comb_assign_indices;
         sim.runtime_comb_assigns = runtime_comb_assigns;
+
+        // Unlike combinational assignments, all inputs have already
+        // settled when an edge samples them, including runtime-only nets.
+        let settled = HashSet::new();
+        sim.compiled_samples = sim.seq_exprs.iter().enumerate().map(|(seq, &(process, stmt))| {
+            let expr = &sim.ir.processes[process].statements[stmt].expr;
+            sim.widths[sim.seq_targets[seq]] <= 128 && expr.width() <= 128
+                && !sim.expr_requires_runtime_eval(expr, &settled)
+        }).collect();
 
         Ok(sim)
     }
@@ -1077,8 +1097,11 @@ impl CoreSimulator {
         self.ir.regs.shrink_to_fit();
         self.ir.assigns.clear();
         self.ir.assigns.shrink_to_fit();
-        self.expr_ref_use_counts.clear();
-        self.expr_ref_use_counts.shrink_to_fit();
+        // A scheduled tick can still visit shared expressions through
+        // wide registers and memory ports. Keep their memoization live.
+        if self.compiled_tick().is_some() {
+            self.expr_ref_use_counts = Vec::new();
+        }
         self.expr_ref_complexities.clear();
         self.expr_ref_complexities.shrink_to_fit();
 
@@ -1183,21 +1206,32 @@ impl CoreSimulator {
     }
 
     fn sample_next_regs(&mut self) {
-        let cache = self.runtime_expr_cache.get_mut() as *mut RuntimeExprEvalCache;
-        unsafe {
-            (*cache).next_epoch();
-            for idx in 0..self.seq_exprs.len() {
-                let (process_idx, stmt_idx) = self.seq_exprs[idx];
-                let Some(process) = self.ir.processes.get(process_idx) else {
+        if let Some(sample) = self.compiled_sample_fn {
+            // The evaluator and sampler come from the same generated unit.
+            // Both read pre-edge signals. Only the sampler writes next_regs.
+            unsafe {
+                sample(
+                    self.signals.as_mut_ptr(),
+                    self.compiled_wide_signal_words.as_ptr().cast(),
+                    self.compiled_overwide_signal_ptrs.as_ptr(),
+                    self.next_regs.as_mut_ptr(),
+                );
+            }
+        }
+        self.runtime_expr_cache.get_mut().next_epoch();
+        for slot in 0..self.clock_domain_assigns.len() {
+            if !self.tick_rising_clocks[slot] {
+                continue;
+            }
+            for index in 0..self.clock_domain_assigns[slot].len() {
+                let (seq, target) = self.clock_domain_assigns[slot][index];
+                if self.compiled_sample_fn.is_some() && self.compiled_samples[seq] {
                     continue;
-                };
-                let Some(stmt) = process.statements.get(stmt_idx) else {
-                    continue;
-                };
-                let target_idx = self.seq_targets.get(idx).copied().unwrap_or(0);
-                let target_width = self.widths.get(target_idx).copied().unwrap_or(0);
-                let value = self.eval_expr_runtime_with_cache(&stmt.expr, &mut *cache);
-                self.store_next_reg_runtime_value(idx, target_width, value);
+                }
+                let (process, stmt) = self.seq_exprs[seq];
+                let expr = &self.ir.processes[process].statements[stmt].expr;
+                let value = self.eval_expr_runtime_with_cache(expr, &mut self.runtime_expr_cache.borrow_mut());
+                self.store_next_reg_runtime_value(seq, self.widths[target], value);
             }
         }
     }
@@ -1913,6 +1947,14 @@ impl CoreSimulator {
 
         if include_tick_helpers {
             self.generate_tick_function(&mut code);
+        } else if self.has_compiled_samples() {
+            code.push_str("#[no_mangle]\npub unsafe extern \"C\" fn sample_inputs(s: *mut u128, wh: *const u64, ow: *const *const u64, next: *mut u128) {\n");
+            code.push_str(&format!(
+                "    let next_regs = std::slice::from_raw_parts_mut(next, {});\n",
+                self.seq_targets.len()
+            ));
+            code.push_str(&self.generate_register_samples(true));
+            code.push_str("}\n\n");
         }
 
         code
@@ -2789,23 +2831,20 @@ impl CoreSimulator {
         }
     }
 
-    fn generate_tick_function(&self, code: &mut String) {
-        let clock_indices: Vec<usize> = self.clock_indices.clone();
-        let num_clocks = clock_indices.len().max(1);
-        let num_regs = self.seq_targets.len();
+    pub fn has_compiled_samples(&self) -> bool {
+        self.compiled_samples.iter().any(|&compiled| compiled)
+    }
 
-        // Pre-generate sequential sampling code once so both generic and forced
-        // tick paths share identical register update semantics.
+    // The inline tick samples the whole model. The scheduled sampler
+    // leaves unsupported expressions and wide destinations to the host.
+    fn generate_register_samples(&self, scheduled: bool) -> String {
+        let slots = self.seq_exprs.iter().enumerate()
+            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])
+            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));
         let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();
-        for process in &self.ir.processes {
-            if !process.clocked {
-                continue;
-            }
-            for stmt in &process.statements {
-                let deps = self.expr_dependencies(&stmt.expr);
-                for sig_idx in deps {
-                    *seq_use_counts.entry(sig_idx).or_insert(0) += 1;
-                }
+        for (_, expr) in slots.clone() {
+            for sig_idx in self.expr_dependencies(expr) {
+                *seq_use_counts.entry(sig_idx).or_insert(0) += 1;
             }
         }
         let mut seq_cached: Vec<usize> = seq_use_counts
@@ -2822,46 +2861,36 @@ impl CoreSimulator {
             seq_cache_names.insert(*sig_idx, name);
         }
 
-        let mut seq_targets_order: Vec<usize> = Vec::new();
-        let mut seq_idx = 0usize;
-        let mut seq_expr_state = ExprCodegenState::default();
-        for process in &self.ir.processes {
-            if !process.clocked {
-                continue;
+        let mut state = ExprCodegenState::default();
+        for (seq, expr) in slots {
+            let width = self.widths[self.seq_targets[seq]];
+            let mut lines = Vec::new();
+            let mut value = self.expr_to_rust_ptr_cached_emitting(
+                expr,
+                "s",
+                scheduled.then_some("wh"),
+                scheduled.then_some("ow"),
+                Some(&seq_cache_names),
+                &mut state,
+                &mut lines,
+            );
+            self.append_indented_lines(&mut seq_sample_code, "    ", &lines);
+            if self.expr_width(expr) != width {
+                value = format!("({value}) & {}", Self::mask_const(width));
             }
-            for stmt in &process.statements {
-                if let Some(&target_idx) = self.name_to_idx.get(&stmt.target) {
-                    let width = self.widths.get(target_idx).copied().unwrap_or(64);
-                    let expr_width = self.expr_width(&stmt.expr);
-                    let mut expr_lines = Vec::new();
-                    let expr_code = self.expr_to_rust_ptr_cached_emitting(
-                        &stmt.expr,
-                        "s",
-                        None,
-                        None,
-                        Some(&seq_cache_names),
-                        &mut seq_expr_state,
-                        &mut expr_lines,
-                    );
-                    self.append_indented_lines(&mut seq_sample_code, "    ", &expr_lines);
-                    if expr_width == width {
-                        seq_sample_code.push_str(&format!("    next_regs[{}] = {};\n", seq_idx, expr_code));
-                    } else {
-                        seq_sample_code.push_str(&format!(
-                            "    next_regs[{}] = ({}) & {};\n",
-                            seq_idx,
-                            expr_code,
-                            Self::mask_const(width)
-                        ));
-                    }
-                    seq_targets_order.push(target_idx);
-                    seq_idx += 1;
-                }
-            }
+            seq_sample_code.push_str(&format!("    next_regs[{seq}] = {value};\n"));
         }
+        seq_sample_code
+    }
 
+    fn generate_tick_function(&self, code: &mut String) {
+        let clock_indices: Vec<usize> = self.clock_indices.clone();
+        let num_clocks = clock_indices.len().max(1);
+        let num_regs = self.seq_targets.len();
+
+        let seq_sample_code = self.generate_register_samples(false);
         let mut seq_apply_code = String::new();
-        for (i, &target_idx) in seq_targets_order.iter().enumerate() {
+        for (i, &target_idx) in self.seq_targets.iter().enumerate() {
             seq_apply_code.push_str(&format!("    *s.add({}) = next_regs[{}];\n", target_idx, i));
         }
 
@@ -3201,6 +3230,11 @@ impl CoreSimulator {
                 let symbol = lib.get::<CompiledTickFn>(b"tick");
                 symbol.ok().map(|loaded| *loaded)
             };
+            self.compiled_sample_fn = if tick_fn.is_none() && self.has_compiled_samples() {
+                Some(*lib.get::<CompiledSampleFn>(b"sample_inputs").map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
             self.compiled_eval_fn = Some(eval_fn);
             self.compiled_tick_fn = tick_fn;
         }
@@ -3239,6 +3273,70 @@ hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
         core.poke("rst", 0).unwrap();
         core.evaluate();
         assert_eq!(core.peek("y").unwrap(), 42);
+    }
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
+    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {
+        let mlir = r#"
+hw.module @slices(in %clk: i1, in %word: i257, out previous: i8, out current: i257) {
+  %clock = seq.to_clock %clk
+  %wide = seq.compreg %word, %clock : i257
+  %byte = comb.extract %wide from 200 : (i257) -> i8
+  %saved = seq.compreg %byte, %clock : i8
+  hw.output %saved, %wide : i8, i257
+}
+"#;
+        let mut core = CoreSimulator::new(mlir).unwrap();
+        let code = core.generate_core_code(false);
+        core.compile_code(&code).unwrap();
+        assert!(core.compiled_sample_fn.is_some());
+        assert!(core.compiled_tick().is_none());
+        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {
+            core.poke_word_by_name("word", 3, data << 8).unwrap();
+            core.poke("clk", 0).unwrap();
+            core.tick();
+            core.poke("clk", 1).unwrap();
+            core.tick();
+            assert_eq!(core.peek("previous").unwrap(), previous);
+            assert_eq!(core.peek_word_by_name("current", 3).unwrap(), data << 8);
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
+    fn scheduled_sampler_reuses_shared_inputs_only_on_active_edges() {
+        let json = serde_json::json!({
+            "circt_json_version": 1, "modules": [{
+                "name": "two_clocks",
+                "ports": [
+                    {"name": "a", "direction": "in", "width": 1},
+                    {"name": "b", "direction": "in", "width": 1},
+                    {"name": "data", "direction": "in", "width": 257}
+                ],
+                "regs": [{"name": "x", "width": 257}, {"name": "y", "width": 257}],
+                "exprs": [{"kind": "signal", "name": "data", "width": 257}],
+                "processes": [
+                    {"name": "first", "clocked": true, "clock": "a", "statements": [
+                        {"kind": "seq_assign", "target": "x", "expr": {"kind": "expr_ref", "id": 0, "width": 257}}
+                    ]},
+                    {"name": "second", "clocked": true, "clock": "b", "statements": [
+                        {"kind": "seq_assign", "target": "y", "expr": {"kind": "expr_ref", "id": 0, "width": 257}}
+                    ]}
+                ]
+            }]
+        });
+        let mut core = CoreSimulator::new(&json.to_string()).unwrap();
+        core.shed_compiled_ir_state();
+        core.poke("data", 42).unwrap();
+        core.tick_rising_clocks[0] = true;
+        core.sample_next_regs();
+        assert_eq!(core.next_regs, [42, 0]);
+        assert_eq!(core.runtime_expr_cache.borrow().get(0).unwrap().low_u128(), 42);
+        core.poke("data", 17).unwrap();
+        core.tick_rising_clocks[1] = true;
+        core.sample_next_regs();
+        assert_eq!(core.next_regs, [17, 17]);
     }
 
     #[test]
