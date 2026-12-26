@@ -307,6 +307,11 @@ module RHDL
             @_derived_controls = self.class._sequential_blocks.any? do |seq_block|
               !@inputs.key?(seq_block.clock) || (seq_block.reset && !@inputs.key?(seq_block.reset))
             end
+            @_clock_names = self.class._sequential_blocks.map(&:clock).compact.map(&:to_sym).uniq
+            if respond_to?(:memory_clocks)
+              @_clock_names |= memory_clocks
+              @_decode_memory = !memory_clocks.empty? && self.class.behavior_defined?
+            end
             parameters = parameter_values
             @_seq_resets = self.class._sequential_blocks.to_h do |seq_block|
               [seq_block, seq_block.resolved_reset_values(parameters)]
@@ -321,24 +326,16 @@ module RHDL
 
           # Override sample_inputs for two-phase propagation
           # Returns true if this is a rising edge (outputs will need updating)
-          # IMPORTANT: This ONLY samples inputs. Next state is computed in update phase.
+          # Capture memory transactions and register inputs on the same edge.
+          # The update phase publishes the results after every component samples.
           define_method(:sample_inputs) do
             _init_seq_state
             blocks = self.class._sequential_blocks
             return false if blocks.empty?
 
-            @_prev_clk_by_name ||= {}
-            rising_by_clock = {}
-            blocks.map(&:clock).compact.map(&:to_sym).uniq.each do |clock_name|
-              clk_val = resolve_wire(clock_name)&.get || 0
-              # An inverted clock can start high without having seen an edge.
-              prev_clk = @_prev_clk_by_name.fetch(clock_name) { @inputs.key?(clock_name) ? 0 : clk_val }
-              rising_by_clock[clock_name] = (prev_clk == 0 && clk_val == 1)
-              @_prev_clk_by_name[clock_name] = clk_val
-            end
-
+            rising_by_clock = sample_clock_edges(@_clock_names)
+            memory_pending = respond_to?(:sample_memory_ports) && sample_memory_ports(rising_by_clock)
             @_pending_sequential_blocks = []
-            @_pending_rising_clocks = {}
 
             blocks.each do |seq_block|
               needs_reset =
@@ -361,12 +358,11 @@ module RHDL
                 block: seq_block,
                 reset: needs_reset
               }
-              @_pending_rising_clocks[clock_name] = true if rising
             end
 
             # On any rising edge, ONLY sample input values. Next state will be
             # computed in update_outputs using these sampled values.
-            if @_pending_rising_clocks.any?
+            if rising_by_clock.any?
               # Sample ALL input wire values NOW, before any register updates
               @_sampled_inputs = {}
               @inputs.each do |name, wire|
@@ -385,7 +381,7 @@ module RHDL
               @_sampled_inputs = nil
             end
 
-            @_pending_sequential_blocks.any?
+            memory_pending || @_pending_sequential_blocks.any?
           end
 
           # Helper to set state value on outputs OR internal signals
@@ -404,11 +400,6 @@ module RHDL
 
             pending_blocks = Array(@_pending_sequential_blocks)
             if pending_blocks.any?
-              # Process memory sync writes FIRST (using current register values)
-              if respond_to?(:process_memory_sync_writes) && @_pending_rising_clocks&.any?
-                process_memory_sync_writes(@_pending_rising_clocks)
-              end
-
               next_state_updates = {}
               pending_blocks.each do |entry|
                 seq_block = entry.fetch(:block)
@@ -433,8 +424,8 @@ module RHDL
               end
             end
 
+            commit_memory_ports if respond_to?(:commit_memory_ports)
             @_pending_sequential_blocks = []
-            @_pending_rising_clocks = {}
             @_sampled_inputs = nil
 
             # Output state values (to both outputs and internal signals)
@@ -443,22 +434,18 @@ module RHDL
             end
 
             # Process memory async reads (combinational, uses current values)
-            process_memory_async_reads if respond_to?(:process_memory_async_reads)
-            process_memory_lookup_tables if respond_to?(:process_memory_lookup_tables)
+            settle_memory_outputs if respond_to?(:settle_memory_outputs)
 
             # Execute behavior block (combinational logic based on current state)
             self.class.execute_behavior_for_simulation(self) if self.class.respond_to?(:behavior_defined?) && self.class.behavior_defined?
           end
 
-          # Define propagate method - used when not doing two-phase propagation
-          # (for backwards compatibility and when component is not a subcomponent)
           define_method(:propagate) do
             _init_seq_state
+            # The hierarchy samples its root along with every descendant.
+            return propagate_subcomponents if @_decode_memory || (@local_dependency_graph && !@subcomponents.empty?)
 
-            # Propagate subcomponents first (if any)
-            if @local_dependency_graph && !@subcomponents.empty?
-              propagate_subcomponents
-            elsif @_derived_controls && self.class.behavior_defined?
+            if @_derived_controls && self.class.behavior_defined?
               # Hierarchies settle combinational logic before sampling. Do the
               # same for standalone components with derived clocks or resets.
               self.class.execute_behavior_for_simulation(self)

@@ -567,10 +567,71 @@ module RHDL
         end
       end
 
+      NO_MEMORY_CLOCKS = [].freeze
+
+      def memory_clocks
+        # Some components declare synthesis ports but use a custom Ruby
+        # model for storage and propagation. Only schedule DSL-owned RAM.
+        @_memory_clocks || NO_MEMORY_CLOCKS
+      end
+
+      # Memory-only components sample and commit in the same two phases as
+      # registers. Mixed components share the Sequential DSL's clock edges.
+      def sample_inputs
+        sample_memory_ports(sample_clock_edges(memory_clocks))
+      end
+
+      def update_outputs
+        commit_memory_ports
+      end
+
+      # Capture read values, write addresses and data before the first
+      # update. A synchronous read on a write edge sees the previous byte,
+      # as with the clocked load generated in MLIR.
+      def sample_memory_ports(rising)
+        return false if rising.empty?
+
+        lookup = ->(name) { signal_val(name) }
+        @_memory_reads = self.class._sync_reads.filter_map do |port|
+          next unless rising[port.clock] && (port.evaluate_enable(lookup) & 1) == 1
+
+          [port.output, mem_read(port.memory, signal_val(port.addr))]
+        end
+        @_memory_writes = self.class._sync_writes.filter_map do |port|
+          next unless rising[port.clock] && (port.evaluate_enable(lookup) & 1) == 1
+
+          [port.memory, signal_val(port.addr), signal_val(port.data), self.class._memories[port.memory].width]
+        end
+        @_memory_reads.any? || @_memory_writes.any?
+      end
+
+      def commit_memory_ports
+        @_memory_reads&.each { |output, value| out_set(output, value) }
+        @_memory_writes&.each { |memory, addr, data, width| mem_write(memory, addr, data, width) }
+        @_memory_reads = @_memory_writes = nil
+      end
+
+      def settle_memory_outputs
+        process_memory_async_reads unless self.class._async_reads.empty?
+        process_memory_lookup_tables unless self.class._lookup_tables.empty?
+      end
+
+      # Keep this method on the module so the Behavior DSL's propagate
+      # can delegate to it via super. Decode addresses and enables before
+      # sampling and settle asynchronous outputs after the commit.
+      def propagate
+        return propagate_subcomponents if (@local_dependency_graph && !@subcomponents.empty?) ||
+                                          self.class.behavior_defined?
+
+        update_outputs if !memory_clocks.empty? && sample_inputs
+        settle_memory_outputs
+      end
+
       # Instance methods for simulation
       included do
         # Initialize memory arrays and load contents if provided
         def initialize_memories
+          @_memory_clocks = (self.class._sync_writes + self.class._sync_reads).map(&:clock).uniq.freeze
           @_memory_arrays = {}
           self.class._memories.each do |name, mem_def|
             @_memory_arrays[name] = mem_def.initial_values.dup
@@ -635,22 +696,6 @@ module RHDL
           initialize_memories
         end
 
-        # Process sync writes - called before sequential state updates
-        # This uses current register values before they are updated
-        def process_memory_sync_writes(rising_clocks)
-          signal_lookup = ->(name) { signal_val(name) }
-
-          self.class._sync_writes.each do |write_def|
-            enable_val = write_def.evaluate_enable(signal_lookup)
-            if rising_clocks[write_def.clock] && (enable_val & 1) == 1
-              addr = signal_val(write_def.addr)
-              data = signal_val(write_def.data)
-              mem_def = self.class._memories[write_def.memory]
-              mem_write(write_def.memory, addr, data, mem_def.width)
-            end
-          end
-        end
-
         # Process async reads - uses current values (combinational)
         def process_memory_async_reads
           signal_lookup = ->(name) { signal_val(name) }
@@ -664,23 +709,6 @@ module RHDL
             else
               out_set(read_def.output, 0)
             end
-          end
-        end
-
-        # Process sync reads - registered output on clock edge (for BRAM inference)
-        def process_memory_sync_reads(rising_clocks)
-          signal_lookup = ->(name) { signal_val(name) }
-
-          self.class._sync_reads.each do |read_def|
-            next unless rising_clocks[read_def.clock]
-
-            enable_val = read_def.evaluate_enable(signal_lookup)
-            if (enable_val & 1) == 1
-              addr = signal_val(read_def.addr)
-              value = mem_read(read_def.memory, addr)
-              out_set(read_def.output, value)
-            end
-            # Note: When enable is low, output retains previous value (registered)
           end
         end
 
@@ -698,41 +726,6 @@ module RHDL
               out_set(output_name, value)
             end
           end
-        end
-
-        # Default propagate for memory DSL components (only used if Sequential DSL is NOT included)
-        def propagate
-          # If Sequential DSL is included, it handles the propagate and calls our methods
-          return if self.class.respond_to?(:sequential_defined?) && self.class.sequential_defined?
-
-          # Handle sync writes and reads on rising edge
-          # First, detect rising edges for all clocks ONCE
-          @_prev_clk ||= {}
-          rising_clocks = {}
-
-          # Collect all clocks from sync writes and reads
-          all_sync_ops = self.class._sync_writes + self.class._sync_reads
-          all_sync_ops.each do |op_def|
-            clock = op_def.clock
-            next if rising_clocks.key?(clock)  # Already checked this clock
-
-            clk_val = in_val(clock)
-            prev = @_prev_clk[clock] || 0
-            rising_clocks[clock] = (prev == 0 && clk_val == 1)
-            @_prev_clk[clock] = clk_val
-          end
-
-          # Process sync writes
-          process_memory_sync_writes(rising_clocks)
-
-          # Process sync reads (registered output)
-          process_memory_sync_reads(rising_clocks)
-
-          # Handle async reads
-          process_memory_async_reads
-
-          # Handle lookup tables
-          process_memory_lookup_tables
         end
       end
     end

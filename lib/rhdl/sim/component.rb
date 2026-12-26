@@ -148,6 +148,7 @@ module RHDL
         @inputs[name] = wire
         wire.on_change do |_|
           next if self.class.respond_to?(:sequential_defined?) && self.class.sequential_defined?
+          next if respond_to?(:memory_clocks) && !memory_clocks.empty?
           next if @subcomponents && !@subcomponents.empty?
 
           propagate
@@ -184,13 +185,9 @@ module RHDL
         end
       end
 
-      # Propagate sub-components using Verilog-style two-phase semantics
-      # This ensures proper non-blocking assignment behavior for sequential components:
-      # 1. Propagate combinational components until stable
-      # 2. Execute parent's behavior block (sets combinational outputs like latch wires)
-      # 3. All sequential components sample their inputs simultaneously
-      # 4. All sequential components update their outputs
-      # 5. Repeat until stable (but behavior only runs when there's a rising edge)
+      # Settle combinational paths, sample every pending register and
+      # RAM port, then publish all updates before settling again. A parent
+      # and its children must see each other's values from before the edge.
       def propagate_subcomponents
         max_iterations = 100
 
@@ -208,9 +205,26 @@ module RHDL
       end
 
       def sequential_component_node?(component)
+        return true if component.respond_to?(:memory_clocks) && !component.memory_clocks.empty?
+
         component.respond_to?(:sample_inputs) &&
           component.class.respond_to?(:sequential_defined?) &&
           component.class.sequential_defined?
+      end
+
+      # A register and one or more memory ports may share a clock. Detect
+      # that edge once per component, before any register or RAM is updated.
+      def sample_clock_edges(clocks)
+        @_prev_clk_by_name ||= {}
+        rising = {}
+        clocks.each do |clock|
+          value = resolve_wire(clock)&.get || 0
+          # An inverted clock can start high without having seen an edge.
+          prior = @_prev_clk_by_name.fetch(clock) { @inputs.key?(clock) ? 0 : value }
+          rising[clock] = true if prior == 0 && value == 1
+          @_prev_clk_by_name[clock] = value
+        end
+        rising
       end
 
       def component_state_snapshot
@@ -259,6 +273,7 @@ module RHDL
       end
 
       def settle_behavior(component)
+        component.settle_memory_outputs if component.respond_to?(:settle_memory_outputs)
         return unless component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
 
         component.execute_behavior if behavior_changed?(component)
@@ -274,14 +289,11 @@ module RHDL
           settle_behavior(component)
 
           component.instance_variable_get(:@subcomponents)&.each_value do |sub|
-            if sequential_component_node?(sub)
-              # Sequential descendants hold their current state during the
-              # settle phase. If they also expose combinational behavior,
-              # refresh that behavior without advancing the clocked state.
-              settle_behavior(sub)
-            elsif sub.instance_variable_defined?(:@subcomponents) &&
-                  sub.instance_variable_get(:@subcomponents)&.any?
+            if sub.instance_variable_get(:@subcomponents)&.any?
               stabilize_component_hierarchy(sub, max_iterations: max_iterations)
+            elsif sequential_component_node?(sub)
+              # Clocked leaves may also expose combinational outputs.
+              settle_behavior(sub)
             elsif behavior_changed?(sub)
               sub.propagate
             end
@@ -295,13 +307,11 @@ module RHDL
       end
 
       def collect_component_rising_edges(component, rising_edges)
+        # A hierarchy can contain registers at every level, including the
+        # root. Sample every level before publishing any new value.
+        rising_edges << component if sequential_component_node?(component) && component.sample_inputs
         component.instance_variable_get(:@subcomponents)&.each_value do |sub|
-          if sequential_component_node?(sub)
-            rising_edges << sub if sub.sample_inputs
-          elsif sub.instance_variable_defined?(:@subcomponents) &&
-                sub.instance_variable_get(:@subcomponents)&.any?
-            collect_component_rising_edges(sub, rising_edges)
-          end
+          collect_component_rising_edges(sub, rising_edges)
         end
       end
 
