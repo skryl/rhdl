@@ -49,6 +49,18 @@ module RHDL
             )
           end
 
+          # Expose the original RTL closure and staged include paths for
+          # independent reference simulation, without raising the design.
+          def stage_verilog(workspace:)
+            workspace = File.expand_path(workspace)
+            FileUtils.mkdir_p(workspace)
+            diagnostics = []
+            result = prepare_import_source_tree(workspace, diagnostics: diagnostics, command_log: [])
+            raise "AO486 source preparation failed: #{diagnostics.join("\n")}" unless result[:success]
+
+            prepare_workspace(workspace, strategy: :tree)
+          end
+
           private
 
           def prepare_workspace(workspace, strategy:, force_stub_modules: TREE_FORCE_STUB_MODULES)

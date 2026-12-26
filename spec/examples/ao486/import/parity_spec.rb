@@ -3,9 +3,9 @@
 require 'spec_helper'
 require 'tmpdir'
 require 'fileutils'
-require 'open3'
 
 require_relative '../../../../examples/ao486/utilities/import/system_importer'
+require_relative '../../../../examples/ao486/utilities/runners/verilator_runner'
 
 RSpec.describe 'AO486 import parity (stubbed system baseline)' do
   INPUT_WIDTHS = {
@@ -170,119 +170,6 @@ RSpec.describe 'AO486 import parity (stubbed system baseline)' do
     value.to_i & mask
   end
 
-  def parse_trace(stdout)
-    stdout.lines.filter_map do |line|
-      next unless line.start_with?('sample ')
-
-      fields = line.strip.split(' ')
-      pairs = fields.drop(2)
-      sample = {}
-      pairs.each do |pair|
-        key, value = pair.split('=')
-        sample[key.to_sym] = value.to_i
-      end
-      sample
-    end
-  end
-
-  def verilator_cpp_for_vectors
-    output_formats = OUTPUT_WIDTHS.keys.map { |name| "#{name}=%llu" }.join(' ')
-    output_values = OUTPUT_WIDTHS.keys.map { |name| "(unsigned long long)dut->#{name}" }.join(",\n      ")
-
-    cases = vectors.each_with_index.map do |vector, idx|
-      assigns = INPUT_WIDTHS.keys.map do |name|
-        value = normalize(vector.fetch(name), INPUT_WIDTHS.fetch(name))
-        "      dut->#{name} = #{value}ULL;"
-      end.join("\n")
-
-      <<~CPP
-        case #{idx}:
-#{assigns}
-          break;
-      CPP
-    end.join("\n")
-
-    <<~CPP
-      #include "Vsystem.h"
-      #include "verilated.h"
-      #include <cstdio>
-
-      static void apply_vector(Vsystem* dut, int idx) {
-        switch (idx) {
-      #{cases}
-          default:
-            break;
-        }
-      }
-
-      static void print_outputs(Vsystem* dut, int idx) {
-        std::printf("sample %d #{output_formats}\\n", idx,
-          #{output_values});
-      }
-
-      int main(int argc, char** argv) {
-        Verilated::commandArgs(argc, argv);
-        Vsystem* dut = new Vsystem();
-
-        const int sample_count = #{vectors.length};
-        for (int i = 0; i < sample_count; ++i) {
-          apply_vector(dut, i);
-          dut->eval();
-          print_outputs(dut, i);
-        }
-
-        dut->final();
-        delete dut;
-        return 0;
-      }
-    CPP
-  end
-
-  def run_verilator_trace(wrapper_path:, workspace:)
-    obj_dir = File.join(workspace, 'obj_dir')
-    cpp_path = File.join(workspace, 'parity_tb.cpp')
-
-    File.write(cpp_path, verilator_cpp_for_vectors)
-
-    verilator_cmd = [
-      'verilator',
-      '--cc',
-      '--top-module', 'system',
-      '--x-assign', '0',
-      '--x-initial', '0',
-      '-Wno-fatal',
-      '-Wno-UNOPTFLAT',
-      '-Wno-PINMISSING',
-      '-Wno-WIDTHEXPAND',
-      '-Wno-WIDTHTRUNC',
-      '--Mdir', obj_dir,
-      wrapper_path,
-      '--exe', cpp_path
-    ]
-    stdout, stderr, status = Open3.capture3(*verilator_cmd)
-    expect(status.success?).to be(true), "Verilator compile failed:\n#{stdout}\n#{stderr}"
-
-    make_stdout, make_stderr, make_status = Open3.capture3('make', '-C', obj_dir, '-f', 'Vsystem.mk')
-    expect(make_status.success?).to be(true), "Verilator make failed:\n#{make_stdout}\n#{make_stderr}"
-
-    bin_path = File.join(obj_dir, 'Vsystem')
-    run_stdout, run_stderr, run_status = Open3.capture3(bin_path)
-    expect(run_status.success?).to be(true), "Verilator run failed:\n#{run_stdout}\n#{run_stderr}"
-
-    parse_trace(run_stdout).map do |sample|
-      OUTPUT_WIDTHS.each_with_object({}) do |(name, width), acc|
-        acc[name] = normalize(sample.fetch(name), width)
-      end
-    end
-  end
-
-  def run_ir_trace(normalized_mlir_path:)
-    backend = AO486SpecSupport::IRBackendHelper.preferred_ir_backend
-    raise 'IR compiler/JIT backend unavailable' unless backend
-
-    run_ir_trace_with_backend(normalized_mlir_path: normalized_mlir_path, backend: backend)
-  end
-
   def run_ir_trace_with_backend(normalized_mlir_path:, backend:)
     raised = RHDL::Codegen.raise_circt_components(
       File.read(normalized_mlir_path),
@@ -334,7 +221,11 @@ RSpec.describe 'AO486 import parity (stubbed system baseline)' do
         wrapper_path = File.join(workspace, 'import_all.sv') unless File.exist?(wrapper_path)
         expect(File.exist?(wrapper_path)).to be(true)
 
-        source_trace = run_verilator_trace(wrapper_path: wrapper_path, workspace: workspace)
+        source_trace = RHDL::Examples::AO486::VerilatorRunner.run_system_vectors(
+          wrapper_path: wrapper_path, work_dir: workspace,
+          inputs: INPUT_WIDTHS, outputs: OUTPUT_WIDTHS, vectors: vectors
+        )
+        expect(source_trace.length).to eq(vectors.length)
         available_ir_backends.each do |backend|
           target_trace = run_ir_trace_with_backend(
             normalized_mlir_path: result.normalized_core_mlir_path,

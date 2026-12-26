@@ -9,12 +9,15 @@ require 'rhdl/codegen/verilog/sim/verilog_simulator'
 require 'fiddle'
 
 require_relative 'hdl_runner'
+require_relative 'verilator_parity'
 require_relative '../import/cpu_importer'
 
 module RHDL
   module Examples
     module AO486
       class VerilatorRunner < HdlRunner
+        extend VerilatorParity
+
         DEFAULT_MAX_CYCLES = IrRunner::PARITY_DEFAULT_MAX_CYCLES
         BUILD_ROOT = File.expand_path('../../.verilator_build', __dir__)
         attr_reader :binary_path
@@ -84,17 +87,10 @@ module RHDL
           end
         end
 
-        def self.build_from_cleaned_mlir(mlir_text, work_dir:, threads: 1)
-          new(headless: true, threads: threads).tap do |runner|
-            runner.send(:build_imported_parity!, mlir_text, work_dir: work_dir)
-          end
-        end
-
-        def initialize(threads: 1, **kwargs)
+        def initialize(threads: 1, parity_binary: nil, **kwargs)
           @threads = RHDL::Codegen::Verilog::VerilogSimulator.normalize_threads(threads)
           super(runner_backend: :verilator, **kwargs)
-          @work_dir = nil
-          @binary_path = nil
+          @binary_path = parity_binary
         end
 
         def run_fetch_words(max_cycles: DEFAULT_MAX_CYCLES)
@@ -148,58 +144,10 @@ module RHDL
 
         private
 
-        def build_imported_parity!(mlir_text, work_dir:)
-          @work_dir = File.expand_path(work_dir)
-          FileUtils.mkdir_p(@work_dir)
-
-          mlir_path = File.join(@work_dir, 'cpu_parity.mlir')
-          verilog_path = File.join(@work_dir, 'cpu_parity.v')
-          cpp_path = File.join(@work_dir, 'cpu_parity_tb.cpp')
-          obj_dir = File.join(@work_dir, 'obj_dir')
-
-          File.write(mlir_path, mlir_text)
-
-          firtool_stdout, firtool_stderr, firtool_status = Open3.capture3(
-            'firtool',
-            mlir_path,
-            '--verilog',
-            '-o',
-            verilog_path
-          )
-          unless firtool_status.success?
-            raise "firtool export failed:\n#{firtool_stdout}\n#{firtool_stderr}"
-          end
-
-          File.write(cpp_path, verilator_harness_cpp)
-
-          verilator_cmd = [
-            'verilator',
-            '--cc',
-            '--top-module', 'ao486',
-            '--x-assign', '0',
-            '--x-initial', '0',
-            '-Wno-fatal',
-            '-Wno-UNOPTFLAT',
-            '-Wno-PINMISSING',
-            '-Wno-WIDTHEXPAND',
-            '-Wno-WIDTHTRUNC',
-            '--Mdir', obj_dir,
-            verilog_path,
-            '--exe', cpp_path
-          ]
-          stdout, stderr, status = Open3.capture3(*verilator_cmd)
-          raise "Verilator compile failed:\n#{stdout}\n#{stderr}" unless status.success?
-
-          make_stdout, make_stderr, make_status = Open3.capture3('make', '-C', obj_dir, '-f', 'Vao486.mk')
-          raise "Verilator make failed:\n#{make_stdout}\n#{make_stderr}" unless make_status.success?
-
-          @binary_path = File.join(obj_dir, 'Vao486')
-        end
-
         def run_harness(max_cycles:)
           raise 'Verilator binary not built' unless @binary_path && File.exist?(@binary_path)
 
-          memory_path = File.join(@work_dir, 'memory_init.txt')
+          memory_path = File.join(File.dirname(@binary_path), 'memory_init.txt')
           write_memory_file(memory_path)
 
           stdout, stderr, status = Open3.capture3(@binary_path, memory_path, max_cycles.to_i.to_s)
@@ -278,7 +226,7 @@ module RHDL
           Array.new(4) { |idx| (word >> (idx * 8)) & 0xFF }
         end
 
-        def verilator_harness_cpp
+        private_class_method def self.verilator_harness_cpp
           <<~CPP
             #include "Vao486.h"
             #include "verilated.h"

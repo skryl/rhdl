@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 require_relative 'support'
 
 RSpec.describe 'AO486 runner interface' do
@@ -17,6 +18,31 @@ RSpec.describe 'AO486 runner interface' do
     ao486_runner_classes.each_value do |runner_class|
       missing = Ao486IntegrationSupport::REQUIRED_RUNNER_METHODS.reject { |method| runner_class.instance_methods.include?(method) }
       expect(missing).to eq([]), "#{runner_class} missing #{missing.join(', ')}"
+    end
+  end
+
+  it 'rejects invalid system identifiers and unsupported vector widths before compiling' do
+    runner = ao486_runner_classes.fetch(:verilator)
+    [{ 'invalid.name' => 1 }, { bus: 65 }, { bus: 0 }].each do |inputs|
+      expect do
+        runner.run_system_vectors(wrapper_path: 'unused.v', work_dir: '.', inputs: inputs,
+                                  outputs: { y: 1 }, vectors: [])
+      end.to raise_error(ArgumentError, /Invalid system port/)
+    end
+  end
+
+  it 'transfers full unsigned 64-bit vectors through the Verilator system runner' do
+    skip 'Verilator not available' unless HdlToolchain.verilator_available?
+
+    Dir.mktmpdir('ao486_vectors') do |dir|
+      wrapper = File.join(dir, 'system.v')
+      File.write(wrapper, 'module system(input [63:0] a, output [63:0] y); assign y = a; endmodule')
+      values = [0, 1 << 63, (1 << 64) - 1, 3]
+      samples = ao486_runner_classes.fetch(:verilator).run_system_vectors(
+        wrapper_path: wrapper, work_dir: dir, inputs: { a: 64 }, outputs: { y: 64 },
+        vectors: values.map { |a| { a: a } }
+      )
+      expect(samples).to eq(values.map { |y| { y: y } })
     end
   end
 
