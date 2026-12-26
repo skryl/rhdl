@@ -82,11 +82,25 @@ module RHDL
             span = result.module_spans.fetch(mod.name.to_s)
             [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
           end
-          [result, new(entries, assembly: source)]
+          design = new(entries, assembly: source)
+          if block_given?
+            wrapper = yield design
+            unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == root.name.to_s }
+              raise ArgumentError, "Wrapper must instantiate imported top #{root.name}"
+            end
+
+            # Preserve the imported bodies verbatim. The new top must
+            # type-check against their actual port lists as a single unit.
+            design = new(entries + [[wrapper, nil]])
+          end
+          [result, design]
         end
 
-        def self.from_mlir(text, top: nil)
-          result, design = import_mlir(text, top: top)
+        # A caller may build a wrapper around the frozen imported design.
+        # Keep the root of the original design as the source of the port
+        # types, even if a separately raised class is available.
+        def self.from_mlir(text, top: nil, &wrapper)
+          result, design = import_mlir(text, top: top, &wrapper)
           return design if design
 
           errors = result.diagnostics.map(&:message)

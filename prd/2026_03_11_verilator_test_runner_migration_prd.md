@@ -6,18 +6,10 @@ In Progress - 2026-03-11
 
 ## Context
 
-The SPARC64 test tree now runs real Verilator execution through the public
-runner surface:
-
-- `RHDL::Examples::SPARC64::HeadlessRunner`
-- `RHDL::Examples::SPARC64::VerilatorRunner`
-
-But this is not yet true repo-wide. A review of the current spec tree still
-shows bespoke Verilator harness usage in several subsystems, especially import
-parity tests that build ad hoc Verilator binaries or use custom runtime glue.
-
-We want the test surface to converge on public runner APIs instead of custom
-Verilator harnesses.
+SPARC64 established a public runner for full systems. The remaining
+AO486 and Game Boy import specs had their own compilation and capture
+code. This duplicated source selection and made their parity results
+harder to compare with the command-line runners.
 
 ## Goals
 
@@ -36,45 +28,19 @@ Verilator harnesses.
 3. Forcing cross-subsystem API convergence without first inventorying what the
    tests actually need from the harness.
 
-## Current Inventory
+## Runner inventory
 
-### Clean In SPARC64
+| Scope | How tests drive Verilator |
+| --- | --- |
+| AO486 | The public `VerilatorRunner` builds staged Verilog and cleaned MLIR. Fetch, step and architecture checks use the headless runner. System vector tests use the runner's vector API. |
+| Game Boy | `headless_runtime_support.rb` selects staged, normalized and regenerated Verilog through `HeadlessRunner`. The same capture code drives the compiled IR and Arcilator legs. |
+| MOS6502 | Karateka uses `HeadlessRunner.new(mode: :verilog)` for the Verilator trace. |
+| SPARC64 | Full systems use `HeadlessRunner` or `VerilatorRunner`. A component-level harness in `spec/support/sparc64/parity_helper.rb` drives generated input vectors for individual modules. |
+| Direct runner tests | Apple II and Game Boy runner and CLI tests exercise their public `VerilogRunner` classes. The RISC-V harness also uses that class to compare thread counts and backend state. |
 
-- `spec/examples/sparc64/runners/verilator_runner_smoke_spec.rb`
-  now uses `RHDL::Examples::SPARC64::VerilatorRunner` directly.
-- Remaining `adapter_factory` use in
-  `spec/examples/sparc64/runners/verilator_runner_spec.rb`
-  is a unit seam test, not a custom Verilator harness.
-
-### Remaining Bespoke Verilator Harnesses
-
-- AO486
-  - `spec/examples/ao486/import/parity_spec.rb`
-  - `spec/examples/ao486/import/runtime_cpu_fetch_parity_spec.rb`
-  - `spec/examples/ao486/import/runtime_cpu_fetch_correctness_spec.rb`
-  - `spec/examples/ao486/import/runtime_cpu_step_parity_spec.rb`
-  - `spec/examples/ao486/import/runtime_cpu_arch_state_parity_spec.rb`
-  - `spec/examples/ao486/import/cpu_parity_verilator_runtime_spec.rb`
-  - These use `CpuParityVerilatorRuntime` and/or direct `verilator` command
-    execution instead of a public headless/verilator runner.
-
-- GameBoy
-  - `spec/examples/gameboy/import/runtime_parity_3way_verilator_spec.rb`
-  - `spec/examples/gameboy/import/runtime_parity_3way_spec.rb`
-  - `spec/examples/gameboy/import/behavioral_ir_compiler_spec.rb`
-  - These define `write_verilator_trace_harness`, `collect_verilator_trace`,
-    and build ad hoc `verilator_obj` trees.
-
-### Direct Runner Usage That May Need Policy Review
-
-- MOS6502
-  - `spec/examples/mos6502/integration/karateka_divergence_spec.rb`
-  - Uses `VerilogRunner` directly, but not a custom Verilator compile path.
-
-- Apple2 / GameBoy / RISCV
-  - Several specs instantiate `VerilogRunner` directly.
-  - These are not bespoke harnesses, but we may still want to standardize on
-    `VerilatorRunner` naming or `HeadlessRunner` where appropriate.
+The remaining `--cc` invocation in the specs belongs to the SPARC64
+component harness. It takes arbitrary ports and an input vector plan.
+A CPU runner cannot exercise that interface.
 
 ## Phased Plan
 
@@ -154,3 +120,14 @@ Verilator harnesses.
 2. SPARC64 remains green on the public `VerilatorRunner` path.
 3. The remaining migration work is tracked by subsystem instead of being hidden
    inside ad hoc test helpers.
+
+## Implementation checklist
+
+- [x] Identify runner interfaces for full systems and retain isolated
+  component vector tests.
+- [x] Move AO486 source selection, compilation and capture into the
+  example runners.
+- [x] Use the Game Boy headless runner for trace and frame capture.
+- [x] Select MOS6502 through the headless runner. Retain direct calls
+  in tests of the runner and its command-line options.
+- [ ] Verify the real example paths together in the opt-in suite.

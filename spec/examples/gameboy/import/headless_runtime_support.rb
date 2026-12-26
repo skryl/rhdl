@@ -152,6 +152,11 @@ module GameboyImportHeadlessRuntimeSupport
         hdl_dir: out_dir,
         top: top
       )
+    when :arcilator_core
+      require_relative '../../../../examples/gameboy/utilities/runners/arcilator_runner'
+      RHDL::Examples::GameBoy::ArcilatorRunner.new(
+        hdl_dir: out_dir, top: top, use_core_mlir: true, jit: false
+      )
     when :arcilator
       RHDL::Examples::GameBoy::HeadlessRunner.new(
         mode: :arcilator,
@@ -165,7 +170,7 @@ module GameboyImportHeadlessRuntimeSupport
   end
 
   def with_headless_runner(leg:, out_dir:, top: DEFAULT_IMPORT_TOP)
-    if leg.to_sym == :arcilator
+    if %i[arcilator arcilator_core].include?(leg.to_sym)
       with_env('RHDL_GAMEBOY_ARC_OBJECT_COMPILER' => 'llc') do
         runner = build_headless_runner_for_leg(leg: leg, out_dir: out_dir, top: top)
         yield runner

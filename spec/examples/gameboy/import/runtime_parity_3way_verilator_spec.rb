@@ -5,7 +5,7 @@ require 'tmpdir'
 
 require_relative './headless_runtime_support'
 
-RSpec.describe 'GameBoy mixed import runtime parity (HeadlessRunner/VerilatorRunner/VerilatorRunner/VerilatorRunner)', slow: true do
+RSpec.describe 'GameBoy mixed import runtime parity (staged, normalized and regenerated Verilog)', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
   max_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_VERILATOR_PARITY_MAX_CYCLES', '4000000'))

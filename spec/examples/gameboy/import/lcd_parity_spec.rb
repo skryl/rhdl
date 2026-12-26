@@ -21,14 +21,8 @@ RSpec.describe 'Imported Game Boy LCD pixel sampling', slow: true do
     ].pack('C*').ljust(256, "\0")
   end
 
-  it 'draws alternating pixels on every row in staged, normalized, raised and Arcilator models', timeout: 3600 do
-    require_reference_tree!
-    %w[ghdl circt-verilog verilator].each { |tool| require_tool!(tool) }
-    require_arcilator_aot_toolchain!
-    out_dir, workspace = stable_import_dirs('gameboy_lcd_parity')
-    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
-
-    %i[staged normalized raised arcilator].each do |leg|
+  def expect_stripes(out_dir, legs)
+    legs.each do |leg|
       with_headless_runner(leg: leg, out_dir: out_dir) do |headless|
         headless.load_boot_rom(stripe_boot_rom)
         headless.load_rom("\0" * 32_768)
@@ -36,11 +30,32 @@ RSpec.describe 'Imported Game Boy LCD pixel sampling', slow: true do
         headless.run_steps(1_200_000)
         expect(headless.frame_count).to eq(2), "frame count for #{leg}"
         pixels = headless.read_framebuffer
-        expect(pixels.length).to eq(144)
+        expect(pixels.length).to eq(144), "row count for #{leg}"
         pixels.each_with_index do |line, row|
           expect(line).to eq([2, 3] * 80), "#{leg} row #{row} was not the expected stripe pattern"
         end
       end
     end
+  end
+
+  it 'draws alternating pixels on every row in staged, normalized, raised and Arcilator models', timeout: 3600 do
+    require_reference_tree!
+    %w[ghdl circt-verilog verilator].each { |tool| require_tool!(tool) }
+    require_arcilator_aot_toolchain!
+    out_dir, workspace = stable_import_dirs('gameboy_lcd_parity')
+    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
+    expect_stripes(out_dir, %i[staged normalized raised arcilator])
+  end
+
+  # A blank LCD during the standard boot sequence can hide pixel errors
+  # even when all models agree on the frame hash.
+  it 'draws every pixel through the saved CIRCT core and native compiler', timeout: 3600 do
+    require_reference_tree!
+    %w[ghdl circt-verilog].each { |tool| require_tool!(tool) }
+    require_arcilator_aot_toolchain!
+    require_ir_compiler!
+    out_dir, workspace = stable_import_dirs('gameboy_core_lcd_parity')
+    import_gameboy!(out_dir: out_dir, workspace: workspace)
+    expect_stripes(out_dir, %i[arcilator_core ir])
   end
 end

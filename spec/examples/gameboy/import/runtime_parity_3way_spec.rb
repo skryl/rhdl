@@ -12,7 +12,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (Verilator, Arcilator and co
   trace_cycles = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_CYCLES', '16384'))
   trace_sample_every = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_SAMPLE_EVERY', '128'))
   trace_compare_limit = Integer(ENV.fetch('RHDL_GAMEBOY_RUNTIME_PARITY_TRACE_COMPARE_LIMIT', trace_cycles.fdiv(trace_sample_every).ceil))
-  parity_legs = %i[staged normalized arcilator ir].freeze
+  parity_legs = %i[staged normalized arcilator arcilator_core ir].freeze
 
   def require_non_verilator_parity_enabled!
     return if ENV['RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY'] == '1'
@@ -26,7 +26,7 @@ RSpec.describe 'GameBoy mixed import runtime parity (Verilator, Arcilator and co
     warn("[gameboy/import/runtime_parity_3way] #{label}")
   end
 
-  it 'matches standard headless traces and video snapshots across staged and normalized Verilator, Arcilator and compiled IR', timeout: 10_800 do
+  it 'matches standard headless traces and video snapshots across staged and normalized Verilator, staged and core Arcilator and compiled IR', timeout: 10_800 do
     require_non_verilator_parity_enabled!
     require_reference_tree!
     require_tool!('ghdl')

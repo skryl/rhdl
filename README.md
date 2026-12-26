@@ -373,9 +373,10 @@ Nintendo Game Boy emulation based on MiSTer reference, supporting DMG, GBC, and 
 rhdl examples gameboy cpu_instrs.gb            # Run test ROM
 rhdl examples gameboy --demo                   # Run demo display
 rhdl examples gameboy --pop                    # Load Prince of Persia ROM
-rhdl examples gameboy --mode verilog --verilog-dir examples/gameboy/import --top Gameboy --pop
-rhdl examples gameboy game.gb --audio          # Enable audio
+rhdl examples gameboy --audio game.gb          # Enable audio
 rhdl examples gameboy import                   # Regenerate examples/gameboy/import from the reference HDL
+rhdl examples gameboy --mode verilog --source examples/gameboy/import --top Gameboy --pop
+rhdl examples gameboy --mode circt --source examples/gameboy/import --use-normalized-source --pop
 ```
 
 ### RISC-V RV32I

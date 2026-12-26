@@ -11,6 +11,14 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
     end
   end
 
+  it 'drives Arcilator from the saved core without reimporting staged Verilog' do
+    require_relative '../../../../examples/gameboy/utilities/runners/arcilator_runner'
+    expect(RHDL::Examples::GameBoy::ArcilatorRunner).to receive(:new).with(hash_including(
+      hdl_dir: 'imported', use_core_mlir: true, jit: false
+    ))
+    helper.build_headless_runner_for_leg(leg: :arcilator_core, out_dir: 'imported')
+  end
+
   it 'explicitly selects normalized firtool output for the normalized comparison' do
     expect(RHDL::Examples::GameBoy::HeadlessRunner).to receive(:new).with(hash_including(
       mode: :verilog, use_normalized_verilog: true

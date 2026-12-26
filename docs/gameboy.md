@@ -11,7 +11,7 @@ The Game Boy emulation consists of:
 - **PPU**: Pixel Processing Unit with background, window, and sprite rendering
 - **APU**: Audio Processing Unit with 4 sound channels
 - **Memory Controllers**: MBC1, MBC2, MBC3, MBC5 mapper support
-- **Multiple Backends**: HDL, IR-level, and Verilator simulation
+- **Simulation backends** include Ruby, the native IR engines, Verilator and Arcilator
 
 ## Quick Start
 
@@ -19,13 +19,13 @@ The Game Boy emulation consists of:
 
 ```bash
 # Run with test ROM
-rhdl examples gameboy --rom cpu_instrs.gb
+rhdl examples gameboy cpu_instrs.gb
 
 # Run demo display
 rhdl examples gameboy --demo
 
 # Enable audio output
-rhdl examples gameboy --rom game.gb --audio
+rhdl examples gameboy --audio game.gb
 ```
 
 ### Importing the Reference Design
@@ -43,16 +43,18 @@ bundle exec ruby examples/gameboy/bin/gb import --no-keep-structure
 # Keep the import workspace for debugging
 bundle exec ruby examples/gameboy/bin/gb import --workspace tmp/gameboy_ws --keep-workspace
 
-# Import with the simulation-safe stub profile used by runtime parity flows
+# Optionally stub the subsystems disabled by the wrapper
 bundle exec ruby examples/gameboy/bin/gb import --auto-stub-modules
 
 # Allow the importer to write output/report artifacts without strict failure
 bundle exec ruby examples/gameboy/bin/gb import --no-strict
 ```
 
-The import command regenerates `examples/gameboy/import` by default and writes an import report to `examples/gameboy/import/import_report.json`.
-By default it preserves the original source directory structure in the raised RHDL output; use `--no-keep-structure` to keep the raised files flat.
-`--auto-stub-modules` opt-ins to the simulation-safe stub profile for wrapper-disabled subsystems (`gb_savestates`, `gb_statemanager`, `sprites_extra`). Leave it off for raw import/equivalence workflows.
+The import command regenerates `examples/gameboy/import` and writes
+`import_report.json` in that directory. It preserves the original source
+directory layout by default. Use `--no-keep-structure` for flat output.
+`--auto-stub-modules` replaces `gb_savestates`, `gb_statemanager` and
+`sprites_extra`. The parity suite uses the default import with no stubs.
 
 To run the imported Game Boy design through the same staged Verilator path used by the parity tests:
 
@@ -81,23 +83,21 @@ bundle exec ruby examples/gameboy/bin/gb \
   --pop
 ```
 
-### Emulator Command Line Options
+### Runtime parity
 
-```
-Usage: rhdl examples gameboy [options] [rom.gb]
+The opt-in test builds the reference design, runs the same ROM for
+four million cycles per backend and compares 128 boot samples, final CPU
+state and completed LCD frames. It runs Verilator on both staged and
+normalized Verilog, Arcilator on both staged Verilog and the saved CIRCT
+core, and the native compiler on the raised design.
 
-Options:
-  --rom FILE            Load ROM file
-  --demo                Run built-in demo display
-  --gbc                 Force Game Boy Color mode
-  --sgb                 Force Super Game Boy mode
-  --audio               Enable audio output
-  --debug               Show CPU state in status line
-  --sim BACKEND         Simulation backend: ruby, jit, compile
-  --dry-run             Initialize but don't run
+```bash
+INCLUDE_SLOW_TESTS=1 RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY=1 \
+  bundle exec rspec spec/examples/gameboy/import/runtime_parity_3way_spec.rb
 ```
 
-For importer options, run `rhdl examples gameboy import --help` or `bin/gb import --help`.
+Use `rhdl examples gameboy --help` for emulator options and
+`rhdl examples gameboy import --help` for importer options.
 
 ## Architecture
 
@@ -441,28 +441,44 @@ Memory bank controller implementations.
 
 ## Simulation Backends
 
-### HDL Mode (Default)
-
-Cycle-accurate simulation using RHDL HDL components.
+The CLI defaults to `--mode ir --sim compile`. The native IR backends
+consume a compiled CIRCT design. The pure Ruby simulator still runs
+without the compiler toolchain.
 
 ```bash
-rhdl examples gameboy --sim ruby --rom game.gb
+rhdl examples gameboy --mode ruby game.gb
+rhdl examples gameboy --mode ir --sim interpret game.gb
+rhdl examples gameboy --mode ir --sim jit game.gb
+rhdl examples gameboy --mode ir --sim compile game.gb
+rhdl examples gameboy --mode verilog game.gb
+rhdl examples gameboy --mode circt --source examples/gameboy/import game.gb
 ```
 
-### IR Mode
+For imported designs, Verilator (`--mode verilog`) and Arcilator
+(`--mode circt`) use staged Verilog by default. Select firtool output
+with `--use-normalized-source` or regenerate from the raised design with
+`--use-rhdl-source`. Pass a ROM path as the final argument. Use
+`--headless --cycles 1000` for a bounded run.
 
-Gate-level intermediate representation simulation.
+The programmatic Arcilator runner can also bind the cartridge and boot
+ROM wrapper directly to the saved core. The wrapper and the original
+imported modules are verified together before ARC lowering.
 
-```bash
-rhdl examples gameboy --sim jit --rom game.gb
-```
+```ruby
+require 'rhdl'
+require_relative 'examples/gameboy/utilities/runners/arcilator_runner'
 
-### Verilator Mode
-
-High-performance Verilator-compiled simulation.
-
-```bash
-rhdl examples gameboy --sim verilator --rom game.gb
+runner = RHDL::Examples::GameBoy::ArcilatorRunner.new(
+  hdl_dir: 'examples/gameboy/import', top: 'Gameboy', use_core_mlir: true, jit: false
+)
+begin
+  runner.load_rom(File.binread('game.gb'))
+  runner.reset
+  runner.run_steps(1000)
+  p runner.cpu_state
+ensure
+  runner.close
+end
 ```
 
 ## Display Rendering

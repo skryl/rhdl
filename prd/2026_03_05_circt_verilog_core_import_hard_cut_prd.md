@@ -14,6 +14,17 @@ driver injection and generated parameter shims have been removed. The
 29 real Game Boy import and roundtrip checks passed. Runtime parity and
 final cross-system checks are tracked in the [design transition](2026_12_12_circt_design_transition_prd.md).
 
+## Runtime source selection
+
+The [Game Boy source-selection decision](2026_03_12_gameboy_runtime_verilog_source_selection_prd.md)
+keeps staged Verilog as a reference and the CLI default. The import gate
+requires a separate normalized Verilator comparison. Arcilator also has
+an explicit saved-core path. Only the wrapper is generated in that path.
+The original module bodies are verified with the wrapper and passed to
+ARC lowering without a second Verilog import. AO486's imported Verilator
+runner uses normalized Verilog. Its staged runner supplies an independent
+reference for parity checks.
+
 ## Context
 
 The current Verilog import path still routes through `circt-translate --import-verilog`, Moore, and the downstream LLHD/core path. That has forced a growing stack of ARC-specific rewrites, LLHD probing, compat fallback logic, and example-specific import workarounds.

@@ -20,9 +20,8 @@ module RHDL
   module Examples
     module GameBoy
       # Arcilator-based runner for imported Game Boy cores.
-      # This backend runs the imported `gb` MLIR directly instead of raising the
-      # generated wrapper back through RHDL, so it is useful for benchmarking
-      # the imported IR path on its own.
+      # Imported designs default to staged Verilog. Set use_core_mlir to
+      # lower the saved CIRCT core with just the generated board wrapper.
       class ArcilatorRunner
         include RHDL::Examples::GameBoy::Import::VerilogWrapper
 
@@ -295,7 +294,12 @@ module RHDL
           puts(message) if runner_verbose?
         end
 
-        def initialize(hdl_dir: nil, top: nil, use_staged_verilog: true, use_normalized_verilog: false, use_rhdl_source: false, jit: nil)
+        def initialize(hdl_dir: nil, top: nil, use_staged_verilog: true, use_normalized_verilog: false,
+                       use_rhdl_source: false, use_core_mlir: false, jit: nil)
+          if use_core_mlir && (use_normalized_verilog || use_rhdl_source)
+            raise ArgumentError, 'Choose one Game Boy source for Arcilator'
+          end
+          @use_core_mlir = !!use_core_mlir
           @import_root = resolve_import_root(hdl_dir)
           @requested_top = top&.to_s
           @use_staged_verilog = !!use_staged_verilog
@@ -689,7 +693,7 @@ module RHDL
         end
 
         def normalize_import_verilog_selection!
-          if @use_rhdl_source
+          if @use_rhdl_source || @use_core_mlir
             @use_staged_verilog = false
             @use_normalized_verilog = false
           elsif @use_normalized_verilog
@@ -701,7 +705,7 @@ module RHDL
         end
 
         def selected_import_verilog_path
-          return nil if @use_rhdl_source
+          return nil if @use_rhdl_source || @use_core_mlir
 
           @selected_import_verilog_path ||= begin
             candidates =
@@ -747,7 +751,7 @@ module RHDL
 
         def rhdl_source_digest
           @rhdl_source_digest ||= Digest::SHA1.hexdigest(
-            rhdl_source_dependency_paths.map { |path| "#{path}:#{File.mtime(path).to_i}:#{File.size(path)}" }.join('|')
+            rhdl_source_dependency_paths.map { |path| "#{path}:#{Digest::SHA1.file(path).hexdigest}" }.join('|')
           )[0, 12]
         end
 
@@ -800,6 +804,17 @@ module RHDL
           @wrapper_source_digest ||= selected_import_verilog_path && Digest::SHA1.file(selected_import_verilog_path).hexdigest[0, 12]
         end
 
+        def source_kind
+          return :rhdl if @use_rhdl_source
+          return :core_mlir unless selected_import_verilog_path
+
+          @use_staged_verilog ? :staged : :normalized
+        end
+
+        def wrapping_imported_core?
+          source_kind == :core_mlir && using_import_wrapper?
+        end
+
         def build_artifact_stem
           @build_artifact_stem ||= begin
             source_path = if @use_rhdl_source
@@ -817,7 +832,8 @@ module RHDL
               llvm_opt_level,
               llvm_threads.to_s,
               arcilator_split_funcs_threshold.to_s,
-              (@use_rhdl_source ? 'rhdl' : (@use_staged_verilog ? 'staged' : 'normalized')),
+              source_kind,
+              (rhdl_source_digest if wrapping_imported_core?),
               observe_flags.join(','),
               runner_source_digest
             ].join('|')
@@ -906,7 +922,7 @@ module RHDL
             (@use_rhdl_source ? nil : (selected_import_verilog_path || core_mlir_path)),
             *import_support_verilog_paths
           ].compact.select { |path| File.exist?(path) }
-          deps.concat(rhdl_source_dependency_paths) if @use_rhdl_source
+          deps.concat(rhdl_source_dependency_paths) if @use_rhdl_source || wrapping_imported_core?
 
           needs_rebuild =
             !File.exist?(jit_mode? ? jit_bc_path : lib_path) ||
@@ -925,6 +941,8 @@ module RHDL
                   include_wrapper: using_import_wrapper?,
                   log_path: log_path
                 )
+              elsif using_import_wrapper?
+                build_wrapped_core_mlir!(mlir_path: import_source_mlir_path)
               else
                 core_mlir_path
               end
@@ -992,6 +1010,23 @@ module RHDL
           return mlir_path if result[:success]
 
           raise "Imported Verilog -> MLIR conversion failed:\n#{result[:stdout]}\n#{result[:stderr]}"
+        end
+
+        # The cartridge and boot ROM attach to the generated wrapper.
+        # Bind it to the exact core saved by the importer so ARC sees
+        # the same hardware even if staged Verilog is also available.
+        def build_wrapped_core_mlir!(mlir_path:)
+          source = File.read(core_mlir_path)
+          design = RHDL::Codegen::CIRCT::Design.from_mlir(source, top: imported_core_top_name) do |imported|
+            children = { gb_core: imported.top }
+            if import_wrapper_info['uses_imported_speedcontrol']
+              children[:speed_ctrl] = imported.modules.find { |mod| mod.name.to_s == 'speedcontrol' }
+              raise ArgumentError, 'Missing speedcontrol in saved Game Boy core' unless children[:speed_ctrl]
+            end
+            rhdl_component_class.build_circt_module(top_name: wrapper_module_name, children: children)
+          end
+          File.write(mlir_path, design.mlir)
+          mlir_path
         end
 
         def build_rhdl_mlir!(mlir_path:)

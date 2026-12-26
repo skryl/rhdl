@@ -358,6 +358,15 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   `PATH`. The six locked Rust suites passed, including 52 IR tests.
   The 196 focused native checks passed and the 57-component compiler
   sweep matched all 59,392 outputs.
+- **Imported system execution** — The bare Game Boy core did not expose
+  the CPU probes used by the headless runner. The new wrapper binds the
+  imported modules through `Design.from_mlir` and verifies the assembled
+  system without regenerating the original bodies. A direct Arcilator
+  comparison matched all 128 staged Verilator samples and the final
+  CPU and video snapshot after four million cycles. A separate test
+  program drew alternating shades on every row. Both the saved-core
+  Arcilator runner and the native compiler completed two frames and
+  returned the expected values at all 23,040 pixel positions.
 
 ## Cost of verification and execution
 

@@ -196,6 +196,83 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
     end
   end
 
+  describe 'saved CIRCT source selection' do
+    it 'tracks wrapper edits even when the file size and timestamp stay unchanged' do
+      Dir.mktmpdir('rhdl_gameboy_wrapper') do |dir|
+        path = File.join(dir, 'gameboy.rb')
+        digests = [0, 1].map do |bit|
+          File.write(path, "RESET_LEVEL = #{bit}")
+          File.utime(100, 100, path)
+          runner = described_class.allocate
+          allow(runner).to receive(:rhdl_source_dependency_paths).and_return([path])
+          runner.send(:rhdl_source_digest)
+        end
+        expect(digests.first).not_to eq(digests.last)
+      end
+    end
+
+    it 'rejects a wrapper dependency missing from the saved design' do
+      runner = described_class.allocate
+      runner.instance_variable_set(:@import_report, { 'import_wrapper' => { 'uses_imported_speedcontrol' => true } })
+      Dir.mktmpdir('rhdl_gameboy_core') do |dir|
+        path = File.join(dir, 'core.mlir')
+        File.write(path, "hw.module @gb(in %ce: i1, out active: i1) {
+  hw.output %ce : i1
+}
+")
+        allow(runner).to receive(:core_mlir_path).and_return(path)
+        expect do
+          runner.send(:build_wrapped_core_mlir!, mlir_path: File.join(dir, 'wrapped.mlir'))
+        end.to raise_error(ArgumentError, /Missing speedcontrol/)
+      end
+    end
+
+    it 'binds speed control from the same saved design as the core when the wrapper requires it' do
+      Dir.mktmpdir('rhdl_gameboy_core') do |dir|
+        core = File.join(dir, 'core.mlir')
+        File.write(core, <<~MLIR)
+          hw.module @gb(in %ce: i1, out active: i1) {
+            hw.output %ce : i1
+          }
+          hw.module @speedcontrol(in %clk: i1, out ce: i1) {
+            hw.output %clk : i1
+          }
+        MLIR
+        runner = described_class.allocate
+        runner.instance_variable_set(:@import_report, {
+                                       'artifacts' => { 'core_mlir_path' => core },
+                                       'import_wrapper' => { 'module_name' => 'gameboy', 'uses_imported_speedcontrol' => true }
+                                     })
+        gb = stub_const('Gb', Class.new(RHDL::Sim::Component))
+        gb.input :ce
+        gb.output :active
+        speed = stub_const('Speedcontrol', Class.new(RHDL::Sim::Component))
+        speed.input :clk
+        speed.output :ce
+        wrapper = stub_const('Gameboy', Class.new(RHDL::Sim::Component))
+        wrapper.input :clk
+        wrapper.output :active
+        wrapper.wire :ce
+        wrapper.instance :speed_ctrl, speed
+        wrapper.instance :gb_core, gb
+        wrapper.port :clk => [:speed_ctrl, :clk]
+        wrapper.port [:speed_ctrl, :ce] => :ce
+        wrapper.port :ce => [:gb_core, :ce]
+        wrapper.port [:gb_core, :active] => :active
+        allow(runner).to receive(:rhdl_component_class).and_return(wrapper)
+        expect(wrapper).to receive(:build_circt_module).with(
+          top_name: 'gameboy', children: {
+            gb_core: have_attributes(name: 'gb'),
+            speed_ctrl: have_attributes(name: 'speedcontrol')
+          }
+        ).and_call_original
+
+        path = runner.send(:build_wrapped_core_mlir!, mlir_path: File.join(dir, 'wrapped.mlir'))
+        expect(File.read(path)).to include('hw.instance "speed_ctrl" @speedcontrol', 'hw.instance "gb_core" @gb')
+      end
+    end
+  end
+
   describe 'imported verilog source selection' do
     it 'defaults to the staged imported Verilog source when available' do
       Dir.mktmpdir('rhdl_gameboy_arc_source_default') do |dir|

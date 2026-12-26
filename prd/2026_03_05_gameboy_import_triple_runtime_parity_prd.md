@@ -1,26 +1,29 @@
+# Game Boy runtime parity across the CIRCT import pipeline
+
 ## Status
-In Progress (2026-03-05)
-Runtime update - Verilator vs imported IR JIT parity gate is green. Imported runtime initialization now uses CIRCT-native flattening + runtime JSON normalization instead of a raised-DSL round trip. The local Arcilator harness also now uses an `llc` invocation compatible with the installed toolchain. (2026-03-05)
-Validation update - targeted GameBoy runtime specs are green; full `spec/examples/gameboy/import` validation was started but not allowed to finish in this pass because a long roundtrip spec was still running without an early failure signal. (2026-03-05)
-Runtime export update - the canonical imported runtime Verilog now preserves raw `firtool` output as a separate artifact and overlays only the generated VHDL memory modules needed to keep Verilator healthy on the imported GameBoy design; fresh direct import verification shows the canonical `gb.normalized.v` now passes `verilator --lint-only`, `verilator --cc`, and a short POP-ROM execution harness again. (2026-03-06)
-Runtime cache update - mixed import now emits a cached `gb.runtime.json` artifact and the imported GameBoy `IrRunner` can consume it directly, cutting imported JIT startup materially versus reparsing the full cleaned CIRCT MLIR on each run while preserving the preexisting manual cycle semantics. (2026-03-06)
-Runtime parity update - the 3-way spec now executes backends in `Verilator -> Arcilator -> IR compiler` order, and the Arcilator leg now consumes the imported `gb.core.mlir` artifact directly via `prepare_arc_mlir_from_circt_mlir(...)` instead of a second pure-Verilog ARC lowering path. Direct probes confirm Verilator completes, imported ARC preparation succeeds, and Arcilator is currently blocked later by loop-splitting failures in the imported ARC MLIR (`gb_savestates`, `sprites_extra`) before the IR compiler phase starts. (2026-03-09)
-Shared-stub parity update - the 3-way spec now drives the importer with the same shared `stub_modules` set for all three backends (`gb_savestates`, `gb_statemanager__vhdl_2e2d161b9c1b`, `sprites_extra`), so Verilator consumes importer-emitted stubbed normalized Verilog and both Arcilator / IR compiler consume the same stubbed imported `gb.core.mlir`. Fresh direct probes on March 9, 2026 show imported `gb.core.mlir -> hwseq -> ARC` now succeeds and `arcilator` compiles the resulting `gb.arc.mlir`; the remaining full-spec bottleneck moved to the Arcilator LLVM runtime harness rather than ARC legality. (2026-03-09)
-Validation strategy update - the default Game Boy import correctness gate is now the Verilator-only behavioral parity spec (`spec/examples/gameboy/import/behavioral_ir_compiler_spec.rb`), which compares staged source Verilog, normalized imported Verilog, and Verilog regenerated from raised RHDL and is green locally. This 3-way Verilator/Arcilator/IR parity spec is now opt-in via `RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY=1` because the non-Verilator backends remain too expensive for routine local suite runs. (2026-03-09)
-Wrapper runtime update - the strengthened POP/logo Verilator parity work exposed that the handwritten `Gameboy` wrapper path was still using the legacy `SpeedControl` simplification (`ce`, `ce_n`, `ce_2x` all tied high) instead of the reference 8-phase waveform. Direct Verilator probes showed the wrapper staying inside the early DMG boot ROM VRAM-clear loop and never reaching cartridge fetch or nonblank video. The wrapper parity path is now being corrected to use the shared reference waveform before the stronger logo/framebuffer assertions are re-enabled. (2026-03-10)
-Import wrapper update - mixed import now emits an import-local `gameboy.rb` wrapper top and records it in `import_report.json`. Imported runner resolution for custom HDL trees now prefers that generated wrapper and no longer falls back to handwritten `examples/gameboy/hdl/gameboy.rb` / `examples/gameboy/hdl/speedcontrol.rb`. Fresh direct import smoke on March 10, 2026 confirms a real imported output resolves `Gameboy` as the selected wrapper top with Verilog module name `gameboy`. (2026-03-10)
-Wrapper parity update - the runnable Game Boy import specs now build their Verilator legs through a generated `gameboy` wrapper top instead of compiling the bare `gb` core directly. Fresh local validation on March 10, 2026 shows the wrapper-backed default behavioral parity gate is green, the report/layout import specs are green, and the strengthened POP-ROM triple-Verilator parity spec is green at a reduced `RHDL_GAMEBOY_VERILATOR_PARITY_MAX_CYCLES=5000000` probe budget. (2026-03-10)
+
+In Progress, 2026-12-26
 
 ## Context
-Game Boy mixed import coverage currently validates:
-1. mixed import path correctness,
-2. semantic roundtrip signature stability,
-3. default behavioral parity between staged source Verilog and normalized imported Verilog on Verilator.
 
-It does not yet provide one integration gate that compares runtime instruction progression across all target stages in the import chain:
-1. `Mixed Verilog/VHDL -> GHDL -> staged pure Verilog` consumed by Verilator,
-2. `... -> imported CIRCT MLIR -> ARC MLIR` consumed by Arcilator,
-3. `... -> imported CIRCT runtime path` consumed by the IR backend. The current runtime backend is `:compiler`.
+The original parity harness normalized short traces from three backends.
+Subsequent source selection work made staged Verilog the default for both
+Verilator and Arcilator. A staged run alone no longer established that the
+saved CIRCT core could execute. A direct run of the bare `gb` module also
+lacked the CPU probes and boot ROM interface of the `Gameboy` system.
+
+The gate now exercises five paths from a single strict, unstubbed import.
+
+| Engine | Inputs |
+| --- | --- |
+| Verilator | Staged source and normalized firtool output |
+| Arcilator | Staged source and the saved `gb.core.mlir` with the imported wrapper |
+| Native compiler | Raised Game Boy hierarchy compiled through the verified CIRCT design |
+
+The Verilator-only gate also compares regenerated RHDL output. All
+captures use the public runners. A compile failure in an enabled gate
+fails the test. Missing prerequisites and the opt-in switch have explicit
+skip reasons.
 
 ## Goals
 1. Add a deterministic runtime parity spec for Game Boy import under `spec/examples/gameboy/import`.
@@ -30,7 +33,7 @@ It does not yet provide one integration gate that compares runtime instruction p
 5. Keep failure diagnostics actionable (which stage failed, command excerpt, first mismatching events).
 
 ## Non-Goals
-1. Reworking the core import strategy selection (`mixed` vs `compat`).
+1. Changing the default runtime source selection.
 2. Fixing all upstream CIRCT/Arcilator legality issues in this PRD if discovered.
 3. Replacing existing Game Boy behavioral specs.
 
@@ -50,13 +53,13 @@ Exit Criteria:
 
 ### Phase 2: Green - Verilator(Pure Verilog) vs IR Compiler(Raised RHDL)
 Red:
-1. Demonstrate pure staged Verilog cannot be consumed directly by Verilator due unsupported array-select LHS constructs.
+1. Detect array-select legalization errors, unintended source substitution and diverging CPU traces.
 
 Green:
-1. Add deterministic post-staging runtime rewrite pass in GameBoy importer (`.mixed_import/runtime_sources` + `.mixed_import/mixed_runtime.v`) so both Verilator and Arcilator consume the same rewritten pure-Verilog artifact.
-2. Add Verilator trace harness (PC/opcode progression via fetch-level/internal signals).
-3. Add IR runtime trace harness for the imported design. The current backend is `:compiler`.
-4. Assert strict parity between Verilator and IR traces.
+1. Import the staged sources with pinned CIRCT and retain the normalized firtool output separately.
+2. Run Verilator on both artifacts with the same boot ROM and cartridge.
+3. Compile the raised hierarchy with the native `:compiler` backend.
+4. Compare sampled CPU state, final cycle count and video output across all runs.
 
 Exit Criteria:
 1. Verilator-vs-IR progression parity assertion is green.
@@ -64,15 +67,15 @@ Exit Criteria:
 ### Phase 3: Green - Arcilator(CIRCT) Integration
 Red:
 1. Attempt direct Arcilator consumption of imported CIRCT MLIR and capture legalization failures.
-2. Enforce imported-CIRCT source for Arcilator (remove alternate pure-Verilog ARC-lowering path in the parity gate).
+2. Verify that at least one Arcilator run uses the imported CIRCT source directly.
 
 Green:
-1. Add Arcilator compile-and-run harness path using the imported `gb.core.mlir -> hwseq -> ARC` artifact only.
+1. Bind the board wrapper to the original `gb.core.mlir` modules, verify the assembly, then lower it to ARC.
 2. When Arcilator compile succeeds, assert strict parity against Verilator/IR traces.
 3. When Arcilator compile fails due known ARC legality issues, surface explicit diagnostics with failure reason and command excerpt.
 
 Exit Criteria:
-1. Spec enforces 3-way parity when feasible and provides deterministic pending diagnostics otherwise.
+1. The enabled spec compares all three engines. A mismatch identifies the two captures and their first difference.
 
 ### Phase 4: Regression and Workflow
 Red:
@@ -92,13 +95,34 @@ Exit Criteria:
 4. Arcilator path is attempted on imported-CIRCT-lowered ARC artifact and participates in parity when legal.
 5. Failures/pending states include actionable stage-specific diagnostics.
 
-## Risks and Mitigations
-1. Risk: staged Verilog remains partially incompatible with Verilator.
-   - Mitigation: apply deterministic importer-owned runtime rewrites and publish `mixed_import.runtime_entry_path` for all runtime consumers.
-2. Risk: full unstubbed imported ARC lowering may remain non-Arcilator-legal (`loop splitting did not eliminate all loops` around `gb_savestates` / `sprites_extra`).
-   - Mitigation: use importer-level shared stubs for disabled Game Boy subsystems so Verilator / Arcilator / IR compiler all consume the same stubbed imported design during parity runs; keep explicit diagnostics if the stubbed ARC leg still fails.
-3. Risk: runtime traces differ due reset/boot alignment.
-   - Mitigation: normalize leading reset-only events and compare bounded deterministic windows.
+## Risks and mitigations
+
+- A pair of empty or truncated traces can agree. Require the requested
+  sample count and the final cycle count on every path.
+- The LCD is still blank during part of boot. In addition to comparing
+  the frame hash, run a short independent boot program that draws
+  alternating shades 2 and 3 on every row.
+- A regenerated hierarchy can conceal a source-selection mistake. Verify
+  the wrapper against the saved module signatures, retain the imported
+  bodies, and make the source choice explicit in the parity helper.
+
+## Verification
+
+The bare core lacked `gb_core_cpu_ir`. Three new routing and binding
+tests failed before the change. The wrapper now keeps all 75 imported
+module bodies. The 29 targeted tests passed. A direct four-million-cycle
+comparison of the wrapped core with staged Verilator matched 128 boot
+samples, the final CPU state and all fields of the final video snapshot.
+Both reported three completed frames.
+
+The board can also have a separate imported speed controller. A regression
+showed that the wrapper only received the CPU module. It now takes its
+interfaces from the complete verified design. A missing dependency raises
+an error. A same-size edit with the timestamp restored previously reused
+a stale wrapper. The cache now tracks file content. All 86 focused checks
+passed. A separate 1.2-million-cycle LCD run on each of the saved core and
+the native compiler completed two frames. Both final images matched the
+expected shades at all 23,040 pixels.
 
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
@@ -107,5 +131,5 @@ Exit Criteria:
 - [x] Phase 2 Verilator-vs-IR parity assertion green.
 - [x] Phase 3 Arcilator trace path implemented.
 - [ ] Phase 3 3-way parity enforced when Arcilator compile succeeds.
-- [x] Phase 3 explicit pending diagnostics for Arcilator compile failures.
+- [x] Phase 3 explicit tool checks and failure diagnostics.
 - [ ] Phase 4 targeted and import-suite validation run.

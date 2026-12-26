@@ -128,6 +128,21 @@ Check `success?` before using a raise result. A failed strict import
 produces diagnostics without installing its partial modules in the
 caller's namespace.
 
+To add a wrapper to a saved design, pass a block to `Design.from_mlir`.
+It receives the frozen, verified design and returns a new module that
+instantiates its top. For example, if `Board` declares an instance named
+`cpu` of module `cpu_core`, bind its interface to the saved core.
+
+```ruby
+board = RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'cpu_core') do |imported|
+  Board.build_circt_module(children: { cpu: imported.top })
+end
+```
+
+RHDL retains the imported module bodies, emits the new wrapper, then
+verifies the whole assembly. `board.source_map` records which modules
+came from the input and which were generated.
+
 A raised class can retain its original operations. Pass `core_mlir_path:`
 to reuse unchanged source text, or `fresh: true` to regenerate from the
 Ruby declarations. Inspect `design.source_map` to see which modules reused

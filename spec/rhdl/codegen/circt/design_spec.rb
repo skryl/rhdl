@@ -124,6 +124,49 @@ RSpec.describe 'Verified CIRCT designs' do
     end
   end
 
+  it 'binds a generated wrapper directly to the verified imported top' do
+    source = <<~MLIR
+      hw.module @saved_core(in %d: i8, out y: i8) {
+        %mask = hw.constant 42 : i8
+        %value = comb.xor %d, %mask : i8
+        hw.output %value : i8
+      }
+    MLIR
+    # Only this interface is needed. The saved core supplies the logic.
+    interface = stub_const('SavedCore', Class.new(RHDL::Sim::Component))
+    interface.input :d, width: 8
+    interface.output :y, width: 8
+    wrapper = stub_const('WrappedCore', Class.new(RHDL::Sim::Component))
+    wrapper.input :data, width: 8
+    wrapper.output :result, width: 8
+    wrapper.instance :u, interface
+    wrapper.port :data => [:u, :d]
+    wrapper.port [:u, :y] => :result
+
+    design = circt::Design.from_mlir(source, top: 'saved_core') do |imported|
+      expect(imported).to be_a(circt::Design).and be_frozen
+      expect(imported.modules).to eq([imported.top])
+      expect(imported.top).to be_frozen
+      wrapper.build_circt_module(children: { u: imported.top })
+    end
+    expect(design.source_map).to eq('saved_core' => :source, 'wrapped_core' => :generated)
+    expect(design.mlir).to include(source.strip)
+    expect(design.top_mlir).to include('hw.instance "u" @saved_core')
+    sim = simulator.new(design)
+    sim.poke('data', 0x55)
+    sim.evaluate
+    expect(sim.peek('result')).to eq(0x55 ^ 42)
+  ensure
+    sim&.close
+  end
+
+  it 'rejects an unrelated wrapper that drops the imported hierarchy' do
+    source = top.to_circt_design.mlir
+    expect do
+      circt::Design.from_mlir(source) { RHDL::HDL::AndGate.build_circt_module }
+    end.to raise_error(ArgumentError, /must instantiate/)
+  end
+
   it 'keeps user ports distinct from generated instance result names' do
     leaf = stub_const('EchoLeaf', Class.new(RHDL::Sim::Component))
     leaf.input :d, width: 8
