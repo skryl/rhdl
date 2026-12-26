@@ -573,14 +573,18 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
         }
       MLIR
 
-      result = described_class.from_mlir(mlir, strict: true)
-      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      # Edge recognition must not retain SSA names from a previous module.
+      %w[rst_l reset_n].each do |name|
+        source = mlir.gsub('rst_l', name)
+        result = described_class.from_mlir(source, strict: true)
+        expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
 
-      process = result.modules.first.processes.first
-      expect(process.clock).to eq('clk')
-      expect(process.reset).to eq('rst_l')
-      expect(process.reset_active_low).to be(true)
-      expect(process.reset_values.values).to eq([0])
+        process = result.modules.first.processes.first
+        expect(process.clock).to eq('clk')
+        expect(process.reset).to eq(name)
+        expect(process.reset_active_low).to be(true)
+        expect(process.reset_values.values).to eq([0])
+      end
     end
 
     it 'seeds resultful LLHD entry block arguments from the process prologue branch' do
@@ -958,6 +962,11 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
       end
 
       expect(contains_array_forward_ref.call(process)).to be(false)
+    end
+
+    it 'propagates an interrupted LLHD import without retrying the generic process parser' do
+      allow(described_class).to receive(:resolve_llhd_stop_env).and_raise(Timeout::Error, 'cancelled')
+      expect { described_class.from_mlir(last_match_loop, strict: true) }.to raise_error(Timeout::Error, 'cancelled')
     end
 
     let(:last_match_loop) do

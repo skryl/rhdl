@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 require 'set'
+require 'timeout'
 
 module RHDL
   module Codegen
@@ -25,6 +26,8 @@ module RHDL
       module Import
         module_function
 
+        # Interpolated token patterns are constants. Compile them once (/o)
+        # instead of rebuilding the same regex for every loop iteration.
         SSA_TOKEN_PATTERN = '%[A-Za-z0-9_$.\\-]+'
         LLHD_VALUE_TOKEN_PATTERN = '%[A-Za-z0-9_$.\\-]+(?:#\\d+)?'
         ARRAY_TYPE_PATTERN = /!hw\.array<(?<len>\d+)xi(?<width>\d+)>/
@@ -161,7 +164,7 @@ module RHDL
                 next
               end
 
-              if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*scf\.if\b/)
+              if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*scf\.if\b/o)
                 consumed = parse_scf_if_block(
                   lines,
                   idx,
@@ -805,11 +808,11 @@ module RHDL
         end
 
         def llhd_process_opener?(line)
-          line.to_s.strip.match?(/\A(?:#{SSA_TOKEN_PATTERN}(?::\d+)?\s*=\s*)?llhd\.(?:process|combinational)(?:\s*->\s*.+)?\s*\{\z/)
+          line.to_s.strip.match?(/\A(?:#{SSA_TOKEN_PATTERN}(?::\d+)?\s*=\s*)?llhd\.(?:process|combinational)(?:\s*->\s*.+)?\s*\{\z/o)
         end
 
         def parse_resultful_llhd_process_header(line)
-          match = line.to_s.strip.match(/\A(#{SSA_TOKEN_PATTERN})(?::(\d+))?\s*=\s*llhd\.process\s*->\s*.+\{\z/)
+          match = line.to_s.strip.match(/\A(#{SSA_TOKEN_PATTERN})(?::(\d+))?\s*=\s*llhd\.process\s*->\s*.+\{\z/o)
           return nil unless match
 
           { token: match[1], count: (match[2] || 1).to_i }
@@ -922,6 +925,8 @@ module RHDL
           )
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: strict ? :error : :warning,
             message: "Failed parsing llhd.process at line #{line_no}: #{e.class}: #{e.message}",
@@ -1153,6 +1158,8 @@ module RHDL
           end
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: strict ? :error : :warning,
             message: "Failed parsing llhd.process results at line #{line_no}: #{e.class}: #{e.message}",
@@ -1663,6 +1670,8 @@ module RHDL
               enable_expr: enable_expr
             )
           rescue StandardError => e
+            raise if e.is_a?(Timeout::Error)
+
             diagnostics << Diagnostic.new(
               severity: strict ? :error : :warning,
               message: "Failed lowering llhd.drv result at line #{line_no}: #{e.class}: #{e.message}",
@@ -1718,6 +1727,8 @@ module RHDL
 
             IR::Assign.new(target: target_name, expr: expr)
           rescue StandardError => e
+            raise if e.is_a?(Timeout::Error)
+
             diagnostics << Diagnostic.new(
               severity: strict ? :error : :warning,
               message: "Failed lowering llhd.drv result assign at line #{line_no}: #{e.class}: #{e.message}",
@@ -1788,6 +1799,8 @@ module RHDL
           end
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: strict ? :error : :warning,
             message: "Failed parsing llhd.combinational at line #{line_no}: #{e.class}: #{e.message}",
@@ -1863,7 +1876,7 @@ module RHDL
         end
 
         def parse_cf_cond_br(line)
-          m = line.to_s.strip.match(/\Acf\.cond_br\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(.+)\z/)
+          m = line.to_s.strip.match(/\Acf\.cond_br\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(.+)\z/o)
           return nil unless m
 
           targets = split_top_level_csv(m[2])
@@ -1948,7 +1961,7 @@ module RHDL
 
           [wait_block, check_block].each do |block|
             Array(block[:instructions]).each do |instruction|
-              m = instruction.match(/\A#{SSA_TOKEN_PATTERN}\s*=\s*llhd\.prb\s+(#{SSA_TOKEN_PATTERN})\s*:\s*i1\z/)
+              m = instruction.match(/\A#{SSA_TOKEN_PATTERN}\s*=\s*llhd\.prb\s+(#{SSA_TOKEN_PATTERN})\s*:\s*i1\z/o)
               next unless m
 
               signal_expr = lookup_value(value_map, m[1], width: 1)
@@ -2130,7 +2143,7 @@ module RHDL
 
           split_top_level_csv(raw_args).filter_map do |entry|
             token = entry.to_s.strip
-            m = token.match(/\A(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/)
+            m = token.match(/\A(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/o)
             next unless m
 
             type = m[2].to_s.strip
@@ -2317,19 +2330,19 @@ module RHDL
           terminator_referenced = []
 
           Array(block[:instructions]).each do |instruction|
-            lhs_match = instruction.to_s.strip.match(/\A((?:#{SSA_TOKEN_PATTERN}(?:#\d+)?(?::\d+)?)(?:\s*,\s*#{SSA_TOKEN_PATTERN}(?:#\d+)?(?::\d+)?)*)\s*=/)
+            lhs_match = instruction.to_s.strip.match(/\A((?:#{SSA_TOKEN_PATTERN}(?:#\d+)?(?::\d+)?)(?:\s*,\s*#{SSA_TOKEN_PATTERN}(?:#\d+)?(?::\d+)?)*)\s*=/o)
             if lhs_match
               lhs_match[1].split(',').each do |entry|
                 defined << normalize_value_token(entry.to_s.sub(/:\d+\z/, ''))
               end
             end
 
-            instruction.to_s.scan(/#{LLHD_VALUE_TOKEN_PATTERN}/) do |token|
+            instruction.to_s.scan(/#{LLHD_VALUE_TOKEN_PATTERN}/o) do |token|
               instruction_referenced << normalize_value_token(token)
             end
           end
 
-          block[:terminator].to_s.scan(/#{LLHD_VALUE_TOKEN_PATTERN}/) do |token|
+          block[:terminator].to_s.scan(/#{LLHD_VALUE_TOKEN_PATTERN}/o) do |token|
             terminator_referenced << normalize_value_token(token)
           end
 
@@ -2461,7 +2474,9 @@ module RHDL
                 :array_value,
                 expr.length.to_i,
                 expr.element_width.to_i,
-                Array(expr.elements).map { |element| expr_signature(element) }
+                # Indexed writes share all untouched elements. Reuse their
+                # interned signatures without re-entering the graph walk.
+                Array(expr.elements).map { |element| (cache && cache[element.object_id]) || expr_signature(element) }
               ]
             when ArrayWriteCandidate
               [
@@ -2801,7 +2816,7 @@ module RHDL
 
         def parse_llhd_drive(line)
           m = line.to_s.strip.match(
-            /\Allhd\.drv\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{LLHD_VALUE_TOKEN_PATTERN})\s+after\s+#{SSA_TOKEN_PATTERN}(?:\s+if\s+(#{LLHD_VALUE_TOKEN_PATTERN}))?\s*:\s*(.+)\z/
+            /\Allhd\.drv\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{LLHD_VALUE_TOKEN_PATTERN})\s+after\s+#{SSA_TOKEN_PATTERN}(?:\s+if\s+(#{LLHD_VALUE_TOKEN_PATTERN}))?\s*:\s*(.+)\z/o
           )
           return nil unless m
           width = mlir_type_width(m[4])
@@ -2932,8 +2947,11 @@ module RHDL
           width = [index_expr.width.to_i, 1].max
           if index_expr.is_a?(IR::Literal)
             idx = [[index_expr.value.to_i, 0].max, entries.length - 1].min
+            replacement = ensure_expr_with_width(new_element, width: element_width)
+            return entries if entries[idx].equal?(replacement)
+
             out = entries.dup
-            out[idx] = ensure_expr_with_width(new_element, width: element_width)
+            out[idx] = replacement
             return out
           end
 
@@ -3084,7 +3102,7 @@ module RHDL
         def parse_scf_if_block(lines, start_idx, value_map:, array_meta:, array_element_refs:, diagnostics:, line_no:,
                                strict:)
           header = normalize_body_line(lines[start_idx].to_s.strip)
-          match = header.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*scf\.if\s+(#{SSA_TOKEN_PATTERN})\s*->\s*\(i(\d+)\)\s*\{\z/)
+          match = header.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*scf\.if\s+(#{SSA_TOKEN_PATTERN})\s*->\s*\(i(\d+)\)\s*\{\z/o)
           return nil unless match
 
           result_ssa = match[1]
@@ -3307,7 +3325,8 @@ module RHDL
             when 'comb.icmp'
               return if fast_parse_comb_icmp_line(body, value_map: value_map, diagnostics: diagnostics, line_no: line_no, strict: strict)
             when 'comb.mux'
-              return if fast_parse_comb_mux_line(body, value_map: value_map)
+              return if fast_parse_comb_mux_line(body, value_map: value_map, assigns: assigns,
+                                                nets: nets, regs: regs, output_ports: output_ports)
             when 'comb.and', 'comb.or', 'comb.xor', 'comb.add', 'comb.sub', 'comb.mul', 'comb.shru', 'comb.shl',
                  'comb.shrs', 'comb.shr_s', 'comb.shr_u', 'comb.divs', 'comb.divu', 'comb.mods', 'comb.modu'
               return if fast_parse_comb_binary_line(body, value_map: value_map, diagnostics: diagnostics, line_no: line_no, strict: strict)
@@ -3318,7 +3337,7 @@ module RHDL
             end
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.constant\s+(-?\d+|true|false)(?:\s*:\s*(.+))?\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.constant\s+(-?\d+|true|false)(?:\s*:\s*(.+))?\z/o))
             literal_value = case m[2]
                             when 'true' then 1
                             when 'false' then 0
@@ -3337,7 +3356,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.select\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(.+)\s*:\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.select\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(.+)\s*:\s*(.+)\z/o))
             operands = split_top_level_csv(m[3])
             return if operands.length != 2
 
@@ -3351,7 +3370,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.xori\s+(.+)\s*,\s*(.+)\s*:\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.xori\s+(.+)\s*,\s*(.+)\s*:\s*(.+)\z/o))
             width = mlir_type_width(m[4]) || 1
             value_map[m[1]] = IR::BinaryOp.new(
               op: :^,
@@ -3362,7 +3381,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.extui\s+(.+)\s*:\s*(.+)\s+to\s+(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*arith\.extui\s+(.+)\s*:\s*(.+)\s+to\s+(.+)\z/o))
             in_width = mlir_type_width(m[3]) || 1
             out_width = mlir_type_width(m[4]) || in_width
             value_map[m[1]] = IR::Resize.new(
@@ -3372,12 +3391,12 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.constant_time\s+<.*>\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.constant_time\s+<.*>\z/o))
             value_map[m[1]] = IR::Literal.new(value: 0, width: 1)
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_create\s+(.+)\s*:\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_create\s+(.+)\s*:\s*i(\d+)\z/o))
             element_width = m[3].to_i
             # CIRCT prints array literals in packed/high-to-low order, while
             # hw.array_get index 0 addresses the least-significant element.
@@ -3390,7 +3409,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.aggregate_constant\s+\[(.+)\]\s*:\s*(!hw\.array<\d+xi\d+>)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.aggregate_constant\s+\[(.+)\]\s*:\s*(!hw\.array<\d+xi\d+>)\z/o))
             array_type = parse_array_type(m[3])
             elements = split_top_level_csv(m[2]).map do |token|
               lookup_value(value_map, token, width: array_type[:element_width])
@@ -3403,7 +3422,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_slice\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*\((!hw\.array<\d+xi\d+>)\)\s*->\s*(!hw\.array<\d+xi\d+>)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_slice\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*\((!hw\.array<\d+xi\d+>)\)\s*->\s*(!hw\.array<\d+xi\d+>)\z/o))
             source = parse_array_type(m[4])
             slice = parse_array_type(m[5])
             array = lookup_array_value(value_map, m[2], source)
@@ -3422,7 +3441,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_get\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*(!hw\.array<\d+xi\d+>)\s*,\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_get\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*(!hw\.array<\d+xi\d+>)\s*,\s*i(\d+)\z/o))
             array_type = parse_array_type(m[4])
             index_width = m[5].to_i
             array_value = lookup_array_value(value_map, m[2], array_type)
@@ -3436,7 +3455,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_inject\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\],\s*(.+)\s*:\s*(!hw\.array<\d+xi\d+>)\s*,\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.array_inject\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\],\s*(.+)\s*:\s*(!hw\.array<\d+xi\d+>)\s*,\s*i(\d+)\z/o))
             array_type = parse_array_type(m[5])
             array_value = lookup_array_value(value_map, m[2], array_type)
             index_expr = lookup_value(value_map, m[3], width: m[6].to_i)
@@ -3466,16 +3485,20 @@ module RHDL
                                   new_element: new_element,
                                   element_width: array_type[:element_width]
                                 )
-                                ArrayValue.new(
-                                  elements: updated_elements,
-                                  length: array_type[:len],
-                                  element_width: array_type[:element_width]
-                                )
+                                if updated_elements.equal?(old_elements) && array_value.is_a?(ArrayValue)
+                                  array_value
+                                else
+                                  ArrayValue.new(
+                                    elements: updated_elements,
+                                    length: array_type[:len],
+                                    element_width: array_type[:element_width]
+                                  )
+                                end
                               end
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.bitcast\s+(.+)\s*:\s*\((.+)\)\s*->\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.bitcast\s+(.+)\s*:\s*\((.+)\)\s*->\s*(.+)\z/o))
             source_token = normalize_value_token(m[2])
             from_type = m[3].strip
             to_type = m[4].strip
@@ -3508,7 +3531,7 @@ module RHDL
             end
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*(!hw\.array<\d+xi\d+>)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*(!hw\.array<\d+xi\d+>)\z/o))
             signal_name = (m[2] && !m[2].empty?) ? m[2] : m[1].sub('%', '')
             array_type = parse_array_type(m[4])
             # Parse initializer for side effects/value-map seeding, but model the
@@ -3533,7 +3556,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*i(\d+)\z/o))
             width = m[4].to_i
             signal_name = (m[2] && !m[2].empty?) ? m[2] : m[1].sub('%', '')
             value_map[m[1]] = IR::Signal.new(name: signal_name, width: width)
@@ -3543,14 +3566,14 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.prb\s+(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.prb\s+(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/o))
             type = m[3].strip
             width = integer_type_width(type) || array_type_from_string(type)&.dig(:total_width) || 1
             value_map[m[1]] = lookup_value(value_map, m[2], width: width)
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig\.array_get\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*<\s*!hw\.array<(\d+)xi(\d+)>\s*>\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig\.array_get\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*:\s*<\s*!hw\.array<(\d+)xi(\d+)>\s*>\z/o))
             length = m[4].to_i
             element_width = m[5].to_i
             array_type = {
@@ -3578,7 +3601,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(#{SSA_TOKEN_PATTERN})\s*:\s*<i(\d+)>\s*->\s*<i(\d+)>\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(#{SSA_TOKEN_PATTERN})\s*:\s*<i(\d+)>\s*->\s*<i(\d+)>\z/o))
             base = lookup_value(value_map, m[2], width: m[4].to_i)
             index_expr = lookup_value(value_map, m[3], width: m[4].to_i)
             if index_expr.is_a?(IR::Literal)
@@ -3606,7 +3629,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\Allhd\.drv\s+(#{SSA_TOKEN_PATTERN}),\s*(.+)\s+after\s+#{SSA_TOKEN_PATTERN}\s*:\s*(.+)\z/))
+          if (m = body.match(/\Allhd\.drv\s+(#{SSA_TOKEN_PATTERN}),\s*(.+)\s+after\s+#{SSA_TOKEN_PATTERN}\s*:\s*(.+)\z/o))
             width = mlir_type_width(m[3])
             return unless width
 
@@ -3638,7 +3661,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.replicate\s+(#{SSA_TOKEN_PATTERN})\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.replicate\s+(#{SSA_TOKEN_PATTERN})\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/o))
             in_width = m[3].to_i
             out_width = m[4].to_i
             if in_width <= 0 || out_width <= 0 || (out_width % in_width) != 0
@@ -3659,7 +3682,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.mux(?:\s+bin)?\s+(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.mux(?:\s+bin)?\s+(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/o))
             condition = lookup_value(value_map, m[2], width: 1)
             if (array_type = array_type_from_string(m[5]))
               when_true = lookup_array_value(value_map, m[3], array_type)
@@ -3744,7 +3767,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(\d+)\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(\d+)\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/o))
             low = m[3].to_i
             in_width = m[4].to_i
             out_width = m[5].to_i
@@ -3763,7 +3786,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.parity\s+(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.parity\s+(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/o))
             in_width = m[3].to_i
             if in_width <= 0
               diagnostics << Diagnostic.new(
@@ -3781,7 +3804,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.concat\s+(.+)\s*:\s*(.+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.concat\s+(.+)\s*:\s*(.+)\z/o))
             tokens = split_top_level_csv(m[2])
             type_tokens = split_top_level_csv(m[3])
             widths = type_tokens.map { |t| t[/\Ai(\d+)\z/, 1] }.compact.map(&:to_i)
@@ -3801,7 +3824,7 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*func\.call\s+@([A-Za-z0-9_$.]+)\(([^)]*)\)\s*:\s*\(([^)]*)\)\s*->\s*i(\d+)\z/))
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*func\.call\s+@([A-Za-z0-9_$.]+)\(([^)]*)\)\s*:\s*\(([^)]*)\)\s*->\s*i(\d+)\z/o))
             result_ssa = m[1]
             callee = m[2]
             args = split_top_level_csv(m[3]).map { |token| normalize_value_token(token) }.reject(&:empty?)
@@ -3828,7 +3851,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.to_clock\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.to_clock\b/o)
             return if parse_seq_to_clock_line(body, value_map: value_map, nets: nets, assigns: assigns)
 
             diagnostics << Diagnostic.new(
@@ -3841,7 +3864,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.clock_inv\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.clock_inv\b/o)
             return if parse_seq_clock_inv_line(
               body,
               value_map: value_map,
@@ -3859,7 +3882,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firmem\.read_port\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firmem\.read_port\b/o)
             return if parse_seq_firmem_read_port_line(
               body,
               value_map: value_map,
@@ -3895,7 +3918,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firmem\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firmem\b/o)
             return if parse_seq_firmem_line(
               body,
               value_map: value_map,
@@ -3912,7 +3935,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.compreg\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.compreg\b/o)
             return if parse_seq_compreg_line(
               body,
               value_map: value_map,
@@ -3932,7 +3955,7 @@ module RHDL
             return
           end
 
-          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firreg\b/)
+          if body.match?(/\A#{SSA_TOKEN_PATTERN}\s*=\s*seq\.firreg\b/o)
             return if parse_seq_firreg_line(
               body,
               value_map: value_map,
@@ -4007,7 +4030,7 @@ module RHDL
         end
 
         def fast_parse_hw_constant_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.constant\s+(0x[\da-fA-F]+|-?\d+|true|false)(?:\s*:\s*i(\d+))?\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.constant\s+(0x[\da-fA-F]+|-?\d+|true|false)(?:\s*:\s*i(\d+))?\z/o)
           return false unless m
 
           literal_value = case m[2]
@@ -4040,7 +4063,7 @@ module RHDL
         end
 
         def fast_parse_comb_extract_line(body, value_map:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(\d+)\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.extract\s+(#{SSA_TOKEN_PATTERN})\s+from\s+(\d+)\s*:\s*\(i(\d+)\)\s*->\s*i(\d+)\z/o)
           return false unless m
 
           low = m[3].to_i
@@ -4055,7 +4078,7 @@ module RHDL
         end
 
         def fast_parse_comb_icmp_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.icmp\s+(?:bin\s+)?(\w+)\s+(.+)\s*:\s*i(\d+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.icmp\s+(?:bin\s+)?(\w+)\s+(.+)\s*:\s*i(\d+)\z/o)
           return false unless m
 
           pred_map = {
@@ -4107,25 +4130,35 @@ module RHDL
           true
         end
 
-        def fast_parse_comb_mux_line(body, value_map:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.mux(?:\s+bin)?\s+(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/)
+        def fast_parse_comb_mux_line(body, value_map:, assigns:, nets:, regs:, output_ports:)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.mux(?:\s+bin)?\s+(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN}),\s*(#{SSA_TOKEN_PATTERN})\s*:\s*(.+)\z/o)
           return false unless m
           return false if array_type_from_string(m[5])
 
           width = mlir_type_width(m[5])
           return true unless width
 
-          value_map[m[1]] = IR::Mux.new(
+          mux = IR::Mux.new(
             condition: lookup_value(value_map, m[2], width: 1),
             when_true: lookup_expr_value(value_map, m[3], width: width),
             when_false: lookup_expr_value(value_map, m[4], width: width),
             width: width
           )
+          if m[1] == m[3] || m[1] == m[4]
+            # An HW mux can use its own result as a hold value. Keep this
+            # storage explicit even when the result is not named for a port.
+            name = m[1].delete_prefix('%')
+            declare_result_net!(nets: nets, regs: regs, output_ports: output_ports, name: name, width: width)
+            assigns << IR::Assign.new(target: name, expr: mux)
+            value_map[m[1]] = import_signal(name: name, width: width)
+          else
+            value_map[m[1]] = mux
+          end
           true
         end
 
         def fast_parse_comb_binary_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.(add|sub|mul|divu|divs|modu|mods|and|or|xor|shl|shr_u|shr_s|shru|shrs)\s+(?:bin\s+)?(.+)\s*:\s*i(\d+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.(add|sub|mul|divu|divs|modu|mods|and|or|xor|shl|shr_u|shr_s|shru|shrs)\s+(?:bin\s+)?(.+)\s*:\s*i(\d+)\z/o)
           return false unless m
 
           op_map = {
@@ -4181,7 +4214,7 @@ module RHDL
         end
 
         def fast_parse_comb_concat_line(body, value_map:, diagnostics:, line_no:, strict:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.concat\s+(.+)\s*:\s*(.+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*comb\.concat\s+(.+)\s*:\s*(.+)\z/o)
           return false unless m
 
           tokens = split_top_level_csv(m[2])
@@ -4319,7 +4352,7 @@ module RHDL
 
         def parse_hw_instance_line(body, value_map:, nets:, regs:, output_ports:, instances:, diagnostics:, line_no:)
           m = body.match(
-            /\A(?:(?<lhs>#{SSA_TOKEN_PATTERN}(?:\s*,\s*#{SSA_TOKEN_PATTERN})*)\s*=\s*)?hw\.instance\s+"(?<inst_name>[^"]+)"\s+(?:sym\s+@[A-Za-z0-9_$.]+\s+)?@(?<module>[A-Za-z0-9_$.]+)(?:<(?<params>[^>]*)>)?\((?<inputs>.*)\)\s*->\s*\((?<outputs>.*)\)(?:\s*\{.*\})?\s*\z/
+            /\A(?:(?<lhs>#{SSA_TOKEN_PATTERN}(?:\s*,\s*#{SSA_TOKEN_PATTERN})*)\s*=\s*)?hw\.instance\s+"(?<inst_name>[^"]+)"\s+(?:sym\s+@[A-Za-z0-9_$.]+\s+)?@(?<module>[A-Za-z0-9_$.]+)(?:<(?<params>[^>]*)>)?\((?<inputs>.*)\)\s*->\s*\((?<outputs>.*)\)(?:\s*\{.*\})?\s*\z/o
           )
           return false unless m
 
@@ -4334,7 +4367,7 @@ module RHDL
             width = infer_width_from_connection(conn, m[:outputs], idx)
             signal_name = conn.signal.to_s
             value_map[token] = IR::Signal.new(name: signal_name, width: width)
-            declare_instance_result_net!(
+            declare_result_net!(
               nets: nets,
               regs: regs,
               output_ports: output_ports,
@@ -4351,6 +4384,8 @@ module RHDL
           )
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: :warning,
             message: "Failed parsing hw.instance at line #{line_no}: #{e.class}: #{e.message}",
@@ -4393,14 +4428,14 @@ module RHDL
 
           split_top_level_csv(raw_inputs).map.with_index do |entry, index|
             e = strip_trailing_attr_dict(entry.to_s.strip)
-            if (named = e.match(/\A([A-Za-z0-9_$.]+)\s*:\s*(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/))
+            if (named = e.match(/\A([A-Za-z0-9_$.]+)\s*:\s*(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/o))
               IR::PortConnection.new(
                 port_name: named[1],
                 signal: lookup_value(value_map, named[2], width: named[3].to_i),
                 direction: :in,
                 width: named[3].to_i
               )
-            elsif (unnamed = e.match(/\A(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/))
+            elsif (unnamed = e.match(/\A(#{SSA_TOKEN_PATTERN})\s*:\s*i(\d+)\z/o))
               diagnostics << Diagnostic.new(
                 severity: :warning,
                 message: "Unnamed hw.instance input port at argument #{index + 1}; using arg#{index}",
@@ -4486,7 +4521,7 @@ module RHDL
           [conns, lhs_tokens]
         end
 
-        def declare_instance_result_net!(nets:, regs:, output_ports:, name:, width:)
+        def declare_result_net!(nets:, regs:, output_ports:, name:, width:)
           target = name.to_s
           return if target.empty?
           return if Array(output_ports).any? { |port| port.name.to_s == target }
@@ -4578,7 +4613,7 @@ module RHDL
         end
 
         def parse_seq_compreg_line(body, value_map:, regs:, processes:, diagnostics:, line_no:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.compreg\s+(.+)\s*:\s*i(\d+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.compreg\s+(.+)\s*:\s*i(\d+)\z/o)
           return false unless m
 
           out_token = m[1]
@@ -4588,14 +4623,14 @@ module RHDL
           # Drop optional trailing op attributes (for example, {sv.namehint = "q"}).
           args = strip_trailing_attr_dict(args)
 
-          parsed = if (plain = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s*\z/))
+          parsed = if (plain = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s*\z/o))
                      {
                        data: plain[1],
                        clock: plain[2],
                        reset: nil,
                        reset_value: nil
                      }
-                   elsif (with_reset = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/))
+                   elsif (with_reset = args.match(/\A(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
                      {
                        data: with_reset[1],
                        clock: with_reset[2],
@@ -4648,6 +4683,8 @@ module RHDL
           value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: :warning,
             message: "Failed parsing seq.compreg at line #{line_no}: #{e.class}: #{e.message}",
@@ -4659,7 +4696,7 @@ module RHDL
         end
 
         def parse_seq_to_clock_line(body, value_map:, nets:, assigns:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.to_clock\s+(#{SSA_TOKEN_PATTERN})\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.to_clock\s+(#{SSA_TOKEN_PATTERN})\z/o)
           return false unless m
 
           clock_expr = lookup_value(value_map, m[2], width: 1)
@@ -4679,7 +4716,7 @@ module RHDL
         end
 
         def parse_seq_clock_inv_line(body, value_map:, nets:, assigns:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.clock_inv\s+(#{SSA_TOKEN_PATTERN})\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.clock_inv\s+(#{SSA_TOKEN_PATTERN})\z/o)
           return false unless m
 
           clock_name = clock_name_for_token(value_map, m[2])
@@ -4732,7 +4769,7 @@ module RHDL
 
         def parse_seq_firmem_read_port_line(body, value_map:, regs:, sync_read_ports:)
           m = body.match(
-            /\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\.read_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\],\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/
+            /\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firmem\.read_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\],\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/o
           )
           return false unless m
 
@@ -4765,7 +4802,7 @@ module RHDL
 
         def parse_seq_firmem_write_port_line(body, value_map:, memories:, write_ports:)
           m = body.match(
-            /\Aseq\.firmem\.write_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*=\s*(#{SSA_TOKEN_PATTERN}),\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/
+            /\Aseq\.firmem\.write_port\s+(#{SSA_TOKEN_PATTERN})\[(#{SSA_TOKEN_PATTERN})\]\s*=\s*(#{SSA_TOKEN_PATTERN}),\s*clock\s+(#{SSA_TOKEN_PATTERN})(?:\s+enable\s+(#{SSA_TOKEN_PATTERN}))?\s*:\s*(#{FIRMEM_TYPE_TEXT_PATTERN})\z/o
           )
           return false unless m
 
@@ -4791,7 +4828,7 @@ module RHDL
         end
 
         def parse_seq_firreg_line(body, value_map:, regs:, memories:, write_ports:, processes:, diagnostics:, line_no:)
-          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firreg\s+(.+)\s*:\s*(.+)\z/)
+          m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*seq\.firreg\s+(.+)\s*:\s*(.+)\z/o)
           return false unless m
 
           out_token = m[1]
@@ -4815,14 +4852,14 @@ module RHDL
             args = preset.pre_match
           end
 
-          parsed = if (plain = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s*\z/))
+          parsed = if (plain = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s*\z/o))
                      {
                        data: plain[1],
                        clock: plain[2],
                        reset: nil,
                        reset_value: nil
                      }
-                   elsif (with_reset = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/))
+                   elsif (with_reset = args.match(/\A(.+?)\s+clock\s+(#{SSA_TOKEN_PATTERN})\s+reset(?:\s+async)?\s+(#{SSA_TOKEN_PATTERN})\s*,\s*(#{SSA_TOKEN_PATTERN}|-?\d+|true|false)\s*\z/o))
                      {
                        data: with_reset[1],
                        clock: with_reset[2],
@@ -4931,6 +4968,8 @@ module RHDL
           value_map[out_token] = IR::Signal.new(name: reg_name, width: width)
           true
         rescue StandardError => e
+          raise if e.is_a?(Timeout::Error)
+
           diagnostics << Diagnostic.new(
             severity: :warning,
             message: "Failed parsing seq.firreg at line #{line_no}: #{e.class}: #{e.message}",

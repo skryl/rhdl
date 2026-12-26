@@ -62,6 +62,7 @@ module RHDL
             @used_memories = Set.new
             @async_memory_names = Set.new
             @resolving = Set.new
+            @feedback_tokens = {}
             @expr_values = {}
             @active_exprs = Set.new
             seed_known_widths
@@ -850,6 +851,11 @@ module RHDL
             assigned_exprs = @assigns_by_target[key]
             if assigned_exprs && !assigned_exprs.empty?
               assigned = preferred_assigned_expr(key, assigned_exprs)
+              # HW modules permit forward SSA references. A transparent latch
+              # must read its own mux result on the hold branch.
+              if assigned.is_a?(IR::Mux) && signal_expr_references_target?(assigned, key)
+                @values[key] = @feedback_tokens[assigned.object_id] = named_token(sanitize(key), assigned.width)
+              end
               @resolving << key
               @values[key] = emit_expr(assigned)
               @resolving.delete(key)
@@ -890,7 +896,7 @@ module RHDL
               cond_width = expr.condition.respond_to?(:width) ? expr.condition.width : find_value_width(cond_raw)
               cond = resize_value(cond_raw, cond_width, 1)
 
-              if (cond_literal = literal_value_for(cond))
+              if !@feedback_tokens.key?(expr_key) && (cond_literal = literal_value_for(cond))
                 chosen_expr = cond_literal.to_i.zero? ? expr.when_false : expr.when_true
                 chosen_raw = emit_expr(chosen_expr)
                 chosen_width = chosen_expr.respond_to?(:width) ? chosen_expr.width : find_value_width(chosen_raw)
@@ -907,7 +913,7 @@ module RHDL
               fwidth = expr.when_false.respond_to?(:width) ? expr.when_false.width : find_value_width(fval_raw)
               fval = resize_value(fval_raw, fwidth, expr.width)
 
-              out = fresh(expr.width)
+              out = @feedback_tokens[expr_key] || fresh(expr.width)
               @lines << "  #{out} = comb.mux #{cond}, #{tval}, #{fval} : #{iwidth(expr.width)}"
               emitted = out
             when IR::Slice
