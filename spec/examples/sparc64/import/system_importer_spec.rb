@@ -720,12 +720,12 @@ RSpec.describe RHDL::Examples::SPARC64::Import::SystemImporter do
       end
     end
 
-    it 'uses hierarchical MLIR export for normalized core emission' do
+    it 'regenerates normalized MLIR from the raised hierarchy without reusing the raw core' do
       importer = new_importer(output_dir: Dir.pwd, workspace_dir: Dir.pwd)
       script = importer.send(:normalized_core_mlir_script)
 
-      expect(script).to include('to_mlir_hierarchy')
-      expect(script).to include('core_mlir_path')
+      expect(script).to include('to_mlir_hierarchy(top_name: top_name, fresh: true)')
+      expect(script).not_to include('core_mlir_path')
       expect(script).not_to include('to_flat_circt_nodes')
     end
   end
