@@ -93,10 +93,15 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
       expect { task.check }.to output(/ISA Simulator/).to_stdout
     end
 
-    it 'fails the check if the library probe is killed' do
+    it 'reports a killed library probe even with Ruby warnings disabled as in pspec' do
+      verbosity = $VERBOSE
+      $VERBOSE = nil
       status = instance_double(Process::Status, success?: nil, signaled?: true, termsig: 7)
       allow(Open3).to receive(:capture2).and_return(['', status])
       expect { expect(task.check).to be(false) }.to output(/signal 7/).to_stderr
+      expect { expect(task.available?).to be(false) }.not_to output.to_stderr
+    ensure
+      $VERBOSE = verbosity
     end
 
     it 'returns true or false' do

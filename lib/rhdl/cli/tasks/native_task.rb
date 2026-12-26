@@ -118,7 +118,7 @@ module RHDL
           names = selected_extensions.keys.map(&:to_s)
           output, status = Open3.capture2({ 'RHDL_NATIVE_EAGER_PROBE' => '1' }, RbConfig.ruby, __FILE__, *names)
           print output if verbose
-          warn "Native extension probe terminated by signal #{status.termsig}" if verbose && status.signaled?
+          $stderr.puts "Native extension probe terminated by signal #{status.termsig}" if verbose && status.signaled?
           status.success? == true
         end
 
