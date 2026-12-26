@@ -1,13 +1,12 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative 'xv6_aot_support'
 require_relative '../../../examples/riscv/hdl/ir_harness'
 require_relative '../../../examples/riscv/hdl/pipeline/ir_harness'
 require_relative '../../../examples/riscv/utilities/runners/headless_runner'
 
-AOT_COMPILER_ENV_FLAG = 'RHDL_IR_COMPILER_AOT'.freeze
-
-RSpec.shared_examples 'xv6 shell UART I/O' do |pipeline:, backend_id:, boot_cycles:, prompt_cycles:, timeout_seconds:, boot_marker: 'init: starting sh', require_shell: true|
+RSpec.shared_examples 'xv6 shell UART I/O' do |backend_id:, boot_cycles:, prompt_cycles:|
   let(:kernel_path) { File.expand_path('../../../examples/riscv/software/bin/xv6_kernel.bin', __dir__) }
   let(:fs_path) { File.expand_path('../../../examples/riscv/software/bin/xv6_fs.img', __dir__) }
 
@@ -103,21 +102,22 @@ RSpec.shared_examples 'xv6 shell UART I/O' do |pipeline:, backend_id:, boot_cycl
     end
   end
 
-  description = if require_shell
-                  "boots xv6 shell and executes an echo command over UART (#{backend_id})"
-                else
-                  "reaches xv6 boot banner over UART using batched execution (#{backend_id})"
-                end
+  include_context 'xv6 native AOT compiler' if backend_id == :compiler_aot
 
-  it description, :slow, timeout: timeout_seconds do
+  # The guest cycle budgets below detect a stalled boot. Allow the same
+  # wall time for a cold AOT build and for slower shared test workers.
+  it "boots xv6 shell and executes an echo command over UART (#{backend_id})", :slow, timeout: 900 do
     case backend_id
     when :jit
       skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
     when :compiler
       skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
     when :compiler_aot
-      skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-      skip "IR compiler AOT mode not enabled (set #{AOT_COMPILER_ENV_FLAG}=1 and build ir_compiler with --features aot)" unless ENV[AOT_COMPILER_ENV_FLAG] == '1'
+      # A dynamic compiler can also report compiled?. A design-specific
+      # AOT library must reject a well-formed but unrelated design.
+      expect do
+        RHDL::Sim::Native::IR::Simulator.new(RHDL::HDL::BitwiseNot.to_circt_design, backend: :compiler).close
+      end.to raise_error(RuntimeError, /AOT simulator does not match the supplied design/)
     when :verilator
       skip 'Verilator not available' unless HdlToolchain.verilator_available?
     when :arcilator
@@ -135,58 +135,46 @@ RSpec.shared_examples 'xv6 shell UART I/O' do |pipeline:, backend_id:, boot_cycl
 
     load_xv6_for_target(cpu, kernel_path: kernel_path, fs_path: fs_path)
 
-    boot_output = wait_for_uart_text(cpu, boot_marker, max_cycles: boot_cycles, chunk: 200_000)
-    expect(boot_output).to include(boot_marker)
-
-    unless require_shell
-      # HDL backends use the same batched runner API but currently only guarantee
-      # boot-banner coverage in this spec; full shell parity is tracked separately.
-      run_target_cycles(cpu, 1_000_000)
-      expect(uart_tx_bytes_for(cpu).pack('C*')).to include(boot_marker)
-      next
-    end
-
+    wait_for_uart_text(cpu, 'init: starting sh', max_cycles: boot_cycles, chunk: 200_000)
     wait_for_uart_text(cpu, '$ ', max_cycles: prompt_cycles, chunk: 50_000)
 
     clear_uart_tx_bytes_for(cpu)
     uart_receive_text_for(cpu, "echo rhdl_io_ok\n")
 
-    output = wait_for_uart_text(cpu, 'rhdl_io_ok', max_cycles: 4_000_000, chunk: 20_000)
-    expect(output).to include('rhdl_io_ok')
+    # The terminal echoes the command before the shell runs it.
+    output = wait_for_uart_text(cpu, '$ ', max_cycles: 4_000_000, chunk: 20_000)
+    expect(output.lines(chomp: true)).to include('rhdl_io_ok')
   end
 end
 
 XV6_SINGLE_BACKEND_CASES = [
-  { id: :jit, harness_backend: :jit, boot_cycles: 25_000_000, prompt_cycles: 6_000_000, timeout_seconds: 240, boot_marker: 'init: starting sh', require_shell: true },
-  { id: :compiler, harness_backend: :compiler, boot_cycles: 25_000_000, prompt_cycles: 6_000_000, timeout_seconds: 300, boot_marker: 'init: starting sh', require_shell: true },
-  { id: :compiler_aot, harness_backend: :compiler, boot_cycles: 25_000_000, prompt_cycles: 6_000_000, timeout_seconds: 300, boot_marker: 'init: starting sh', require_shell: true }
+  { id: :jit, harness_backend: :jit, boot_cycles: 25_000_000, prompt_cycles: 6_000_000 },
+  { id: :compiler, harness_backend: :compiler, boot_cycles: 25_000_000, prompt_cycles: 6_000_000 },
+  { id: :compiler_aot, harness_backend: :compiler, boot_cycles: 25_000_000, prompt_cycles: 6_000_000 }
 ].freeze
 
 XV6_SINGLE_HDL_BACKEND_CASES = [
-  { id: :verilator, mode: :verilog, boot_cycles: 30_000_000, prompt_cycles: 6_000_000, timeout_seconds: 300, boot_marker: 'init: starting sh', require_shell: true },
-  { id: :arcilator, mode: :circt, boot_cycles: 30_000_000, prompt_cycles: 6_000_000, timeout_seconds: 300, boot_marker: 'init: starting sh', require_shell: true }
+  { id: :verilator, mode: :verilog, boot_cycles: 30_000_000, prompt_cycles: 6_000_000 },
+  { id: :arcilator, mode: :circt, boot_cycles: 30_000_000, prompt_cycles: 6_000_000 }
 ].freeze
 
 XV6_PIPELINE_BACKEND_CASES = [
-  { id: :jit, harness_backend: :jit, boot_cycles: 200_000_000, prompt_cycles: 40_000_000, timeout_seconds: 900, boot_marker: 'init: starting sh', require_shell: true },
-  { id: :compiler, harness_backend: :compiler, boot_cycles: 200_000_000, prompt_cycles: 40_000_000, timeout_seconds: 900, boot_marker: 'init: starting sh', require_shell: true },
-  { id: :compiler_aot, harness_backend: :compiler, boot_cycles: 200_000_000, prompt_cycles: 40_000_000, timeout_seconds: 900, boot_marker: 'init: starting sh', require_shell: true }
+  { id: :jit, harness_backend: :jit, boot_cycles: 200_000_000, prompt_cycles: 40_000_000 },
+  { id: :compiler, harness_backend: :compiler, boot_cycles: 200_000_000, prompt_cycles: 40_000_000 },
+  { id: :compiler_aot, harness_backend: :compiler, boot_cycles: 200_000_000, prompt_cycles: 40_000_000 }
 ].freeze
 
 RSpec.describe RHDL::Examples::RISCV::IRHarness do
   XV6_SINGLE_BACKEND_CASES.each do |test_case|
     context "backend #{test_case[:id]}" do
       let(:backend) { test_case[:harness_backend] }
+      let(:aot_design) { RHDL::Examples::RISCV::CPU.to_circt_design }
       let(:cpu) { described_class.new(mem_size: 4096, backend: backend) }
 
       include_examples 'xv6 shell UART I/O',
-                       pipeline: false,
                        backend_id: test_case[:id],
                        boot_cycles: test_case[:boot_cycles],
-                       prompt_cycles: test_case[:prompt_cycles],
-                       timeout_seconds: test_case[:timeout_seconds],
-                       boot_marker: test_case[:boot_marker],
-                       require_shell: test_case[:require_shell]
+                       prompt_cycles: test_case[:prompt_cycles]
     end
   end
 end
@@ -195,16 +183,14 @@ RSpec.describe RHDL::Examples::RISCV::Pipeline::IRHarness do
   XV6_PIPELINE_BACKEND_CASES.each do |test_case|
     context "backend #{test_case[:id]}" do
       let(:backend) { test_case[:harness_backend] }
-      let(:cpu) { described_class.new("xv6_shell_pipeline_#{backend}", backend: backend) }
+      let(:name) { "xv6_shell_pipeline_#{backend}" }
+      let(:aot_design) { RHDL::Examples::RISCV::Pipeline::CPU.to_circt_design(top_name: name) }
+      let(:cpu) { described_class.new(name, backend: backend) }
 
       include_examples 'xv6 shell UART I/O',
-                       pipeline: true,
                        backend_id: test_case[:id],
                        boot_cycles: test_case[:boot_cycles],
-                       prompt_cycles: test_case[:prompt_cycles],
-                       timeout_seconds: test_case[:timeout_seconds],
-                       boot_marker: test_case[:boot_marker],
-                       require_shell: test_case[:require_shell]
+                       prompt_cycles: test_case[:prompt_cycles]
     end
   end
 end
@@ -212,20 +198,12 @@ end
 RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
   XV6_SINGLE_HDL_BACKEND_CASES.each do |test_case|
     context "backend #{test_case[:id]}" do
-      let(:cpu) do
-        described_class.new(mode: test_case[:mode], core: :single)
-      rescue LoadError, RuntimeError => e
-        skip "HDL backend unavailable for #{test_case[:id]}: #{e.message}"
-      end
+      let(:cpu) { described_class.new(mode: test_case[:mode], core: :single) }
 
       include_examples 'xv6 shell UART I/O',
-                       pipeline: false,
                        backend_id: test_case[:id],
                        boot_cycles: test_case[:boot_cycles],
-                       prompt_cycles: test_case[:prompt_cycles],
-                       timeout_seconds: test_case[:timeout_seconds],
-                       boot_marker: test_case[:boot_marker],
-                       require_shell: test_case[:require_shell]
+                       prompt_cycles: test_case[:prompt_cycles]
     end
   end
 end
