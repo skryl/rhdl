@@ -124,6 +124,12 @@ passed. A separate 1.2-million-cycle LCD run on each of the saved core and
 the native compiler completed two frames. Both final images matched the
 expected shades at all 23,040 pixels.
 
+A location alias caused the wrapped design to fail verification because
+the alias was defined outside the hardware modules. The wrapper now
+shares the original symbol table. All 465 CIRCT and code generation
+checks passed. Removing only the generated wrapper from the ARC input
+recovered the full 1,100,899-byte source file, including all 75 modules.
+
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
 - [x] Phase 2 Verilator normalization + trace harness implemented.

@@ -126,10 +126,13 @@ RSpec.describe 'Verified CIRCT designs' do
 
   it 'binds a generated wrapper directly to the verified imported top' do
     source = <<~MLIR
-      hw.module @saved_core(in %d: i8, out y: i8) {
-        %mask = hw.constant 42 : i8
-        %value = comb.xor %d, %mask : i8
-        hw.output %value : i8
+      #device = loc("core.sv":47:2)
+      module attributes {test.source = "core"} {
+        hw.module @saved_core(in %d: i8, out y: i8) {
+          %mask = hw.constant 42 : i8 loc(#device)
+          %value = comb.xor %d, %mask : i8
+          hw.output %value : i8
+        }
       }
     MLIR
     # Only this interface is needed. The saved core supplies the logic.
@@ -150,7 +153,9 @@ RSpec.describe 'Verified CIRCT designs' do
       wrapper.build_circt_module(children: { u: imported.top })
     end
     expect(design.source_map).to eq('saved_core' => :source, 'wrapped_core' => :generated)
-    expect(design.mlir).to include(source.strip)
+    # Keep the file-level alias and attributes in scope for both modules.
+    expect(design.mlir).to start_with(source.delete_suffix("}\n"))
+    expect(design.mlir).to include(design.top_mlir)
     expect(design.top_mlir).to include('hw.instance "u" @saved_core')
     sim = simulator.new(design)
     sim.poke('data', 0x55)

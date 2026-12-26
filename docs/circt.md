@@ -139,9 +139,11 @@ board = RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'cpu_core') do |import
 end
 ```
 
-RHDL retains the imported module bodies, emits the new wrapper, then
-verifies the whole assembly. `board.source_map` records which modules
-came from the input and which were generated.
+RHDL places the wrapper next to the imported top in its original scope.
+This keeps the input module bodies, file-level aliases and enclosing
+attributes intact. RHDL verifies the complete assembly again.
+`board.source_map` records which modules came from the input and which
+were generated.
 
 A raised class can retain its original operations. Pass `core_mlir_path:`
 to reuse unchanged source text, or `fresh: true` to regenerate from the

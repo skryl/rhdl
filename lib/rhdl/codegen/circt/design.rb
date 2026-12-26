@@ -82,16 +82,20 @@ module RHDL
             span = result.module_spans.fetch(mod.name.to_s)
             [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
           end
-          design = new(entries, assembly: source)
+          design = new(entries) { source }
           if block_given?
             wrapper = yield design
             unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == root.name.to_s }
               raise ArgumentError, "Wrapper must instantiate imported top #{root.name}"
             end
 
-            # Preserve the imported bodies verbatim. The new top must
-            # type-check against their actual port lists as a single unit.
-            design = new(entries + [[wrapper, nil]])
+            # Add a sibling of the imported top inside the original
+            # symbol table. Extracting just the hw.module bodies would
+            # drop the enclosing attributes and file-level MLIR aliases.
+            after_top = result.module_spans.fetch(root.name.to_s).fetch(:end_line)
+            design = new(entries + [[wrapper, nil]]) do |body|
+              lines.insert(after_top, "\n#{body}\n").join
+            end
           end
           [result, design]
         end
@@ -163,7 +167,7 @@ module RHDL
         end
         private_class_method :graph_key
 
-        def initialize(entries, assembly: nil)
+        def initialize(entries)
           @modules = entries.map(&:first)
           @top = @modules.last
           lookup = MLIR.build_module_lookup(@modules)
@@ -177,7 +181,13 @@ module RHDL
             text || MLIR.generate_module(mod, module_lookup: lookup)
           end
           @top_mlir = bodies.last.freeze
-          @mlir = assembly || (bodies.length == 1 ? @top_mlir : bodies.join("\n\n").freeze)
+          @mlir = if block_given?
+                    yield(@top_mlir).freeze
+                  elsif bodies.length == 1
+                    @top_mlir
+                  else
+                    bodies.join("\n\n").freeze
+                  end
           @fingerprint = Verifier.verify!(@mlir)
           @source_map.freeze
           freeze_graph(@modules)
