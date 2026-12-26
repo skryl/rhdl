@@ -86,6 +86,45 @@ function exerciseRunner(json: string, path: string, backend: string, runner: str
   }
 }
 
+// Probe both ends of a 257-bit ROM word through narrow output ports.
+// The stored decimal text must survive the JS and Rust JSON readers intact.
+function verifyWideMemory() {
+  const addr = { kind: 'signal', name: 'addr', width: 1 };
+  const word = { kind: 'memory_read', memory: 'mem', addr, width: 257 };
+  const slice = (start: number, width: number) => ({
+    kind: 'slice', base: word, range_begin: start, range_end: start + width - 1, width
+  });
+  const json = JSON.stringify({
+    circt_json_version: 1,
+    dialects: ['hw', 'comb', 'seq'],
+    modules: [{
+      name: 'web_memory',
+      ports: [
+        { name: 'addr', direction: 'in', width: 1 },
+        { name: 'lo', direction: 'out', width: 8 },
+        { name: 'hi', direction: 'out', width: 1 }
+      ],
+      memories: [{ name: 'mem', depth: 2, width: 257, initial_data: [((1n << 256n) | 29n).toString(), 243] }],
+      assigns: [{ target: 'lo', expr: slice(0, 8) }, { target: 'hi', expr: slice(256, 1) }],
+      nets: [], regs: [], processes: [], instances: [], write_ports: [], sync_read_ports: [], parameters: {}
+    }]
+  });
+
+  const sim = new WasmIrSimulator(new WebAssembly.Instance(loadSimulator(interpreter)), json);
+  try {
+    for (const address of [0, 1, 0]) {
+      assert(sim.poke('addr', address));
+      sim.evaluate();
+      assert.deepEqual([sim.peek('hi'), sim.peek('lo')], address ? [0, 243] : [1, 29]);
+      sim.reset();
+    }
+  } finally {
+    sim.destroy();
+  }
+}
+
+verifyWideMemory();
+
 const args = process.argv.slice(2);
 assert(args.length > 0 && args.length % 2 === 0, 'Expected pairs of runtime JSON and AOT WASM files');
 for (let i = 0; i < args.length; i += 2) {
