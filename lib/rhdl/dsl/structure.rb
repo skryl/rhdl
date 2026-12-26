@@ -137,7 +137,7 @@ module RHDL
       def setup_structure_instances
         return if self.class._instance_defs.empty?
 
-        parent_params = self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
+        parent_params = parameter_values
         # Instantiate all sub-components
         self.class._instance_defs.each do |inst_def|
           component_class = inst_def[:component_class]

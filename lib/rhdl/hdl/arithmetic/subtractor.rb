@@ -14,20 +14,20 @@ module RHDL
       output :overflow
 
       behavior do
-        # Difference: lower 8 bits of a - b - bin
-        diff_result = local(:diff_result, a - b - bin, width: 8)
+        bits = port_width(:a)
+        diff_result = local(:diff_result, a - b - bin, width: bits)
         diff <= diff_result
 
         # Borrow out: set when a < b + bin (unsigned comparison)
         # Note: parentheses required due to operator precedence (<= and < are same precedence)
-        b_plus_bin = local(:b_plus_bin, b + bin, width: 9)
+        b_plus_bin = local(:b_plus_bin, b + bin, width: bits + 1)
         bout <= (a < b_plus_bin)
 
         # Overflow for signed arithmetic: when operand signs differ
         # and result sign differs from minuend sign
-        a_sign = local(:a_sign, a[7], width: 1)
-        b_sign = local(:b_sign, b[7], width: 1)
-        diff_sign = local(:diff_sign, diff_result[7], width: 1)
+        a_sign = local(:a_sign, a[bits - 1], width: 1)
+        b_sign = local(:b_sign, b[bits - 1], width: 1)
+        diff_sign = local(:diff_sign, diff_result[bits - 1], width: 1)
         overflow <= (a_sign ^ b_sign) & (diff_sign ^ a_sign)
       end
     end

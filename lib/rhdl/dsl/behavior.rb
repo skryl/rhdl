@@ -288,10 +288,10 @@ module RHDL
 
         def to_ir(cache = nil)
           memoize_ir(cache) do
-            RHDL::Codegen::CIRCT::IR::BinaryOp.new(
+            RHDL::Codegen::CIRCT::IR::BinaryOp.from_dsl(
               op: @op,
               left: @left.to_ir(cache),
-              right: resize_ir(@right.to_ir(cache), @left.width),
+              right: @right.to_ir(cache),
               width: @width
             )
           end
@@ -299,13 +299,6 @@ module RHDL
 
         def to_dsl_expr
           RHDL::DSL::BinaryOp.new(@op, @left.to_dsl_expr, @right.to_dsl_expr)
-        end
-
-        private
-
-        def resize_ir(expr, target_width)
-          return expr if expr.width == target_width
-          RHDL::Codegen::CIRCT::IR::Resize.new(expr: expr, width: target_width)
         end
       end
 
@@ -787,7 +780,7 @@ module RHDL
 
       # Context for evaluating behavior blocks
       class BehaviorContext
-        attr_reader :mode, :input_values, :output_values, :assignments, :component_class, :locals, :proxies
+        attr_reader :mode, :input_values, :output_values, :assignments, :component_class, :locals, :proxies, :parameters
         attr_accessor :component  # Reference to component instance for memory access
 
         def initialize(component_class, parameters: {})
@@ -1105,6 +1098,10 @@ module RHDL
           BehaviorConditional.new(cond, when_true: true_expr, when_false: false_expr)
         end
 
+        def param(name)
+          @context.parameters.fetch(name) { @context.component_class.resolve_codegen_parameters({}).fetch(name) }
+        end
+
         # Helper for creating literal values with explicit width
         def lit(value, width:)
           BehaviorLiteral.new(value, width: width)
@@ -1263,7 +1260,9 @@ module RHDL
           end
 
           # Create context and evaluate
-          context = component.simulation_context_for(@_behavior_block) { BehaviorContext.new(self) }
+          context = component.simulation_context_for(@_behavior_block) do
+            BehaviorContext.new(self, parameters: component.parameter_values)
+          end
           context.component = component  # Pass component for memory access
           outputs = context.evaluate_for_simulation(input_values, &@_behavior_block.block)
 

@@ -181,6 +181,18 @@ module RHDL
           SIGNED_PREDICATES = RHDL::DSL::Signed::PREDICATES
           SIGNED_OPS = RHDL::DSL::Signed::OPS
 
+          # Unsigned operations use both operands at their common width. Only
+          # narrow the result, so a wide divisor or shift count stays intact.
+          # Explicit signed operators use the left operand's two's-complement width.
+          def self.from_dsl(op:, left:, right:, width:)
+            bits = SIGNED_OPS.include?(op) ? left.width : [left.width, right.width].max
+            left = Resize.new(expr: left, width: bits) if left.width != bits
+            right = Resize.new(expr: right, width: bits) if right.width != bits
+            result_width = %i[/ % << >>].include?(op) ? [bits, width].max : width
+            result = new(op: op, left: left, right: right, width: result_width)
+            result_width == width ? result : Resize.new(expr: result, width: width)
+          end
+
           def signed?
             SIGNED_OPS.include?(op.to_sym)
           end

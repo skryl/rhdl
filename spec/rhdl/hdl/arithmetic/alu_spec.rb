@@ -134,6 +134,8 @@ RSpec.describe RHDL::HDL::ALU do
 
         test_vectors = []
         test_cases = [
+          { a: 255, b: 0, op: RHDL::HDL::ALU::OP_DIV, cin: 0 },
+          { a: 255, b: 0, op: RHDL::HDL::ALU::OP_MOD, cin: 0 },
           { a: 10, b: 5, op: RHDL::HDL::ALU::OP_ADD, cin: 0 },   # ADD
           { a: 10, b: 5, op: RHDL::HDL::ALU::OP_SUB, cin: 0 },   # SUB
           { a: 0xF0, b: 0x0F, op: RHDL::HDL::ALU::OP_AND, cin: 0 },  # AND

@@ -4,10 +4,61 @@ require_relative 'signed'
 
 module RHDL
   module Sim
+    # Wire operands and intermediate expressions use the same widths as
+    # the synthesis DSL, including the extra carry bit of an addition.
+    module BinaryOperations
+      # Bitwise operators
+      def &(other)
+        width = result_width(other)
+        ValueProxy.create(compute_masked(:&, other, width), width, @context)
+      end
+
+      def |(other)
+        width = result_width(other)
+        ValueProxy.create(compute_masked(:|, other, width), width, @context)
+      end
+
+      def ^(other)
+        width = result_width(other)
+        ValueProxy.create(compute_masked(:^, other, width), width, @context)
+      end
+
+      def ~
+        ValueProxy.create((~value) & MaskCache.mask(@width), @width, @context)
+      end
+
+      # Arithmetic operators
+      def +(other)
+        ValueProxy.create(compute(:+, other), result_width(other) + 1, @context)
+      end
+
+      def -(other)
+        ValueProxy.create(compute(:-, other), result_width(other), @context)
+      end
+
+      def *(other)
+        ValueProxy.create(compute(:*, other), @width + operand_width(other), @context)
+      end
+
+      private
+
+      def operand_width(other)
+        return other.width if other.respond_to?(:width)
+        return [other.bit_length, 1].max if other.is_a?(Integer)
+
+        1
+      end
+
+      def result_width(other)
+        [@width, operand_width(other)].max
+      end
+    end
+
     # Proxy for intermediate computed values in simulation behavior blocks
     # Allows operator chaining while tracking width
     class ValueProxy
       include Signed
+      include BinaryOperations
 
       attr_reader :width
 
@@ -36,40 +87,6 @@ module RHDL
         else
           new(value, width, context)
         end
-      end
-
-      # Bitwise operators
-      def &(other)
-        width = result_width(other)
-        ValueProxy.create(compute_masked(:&, other, width), width, @context)
-      end
-
-      def |(other)
-        width = result_width(other)
-        ValueProxy.create(compute_masked(:|, other, width), width, @context)
-      end
-
-      def ^(other)
-        width = result_width(other)
-        ValueProxy.create(compute_masked(:^, other, width), width, @context)
-      end
-
-      def ~
-        ValueProxy.create((~@value) & MaskCache.mask(@width), @width, @context)
-      end
-
-      # Arithmetic operators
-      def +(other)
-        ValueProxy.create(compute(:+, other), result_width(other) + 1, @context)
-      end
-
-      def -(other)
-        ValueProxy.create(compute(:-, other), result_width(other), @context)
-      end
-
-      def *(other)
-        other_width = other.respond_to?(:width) ? other.width : 8
-        ValueProxy.create(compute(:*, other), @width + other_width, @context)
       end
 
       def /(other)
@@ -179,11 +196,6 @@ module RHDL
         other_val = resolve(other)
         result = @value.send(op, other_val)
         result & MaskCache.mask(width)
-      end
-
-      def result_width(other)
-        other_width = other.respond_to?(:width) ? other.width : 8
-        [@width, other_width].max
       end
 
       def resolve(other)

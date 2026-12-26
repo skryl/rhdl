@@ -163,6 +163,11 @@ module RHDL
 
       # Instance methods
 
+      # A snapshot of the instance bindings, including computed defaults.
+      def parameter_values
+        self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
+      end
+
       # Set parameter values from kwargs or use defaults from class definition
       # Handles computed defaults (Procs) by evaluating them after simple params are set
       def setup_parameters(kwargs)

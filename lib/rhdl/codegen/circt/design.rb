@@ -222,9 +222,7 @@ module RHDL
           # helper objects that are not part of the hardware hierarchy.
           def self.capture(instance)
             klass = instance.class
-            parameters = klass._parameter_defs.keys.to_h do |name|
-              [name, instance.instance_variable_get(:"@#{name}")]
-            end
+            parameters = instance.parameter_values
             memories = instance.instance_variable_get(:@_memory_arrays) || {}
             children = instance.instance_variable_get(:@subcomponents) || {}
             bindings = {}

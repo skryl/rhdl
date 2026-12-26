@@ -18,6 +18,20 @@ RSpec.describe RHDL::HDL::FIFO do
   end
 
   describe 'simulation' do
+    it 'ignores reads when empty and preserves stored words on a rejected write' do
+      fifo.set_input(:rd_en, 1)
+      clock_cycle(fifo)
+      expect(fifo.get_output(:count)).to eq(0)
+      fifo.set_input(:rd_en, 0)
+      fifo.set_input(:wr_en, 1)
+      17.times do |i|
+        fifo.set_input(:din, i + 1)
+        clock_cycle(fifo)
+      end
+      expect(fifo.get_output(:count)).to eq(16)
+      expect(fifo.get_output(:dout)).to eq(1)
+    end
+
     it 'maintains FIFO order' do
       # Write 1, 2, 3
       [1, 2, 3].each do |val|

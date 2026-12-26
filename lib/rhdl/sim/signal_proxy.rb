@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'signed'
+require_relative 'value_proxy'
 
 module RHDL
   module Sim
@@ -8,6 +9,7 @@ module RHDL
     # Returns ValueProxy objects for chained operations
     class SignalProxy
       include Signed
+      include BinaryOperations
 
       attr_reader :name, :wire, :width
 
@@ -21,37 +23,6 @@ module RHDL
 
       def value
         @wire.get
-      end
-
-      # Bitwise operators - return ValueProxy for chaining
-      def &(other)
-        ValueProxy.create(compute_masked(:&, other, @width), @width, @context)
-      end
-
-      def |(other)
-        ValueProxy.create(compute_masked(:|, other, @width), @width, @context)
-      end
-
-      def ^(other)
-        ValueProxy.create(compute_masked(:^, other, @width), @width, @context)
-      end
-
-      def ~
-        ValueProxy.create((~value) & MaskCache.mask(@width), @width, @context)
-      end
-
-      # Arithmetic operators
-      def +(other)
-        ValueProxy.create(compute(:+, other), @width + 1, @context)
-      end
-
-      def -(other)
-        ValueProxy.create(compute(:-, other), @width, @context)
-      end
-
-      def *(other)
-        other_width = other.respond_to?(:width) ? other.width : 8
-        ValueProxy.create(compute(:*, other), @width + other_width, @context)
       end
 
       def /(other)

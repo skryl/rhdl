@@ -142,6 +142,13 @@ module RHDL
           @reset_values = reset_values
           @block = block
         end
+
+        # A symbolic reset value binds to a parameter of this instance.
+        def resolved_reset_values(parameters)
+          @reset_values.each_with_object({}) do |(name, value), resolved|
+            resolved[name.to_sym] = value.is_a?(Symbol) ? parameters.fetch(value) : value
+          end
+        end
       end
 
       # These internal values are also loaded by the browser's minimal mruby
@@ -293,7 +300,11 @@ module RHDL
             @_derived_controls = self.class._sequential_blocks.any? do |seq_block|
               !@inputs.key?(seq_block.clock) || (seq_block.reset && !@inputs.key?(seq_block.reset))
             end
-            @_seq_state = self.class._reset_values.merge(self.class._initial_values)
+            parameters = parameter_values
+            @_seq_resets = self.class._sequential_blocks.to_h do |seq_block|
+              [seq_block, seq_block.resolved_reset_values(parameters)]
+            end
+            @_seq_state = @_seq_resets.values.reduce({}, :merge).merge(self.class._initial_values)
           end
 
           # Two-phase non-blocking assignment semantics (Verilog-style):
@@ -354,6 +365,11 @@ module RHDL
               @inputs.each do |name, wire|
                 @_sampled_inputs[name] = wire.get
               end
+              # Combinational outputs can guard state updates (for example
+              # FIFO empty/full). State values take precedence during evaluation.
+              @outputs.each do |name, wire|
+                @_sampled_inputs[name] = wire.get
+              end
               # Also sample internal signals (wires from subcomponents, etc.)
               @internal_signals.each do |name, wire|
                 @_sampled_inputs[name] = wire.get
@@ -391,9 +407,7 @@ module RHDL
                 seq_block = entry.fetch(:block)
                 block_updates =
                   if entry[:reset]
-                    seq_block.reset_values.each_with_object({}) do |(name, value), acc|
-                      acc[name.to_sym] = value
-                    end
+                    @_seq_resets.fetch(seq_block)
                   else
                     self.class.evaluate_sequential_blocks_with_inputs(
                       component: self,
@@ -548,7 +562,8 @@ module RHDL
               clock: sequential_block.clock,
               reset: sequential_block.reset,
               reset_active_low: sequential_block.reset_active_low,
-              reset_values: sequential_block.reset_values
+              reset_values: sequential_block.resolved_reset_values(component.parameter_values),
+              parameters: component.parameter_values
             )
           end
           # Set component reference for memory access in mem_read_expr
@@ -560,13 +575,14 @@ module RHDL
         def execute_sequential_for_synthesis(parameters: {})
           return nil unless sequential_defined?
 
+          parameters = resolve_codegen_parameters(parameters) if parameters.empty? && !_parameter_defs.empty?
           _sequential_blocks.map do |sequential_block|
             context = SequentialContext.new(
               self,
               clock: sequential_block.clock,
               reset: sequential_block.reset,
               reset_active_low: sequential_block.reset_active_low,
-              reset_values: sequential_block.reset_values,
+              reset_values: sequential_block.resolved_reset_values(parameters),
               parameters: parameters
             )
             context.to_sequential_ir(&sequential_block.block)

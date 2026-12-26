@@ -33,7 +33,7 @@ module RHDL
       memory :data, depth: 16, width: 8
 
       # Synchronous write at wr_ptr when write enabled and not full
-      sync_write :data, clock: :clk, enable: :wr_en, addr: :wr_ptr, data: :din
+      sync_write :data, clock: :clk, enable: [:wr_en, :&, [:full, :^, 1]], addr: :wr_ptr, data: :din
 
       # Asynchronous read from rd_ptr
       async_read :dout, from: :data, addr: :rd_ptr

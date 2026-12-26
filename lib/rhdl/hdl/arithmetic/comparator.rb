@@ -16,14 +16,15 @@ module RHDL
       output :lte     # a <= b
 
       behavior do
+        bits = port_width(:a)
         # Unsigned comparisons
         unsigned_eq = local(:unsigned_eq, a == b, width: 1)
         unsigned_gt = local(:unsigned_gt, a > b, width: 1)
         unsigned_lt = local(:unsigned_lt, a < b, width: 1)
 
         # Sign bits
-        a_sign = local(:a_sign, a[7], width: 1)
-        b_sign = local(:b_sign, b[7], width: 1)
+        a_sign = local(:a_sign, a[bits - 1], width: 1)
+        b_sign = local(:b_sign, b[bits - 1], width: 1)
 
         # Signed comparisons:
         # If signs differ: negative < positive

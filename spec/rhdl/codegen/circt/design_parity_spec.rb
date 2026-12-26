@@ -198,6 +198,43 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     end
   end
 
+  it 'keeps high bits on the right of mixed-width unsigned operations' do
+    component = stub_const('MixedWidthOps', Class.new(RHDL::Sim::Component) do
+      input :a, width: 4
+      input :b, width: 8
+      output :y, width: 9
+      output :lt
+      output :q, width: 4
+      output :shifted, width: 4
+      output :combined, width: 8
+      output :sum_bits, width: 10
+      behavior do
+        y <= a + b
+        lt <= (a < b)
+        q <= a / b
+        shifted <= a >> b
+        combined <= a | b
+        sum_bits <= (a + b).concat(lt)
+      end
+    end)
+    ports = %w[y lt q shifted combined sum_bits]
+    expected = [256, 1, 0, 0, 255, 513]
+    dut = component.new('mixed')
+    dut.set_input(:a, 15)
+    dut.set_input(:b, 0xf1)
+    dut.propagate
+    expect(ports.map { |port| dut.get_output(port.to_sym) }).to eq(expected)
+    design = component.to_circt_design
+    [design, design.mlir].each do |payload|
+      with_sim(:interpreter, payload) do |sim|
+        sim.poke('a', 15)
+        sim.poke('b', 0xf1)
+        sim.evaluate
+        expect(ports.map { |port| sim.peek(port) }).to eq(expected)
+      end
+    end
+  end
+
   it 'preserves both operands of a two-state comparison' do
     mlir = RHDL::Codegen::CIRCT::MLIR.generate(strict_import(equality('bin eq')))
     expect(mlir).to include('eq %a, %b')

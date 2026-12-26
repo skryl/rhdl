@@ -32,7 +32,7 @@ module RHDL
 
       # Synchronous write - write to current sp when push is enabled
       # Note: sync_write uses signal_val() which reads from @_seq_state for sp
-      sync_write :data, clock: :clk, enable: :push, addr: :sp, data: :din
+      sync_write :data, clock: :clk, enable: [:push, :&, [:full, :^, 1]], addr: :sp, data: :din
 
       # Asynchronous read from top of stack (sp - 1)
       # Note: We need special handling for reading at sp-1, not sp

@@ -18,6 +18,20 @@ RSpec.describe RHDL::HDL::Stack do
   end
 
   describe 'simulation' do
+    it 'ignores reads when empty and preserves stored words on a rejected write' do
+      stack.set_input(:pop, 1)
+      clock_cycle(stack)
+      expect(stack.get_output(:sp)).to eq(0)
+      stack.set_input(:pop, 0)
+      stack.set_input(:push, 1)
+      17.times do |i|
+        stack.set_input(:din, i + 1)
+        clock_cycle(stack)
+      end
+      expect(stack.get_output(:sp)).to eq(16)
+      expect(stack.get_output(:dout)).to eq(16)
+    end
+
     it 'pushes and pops values' do
       # Push 0x11
       stack.set_input(:din, 0x11)
