@@ -95,18 +95,25 @@ RSpec.describe RHDL::Examples::MOS6502::Tasks::RunTask do
       expect(speed).to eq(10_000)
     end
 
-    it 'calculates default speed for netlist mode', timeout: 60 do
-      task = described_class.new(mode: :netlist)
+    it 'lets the user override the default netlist speed', timeout: 60 do
+      task = described_class.new(mode: :netlist, sim: :interpret, speed: 42)
       expect(task.send(:calculate_default_speed)).to eq(10)
+      expect(task.instance_variable_get(:@cycles_per_frame)).to eq(42)
+    ensure
+      task&.runner&.sim&.close
     end
   end
 end
 
 RSpec.describe RHDL::Examples::MOS6502::HeadlessRunner do
-  describe 'CIRCT gate netlist execution', timeout: 120 do
-    %i[interpret jit compile].each do |backend|
-      it "executes the same CPU and memory cycles as Ruby on #{backend}" do
-        runner = described_class.new(mode: :netlist, sim: backend)
+  describe 'CIRCT gate netlist execution' do
+    # Leave the compiler implicit to exercise the CLI default. Compiling a
+    # cold CPU netlist dominates the runtime, so reuse it for all 24 cycles.
+    { interpret: { sim: :interpret }, jit: { sim: :jit }, compile: {} }.each do |backend, options|
+      it "executes the same CPU and memory cycles as Ruby on #{backend}", timeout: (backend == :compile ? 240 : 120) do
+        task = RHDL::Examples::MOS6502::Tasks::RunTask.new(mode: :netlist, **options)
+        runner = task.runner
+        expect(task.instance_variable_get(:@cycles_per_frame)).to eq(10)
         expect(runner.simulator_type).to eq(:"netlist_#{backend}")
         expect(runner.native?).to be(true)
         reference = described_class.new(mode: :ruby)

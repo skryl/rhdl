@@ -41,3 +41,52 @@ RSpec.describe RHDL::Sim::Native::Netlist do
     end
   end
 end
+
+RSpec.describe RHDL::Sim::Native::Netlist::Simulator do
+  let(:netlist) { RHDL::Sim::Native::Netlist }
+  let(:compiler) { instance_double(netlist::Compiler, close: nil) }
+  let(:jit) { instance_double(netlist::Jit, close: nil) }
+
+  before do
+    configs = described_class::BACKEND_CONFIGS.transform_values { |config| config.merge(available: true) }
+    stub_const("#{described_class}::BACKEND_CONFIGS", configs)
+    allow(netlist::Compiler).to receive(:new).and_return(compiler)
+    allow(netlist::Jit).to receive(:new).and_return(jit)
+  end
+
+  it 'preserves the actual error from an installed compiler and frees the failed instance' do
+    allow(compiler).to receive(:compile).and_raise(RuntimeError, 'rustc failed')
+    expect { described_class.new('{}', backend: :compile) }.to raise_error(RuntimeError, 'rustc failed')
+    expect(compiler).to have_received(:close).once
+    expect(netlist::Jit).not_to have_received(:new)
+  end
+
+  it 'propagates cancellation while selecting an automatic backend' do
+    allow(compiler).to receive(:compile).and_raise(Timeout::Error, 'cancelled')
+    expect { described_class.new('{}', backend: :auto) }.to raise_error(Timeout::Error, 'cancelled')
+    expect(compiler).to have_received(:close).once
+    expect(netlist::Jit).not_to have_received(:new)
+  end
+
+  it 'preserves the final initialization error when all installed backends fail' do
+    allow(compiler).to receive(:compile).and_raise(RuntimeError, 'rustc failed')
+    allow(netlist::Jit).to receive(:new).and_raise(RuntimeError, 'jit failed')
+    allow(netlist::Interpreter).to receive(:new).and_raise(ArgumentError, 'invalid gates')
+    expect { described_class.new('{}', backend: :auto) }.to raise_error(ArgumentError, 'invalid gates')
+  end
+
+  it 'retains the build hint when the requested library is missing' do
+    described_class::BACKEND_CONFIGS[:compiler][:available] = false
+    expect { described_class.new('{}', backend: :compile) }.to raise_error(LoadError, /rake native:build/)
+    expect(netlist::Compiler).not_to have_received(:new)
+  end
+
+  it 'still tries the JIT in automatic mode after a build error' do
+    allow(compiler).to receive(:compile).and_raise(RuntimeError, 'rustc failed')
+    sim = described_class.new('{}', backend: :auto)
+    expect(sim.backend).to eq(:jit)
+    expect(compiler).to have_received(:close).once
+  ensure
+    sim&.close
+  end
+end

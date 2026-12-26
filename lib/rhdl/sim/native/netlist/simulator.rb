@@ -622,24 +622,22 @@ module RHDL
           @lanes = lanes
           @simd = simd
           @requested_backend = normalize_backend(backend)
-          @native_error = nil
 
-          native_loaded = false
-          backend_candidates(@requested_backend).each do |candidate|
-            next unless BACKEND_CONFIGS[candidate][:available]
+          available = backend_candidates(@requested_backend).select { |name| BACKEND_CONFIGS[name][:available] }
+          raise LoadError, unavailable_backend_error_message(@requested_backend) if available.empty?
 
+          available.each do |candidate|
             begin
               create_native_sim(candidate)
-              native_loaded = true
               break
-            rescue StandardError => e
-              @native_error = e
+            rescue Timeout::Error
+              raise
+            rescue StandardError
+              # Only :auto can have another backend to try. Preserve the
+              # underlying build error if all installed candidates failed.
+              raise if candidate == available.last
             end
           end
-
-          return if native_loaded
-
-          raise LoadError, unavailable_backend_error_message(@requested_backend)
         end
 
         def close
@@ -773,14 +771,17 @@ module RHDL
           json = @ir.is_a?(String) ? @ir : @ir.to_json
           klass = RHDL::Sim::Native::Netlist.const_get(config[:class_name])
 
-          @sim = case backend
-                 when :compiler
-                   compiler = klass.new(json, @simd.to_s, lanes: @lanes)
-                   compiler.compile if compiler.respond_to?(:compile)
-                   compiler
-                 else
-                   klass.new(json, @lanes)
-                 end
+          if backend == :compiler
+            compiler = klass.new(json, @simd.to_s, lanes: @lanes)
+            begin
+              compiler.compile
+              @sim = compiler
+            ensure
+              compiler.close unless @sim
+            end
+          else
+            @sim = klass.new(json, @lanes)
+          end
 
           @backend = config[:type]
         end
@@ -795,7 +796,6 @@ module RHDL
             message << "\nMissing native library: #{hint_paths.join(', ')}"
           end
           message << "\nRun 'rake native:build' to build native extensions."
-          message << "\nLast native error: #{@native_error.message}" if @native_error
           message
         end
       end
