@@ -448,6 +448,38 @@ RSpec.describe 'Rakefile interface' do
 
       expect(WRAPPED_SPEC_RESULTS.last).to eq(result)
     end
+
+    it 'renews the outer deadline on each example, including longer opt-in tests' do
+      reader, writer = IO.pipe
+      writer.write("10\n28800\n60\n")
+      writer.close
+      budgets = []
+      allow(reader).to receive(:wait_readable).and_wrap_original do |wait, seconds|
+        budgets << seconds
+        wait.call(seconds)
+      end
+      pid = spawn(RbConfig.ruby, '--disable-gems', '-e', 'exit 1')
+      status = wait_for_wrapped_rspec(pid, reader, 600)
+      pid = nil
+
+      expect(status.exitstatus).to eq(1)
+      expect(budgets).to eq([600, 600, 28_860, 600])
+    ensure
+      reader&.close
+      writer&.close
+      Process.wait(pid) if pid
+    end
+
+    it 'reports the watchdog timeout even if the child exits on SIGTERM' do
+      previous = ENV['RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS']
+      ENV['RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS'] = '1'
+      allow(self).to receive(:rspec_cmd).and_return([RbConfig.ruby, '--disable-gems', '-e', 'sleep 60'])
+      result = nil
+      expect { result = run_wrapped_rspec(:lib, __FILE__) }.to output(/CRASH .*timeout after 1s/).to_stdout
+      expect(result[:crashed_files].first[:reason]).to eq('timeout after 1s')
+    ensure
+      ENV['RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS'] = previous
+    end
   end
 
   describe 'sequential import suites' do

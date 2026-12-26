@@ -76,6 +76,7 @@ rescue LoadError
 end
 require 'rbconfig'
 require 'timeout'
+require 'io/wait'
 require_relative 'spec/support/suite_loaders'
 
 # =============================================================================
@@ -121,6 +122,39 @@ def wrapped_spec_timeout(file_count, env: ENV)
   Integer(env.fetch('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS', default))
 end
 
+# An explicit process limit remains absolute. By default, let RSpec
+# announce each example's own timeout over a pipe, independent of stdout.
+def spawn_wrapped_rspec(group)
+  cmd = [*rspec_cmd, *group, '--format', 'progress']
+  return [spawn(*cmd), nil] if ENV.key?('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS')
+
+  reader, writer = IO.pipe
+  env = { 'RHDL_WRAPPED_SPEC_PROGRESS_FD' => writer.fileno.to_s }
+  pid = spawn(env, *cmd, writer => writer)
+  [pid, reader]
+ensure
+  writer&.close
+  reader&.close unless pid
+end
+
+def wait_for_wrapped_rspec(pid, progress, timeout)
+  budget = timeout
+  if progress
+    loop do
+      raise Timeout::Error unless progress.wait_readable(budget)
+
+      limit = progress.gets
+      break unless limit
+
+      # Give RSpec time to report a failed example and clean up its resources.
+      budget = [timeout, limit.to_i + 60].max
+    end
+  end
+  Timeout.timeout(budget) { Process.wait2(pid).last }
+rescue Timeout::Error
+  raise Timeout::Error, "timeout after #{budget}s"
+end
+
 def run_wrapped_rspec(scope, pattern)
   files = spec_files_for_pattern(pattern)
   result = {
@@ -144,16 +178,14 @@ def run_wrapped_rspec(scope, pattern)
   wrapped_spec_groups(files).each do |file, group|
     puts "==> #{file}"
     timeout = wrapped_spec_timeout(group.size)
-    pid = spawn(*rspec_cmd, *group, '--format', 'progress')
+    pid, progress = spawn_wrapped_rspec(group)
     status = nil
-    timed_out = false
+    timeout_reason = nil
 
     begin
-      Timeout.timeout(timeout) do
-        _, status = Process.wait2(pid)
-      end
-    rescue Timeout::Error
-      timed_out = true
+      status = wait_for_wrapped_rspec(pid, progress, timeout)
+    rescue Timeout::Error => error
+      timeout_reason = error.message
       begin
         Process.kill('TERM', pid)
       rescue Errno::ESRCH
@@ -173,13 +205,15 @@ def run_wrapped_rspec(scope, pattern)
       rescue Errno::ECHILD
         nil
       end
+    ensure
+      progress&.close
     end
 
-    next if !timed_out && status&.success?
+    next if !timeout_reason && status&.success?
 
     entry = { file: file, status: status }
-    if timed_out
-      entry[:reason] = "timeout after #{timeout}s"
+    if timeout_reason
+      entry[:reason] = timeout_reason
       result[:crashed_files] << entry
     elsif status&.signaled? || (status&.exitstatus && status.exitstatus != 1)
       result[:crashed_files] << entry
@@ -199,12 +233,14 @@ def run_wrapped_rspec(scope, pattern)
   result[:crashed_files].each do |entry|
     status = entry[:status]
     detail =
-      if status&.signaled?
+      if entry[:reason]
+        entry[:reason]
+      elsif status&.signaled?
         "signal #{status.termsig}"
       elsif status&.exitstatus
         "exit #{status.exitstatus}"
       else
-        entry[:reason] || 'unknown'
+        'unknown'
       end
     puts "    CRASH #{entry[:file]} (#{detail})"
   end
