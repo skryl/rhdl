@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress - 2026-12-13
+Completed 2026-12-14
 
 The startup check passed flash handoff, DRAM execution, secondary-core
 parking and mailbox completion. The IR correctness run passed all three
@@ -19,6 +19,13 @@ the full sequence of acknowledged Wishbone events, including the cycle.
 Prime sieve returned `0xA0`, Mandelbrot returned `0xFFF0` and Game of
 Life returned `0x2`. All runs reached the DRAM and both mailbox addresses
 without unmapped accesses.
+
+The sequential regression completed on December 14. With
+`INCLUDE_SLOW_TESTS=1 RUN_SLOW_TESTS=1`, `bundle exec rake 'spec[sparc64]'`
+ran 17 groups and passed all 605 examples, with no pending cases. That
+includes 21 importer examples, 486 unit examples, 28 integration examples
+and 70 runner examples. All four MLIR optimization variants passed with
+both Arcilator and the native compiler.
 
 The scoped task tests cover integration file isolation, reuse of the
 W1 unit tree and the outer timeout for slow profiles. The earlier
@@ -804,5 +811,5 @@ Each program must live in DRAM, execute through the real `s1_top` Wishbone maste
 - [x] Phase 4 green: `prime_sieve`, `mandelbrot`, and `game_of_life` five-artifact parity is green
 - [x] Phase 4 exit criteria validated
 - [x] Phase 5 red: regression/task-level checks added
-- [ ] Phase 5 green: sequential SPARC64 regression closure complete
-- [ ] Acceptance criteria validated
+- [x] Phase 5 green: sequential SPARC64 regression closure complete
+- [x] Acceptance criteria validated

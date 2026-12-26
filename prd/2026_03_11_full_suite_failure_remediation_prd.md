@@ -3,7 +3,27 @@
 ## Status
 - Proposed: 2026-03-11
 - In Progress: 2026-03-11
-- Completed: -
+- Completed: 2026-12-14
+
+## Regression results
+
+The five sequential Rake scopes all finished with zero failures on
+December 14. The original `spec:scope` names below predate the current
+`spec[scope]` syntax. Each command used `INCLUDE_SLOW_TESTS=1` and
+`RUN_SLOW_TESTS=1`. The RISC-V run also enabled `RHDL_LINUX_INCLUDE_COMPILER=1`.
+
+| Rake scope | Groups | Examples |
+| --- | ---: | ---: |
+| `spec[lib]` | 164 | 3,238 |
+| `spec[hdl]` | 71 | 1,459 |
+| `spec[apple2]` | 24 | 590 |
+| `spec[mos6502]` | 29 | 589 |
+| `spec[riscv]` | 40 | 456 |
+
+These historical counts overlap and include repeated HDL suite loaders.
+The [design transition](2026_12_12_circt_design_transition_prd.md)
+records the later removal of duplicate discovery. All three native
+netlist engines were available during validation.
 
 ## Context
 - Scope executed: full scoped suite excluding `ao486`, `gameboy`, and `sparc64` examples.
@@ -82,7 +102,7 @@
 - [x] [Phase 3] Address CIRCT API/assign preservation regressions (array_get/concat/import roundtrip).
 - [x] [Phase 3] Resolve ALU and barrel shifter codegen compatibility with Verilog backends.
 - [x] [Phase 4] Correct IR extension generated ABI in Apple2/MOS6502 Rust outputs.
-- [ ] [Phase 5] Re-run scoped test command and record final outcome.
+- [x] [Phase 5] Re-run scoped test command and record final outcome.
 
 ## Earlier scoped rerun (2026-03-11)
 - Command re-run:

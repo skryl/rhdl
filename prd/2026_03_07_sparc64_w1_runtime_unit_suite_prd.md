@@ -2,11 +2,11 @@
 
 ## Status
 
-In Progress - 2026-03-09
+Completed 2026-12-14
 
 The sequential `bundle exec rake 'spec[sparc64]'` run passed all 21
-importer checks and 485 unit checks. The session built W1 once, matched
-the inventory and ran all 240 source-backed module comparisons, including
+importer checks and 486 unit checks. The session built W1 once, matched
+the 190-file inventory and ran all 240 source-backed module comparisons, including
 `Top/W1.v` and `os2wb/s1_top.v`. None were pending. Rake interface coverage
 also passed. The parallel `bundle exec rake 'pspec[sparc64]'` run passed
 all 572 examples, with no pending cases. Its first run hit the export time

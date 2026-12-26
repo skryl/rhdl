@@ -2,11 +2,30 @@
 
 ## Status
 
-In Progress - 2026-03-11
+Completed 2026-12-26
 
-## Context
+## Final patch set
 
-The SPARC64 fast-boot path currently relies on a patch series under:
+Commit `22343df9` removed the former `patches/fast_boot` series.
+`ImportPatchSet` selects two patches under `examples/sparc64/patches/minimal`
+for the staged Verilog reference and for an import with `fast_boot: true`.
+An ordinary import has no patches by default. The explicit `:none`
+override disables patching for either path.
+
+| Patch | Effect |
+| --- | --- |
+| `0001-bridge-minimal-nonfast-boot.patch` | Configure the memory window in `os2wb_dual.v`. |
+| `0007-reset-thread0-startup.patch` | Start thread zero at count 320 with a saturating reset counter in `sparc_ifu_swl.v`. |
+
+Both changes affect hardware behavior and remain explicit. The staged
+bundle tests check the exact filenames, real IRF and decoder sources,
+bridge settings and absence of the old forced scheduler logic. All four
+staging examples passed as part of the 605-example sequential SPARC64
+run. The three benchmark programs matched across all five artifacts.
+
+## Original context
+
+The SPARC64 fast-boot path originally relied on a patch series under:
 
 - `examples/sparc64/patches/fast_boot`
 
@@ -16,7 +35,7 @@ The goal of this audit is to separate:
 2. structured staging/debug transforms that could move out of raw patch files
 3. true fast-boot behavioral overrides that are not importer bugs
 
-## Findings
+## Findings for the retired series
 
 ### Importer Bugs Already Fixed Upstream
 
@@ -87,32 +106,6 @@ The goal of this audit is to separate:
   - Removed after re-check.
   - It was effectively stale scaffolding around a disabled override and only patch-fed extra debug fields.
 
-## Recommended Follow-Up
-
-### Keep Explicit As Behavioral Fast-Boot Overrides For Now
-
-- `0001`
-- `0004`
-- `0005`
-- `0007`
-- `0008`
-- `0009`
-- `0010`
-- `0012`
-- `0013`
-- `0014`
-- `0015`
-- `0018`
-- `0019`
-
-## Notes
-
-- The earlier `0020-fast-boot-irf-write-enable-width.patch` was removed; it was a one-off patch-file detour and not an importer-level fix.
-- The current raw fast-boot patch set is now narrower:
-  - `0001`, `0004`, `0005`, `0007`, `0008`, `0009`, `0010`, `0012`, `0013`, `0014`, `0015`, `0018`, `0019`
-- Current importer/staged-bundle coverage already pins:
-  - real-source staging of `bw_r_irf_register.v`
-  - importer-managed Verilator `public_flat_rw` IRF register annotations
-  - importer-managed LSU `ifu_lsu_pcxpkt_e_b49` threading
-  - `fast_boot_prom_ifill` declaration normalization
-  - absence of `bw_r_irf_register` from generated hierarchy stubs
+The temporary `0020-fast-boot-irf-write-enable-width.patch` also left
+the series before its retirement. The historical patch numbers above
+do not identify the current minimal patches.
