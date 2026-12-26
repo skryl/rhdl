@@ -416,8 +416,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   A local run with the compiler cache disabled took 39.45 seconds and
   passed all four unsigned vectors. Allow this test 120 seconds for
   Verilator and make. Keep the default timeout for the other unit tests.
-- [ ] Recheck the AO486 headless runner and the Apple II shift-key
-  release example that timed out under concurrent builds.
+- [ ] Recheck the AO486 headless runner under an isolated build.
+- [x] Resolve the Apple II key release and Shift release timeouts.
+  The uncached keyboard and the fixed expression cache used by the Apple
+  II Ruby runner gave identical keyboard output and internal keyboard
+  and PS/2 signals across 7,222 clock edges. CPU time went from 13.74 to
+  3.72 seconds. The fixture uses that same cache and checks the pressed
+  bit and the exact codes for Shift+2, 2 and Ctrl+A. The two release
+  examples passed in 1.42 and 1.65 seconds, with all 26 tests green.
 
 ## Cost of verification and execution
 
