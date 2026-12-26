@@ -185,13 +185,9 @@ RISC-V web preset status:
 ## Deploy To GitHub Pages
 
 - A workflow is included at `.github/workflows/pages.yml`.
-- It builds all web artifacts via:
-  - `bundle exec rake web:generate`
-  - `bundle exec rake web:bundle`
-- It publishes a static artifact containing:
-  - `web/dist/index.html`
-  - `web/dist/coi-serviceworker.js`
-  - `web/dist/` (bundled JS, WASM, and static assets)
+- It runs `bundle exec rake web:check` with the pinned CIRCT tools.
+- It publishes the contents of `web/dist/`, including `index.html`,
+  `coi-serviceworker.js`, the bundled JavaScript and verified simulators.
 - GitHub Pages does not let this repo configure COOP/COEP response headers directly.
 - `index.html` registers `coi-serviceworker.js` to inject COOP/COEP/CORP on same-origin responses as a fallback.
 - Enable Pages in repository settings:
@@ -200,20 +196,26 @@ RISC-V web preset status:
 
 ## Run Tests
 
-Run all web unit tests (no build step required):
+Run the unit tests from the checkout. They do not require a production build.
 
 ```bash
-bun test $(find web/test -type f -name '*.test.ts' | sort)
+(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test)
 ```
 
-Run only browser integration smoke tests (Playwright):
+For all browser scenarios, install Emscripten and activate it in the
+current shell. Build the optional Ruby terminal before packaging the
+site. The tests serve the production bundle with the isolation headers
+needed by the terminal worker.
 
 ```bash
-cd web
-bun install
-bunx playwright install chromium
-bun run test:integration
+bundle exec rake web:mruby web:check
+(cd web && bunx playwright install chromium && bun run test:integration)
 ```
+
+For a simulator-only build, omit `web:mruby`. The two mruby scenarios
+are skipped when their assets are absent. A missing browser or xv6
+image also produces explicit skips. Check the skip count when verifying
+a complete build.
 
 Useful integration suites:
 

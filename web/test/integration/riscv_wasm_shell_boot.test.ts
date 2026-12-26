@@ -1,14 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access } from 'node:fs/promises';
-import path from 'node:path';
 import type { ConsoleMessage, Page } from 'playwright';
 
-import {
-  createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
-} from './browser_test_harness';
+import { startBrowserTest } from './browser_test_harness';
 
 const BENIGN_PAGE_ERRORS = [
   'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
@@ -100,19 +94,6 @@ function hasShellPrompt(text: string): boolean {
   return /\$\s/.test(text);
 }
 
-async function hasRiscvShellAssets(webRoot: string): Promise<boolean> {
-  const required = [
-    path.join(webRoot, 'assets', 'fixtures', 'riscv', 'software', 'bin', 'xv6_kernel.bin'),
-    path.join(webRoot, 'assets', 'fixtures', 'riscv', 'software', 'bin', 'xv6_fs.img')
-  ];
-  try {
-    await Promise.all(required.map(async (filePath) => access(filePath)));
-    return true;
-  } catch (_err: unknown) {
-    return false;
-  }
-}
-
 async function stepUntilShellPrompt(page: Page, { stepTicks = 3_000_000, maxSteps = 20 }: StepOptions = {}): Promise<string> {
   await page.click('[data-tab="ioTab"]');
 
@@ -147,39 +128,14 @@ async function stepUntilShellPrompt(page: Page, { stepTicks = 3_000_000, maxStep
 
 // A full hardware boot takes over 20 million simulated cycles.
 test('riscv wasm compiler boots xv6 to init and shell prompt', { timeout: 1_200_000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  if (!(await hasRiscvShellAssets(webRoot))) {
-    console.warn('riscv shell assets are missing (run: `bundle exec rake web:build`)');
-    return;
-  }
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t, { assets: 'xv6' });
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage();
   const { pageErrors, consoleErrors } = setupTestPage(page);
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#simStatus', { timeout: 20000 });
 
   await loadRiscvRunnerOnCompiler(page);

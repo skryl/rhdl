@@ -2,11 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ConsoleMessage, Page } from 'playwright';
 
-import {
-  createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
-} from './browser_test_harness';
+import { startBrowserTest } from './browser_test_harness';
 
 type BackendRunnerCase = {
   backendId: 'arcilator' | 'verilator';
@@ -171,34 +167,12 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 }
 
 test('arcilator and verilator backends load and run for apple2 + riscv', { timeout: 520000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage();
   const { pageErrors, consoleErrors } = setupTestPage(page);
-  const baseUrl = serverBaseUrl(server);
 
   for (const scenario of CASES) {
     await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });

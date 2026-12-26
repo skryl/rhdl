@@ -2,12 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
 
-import {
-  createStaticServer,
-  resolveWebRoot,
-  serverBaseUrl,
-  waitForApple2Startup
-} from './browser_test_harness';
+import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
 const BENIGN_PAGE_ERRORS = [
   'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
@@ -62,30 +57,9 @@ function readGraphViewport(page: Page): Promise<ViewportSnapshot | null> {
 }
 
 test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 180000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
   const pageErrors: string[] = [];
@@ -109,7 +83,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
     consoleErrors.push(text);
   });
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
   await waitForApple2Startup(page);
 
   let point: CanvasPoint | null = null;

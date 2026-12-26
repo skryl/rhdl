@@ -1,9 +1,10 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
-import type { Page } from 'playwright';
+import type { TestContext } from 'node:test';
+import type { Browser, Page } from 'playwright';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -97,4 +98,59 @@ export function serverBaseUrl(server: Server): string {
 
 export function resolveWebRoot(metaUrl: string): string {
   return path.resolve(path.dirname(fileURLToPath(metaUrl)), '..', '..');
+}
+
+const optionalAssets = {
+  mirb: {
+    files: ['pkg/mirb.js', 'pkg/mirb.wasm'],
+    task: 'web:mruby'
+  },
+  xv6: {
+    files: ['fixtures/riscv/software/bin/xv6_kernel.bin', 'fixtures/riscv/software/bin/xv6_fs.img'],
+    task: 'web:generate'
+  }
+};
+
+type BrowserTestOptions = {
+  assets?: keyof typeof optionalAssets;
+  args?: string[];
+};
+
+// A missing optional dependency should show up as a skip. If the browser
+// is installed, errors starting it or serving the application fail the test.
+export async function startBrowserTest(t: TestContext, { assets, args }: BrowserTestOptions = {}) {
+  const webRoot = resolveWebRoot(import.meta.url);
+  if (assets) {
+    const { files, task } = optionalAssets[assets];
+    for (const file of files) {
+      try {
+        await access(path.join(webRoot, 'assets', file));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        t.skip(`Missing ${file}. Run bundle exec rake ${task} before bundling.`);
+        return;
+      }
+    }
+  }
+
+  let browser: Browser;
+  try {
+    const { chromium } = await import('playwright');
+    browser = await chromium.launch({ headless: true, args });
+  } catch (err) {
+    const message = String(err);
+    if (/Cannot find (module|package) ['"]playwright['"]/.test(message)) {
+      t.skip('Install Playwright with bun install in web/');
+    } else if (message.includes("Executable doesn't exist at")) {
+      t.skip('Install Chromium with bunx playwright install chromium in web/');
+    } else {
+      throw err;
+    }
+    return;
+  }
+
+  t.after(() => browser.close());
+  const server = await createStaticServer(webRoot);
+  t.after(() => { server.close(); });
+  return { browser, baseUrl: serverBaseUrl(server), webRoot };
 }

@@ -1,12 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  createStaticServer,
-  resolveWebRoot,
-  serverBaseUrl,
-  waitForApple2Startup
-} from './browser_test_harness';
+import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
 const WEBGL_LAUNCH_ARGS = ['--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
 
@@ -41,30 +36,9 @@ type ProbeableWebGL2Context = WebGL2RenderingContext & {
 };
 
 test('schematic webgl renderer emits wire draws with line divisor resets', { timeout: 180000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true, args: WEBGL_LAUNCH_ARGS });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t, { args: WEBGL_LAUNCH_ARGS });
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
   // Playwright checks button stability across rendered frames. On software
@@ -155,7 +129,7 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
     consoleErrors.push(text);
   });
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
   await waitForApple2Startup(page);
 
   await page.click('[data-tab="componentGraphTab"]');

@@ -2,13 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Browser, ConsoleMessage, Page, Route } from 'playwright';
+import type { ConsoleMessage, Page, Route } from 'playwright';
 
-import {
-  createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
-} from './browser_test_harness';
+import { resolveWebRoot, startBrowserTest } from './browser_test_harness';
 
 const BENIGN_PAGE_ERRORS = [
   'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
@@ -195,37 +191,11 @@ async function navigateToMemoryAndRefresh(page: Page): Promise<void> {
 // to avoid resource contention between sequential browser launches.
 // -----------------------------------------------------------------------
 test('riscv disassembly and source map integration', { timeout: 300000, concurrency: false }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser: Browser | null = null;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    if (browser) {
-      await browser.close();
-    }
-  });
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   async function withScenarioPage(run: (page: Page, pageErrors: string[]) => Promise<void>) {
-    if (!browser) {
-      throw new Error('browser is not initialized');
-    }
     const context = await browser.newContext();
     const page = await context.newPage();
     const { pageErrors } = setupTestPage(page);
@@ -241,7 +211,7 @@ test('riscv disassembly and source map integration', { timeout: 300000, concurre
   await withScenarioPage(async (page, pageErrors) => {
     await routeCdnToLocal(page);
 
-    await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#simStatus', { timeout: 30000 });
 
     await loadRiscvRunner(page);
@@ -268,7 +238,7 @@ test('riscv disassembly and source map integration', { timeout: 300000, concurre
       });
     });
 
-    await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#simStatus', { timeout: 30000 });
 
     await loadRiscvRunner(page);
@@ -331,7 +301,7 @@ test('riscv disassembly and source map integration', { timeout: 300000, concurre
       });
     });
 
-    await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#simStatus', { timeout: 30000 });
 
     await loadRiscvRunner(page);

@@ -382,6 +382,21 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   `PATH`, the saved payload and pure Ruby ALU ran while a new design
   requested the pinned compiler. The independent review passed its 79
   checks, covering 90 simulator inputs and 1, 57 and 73 exported files.
+- **Browser coverage** — Three tests reported success with Chromium
+  or mruby missing. Browser startup is now shared and reports a missing
+  prerequisite as a skip. With an empty browser directory the result was
+  18 skips and zero passes. With Chromium and no mruby, the focused run
+  passed the application check and skipped both Ruby checks. After
+  `web:mruby` and `web:check`, all 18 scenarios ran and passed, including
+  the editor, interactive terminal, keyboard input to xv6 and WebGL
+  rendering. A separate build in an archived source tree with empty
+  Cargo targets reproduced all ten simulator binaries and the stamp
+  byte for byte.
+- **System checks** — The 11 SPARC64 runner and correctness checks
+  passed, including exact mailbox results for Mandelbrot, Game of Life
+  and the prime sieve. Verilator and Arcilator both reached the FreeDOS
+  shell, ran `VER` and produced identical screens at 202.1 million cycles.
+  The CPU and display checkpoints agreed throughout the run.
 
 ## Cost of verification and execution
 
