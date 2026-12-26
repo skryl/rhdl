@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/cpu/alu'
 
 # SM83 ALU Tests
 # Tests the Game Boy CPU ALU operations
@@ -19,17 +20,7 @@ require 'spec_helper'
 # - Bits 3-0: Always 0
 
 RSpec.describe 'SM83 ALU' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      @gameboy_available = true
-    rescue LoadError => e
-      @gameboy_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'GameBoy module not available' unless @gameboy_available
+  before do
     @alu = RHDL::Examples::GameBoy::SM83_ALU.new('test_alu')
     @alu.set_input(:clk, 0)
     @alu.set_input(:f_in, 0)

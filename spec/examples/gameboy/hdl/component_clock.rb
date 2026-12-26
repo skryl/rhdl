@@ -4,8 +4,9 @@
 # generated MLIR. The caller still checks the result against a hardware
 # expectation, so an error common to both paths cannot pass by agreement.
 class GameboyComponentClock
-  def self.run(component, clock: :clk_sys, reset: :reset, ruby: true, backend: :interpreter, **inputs)
-    sim = RHDL::Sim::Native::IR::Simulator.new(component.to_mlir_hierarchy, backend: backend)
+  def self.run(component, clock: :clk_sys, reset: :reset, ruby: true, backend: :interpreter,
+               mlir: component.to_mlir_hierarchy, **inputs)
+    sim = RHDL::Sim::Native::IR::Simulator.new(mlir, backend: backend)
     model = component.new.cache_combinational_behavior!(static_expressions: true) if ruby
     driver = new(sim, model, clock)
     active = reset.to_s.end_with?('_n') ? 0 : 1

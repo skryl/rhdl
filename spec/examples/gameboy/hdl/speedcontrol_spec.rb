@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative 'component_clock'
 require_relative '../../../../examples/gameboy/hdl/gameboy'
 require_relative '../../../../examples/gameboy/utilities/clock_enable_waveform'
 
@@ -185,19 +186,81 @@ RSpec.describe 'GameBoy SpeedControl' do
     end
   end
 
-  # ============================================================================
-  # Missing functionality tests (from reference comparison)
-  # These tests verify features that should be implemented to match the
-  # MiSTer reference implementation (reference/rtl/speedcontrol.vhd)
-  # ============================================================================
-
-  describe 'Clock Divider' do
-    it 'uses 3-bit divider (0-7) for 8x clock division' do
-      # Reference: Proper clkdiv counter creates 8x division from system clock
-      pending 'Clock divider implementation'
-      fail
+  # The handwritten board uses the host step signal. The six-state
+  # SDRAM controller is tested in import/unit/speedcontrol_spec.rb.
+  describe 'Host step and divider boundaries' do
+    def with_controller(&block)
+      GameboyComponentClock.run(RHDL::Examples::GameBoy::SpeedControl, &block)
     end
 
+    def enables(driver)
+      %i[ce ce_n ce_2x].map { |pin| driver[pin] }
+    end
+
+    def normal(phase)
+      case phase % 8
+      when 0 then [1, 0, 1]
+      when 4 then [0, 1, 1]
+      else [0, 0, 0]
+      end
+    end
+
+    it 'wraps after eight clocks through cartridge and DMA activity' do
+      with_controller do |driver|
+        32.times do |phase|
+          driver.drive(cart_act: phase[1], dma_on: phase[3])
+          expect(enables(driver)).to eq(normal(phase))
+          driver.tick
+        end
+      end
+    end
+
+    it 'freezes each of the eight phases during pause and resumes without losing a pulse' do
+      with_controller do |driver|
+        16.times do |phase|
+          driver.drive(pause: 1)
+          3.times do
+            expect(enables(driver)).to eq([0, 0, 0])
+            driver.tick
+          end
+          driver.drive(pause: 0)
+          expect(enables(driver)).to eq(normal(phase))
+          driver.tick
+        end
+      end
+    end
+
+    it 'starts and releases host stepping immediately from every phase' do
+      with_controller do |driver|
+        8.times do |phase|
+          driver.tick(phase)
+          expect(enables(driver)).to eq(normal(phase))
+          driver.drive(speedup: 1)
+          4.times do
+            expect(enables(driver)).to eq([1, 0, 1])
+            driver.tick
+          end
+          driver.drive(speedup: 0)
+          expect(enables(driver)).to eq(normal(0))
+        end
+      end
+    end
+
+    it 'gives pause precedence over host stepping and resets the divider even when paused' do
+      with_controller do |driver|
+        driver.tick(4)
+        driver.tick(6, pause: 1, speedup: 1)
+        expect(enables(driver)).to eq([0, 0, 0])
+        driver.drive(pause: 0, speedup: 0)
+        expect(enables(driver)).to eq(normal(4))
+        driver.tick(reset: 1, pause: 1)
+        driver.drive(reset: 0, pause: 0)
+        expect(enables(driver)).to eq(normal(0))
+      end
+    end
+  end
+
+  describe 'Clock Divider' do
     it 'generates ce at clkdiv=0' do
       speed_ctrl = RHDL::Examples::GameBoy::SpeedControl.new
       speed_ctrl.set_input(:reset, 1)
@@ -227,84 +290,6 @@ RSpec.describe 'GameBoy SpeedControl' do
 
       expect(speed_ctrl.get_output(:ce)).to eq(0)
       expect(speed_ctrl.get_output(:ce_n)).to eq(1)
-    end
-  end
-
-  describe 'State Machine' do
-    it 'has 6 states: NORMAL, PAUSED, FASTFORWARDSTART, FASTFORWARD, FASTFORWARDEND, RAMACCESS' do
-      # Reference: Full FSM with 6 states for different operating modes
-      pending 'Complete 6-state FSM implementation'
-      fail
-    end
-
-    it 'transitions to PAUSED state when pause=1' do
-      # Reference: Pause transitions to PAUSED state
-      pending 'Pause state transition'
-      fail
-    end
-
-    it 'uses unpause_cnt for gradual pause exit (0-15)' do
-      # Reference: unpause_cnt counter for debouncing/gradual exit
-      pending 'Unpause counter implementation'
-      fail
-    end
-
-    it 'transitions to FASTFORWARD state when speedup=1' do
-      # Reference: Fast-forward mode with entry/exit delays
-      pending 'Fast-forward state transition'
-      fail
-    end
-
-    it 'uses fastforward_cnt for fast-forward timing' do
-      # Reference: fastforward_cnt counter for mode delays
-      pending 'Fast-forward counter implementation'
-      fail
-    end
-
-    it 'transitions to RAMACCESS state during SDRAM operations' do
-      # Reference: RAMACCESS state with sdram_busy counter
-      pending 'RAM access state implementation'
-      fail
-    end
-  end
-
-  describe 'RAM Access Handling' do
-    it 'tracks SDRAM busy with sdram_busy counter' do
-      # Reference: sdram_busy counter for memory access timing
-      pending 'SDRAM busy counter'
-      fail
-    end
-
-    it 'generates refresh signal for SDRAM' do
-      # Reference: refreshcnt for SDRAM refresh timing
-      pending 'SDRAM refresh signal generation'
-      fail
-    end
-
-    it 'outputs refresh signal' do
-      # Reference: refresh output for SDRAM controller
-      pending 'Refresh output signal'
-      fail
-    end
-  end
-
-  describe 'Fast-Forward Mode' do
-    it 'outputs ff_on signal when in fast-forward mode' do
-      # Reference: ff_on output indicates fast-forward active
-      pending 'ff_on output signal'
-      fail
-    end
-
-    it 'uses FASTFORWARDSTART state for entry delay' do
-      # Reference: Entry delay before full fast-forward
-      pending 'Fast-forward start delay'
-      fail
-    end
-
-    it 'uses FASTFORWARDEND state for exit delay' do
-      # Reference: Exit delay before returning to normal
-      pending 'Fast-forward end delay'
-      fail
     end
   end
 
@@ -347,14 +332,6 @@ RSpec.describe 'GameBoy SpeedControl' do
       end
 
       expect(values.uniq).to include([0, 1, 1])
-    end
-  end
-
-  describe 'Savestate Support' do
-    it 'has savestate interface' do
-      # Reference: SaveState bus signals for MiSTer
-      pending 'Savestate interface'
-      fail
     end
   end
 end

@@ -1,26 +1,12 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/memory/dpram'
 
 # Game Boy Dual-Port RAM (DPRAM) Tests
 # Tests the DPRAM component used for VRAM, WRAM, etc.
 
 RSpec.describe 'GameBoy DPRAM' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      require_relative '../../../../../examples/gameboy/hdl/memory/dpram'
-      @component_available = defined?(RHDL::Examples::GameBoy::DPRAM)
-    rescue LoadError => e
-      @component_available = false
-      @load_error = e.message
-    end
-  end
-
-  before(:each) do
-    skip "DPRAM component not available: #{@load_error}" unless @component_available
-  end
-
   # Helper to perform a clock cycle on a port
   def clock_cycle_a(dpram)
     dpram.set_input(:clock_a, 0)

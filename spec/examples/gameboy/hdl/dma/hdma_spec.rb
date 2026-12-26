@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/dma/hdma'
 
 # Game Boy Color HDMA (H-Blank DMA) Tests
 # Tests the HDMA controller for GDMA and HDMA transfers
@@ -17,21 +18,6 @@ require 'spec_helper'
 # - FF55: HDMA5 - Length/Mode/Start
 
 RSpec.describe 'GameBoy HDMA' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      require_relative '../../../../../examples/gameboy/hdl/dma/hdma'
-      @component_available = defined?(RHDL::Examples::GameBoy::HDMA)
-    rescue LoadError => e
-      @component_available = false
-      @load_error = e.message
-    end
-  end
-
-  before(:each) do
-    skip "HDMA component not available: #{@load_error}" unless @component_available
-  end
-
   # ==========================================================================
   # Component Definition Tests
   # ==========================================================================

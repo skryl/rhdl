@@ -13,41 +13,26 @@ RSpec.describe 'IrCompiler VCD Tracing' do
   # These tests use the Game Boy IR since it's a realistic, well-tested IR
   # that exercises the full VCD tracing functionality.
 
-  before(:all) do
-    skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
+  include_context 'compiled Game Boy board'
 
-    @rom_path = File.expand_path('../../../../../../examples/gameboy/software/roms/pop.gb', __FILE__)
-    @rom_available = File.exist?(@rom_path)
+  before(:context) do
+    @rom = File.binread(File.expand_path('../../../../../examples/gameboy/software/roms/pop.gb', __dir__))
   end
 
-  def create_gameboy_simulator
-    require_relative '../../../../../examples/gameboy/hdl/gameboy'
-    require_relative '../../../../../examples/gameboy/utilities/runners/ir_runner'
-
-    runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-    if @rom_available
-      rom_data = File.binread(@rom_path)
-      runner.load_rom(rom_data)
-    end
-    runner.reset
-    runner
+  before do
+    @runner.load_rom(@rom)
+    @runner.reset
   end
 
   describe 'trace control' do
     it 'starts disabled by default' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       expect(sim.trace_enabled?).to be false
     end
 
     it 'can start and stop tracing' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_start
       expect(sim.trace_enabled?).to be true
@@ -57,17 +42,14 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can clear trace data' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('clk')
       sim.trace_start
 
       # Run some cycles and capture
       10.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -80,20 +62,14 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'signal selection' do
     it 'reports traced signals after configuration' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('cpu')
       expect(sim.trace_signal_count).to be > 0
     end
 
     it 'can add signals by name' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       # Find an actual signal name to test with
       # Use pattern matching to discover a valid signal name
@@ -105,10 +81,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can add signals by pattern matching' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       count = sim.trace_add_signals_matching('vram')
       expect(count).to be > 0
@@ -117,10 +90,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can trace all signals' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_all_signals
       traced_count = sim.trace_signal_count
@@ -135,10 +105,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can clear signal selection' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_all_signals
       expect(sim.trace_signal_count).to be > 0
@@ -150,10 +117,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'buffer mode tracing' do
     it 'captures signal changes in buffer mode' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('clk')
       sim.trace_add_signals_matching('cpu_addr')
@@ -163,7 +127,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
       # Run some cycles
       100.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -176,16 +140,13 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'generates valid VCD output' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('cpu')
       sim.trace_start
 
       50.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -206,16 +167,13 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can save VCD to file' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('vram')
       sim.trace_start
 
       50.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -238,10 +196,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'streaming mode tracing' do
     it 'can write VCD directly to file in streaming mode' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       Tempfile.create(['stream_trace', '.vcd']) do |f|
         path = f.path
@@ -253,7 +208,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
         # Run cycles
         100.times do
-          runner.run_steps(1)
+          @runner.run_steps(1)
           sim.trace_capture
         end
 
@@ -272,16 +227,13 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'VCD format compliance' do
     it 'uses correct VCD variable declarations' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('cpu_addr')
       sim.trace_start
 
       10.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -295,17 +247,14 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'properly encodes multi-bit values' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       # cpu_addr is a 16-bit signal
       sim.trace_add_signals_matching('cpu_addr')
       sim.trace_start
 
       20.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -318,16 +267,13 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'uses correct time markers' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('clk')
       sim.trace_start
 
       10.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -342,10 +288,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'configuration options' do
     it 'can set custom timescale' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       result = sim.trace_set_timescale('10ps')
       expect(result).to be true
@@ -354,7 +297,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
       sim.trace_start
 
       5.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -365,10 +308,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can set custom module name' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       result = sim.trace_set_module_name('gameboy_core')
       expect(result).to be true
@@ -377,7 +317,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
       sim.trace_start
 
       5.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -390,10 +330,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'edge cases' do
     it 'handles tracing with minimal signal changes' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       # Select a signal that changes infrequently
       sim.trace_add_signals_matching('boot_rom_enabled')
@@ -401,7 +338,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
       # Capture same state multiple times
       5.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -414,10 +351,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'handles empty trace (no captures)' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       sim.trace_add_signals_matching('cpu')
       sim.trace_start
@@ -429,17 +363,14 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'handles multiple trace sessions' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       # First session
       sim.trace_add_signals_matching('clk')
       sim.trace_start
 
       20.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -455,7 +386,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
       sim.trace_start
 
       5.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -471,10 +402,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
   describe 'VRAM signal tracing for debugging' do
     it 'can trace VRAM write signals during boot ROM' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       # Add VRAM-related signals for debugging
       vram_count = sim.trace_add_signals_matching('vram')
@@ -488,7 +416,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
       # Run enough cycles to see some VRAM activity
       500.times do
-        runner.run_steps(1)
+        @runner.run_steps(1)
         sim.trace_capture
       end
 
@@ -504,10 +432,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
     end
 
     it 'can save detailed boot ROM trace to file' do
-      skip 'ROM not available' unless @rom_available
-
-      runner = create_gameboy_simulator
-      sim = runner.sim
+      sim = @runner.sim
 
       trace_path = File.join(Dir.tmpdir, "gameboy_boot_trace_#{Process.pid}.vcd")
 
@@ -529,7 +454,7 @@ RSpec.describe 'IrCompiler VCD Tracing' do
 
         # Run boot ROM
         1000.times do
-          runner.run_steps(1)
+          @runner.run_steps(1)
           sim.trace_capture
         end
 
