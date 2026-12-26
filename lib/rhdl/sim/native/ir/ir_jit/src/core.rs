@@ -68,6 +68,7 @@ pub struct CoreSimulator {
     /// Unique clock signal indices
     pub clock_indices: Vec<usize>,
     direct_clock: Vec<usize>,
+    async_resets: Vec<AsyncReset>,
     /// Previous clock values (for edge detection)
     pub prev_clock_values: Vec<u64>,
     tick_rising_clocks: Vec<bool>,
@@ -171,6 +172,7 @@ impl CoreSimulator {
         let mut clock_indices: Vec<usize> = clock_set.into_iter().collect();
         clock_indices.sort();
         let direct_clock = ir.direct_clock_tree("clk", &name_to_idx, &clock_indices);
+        let async_resets = ir.async_resets(&name_to_idx, &widths)?;
         let prev_clock_values = vec![0u64; clock_indices.len()];
         let mut clock_domain_assigns = vec![Vec::new(); clock_indices.len()];
         for (seq, clock) in seq_clocks.iter().enumerate() {
@@ -255,6 +257,7 @@ impl CoreSimulator {
             clock_domain_assigns,
             clock_indices,
             direct_clock,
+            async_resets,
             tick_rising_clocks: vec![false; prev_clock_values.len()],
             prev_clock_values,
             word_program,
@@ -503,7 +506,7 @@ impl CoreSimulator {
 
     #[inline(always)]
     pub fn evaluate(&mut self) {
-        self.evaluate_no_clock_capture();
+        self.settle_combinational();
 
         // Mirror compiler semantics so direct low-phase evaluate() calls record
         // the current clock levels for the next tick() edge check.
@@ -517,8 +520,10 @@ impl CoreSimulator {
         self.tick_scheduled(settled);
     }
 
+    #[inline(always)]
     fn settle_combinational(&mut self) {
         self.evaluate_no_clock_capture();
+        self.settle_async_resets();
     }
 
     fn commit_sample(&mut self, seq: usize, target: usize) {

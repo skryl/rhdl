@@ -38,6 +38,7 @@ struct FrontendProcess {
     name: String,
     clock: Option<String>,
     clocked: bool,
+    async_reset: Option<(String, Value)>,
     statements: Vec<FrontendSeqAssign>,
 }
 
@@ -839,26 +840,34 @@ fn parse_seq_firreg(
         .ok_or_else(|| format!("Invalid seq.firreg syntax: {}", rhs))?;
     // Both reset modes select the reset input at a rising clock edge.
     // Keep the timing qualifier out of the clock and reset signal names.
-    let (clock_text, reset_signal, reset_expr, reset_value) = if let Some((clock_part, reset_part)) = after_clock.split_once(" reset ") {
-        let reset_part = reset_part
-            .strip_prefix("async ")
-            .or_else(|| reset_part.strip_prefix("sync "))
-            .ok_or_else(|| format!("Invalid seq.firreg reset timing: {rhs}"))?;
-        let (signal_text, value_text) = split_once_required(reset_part, ',', "seq.firreg reset")?;
-        let reset_name = normalize_value_name(value_text.trim());
-        (
-            clock_part.trim(),
-            Some(signal_text.trim().to_string()),
-            Some(operand_expr(value_text, widths, Some(width), clock_aliases)?),
-            constant_values.get(&reset_name).cloned(),
-        )
-    } else {
-        (after_clock.trim(), None, None, None)
-    };
+    let mut async_reset = None;
+    let (clock_text, reset_signal, reset_expr, reset_value) =
+        if let Some((clock_part, reset_part)) = after_clock.split_once(" reset ") {
+            let (timing, operands) = split_once_required(reset_part, ' ', "seq.firreg reset timing")?;
+            let (signal, value) = split_once_required(operands, ',', "seq.firreg reset")?;
+            let constant = constant_values.get(&normalize_value_name(value.trim())).cloned();
+            match timing {
+                "sync" => {}
+                "async" => {
+                    let clear = constant.clone().ok_or_else(|| {
+                        format!("seq.firreg {lhs}: an asynchronous reset requires a constant reset value")
+                    })?;
+                    async_reset = Some((normalize_value_name(signal.trim()), clear));
+                }
+                _ => return Err(format!("Invalid seq.firreg reset timing: {rhs}")),
+            }
+            (
+                clock_part.trim(),
+                Some(signal.trim()),
+                Some(operand_expr(value, widths, Some(width), clock_aliases)?),
+                constant,
+            )
+        } else {
+            (after_clock.trim(), None, None, None)
+        };
 
     widths.insert(lhs.to_string(), width);
-    // The reset mux below controls hardware reset. A preset applies only
-    // on construction and on full simulator resets.
+    // A preset applies only on construction and on full simulator resets.
     append_reg(&mut module.regs, lhs, width, preset.or(reset_value));
     let input_expr = operand_expr(input_text, widths, Some(width), clock_aliases)?;
     let seq_expr = if let (Some(reset_signal), Some(reset_expr)) = (reset_signal.as_ref(), reset_expr) {
@@ -875,6 +884,7 @@ fn parse_seq_firreg(
         name: format!("seq__{}", lhs),
         clock: Some(resolve_clock_name(&normalize_value_name(clock_text), clock_aliases)),
         clocked: true,
+        async_reset,
         statements: vec![FrontendSeqAssign {
             target: lhs.to_string(),
             expr: seq_expr,
@@ -927,6 +937,7 @@ fn parse_seq_compreg(
         name: format!("seq__{}", lhs),
         clock: Some(resolve_clock_name(&normalize_value_name(clock_text), clock_aliases)),
         clocked: true,
+        async_reset: None,
         statements: vec![FrontendSeqAssign {
             target: lhs.to_string(),
             expr: seq_expr,
@@ -1366,6 +1377,9 @@ fn prefix_process(process: &FrontendProcess, prefix: &str) -> FrontendProcess {
             .as_ref()
             .map(|clock| format!("{}__{}", prefix, clock)),
         clocked: process.clocked,
+        async_reset: process.async_reset.as_ref().map(|(signal, clear)| {
+            (format!("{prefix}__{signal}"), clear.clone())
+        }),
         statements: process
             .statements
             .iter()
@@ -1601,6 +1615,13 @@ fn module_to_value(module: &FrontendModule) -> Value {
                             .map(|clock| Value::String(clock.clone()))
                             .unwrap_or(Value::Null),
                     );
+                    if let Some((signal, clear)) = &process.async_reset {
+                        // A scalar firreg has exactly one target.
+                        let target = &process.statements[0].target;
+                        value.insert("async_reset".to_string(), serde_json::json!({
+                            "signal": signal, "values": { (target): clear }
+                        }));
+                    }
                     value.insert("clocked".to_string(), Value::Bool(process.clocked));
                     value.insert(
                         "statements".to_string(),

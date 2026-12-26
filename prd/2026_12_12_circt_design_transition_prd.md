@@ -334,6 +334,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   a diagnostic. An independent Icarus trace verified reset pulses between
   edges. All 570 focused tests passed, and the six sequential examples
   in the DSL documentation compiled to MLIR and Verilog.
+- **Asynchronous pulses** — All three native engines lost a reset that
+  was asserted and released between rising edges. The process metadata
+  now preserves the asynchronous control and constant target values.
+  Native evaluation settles those controls before sampling a clock.
+  The generated batch code follows the same schedule. All 34 register
+  and reset tests passed, including the active-low 257-bit hierarchy
+  and a cascaded reset. The new WebAssembly pulse check returned 165
+  with the previous binary when the expected value was 3.
 
 ## Cost of verification and execution
 

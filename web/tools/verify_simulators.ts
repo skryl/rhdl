@@ -123,6 +123,52 @@ function verifyWideMemory() {
   }
 }
 
+// Earlier binaries sampled reset only at a clock edge. Exercise a pulse
+// that ends before the next edge and distinguish it from power-on state.
+function verifyAsyncReset() {
+  const json = JSON.stringify({
+    circt_json_version: 1,
+    dialects: ['hw', 'comb', 'seq'],
+    modules: [{
+      name: 'web_reset',
+      ports: [
+        { name: 'clk', direction: 'in', width: 1 },
+        { name: 'rst', direction: 'in', width: 1 },
+        { name: 'q', direction: 'out', width: 8 }
+      ],
+      regs: [{ name: 'state', width: 8, reset_value: 165 }],
+      assigns: [{ target: 'q', expr: { kind: 'signal', name: 'state', width: 8 } }],
+      processes: [{
+        name: 'capture', clocked: true, clock: 'clk',
+        async_reset: { signal: 'rst', values: { state: 3 } },
+        statements: [{
+          kind: 'seq_assign', target: 'state',
+          expr: {
+            kind: 'mux', width: 8, condition: { kind: 'signal', name: 'rst', width: 1 },
+            when_true: { kind: 'literal', value: 3, width: 8 },
+            when_false: { kind: 'literal', value: 17, width: 8 }
+          }
+        }]
+      }],
+      nets: [], memories: [], instances: [], write_ports: [], sync_read_ports: [], parameters: {}
+    }]
+  });
+  const sim = new WasmIrSimulator(new WebAssembly.Instance(loadSimulator(interpreter)), json);
+  try {
+    for (const [reset, expected] of [[0, 165], [1, 3], [0, 3]]) {
+      assert(sim.poke('rst', reset));
+      sim.evaluate();
+      assert.equal(sim.peek('q'), expected, 'Asynchronous reset between rising edges');
+    }
+    assert(sim.poke('clk', 1));
+    sim.tick();
+    assert.equal(sim.peek('q'), 17);
+  } finally {
+    sim.destroy();
+  }
+}
+
+verifyAsyncReset();
 verifyWideMemory();
 
 const args = process.argv.slice(2);

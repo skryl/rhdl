@@ -24,6 +24,42 @@ impl CoreSimulator {
         }
     }
 
+    // The input mux alone cannot remember a pulse between clock edges.
+    // Sample controls together, update the registers, then propagate the
+    // new values. Each control can change its constant targets only once
+    // per settle, including when one reset drives another.
+    #[inline]
+    fn settle_async_resets(&mut self) {
+        for _ in 0..self.async_resets.len() {
+            let mut any = false;
+            for reset in &mut self.async_resets {
+                reset.asserted = (self.signals[reset.signal] != 0) != reset.active_low;
+                any |= reset.asserted;
+            }
+            if !any {
+                return;
+            }
+            let mut changed = false;
+            for group in 0..self.async_resets.len() {
+                if !self.async_resets[group].asserted {
+                    continue;
+                }
+                for index in 0..self.async_resets[group].targets.len() {
+                    let (target, value) = &self.async_resets[group].targets[index];
+                    let width = self.widths[*target];
+                    if self.signal_runtime_value(*target, width) != *value {
+                        self.store_signal_runtime_value(*target, width, value.clone());
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return;
+            }
+            self.evaluate_no_clock_capture();
+        }
+    }
+
     #[inline]
     fn tick_scheduled(&mut self, settled: bool) {
         // Record edges before writing any registers. In particular a clock can

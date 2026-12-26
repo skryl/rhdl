@@ -3,7 +3,7 @@
 use crate::runtime_value::RuntimeValue;
 use crate::signal_value::{deserialize_integer_text, SignalValue};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,11 +124,29 @@ pub struct ProcessDef {
     pub name: String,
     pub clock: Option<String>,
     pub clocked: bool,
+    #[serde(default)]
+    async_reset: Option<AsyncResetDef>,
     pub statements: Vec<SeqAssignDef>,
 }
 
-#[derive(Deserialize)]
-struct MemoryWord(#[serde(deserialize_with = "deserialize_integer_text")] String);
+#[derive(Debug, Clone, Deserialize)]
+struct AsyncResetDef {
+    signal: String,
+    #[serde(default)]
+    active_low: bool,
+    values: BTreeMap<String, IntegerText>,
+}
+
+/// Resolve a shared control once, even when it drives many registers.
+pub(crate) struct AsyncReset {
+    pub signal: usize,
+    pub active_low: bool,
+    pub targets: Vec<(usize, RuntimeValue)>,
+    pub asserted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct IntegerText(#[serde(deserialize_with = "deserialize_integer_text")] String);
 
 #[derive(Deserialize)]
 struct MemoryInput {
@@ -136,7 +154,7 @@ struct MemoryInput {
     depth: usize,
     width: usize,
     #[serde(default)]
-    initial_data: Vec<MemoryWord>,
+    initial_data: Vec<IntegerText>,
 }
 
 // Decode each word at its declared width. The split storage in two of the
@@ -354,6 +372,37 @@ impl Symbols<'_> {
 }
 
 impl ModuleIR {
+    pub(crate) fn async_resets(
+        &self,
+        indices: &HashMap<String, usize>,
+        widths: &[usize],
+    ) -> Result<Vec<AsyncReset>, String> {
+        let mut groups = BTreeMap::new();
+        for process in &self.processes {
+            let Some(reset) = &process.async_reset else { continue };
+            let &signal = indices.get(&reset.signal)
+                .ok_or_else(|| format!("Unknown asynchronous reset signal {}", reset.signal))?;
+            if !process.clocked || widths[signal] != 1 {
+                return Err(format!("Invalid asynchronous reset on {}", process.name));
+            }
+            let group = groups.entry((signal, reset.active_low)).or_insert_with(|| AsyncReset {
+                signal,
+                active_low: reset.active_low,
+                targets: Vec::new(),
+                asserted: false,
+            });
+            for (name, value) in &reset.values {
+                if !process.statements.iter().any(|stmt| stmt.target == *name) {
+                    return Err(format!("Unknown asynchronous reset target {name} in {}", process.name));
+                }
+                let target = indices[name];
+                let word = RuntimeValue::from_signed_text(&value.0, widths[target]);
+                group.targets.push((target, word));
+            }
+        }
+        Ok(groups.into_values().collect())
+    }
+
     pub(super) fn prepare(&mut self) -> Result<(), String> {
         let symbols = Symbols {
             signals: self

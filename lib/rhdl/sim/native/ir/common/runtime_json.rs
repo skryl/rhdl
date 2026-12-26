@@ -269,6 +269,9 @@ fn process_to_normalized_value(
         "clocked".to_string(),
         Value::Bool(value_to_bool(obj.get("clocked"))),
     );
+    if let Some(reset) = obj.get("async_reset") {
+        out.insert("async_reset".to_string(), reset.clone());
+    }
     out.insert(
         "statements".to_string(),
         Value::Array(flatten_statements(

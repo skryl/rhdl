@@ -165,6 +165,7 @@ pub struct CoreSimulator {
     /// All unique clock signal indices
     pub clock_indices: Vec<usize>,
     direct_clock: Vec<usize>,
+    async_resets: Vec<AsyncReset>,
     /// Old clock values for edge detection
     pub prev_clock_values: Vec<SignalValue>,
     /// Pre-grouped: for each clock domain, list of (seq_assign_idx, target_idx)
@@ -363,6 +364,7 @@ impl CoreSimulator {
         let mut clock_indices: Vec<usize> = clock_indices_set.into_iter().collect();
         clock_indices.sort();
         let direct_clock = ir.direct_clock_tree("clk", &name_to_idx, &clock_indices);
+        let async_resets = ir.async_resets(&name_to_idx, &widths)?;
         let clock_index_to_slot: HashMap<usize, usize> = clock_indices
             .iter()
             .enumerate()
@@ -478,6 +480,7 @@ impl CoreSimulator {
             seq_clocks,
             clock_indices,
             direct_clock,
+            async_resets,
             prev_clock_values,
             clock_domain_assigns,
             tick_rising_clocks: vec![false; clock_domain_count],
@@ -1122,7 +1125,7 @@ impl CoreSimulator {
     }
 
     #[inline(always)]
-    fn evaluate_compiled_without_clock_capture(&mut self) {
+    fn evaluate_no_clock_capture(&mut self) {
         if !self.compiled {
             return;
         }
@@ -1241,7 +1244,7 @@ impl CoreSimulator {
     }
 
     pub fn evaluate(&mut self) {
-        self.evaluate_compiled_without_clock_capture();
+        self.settle_combinational();
 
         // Update prev_clock_values to current clock values after evaluation
         // This ensures that after poke('clk', 0); evaluate(), prev_clock_values will be 0,
@@ -1378,8 +1381,14 @@ impl CoreSimulator {
         self.tick_scheduled(settled);
     }
 
+    #[inline(always)]
     fn settle_combinational(&mut self) {
-        self.evaluate_compiled_without_clock_capture();
+        self.evaluate_no_clock_capture();
+        // Generated tick helpers must settle resets inside the batch.
+        // Other compiled designs use the common arbitrary-width scheduler.
+        if self.compiled_tick().is_none() {
+            self.settle_async_resets();
+        }
     }
 
     fn commit_sample(&mut self, seq: usize, target: usize) {
@@ -1711,6 +1720,8 @@ impl CoreSimulator {
         code.push_str("    out\n");
         code.push_str("}\n\n");
 
+        let inline_resets = include_tick_helpers && !self.async_resets.is_empty();
+        let eval_name = if inline_resets { "evaluate_comb_inline" } else { "evaluate_inline" };
         let flat_assign_indices = &self.compiled_comb_assign_indices;
         // Compact CIRCT payloads already carry an explicit shared-expression
         // pool. Fine-grained chunking duplicates those expr-ref definitions
@@ -1723,6 +1734,7 @@ impl CoreSimulator {
         if include_tick_helpers && flat_assign_indices.len() > CHUNKED_EVALUATE_ASSIGN_THRESHOLD {
             self.generate_chunked_evaluate_inline(
                 &mut code,
+                eval_name,
                 flat_assign_indices,
                 CHUNKED_EVALUATE_ASSIGNS_PER_FN,
             );
@@ -1731,6 +1743,7 @@ impl CoreSimulator {
         {
             self.generate_chunked_evaluate_inline(
                 &mut code,
+                eval_name,
                 flat_assign_indices,
                 LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN,
             );
@@ -1738,7 +1751,7 @@ impl CoreSimulator {
             // Generate evaluate function (inline for performance)
             code.push_str("/// Evaluate all combinational assignments (topologically sorted)\n");
             code.push_str("#[inline(always)]\n");
-            code.push_str("pub unsafe fn evaluate_inline(signals: &mut [u128], wide_hi: *const u64, overwide_ptrs: *const *const u64) {\n");
+            code.push_str(&format!("pub unsafe fn {eval_name}(signals: &mut [u128], wide_hi: *const u64, overwide_ptrs: *const *const u64) {{\n"));
             code.push_str("    let s = signals.as_mut_ptr();\n");
             code.push_str("    let wh = wide_hi;\n");
             code.push_str("    let ow = overwide_ptrs;\n");
@@ -1887,6 +1900,10 @@ impl CoreSimulator {
             code.push_str("}\n\n");
         }
 
+        if inline_resets {
+            self.generate_reset_evaluate(&mut code);
+        }
+
         // Generate extern "C" wrapper for evaluate
         code.push_str("#[no_mangle]\n");
         code.push_str("pub unsafe extern \"C\" fn evaluate(signals: *mut u128, wide_hi: *const u64, overwide_ptrs: *const *const u64, len: usize) {\n");
@@ -1901,9 +1918,47 @@ impl CoreSimulator {
         code
     }
 
+    // Batched runners call evaluate_inline directly between generated
+    // clock edges. Mirror runtime_clock.rs here using the same groups.
+    // Only scalar tick helpers reach this path.
+    fn generate_reset_evaluate(&self, code: &mut String) {
+        code.push_str("#[inline(always)]\npub unsafe fn evaluate_inline(signals: &mut [u128], wide_hi: *const u64, overwide_ptrs: *const *const u64) {\n");
+        code.push_str("    const RESETS: &[(usize, u128, &[(usize, u128)])] = &[\n");
+        for reset in &self.async_resets {
+            let asserted = u128::from(!reset.active_low);
+            code.push_str(&format!("        ({}, {asserted}, &[", reset.signal));
+            for (target, value) in &reset.targets {
+                code.push_str(&format!("({target}, {}),", value.low_u128()));
+            }
+            code.push_str("]),\n");
+        }
+        code.push_str(r#"    ];
+    for pass in 0..=RESETS.len() {
+        evaluate_comb_inline(signals, wide_hi, overwide_ptrs);
+        if pass == RESETS.len() { break; }
+        let mut active = [false; RESETS.len()];
+        for (slot, &(control, level, _)) in RESETS.iter().enumerate() {
+            active[slot] = signals[control] == level;
+        }
+        let mut changed = false;
+        for (slot, &(_, _, targets)) in RESETS.iter().enumerate() {
+            if !active[slot] { continue; }
+            for &(target, value) in targets {
+                changed |= signals[target] != value;
+                signals[target] = value;
+            }
+        }
+        if !changed { break; }
+    }
+}
+
+"#);
+    }
+
     fn generate_chunked_evaluate_inline(
         &self,
         code: &mut String,
+        eval_name: &str,
         assign_indices: &[usize],
         assigns_per_fn: usize,
     ) {
@@ -1924,7 +1979,7 @@ impl CoreSimulator {
 
         code.push_str("/// Evaluate all combinational assignments (topologically sorted)\n");
         code.push_str("#[inline(always)]\n");
-        code.push_str("pub unsafe fn evaluate_inline(signals: &mut [u128], wide_hi: *const u64, overwide_ptrs: *const *const u64) {\n");
+        code.push_str(&format!("pub unsafe fn {eval_name}(signals: &mut [u128], wide_hi: *const u64, overwide_ptrs: *const *const u64) {{\n"));
         code.push_str("    let s = signals.as_mut_ptr();\n");
         code.push_str("    let wh = wide_hi;\n");
         code.push_str("    let ow = overwide_ptrs;\n");
@@ -3157,6 +3212,34 @@ impl CoreSimulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
+    fn generated_tick_settles_a_reset_chain_even_when_the_clock_is_low() {
+        let mlir = r#"
+hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
+  %clock = seq.to_clock %clk
+  %one = hw.constant true
+  %zero = hw.constant false
+  %clear = hw.constant 42 : i8
+  %state = seq.firreg %state clock %clock reset async %active, %clear preset 0xB : i8
+  %active = seq.firreg %zero clock %clock reset async %rst, %one preset 0x0 : i1
+  hw.output %state : i8
+}
+"#;
+        let mut core = CoreSimulator::new(mlir).unwrap();
+        let code = core.generate_core_code(true);
+        core.compile_code(&code).unwrap();
+        assert!(core.compiled_tick().is_some());
+        core.evaluate();
+        assert_eq!(core.peek("y").unwrap(), 11);
+        core.poke("rst", 1).unwrap();
+        core.tick();
+        assert_eq!(core.peek("y").unwrap(), 42);
+        core.poke("rst", 0).unwrap();
+        core.evaluate();
+        assert_eq!(core.peek("y").unwrap(), 42);
+    }
 
     #[test]
     fn uses_default_rustc_profile_for_small_generated_units() {

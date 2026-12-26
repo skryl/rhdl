@@ -91,6 +91,13 @@ outside RHDL, accept decimal strings for integer values beyond the range of
 a 64-bit JSON integer. This includes literals, reset values and initial memory
 words. Decode each word at its declared bit width.
 
+A clocked process with an asynchronous reset also carries an
+`async_reset` object. Its `signal`, `active_low` and `values` fields tell
+the simulator which registers to clear when you call `evaluate` or `tick`
+between clock edges. Evaluate once while the pulse is asserted. Older
+payloads without this field still load. Recompile the design to capture
+pulses between edges.
+
 ## Import and regeneration
 
 Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a complete
@@ -101,6 +108,12 @@ operations have supported semantics for raising and execution. The Game Boy,
 AO486 and SPARC64 runtime importers use strict mode. A construct can be valid
 CIRCT and still fail this check. For example, the native engines cannot
 execute arbitrary SystemVerilog in `sv.verbatim`.
+
+A `seq.compreg` reset is synchronous. For `seq.firreg`, RHDL preserves
+`reset sync` and `reset async`. A synchronous reset may select a variable
+input on the clock edge. An asynchronous reset needs a constant reset
+value. Set `reset_kind: :sync` in a Ruby `sequential` block to request
+a synchronous reset. The DSL default remains `:async`.
 
 For `seq.firmem`, the runtime supports zero- or one-cycle reads and
 one-cycle writes. A one-cycle read samples the previous word before

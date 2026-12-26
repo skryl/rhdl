@@ -2584,7 +2584,7 @@ module RHDL
         end
 
         def serialize_process(process, expr_cache:, compact_state: nil)
-          {
+          result = {
             name: process.name.to_s,
             clocked: !!process.clocked,
             clock: process.clock&.to_s,
@@ -2593,6 +2593,16 @@ module RHDL
               serialize_stmt(s, expr_cache: expr_cache, compact_state: compact_state)
             end
           }
+          # The data mux handles reset on a clock edge. Keep the control
+          # separately for pulses that occur entirely between two edges.
+          if process.reset && process.reset_kind == :async && !process.reset_values.empty?
+            result[:async_reset] = {
+              signal: process.reset.to_s,
+              active_low: process.reset_active_low,
+              values: process.reset_values.transform_values { |value| serialize_runtime_integer(value) }
+            }
+          end
+          result
         end
 
         def serialize_stmt(stmt, expr_cache:, compact_state: nil)

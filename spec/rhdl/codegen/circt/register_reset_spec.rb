@@ -22,15 +22,33 @@ RSpec.describe 'CIRCT register reset timing' do
     result.components.fetch('capture')
   end
 
+  def reset_edges(&block)
+    [[0, 0], [1, 0], [0, 0], [0, 1], [1, 1]].map(&block).last(4)
+  end
+
   def ruby_trace(component)
     chip = component.new('dut')
     chip.set_input(:data, 17)
-    [[0, 0], [1, 0], [0, 0], [0, 1], [1, 1]].map do |clk, rst|
+    reset_edges do |clk, rst|
       chip.set_input(:rst, rst)
       chip.set_input(:clk, clk)
       chip.propagate
       chip.get_output(:q)
-    end.last(4)
+    end
+  end
+
+  def gate_trace(unit)
+    sim = RHDL::Sim.gate_level(unit, lanes: 1)
+    top = unit.top.name
+    sim.poke("#{top}.data", [17])
+    reset_edges do |clk, rst|
+      sim.poke("#{top}.rst", rst)
+      sim.poke("#{top}.clk", clk)
+      clk == 1 ? sim.tick : sim.evaluate
+      sim.peek("#{top}.q").each_with_index.sum { |bit, i| bit << i }
+    end
+  ensure
+    sim&.close
   end
 
   def verilog_trace(design)
@@ -133,9 +151,7 @@ RSpec.describe 'CIRCT register reset timing' do
       it 'keeps the original reset timing in Ruby and in the gate flip-flops' do
         expect(ruby_trace(component)).to eq(expected)
         [design, fresh].each do |unit|
-          netlist = RHDL::Codegen::Netlist::Lower.from_components(unit)
-          expect(netlist.dffs.size).to eq(8)
-          expect(netlist.dffs.map(&:async_reset).uniq).to eq([timing == :async])
+          expect(gate_trace(unit)).to eq(expected)
         end
       end
 
@@ -145,20 +161,18 @@ RSpec.describe 'CIRCT register reset timing' do
         expect(verilog_trace(fresh)).to eq(expected)
       end
 
-      it 'samples the data and reset on successive rising edges with each native input' do
+      it 'preserves reset timing in the MLIR and saved native inputs' do
         [source, design.runtime_json, fresh.mlir, fresh.runtime_json].each do |payload|
           %i[interpreter jit compiler].each do |backend|
             sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
             sim.poke('data', 17)
-            values = [0, 1, 0].map do |rst|
-              sim.poke('clk', 0)
+            values = reset_edges do |clk, rst|
               sim.poke('rst', rst)
-              sim.evaluate
-              sim.poke('clk', 1)
-              sim.tick
+              sim.poke('clk', clk)
+              clk == 1 ? sim.tick : sim.evaluate
               sim.peek('q')
             end
-            expect(values).to eq([17, 3, 17])
+            expect(values).to eq(expected)
           ensure
             sim&.close
           end
