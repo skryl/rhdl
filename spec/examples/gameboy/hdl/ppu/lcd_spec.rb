@@ -34,10 +34,10 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
     n.times { clock_cycle(component, enable_ce: enable_ce) }
   end
 
-  let(:lcd) { described_class.new.cache_combinational_behavior!(static_expressions: true) }
+  let(:lcd) { build_lcd }
 
-  before do
-    # Initialize inputs to default values
+  def build_lcd
+    lcd = described_class.new.cache_combinational_behavior!(static_expressions: true)
     lcd.set_input(:clk, 0)
     lcd.set_input(:ce, 1)
     lcd.set_input(:reset, 0)
@@ -46,6 +46,7 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
     lcd.set_input(:pixel_data, 0)   # Black pixel
     lcd.set_input(:pixel_valid, 0)  # No valid pixel
     lcd.propagate
+    lcd
   end
 
   describe 'component instantiation' do
@@ -86,13 +87,16 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
     end
   end
 
-  it 'limits the compiled display and active-low sync pulses to their scan windows' do
+  it 'limits the compiled display and active-low sync pulses to their scan windows', timeout: 60 do
     sim = RHDL::Sim::Native::IR::Simulator.new(described_class.to_mlir_hierarchy, backend: :interpreter)
+    # Resolve the clock once for all 70,224 low/high transitions.
+    clk = sim.get_signal_idx('clk')
+    expect(clk).to be_an(Integer)
     clock = lambda do |count|
       count.times do
-        sim.poke('clk', 0)
+        sim.poke_by_idx(clk, 0)
         sim.evaluate
-        sim.poke('clk', 1)
+        sim.poke_by_idx(clk, 1)
         sim.tick
       end
     end
@@ -170,22 +174,6 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
       # Should be on line 1, still visible
       expect(lcd.get_output(:lcd_de)).to eq(1)
     end
-
-    it 'enters VBlank at line 144', :slow do
-      # Run through all visible lines
-      clock_cycles(lcd, DOTS_PER_LINE * SCREEN_HEIGHT)
-
-      # At start of line 144, should be in VBlank
-      expect(lcd.get_output(:lcd_de)).to eq(0)
-    end
-
-    it 'completes frame after LINES_PER_FRAME scanlines', :slow do
-      # Run complete frame
-      clock_cycles(lcd, DOTS_PER_LINE * LINES_PER_FRAME)
-
-      # Should be back at line 0
-      expect(lcd.get_output(:lcd_de)).to eq(1)
-    end
   end
 
   describe 'visible area detection' do
@@ -202,11 +190,6 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
 
     it 'deasserts lcd_de during HBlank', :slow do
       clock_cycles(lcd, SCREEN_WIDTH)
-      expect(lcd.get_output(:lcd_de)).to eq(0)
-    end
-
-    it 'deasserts lcd_de during VBlank', :slow do
-      clock_cycles(lcd, DOTS_PER_LINE * SCREEN_HEIGHT)
       expect(lcd.get_output(:lcd_de)).to eq(0)
     end
 
@@ -250,17 +233,6 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
       clock_cycle(lcd)
     end
 
-    it 'generates VSYNC pulse at start of VBlank', :slow do
-      # Run to start of VBlank (line 144)
-      clock_cycles(lcd, DOTS_PER_LINE * SCREEN_HEIGHT)
-
-      # VSYNC active at lines 145-148 (SCREEN_HEIGHT+1 to SCREEN_HEIGHT+4)
-      clock_cycles(lcd, DOTS_PER_LINE)  # Line 145
-
-      vsync = lcd.get_output(:lcd_vsync)
-      expect(vsync).to eq(0)  # Active low
-    end
-
     it 'VSYNC is inactive during visible lines' do
       expect(lcd.get_output(:lcd_vsync)).to eq(1)
     end
@@ -301,16 +273,6 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
       clock_cycles(lcd, SCREEN_WIDTH)
 
       # In HBlank, should output black (0)
-      lcd.propagate
-      expect(lcd.get_output(:lcd_r)).to eq(0)
-      expect(lcd.get_output(:lcd_g)).to eq(0)
-      expect(lcd.get_output(:lcd_b)).to eq(0)
-    end
-
-    it 'outputs black during VBlank', :slow do
-      lcd.set_input(:pixel_data, 0x7FFF)
-      clock_cycles(lcd, DOTS_PER_LINE * SCREEN_HEIGHT)
-
       lcd.propagate
       expect(lcd.get_output(:lcd_r)).to eq(0)
       expect(lcd.get_output(:lcd_g)).to eq(0)
@@ -399,46 +361,65 @@ RSpec.describe RHDL::Examples::GameBoy::LCD do
     end
   end
 
+  # Replay the 70,224-clock Ruby frame once for all vertical assertions.
+  # The native test above separately drives the freshly generated MLIR.
   describe 'frame timing', :slow do
-    before do
-      lcd.set_input(:reset, 1)
-      clock_cycle(lcd)
-      lcd.set_input(:reset, 0)
-      clock_cycle(lcd)
+    before(:context) do
+      dut = build_lcd
+      dut.set_input(:reset, 1)
+      clock_cycle(dut)
+      dut.set_input(:reset, 0)
+      dut.set_input(:pixel_data, 0x7fff)
+      dut.propagate
+      @de, @vsync, @rgb = Array.new(LINES_PER_FRAME) do
+        Array.new(DOTS_PER_LINE) do
+          rgb = %i[lcd_r lcd_g lcd_b].map { |pin| dut.get_output(pin) }
+          values = [dut.get_output(:lcd_de), dut.get_output(:lcd_vsync), rgb]
+          clock_cycle(dut)
+          values
+        end.transpose
+      end.transpose
+      @next_de = dut.get_output(:lcd_de)
+      @next_position = [dut.read_reg(:h_counter), dut.read_reg(:v_counter)]
+    end
+
+    it 'enters VBlank at line 144' do
+      expect(@de[SCREEN_HEIGHT - 1].first).to eq(1)
+      expect(@de[SCREEN_HEIGHT].first).to eq(0)
+    end
+
+    it 'deasserts lcd_de during VBlank' do
+      expect(@de.drop(SCREEN_HEIGHT).flatten.uniq).to eq([0])
+    end
+
+    it 'generates VSYNC pulse at start of VBlank' do
+      @vsync.each_with_index do |row, line|
+        expect(row.uniq).to eq((145..148).cover?(line) ? [0] : [1])
+      end
+    end
+
+    it 'outputs black during VBlank' do
+      expect(@rgb.first.first).to eq([31, 31, 31])
+      expect(@rgb.drop(SCREEN_HEIGHT).flatten(1).uniq).to eq([[0, 0, 0]])
+    end
+
+    it 'completes frame after LINES_PER_FRAME scanlines' do
+      expect(@de.last.last).to eq(0)
+      expect(@next_de).to eq(1)
     end
 
     it 'completes a frame in correct number of cycles' do
-      cycles_per_frame = DOTS_PER_LINE * LINES_PER_FRAME
-
-      # Run one complete frame
-      clock_cycles(lcd, cycles_per_frame)
-
-      # Should be back at start
-      expect(lcd.get_output(:lcd_de)).to eq(1)
+      expect(@next_position).to eq([0, 0])
+      expect(@next_de).to eq(1)
     end
 
     it 'has correct visible area dimensions' do
-      visible_count = 0
-
-      # Count visible pixels in one line
-      DOTS_PER_LINE.times do
-        visible_count += 1 if lcd.get_output(:lcd_de) == 1
-        clock_cycle(lcd)
-      end
-
-      expect(visible_count).to eq(SCREEN_WIDTH)
+      expected = [1] * SCREEN_WIDTH + [0] * (DOTS_PER_LINE - SCREEN_WIDTH)
+      @de.take(SCREEN_HEIGHT).each { |row| expect(row).to eq(expected) }
     end
 
     it 'has correct number of visible lines' do
-      visible_lines = 0
-
-      LINES_PER_FRAME.times do |line|
-        # Check at start of each line
-        visible_lines += 1 if lcd.get_output(:lcd_de) == 1
-        clock_cycles(lcd, DOTS_PER_LINE)
-      end
-
-      expect(visible_lines).to eq(SCREEN_HEIGHT)
+      expect(@de.count { |row| row.first == 1 }).to eq(SCREEN_HEIGHT)
     end
   end
 
