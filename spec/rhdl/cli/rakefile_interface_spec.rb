@@ -234,8 +234,15 @@ RSpec.describe 'Rakefile interface' do
     end
 
     it 'native:check invokes NativeTask with check: true' do
-      expect_task_class(RHDL::CLI::Tasks::NativeTask, check: true)
+      task = expect_task_class(RHDL::CLI::Tasks::NativeTask, check: true)
+      allow(task).to receive(:run).and_return(true)
       Rake::Task['native:check'].invoke
+    end
+
+    it 'fails native:check when a requested backend is unavailable' do
+      task = expect_task_class(RHDL::CLI::Tasks::NativeTask, check: true, target: 'ir_jit')
+      allow(task).to receive(:run).and_return(false)
+      expect { Rake::Task['native:check'].invoke('ir_jit') }.to raise_error(/native extension/i)
     end
   end
 

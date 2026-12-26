@@ -203,3 +203,12 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   checks and all 161 examples in the standalone sequential circuit suite
   passed. Compared with the old collection, 697 repeated runs came from
   62 HDL files. No distinct example was lost.
+- **Native build verification** — A fresh build followed by a check in
+  one Rake invocation reported five missing extensions and exited zero.
+  Six failing checks covered target selection, stale availability and
+  error propagation. Two more exposed in-place replacement of a loaded
+  library and a probe terminated by a signal. The build now renames the
+  staged file and checks the selected ABIs in a fresh process. All seven
+  libraries passed together. An isolated installation failed the Rake
+  check for an absent library, an invalid shared object and an unknown
+  target. All 107 native task and Rake interface examples passed.

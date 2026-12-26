@@ -256,22 +256,23 @@ namespace :build do
 end
 
 namespace :native do
-  desc "Build the native ISA simulator Rust extension"
+  desc "Build native simulator extensions"
   task :build, [:target] do |_t, args|
-    load_cli_tasks
+    require_relative 'lib/rhdl/cli/tasks/native_task'
     RHDL::CLI::Tasks::NativeTask.new(build: true, target: args[:target]).run
   end
 
   desc "Clean native extension build artifacts"
   task :clean, [:target] do |_t, args|
-    load_cli_tasks
+    require_relative 'lib/rhdl/cli/tasks/native_task'
     RHDL::CLI::Tasks::NativeTask.new(clean: true, target: args[:target]).run
   end
 
-  desc "Check if native extension is available"
+  desc "Check native simulator availability"
   task :check, [:target] do |_t, args|
-    load_cli_tasks
-    RHDL::CLI::Tasks::NativeTask.new(check: true, target: args[:target]).run
+    require_relative 'lib/rhdl/cli/tasks/native_task'
+    task = RHDL::CLI::Tasks::NativeTask.new(check: true, target: args[:target])
+    raise 'One or more native extensions are unavailable' unless task.run
   end
 end
 

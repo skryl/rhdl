@@ -52,6 +52,18 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
 
         expect { task.run }.to output(/ISA Simulator/).to_stdout
       end
+
+      it 'probes only the requested backend without using a stale availability constant' do
+        ir = RHDL::Sim::Native::IR
+        available = ir.sim_backend_available?(ir::COMPILER_LIB_PATH)
+        stub_const('RHDL::Sim::Native::IR::COMPILER_AVAILABLE', !available)
+        task = described_class.new(check: true, target: 'ir_compiler')
+        status = available ? 'AVAILABLE' : 'NOT AVAILABLE'
+
+        output = capture_stdout { expect(task.run).to be(available) }
+        expect(output.lines.first.strip).to eq("IR Compiler (AOT): #{status}")
+        expect(output).not_to match(/ISA Simulator|IR Interpreter/)
+      end
     end
 
     context 'with clean option' do
@@ -67,11 +79,24 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
     end
   end
 
+  %i[check build clean available?].each do |action|
+    it "rejects an unknown target for #{action}" do
+      task = described_class.new(target: 'ir_typo')
+      expect { task.public_send(action) }.to raise_error(ArgumentError, /unknown native extension.*ir_typo/i)
+    end
+  end
+
   describe '#check' do
     let(:task) { described_class.new(check: true) }
 
     it 'displays native simulator status' do
       expect { task.check }.to output(/ISA Simulator/).to_stdout
+    end
+
+    it 'fails the check if the library probe is killed' do
+      status = instance_double(Process::Status, success?: nil, signaled?: true, termsig: 7)
+      allow(Open3).to receive(:capture2).and_return(['', status])
+      expect { expect(task.check).to be(false) }.to output(/signal 7/).to_stderr
     end
 
     it 'returns true or false' do
@@ -142,6 +167,24 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
     end
 
     describe '#build_extension' do
+      it 'keeps the previous library intact for processes using it during a rebuild' do
+        Dir.mktmpdir('native_task_rebuild') do |dir|
+          ext = described_class::EXTENSIONS[:ir_compiler].merge(ext_dir: dir)
+          source = task.send(:src_lib_path, ext)
+          target = task.send(:dst_lib_path, ext)
+          FileUtils.mkdir_p([File.dirname(source), File.dirname(target)])
+          File.binwrite(source, 'rebuilt')
+          File.binwrite(target, 'original')
+          allow(task).to receive(:system).with('cargo build --release').and_return(true)
+
+          File.open(target, 'rb') do |loaded|
+            capture_stdout { task.send(:build_extension, :ir_compiler, ext) }
+            expect(File.binread(target)).to eq('rebuilt')
+            expect(loaded.read).to eq('original')
+          end
+        end
+      end
+
       it 'skips the copy step when the built library path already matches the load path' do
         Dir.mktmpdir('native_task_build_extension_spec') do |dir|
           ext = described_class::EXTENSIONS[:ir_compiler].merge(ext_dir: dir)

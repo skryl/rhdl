@@ -3,6 +3,8 @@
 require_relative '../task'
 require_relative '../config'
 require 'rbconfig'
+require 'open3'
+require 'tmpdir'
 
 module RHDL
   module CLI
@@ -93,57 +95,52 @@ module RHDL
           end
         end
 
-        # Build all native Rust extensions
         def build
+          extensions = selected_extensions
           check_cargo_available!
-
-          target = options[:target]
-          extensions = target ? { target.to_sym => EXTENSIONS[target.to_sym] } : EXTENSIONS
-
-          extensions.each do |key, ext|
-            next unless ext
-
-            build_extension(key, ext)
-          end
+          extensions.each { |key, ext| build_extension(key, ext) }
 
           puts
           puts '=' * 50
-          puts "All native extensions built successfully!"
+          puts "Native extensions built successfully!"
           puts '=' * 50
         end
 
-        # Clean build artifacts for all extensions
         def clean
-          target = options[:target]
-          extensions = target ? { target.to_sym => EXTENSIONS[target.to_sym] } : EXTENSIONS
-
-          extensions.each do |key, ext|
-            next unless ext
-
-            clean_extension(key, ext)
-          end
-
+          selected_extensions.each { |key, ext| clean_extension(key, ext) }
           puts "Native extension build artifacts cleaned."
         end
 
-        # Check if native extensions are available
-        def check
-          all_available = true
-
-          EXTENSIONS.each do |key, ext|
-            available = check_extension(key, ext)
-            all_available &&= available
-          end
-
-          all_available
+        # Loading the CLI can cache availability before native:build runs.
+        # Probe the installed ABI in a fresh Ruby process even when Rake
+        # runs the build and check together.
+        def check(verbose: true)
+          names = selected_extensions.keys.map(&:to_s)
+          output, status = Open3.capture2({ 'RHDL_NATIVE_EAGER_PROBE' => '1' }, RbConfig.ruby, __FILE__, *names)
+          print output if verbose
+          warn "Native extension probe terminated by signal #{status.termsig}" if verbose && status.signaled?
+          status.success? == true
         end
 
-        # Check if all native extensions are available (without output)
         def available?
-          EXTENSIONS.all? { |key, ext| extension_available?(ext) }
+          check(verbose: false)
+        end
+
+        # Check every requested backend so one failure does not hide another.
+        def probe(names)
+          names.map { |name| check_extension(name.to_sym, EXTENSIONS.fetch(name.to_sym)) }.all?
         end
 
         private
+
+        def selected_extensions
+          return EXTENSIONS unless options[:target]
+
+          key = options[:target].to_sym
+          raise ArgumentError, "Unknown native extension: #{key}" unless EXTENSIONS.key?(key)
+
+          { key => EXTENSIONS.fetch(key) }
+        end
 
         def check_cargo_available!
           unless command_available?('cargo')
@@ -170,7 +167,15 @@ module RHDL
             raise "Built library not found at #{src_path}"
           end
 
-          FileUtils.cp(src_path, dst_path) unless same_file_path?(src_path, dst_path)
+          # Replacing the file in place can crash a simulator that has it
+          # mapped. Publish the new library with a same-filesystem rename.
+          unless same_file_path?(src_path, dst_path)
+            Dir.mktmpdir('.native-', lib_dir) do |dir|
+              staged = File.join(dir, File.basename(dst_path))
+              FileUtils.cp(src_path, staged)
+              File.rename(staged, dst_path)
+            end
+          end
 
           puts "  Built: #{dst_path}"
         end
@@ -209,17 +214,6 @@ module RHDL
             puts "  Run 'rake native:build' to build it."
             false
           end
-        end
-
-        def extension_available?(ext)
-          load_path = File.expand_path(ext[:load_path], Config.project_root)
-          $LOAD_PATH.unshift(load_path) unless $LOAD_PATH.include?(load_path)
-
-          require(ext[:require_path] || ext[:crate_name])
-          const_parts = ext[:check_const].split('::')
-          const_parts.reduce(Object) { |mod, name| mod.const_get(name) }
-        rescue LoadError, NameError
-          false
         end
 
         def same_file_path?(src_path, dst_path)
@@ -280,4 +274,8 @@ module RHDL
       end
     end
   end
+end
+
+if $PROGRAM_NAME == __FILE__
+  exit RHDL::CLI::Tasks::NativeTask.new.probe(ARGV)
 end
