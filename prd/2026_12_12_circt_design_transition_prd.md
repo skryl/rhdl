@@ -189,3 +189,17 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   web builds produced identical hashes for every simulator and the build
   stamp. The 416 unit tests, TypeScript check and hygiene check passed.
   `web:check` verified all ten simulators in the production bundle.
+- **Import options** — OptionParser accepted the retired `--tool` selector
+  as an abbreviation for `--tool-arg`. The old LLHD switch also printed a
+  Ruby backtrace. Three failing cases now return one-line diagnostics.
+  A real import exercises repeatable arguments with both option syntaxes.
+  The 71 CLI import and export checks passed.
+- **Concurrent discovery** — The parallel run executed RegisterLoad in
+  two workers at once. One failed to find the output file. A separate
+  concurrent test returned Counter for both RegisterLoad and Counter.
+  Each firtool invocation now owns a temporary directory. The sequential
+  and parallel tasks omit the seven suite loaders from directory
+  discovery. Explicit file invocations still work. All 81 task interface
+  checks and all 161 examples in the standalone sequential circuit suite
+  passed. Compared with the old collection, 697 repeated runs came from
+  62 HDL files. No distinct example was lost.

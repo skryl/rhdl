@@ -251,8 +251,16 @@ def handle_import(args)
     end
   end
 
+  # OptionParser otherwise treats the retired --tool selector as an
+  # abbreviation of --tool-arg, including its --tool=value form.
+  if args.any? { |arg| arg == '--tool' || arg.start_with?('--tool=') }
+    raise OptionParser::InvalidOption, '--tool'
+  end
+
   parser.parse!(args)
   RHDL::CLI::Tasks::ImportTask.new(options).run
+rescue OptionParser::ParseError => e
+  abort "rhdl import: #{e.message}"
 end
 
 def handle_gates(args)

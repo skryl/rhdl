@@ -415,6 +415,17 @@ RSpec.describe 'Rakefile interface' do
       expect(files).to all(end_with('_spec.rb'))
     end
 
+    it 'runs leaf specs once while keeping explicit suite entrypoints available' do
+      entries = %w[cli hdl/arithmetic hdl/combinational hdl/debug hdl/gates hdl/memory hdl/sequential]
+      files = spec_files_for_pattern('spec/rhdl/')
+      entries.each do |entry|
+        path = "spec/rhdl/#{entry}_spec.rb"
+        expect(spec_files_for_pattern(path)).to eq([path])
+        expect(files).not_to include(path)
+        expect(files).to include(*Dir.glob("spec/rhdl/#{entry}/**/*_spec.rb"))
+      end
+    end
+
     it 'spec task uses wrapped rspec execution for the requested scope' do
       result = {
         scope: :lib,

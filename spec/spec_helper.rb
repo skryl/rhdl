@@ -24,6 +24,10 @@ RSPEC_SLOW_TIMEOUT = ENV.fetch('RSPEC_SLOW_TIMEOUT', 60).to_i
 RSPEC_QUIET_OUTPUT = ENV.fetch('RSPEC_QUIET_OUTPUT', '1') != '0'
 
 RSpec.configure do |config|
+  # This pattern affects directory discovery only. An explicit suite path
+  # still runs all its component specs.
+  config.exclude_pattern = SuiteLoaders::FILES.join(',') if config.exclude_pattern.empty?
+
   # Enable flags like --only-failures and --next-failure
   # Use process-specific status file for parallel test runs
   if ENV['TEST_ENV_NUMBER']

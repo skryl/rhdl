@@ -2,6 +2,7 @@
 # Converts RHDL CIRCT text to Verilog using firtool and validates against RHDL Verilog output
 
 require "fileutils"
+require "tmpdir"
 require "open3"
 
 module CirctHelper
@@ -13,7 +14,12 @@ module CirctHelper
   def firtool_to_verilog(firrtl_source, base_dir:)
     base_dir = File.expand_path(base_dir)
     FileUtils.mkdir_p(base_dir)
+    Dir.mktmpdir("firtool-", base_dir) do |dir|
+      compile_in_workspace(firrtl_source, dir)
+    end
+  end
 
+  def compile_in_workspace(firrtl_source, base_dir)
     firrtl_path = File.join(base_dir, "design.circt")
     verilog_path = File.join(base_dir, "design.v")
 

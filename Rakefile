@@ -76,6 +76,7 @@ rescue LoadError
 end
 require 'rbconfig'
 require 'timeout'
+require_relative 'spec/support/suite_loaders'
 
 # =============================================================================
 # CLI Task Loading
@@ -98,7 +99,7 @@ end
 def spec_files_for_pattern(pattern)
   return [pattern] if File.file?(pattern)
 
-  Dir.glob(File.join(pattern, '**', '*_spec.rb')).sort
+  Dir.glob(File.join(pattern, '**', '*_spec.rb')).grep_v(SuiteLoaders::PATTERN).sort
 end
 
 # Mirrored import specs share one expensive source inventory per system.
@@ -475,7 +476,7 @@ begin
 
   # Force compact dot output for parallel runs, independent of .rspec defaults.
   def run_parallel_rspec(args)
-    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --test-options '--format progress' #{args}"
+    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --exclude-pattern '#{SuiteLoaders::PATTERN.source}' --test-options '--format progress' #{args}"
   end
 
   desc "Run specs in parallel by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
