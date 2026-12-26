@@ -676,7 +676,9 @@ impl Ao486Extension {
             }
 
             self.set_signal(core, self.clk_idx, 1);
-            core.tick();
+            // Only the clock has changed since evaluate(). Bus writes and
+            // callers observe the settled, post-edge outputs.
+            core.tick_from_settled_low(self.clk_idx, true);
 
             if !reset_active {
                 // Match the existing AO486 parity runtimes and Verilator harness:

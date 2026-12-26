@@ -88,6 +88,30 @@ RSpec.describe 'IR AO486 runner extension across native backends' do
     )
   end
 
+  def clock_probe_json(backend, gated:)
+    clk = ir::Signal.new(name: :clk, width: 1)
+    rst_n = ir::Signal.new(name: :rst_n, width: 1)
+    bus_clk = gated ? ir::BinaryOp.new(op: :&, left: clk, right: rst_n, width: 1) : clk
+    count = ir::Signal.new(name: :count, width: 8)
+    inc = ir::BinaryOp.new(op: :+, left: count, right: ir::Literal.new(value: 1, width: 8), width: 8)
+    mod = ir::ModuleOp.new(
+      name: 'ao486',
+      ports: required_ir_ports + [ir::Port.new(name: :observed_count, direction: :out, width: 8)],
+      nets: [ir::Net.new(name: :bus_clk, width: 1)],
+      regs: [ir::Reg.new(name: :count, width: 8, reset_value: 0)],
+      assigns: signature_assigns + [
+        ir::Assign.new(target: :bus_clk, expr: bus_clk),
+        ir::Assign.new(target: :observed_count, expr: count)
+      ],
+      processes: [
+        ir::Process.new(name: 'increment', clocked: true, clock: :bus_clk, sensitivity_list: [],
+                        statements: [ir::SeqAssign.new(target: :count, expr: inc)])
+      ],
+      instances: [], memories: [], write_ports: [], sync_read_ports: [], parameters: {}
+    )
+    RHDL::Sim::Native::IR.sim_json(ir::Package.new(modules: [mod]), backend: backend)
+  end
+
   def build_read_harness_package(beats: 1)
     latched_word = ir::Signal.new(name: :latched_word, width: 32)
     avm_readdatavalid = ir::Signal.new(name: :avm_readdatavalid, width: 1)
@@ -357,6 +381,20 @@ RSpec.describe 'IR AO486 runner extension across native backends' do
   include_examples 'ao486 runner backend', :interpreter
 
   %i[jit interpreter compiler].each do |backend|
+    it "returns settled outputs for direct and gated clock batches on #{backend}" do
+      skip "#{backend} backend not available" unless backend_available?(backend)
+
+      [false, true].each do |gated|
+        sim = RHDL::Sim::Native::IR::Simulator.new(clock_probe_json(backend, gated: gated), backend: backend)
+        # The first cycle is reset, so only the ungated domain sees its edge.
+        sim.runner_run_cycles(1)
+        expect(sim.peek('observed_count')).to eq(gated ? 0 : 1)
+        sim.runner_run_cycles(4)
+        expect(sim.peek('observed_count')).to eq(gated ? 4 : 5)
+        expect(sim.peek('bus_clk')).to eq(1)
+      end
+    end
+
     it "waits an extra cycle only for eight-beat Avalon reads on #{backend}" do
       skip "#{backend} backend not available" unless backend_available?(backend)
 

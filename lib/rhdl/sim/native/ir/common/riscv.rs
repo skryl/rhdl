@@ -540,7 +540,7 @@ impl RiscvExtension {
         if self.clk_idx < core.signals.len() {
             core.signals[self.clk_idx] = 1;
         }
-        core.tick_from_settled_low(self.clk_idx);
+        core.tick_from_settled_low(self.clk_idx, false);
     }
 
     fn apply_irq_inputs(&self, core: &mut CoreSimulator) -> bool {

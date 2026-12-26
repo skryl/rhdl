@@ -6,11 +6,12 @@ impl CoreSimulator {
         self.tick_mode(false);
     }
 
-    // Only a runner with settled low-phase inputs and a guaranteed
-    // evaluate() on return to low may use this pulse. Derived clocks and
-    // combinational uses of the clock require the full scheduler.
+    // Inputs other than the clock must still match the last low-phase
+    // evaluate(). Derived clocks and combinational uses of the clock
+    // require the full scheduler. Only runners that return to low and
+    // evaluate before sampling any outputs may defer the final settle.
     #[inline]
-    pub(crate) fn tick_from_settled_low(&mut self, clock: usize) {
+    pub(crate) fn tick_from_settled_low(&mut self, clock: usize, settle_outputs: bool) {
         let settled = self.direct_clock.first() == Some(&clock);
         if settled {
             for &index in &self.direct_clock {
@@ -18,6 +19,9 @@ impl CoreSimulator {
             }
         }
         self.tick_mode(settled);
+        if settled && settle_outputs {
+            self.evaluate();
+        }
     }
 
     #[inline]
