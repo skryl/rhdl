@@ -28,16 +28,15 @@ RSpec.describe 'GameBoy mixed import runtime parity (staged, normalized and rege
     require_boot_rom!
 
     enabled_legs = verilator_parity_legs
-    out_dir, workspace = stable_import_dirs('gameboy_runtime_parity_verilator')
     rom_bytes = File.binread(require_pop_rom!)
-    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
+    sources = import_runtime_sources!('gameboy_runtime_parity_verilator', emit_runtime_json: false)
 
     results = {}
     enabled_legs.each do |leg|
       announce_parity_phase!("collecting #{leg} capture")
       results[leg] = collect_runtime_capture_isolated(
         leg: leg,
-        out_dir: out_dir,
+        out_dir: sources.fetch(leg),
         rom_bytes: rom_bytes,
         trace_cycles: trace_cycles,
         trace_sample_every: trace_sample_every,

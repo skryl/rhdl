@@ -22,13 +22,12 @@ RSpec.describe 'GameBoy imported design behavioral parity on Verilator and the I
     require_boot_rom!
     require_ir_compiler!
 
-    out_dir, workspace = stable_import_dirs('gameboy_import_behavior')
     rom_bytes = RHDL::Examples::GameBoy::Tasks::RunTask.create_demo_rom
-    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
+    sources = import_runtime_sources!('gameboy_import_behavior', emit_runtime_json: false)
 
     results = {}
     parity_legs.each do |leg|
-      with_headless_runner(leg: leg, out_dir: out_dir) do |headless|
+      with_headless_runner(leg: leg, out_dir: sources.fetch(leg)) do |headless|
         results[leg] = collect_runtime_capture(
           headless,
           rom_bytes: rom_bytes,

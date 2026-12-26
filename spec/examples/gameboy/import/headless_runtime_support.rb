@@ -122,6 +122,32 @@ module GameboyImportHeadlessRuntimeSupport
     [out_dir, workspace]
   end
 
+  def import_runtime_sources!(prefix, emit_runtime_json: true)
+    out_dir, workspace = stable_import_dirs(prefix)
+    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: emit_runtime_json)
+    ruby_dir = raised_ruby_dir(out_dir: out_dir, workspace: workspace)
+    {
+      staged: out_dir, normalized: out_dir, arcilator: out_dir, arcilator_core: out_dir,
+      raised: ruby_dir, ir: ruby_dir
+    }
+  end
+
+  # Do not expose any reference HDL, runtime payloads or original MLIR
+  # to a test that must re-elaborate the raised Ruby hierarchy.
+  def raised_ruby_dir(out_dir:, workspace:)
+    root = File.join(workspace, 'raised-ruby')
+    Dir.mkdir(root)
+    sources = Dir.glob('**/*.rb', base: out_dir)
+    raise "No raised Ruby components in #{out_dir}" if sources.empty?
+
+    sources.each do |name|
+      path = File.join(root, name)
+      FileUtils.mkdir_p(File.dirname(path))
+      FileUtils.cp(File.join(out_dir, name), path)
+    end
+    root
+  end
+
   def build_headless_runner_for_leg(leg:, out_dir:, top: DEFAULT_IMPORT_TOP)
     case leg.to_sym
     when :staged
@@ -139,11 +165,8 @@ module GameboyImportHeadlessRuntimeSupport
         top: top
       )
     when :raised
-      raised_verilog = prepare_raised_verilog_export!(out_dir: out_dir, top: top)
       RHDL::Examples::GameBoy::HeadlessRunner.new(
-        mode: :verilog,
-        verilog_dir: raised_verilog,
-        top: top
+        mode: :verilog, hdl_dir: out_dir, top: top, use_rhdl_source: true
       )
     when :ir
       RHDL::Examples::GameBoy::HeadlessRunner.new(
@@ -268,54 +291,15 @@ module GameboyImportHeadlessRuntimeSupport
     FileUtils.rm_f(rom_path) if rom_path
   end
 
-  def prepare_raised_verilog_export!(out_dir:, top: DEFAULT_IMPORT_TOP)
-    export_dir = File.join(out_dir, '.parity_raised_verilog')
-    FileUtils.mkdir_p(export_dir)
-    out_file = File.join(export_dir, "#{underscore_name(top.to_s)}.v")
-    return out_file if File.file?(out_file)
-
-    root = Dir.pwd
-    script = <<~'RUBY'
-      root, hdl_dir, top, out_file = ARGV
-      ENV['RSPEC_QUIET_OUTPUT'] = '1'
-      Dir.chdir(root)
-      require 'fileutils'
-      require File.join(root, 'examples/gameboy/utilities/hdl_loader')
-
-      component_class = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: hdl_dir, top: top)
-      FileUtils.mkdir_p(File.dirname(out_file))
-      File.write(out_file, component_class.to_verilog)
-      STDOUT.write(out_file)
-    RUBY
-
-    stdout, stderr, status = Open3.capture3(
-      { 'RSPEC_QUIET_OUTPUT' => '1' },
-      RbConfig.ruby,
-      '-Ilib',
-      '-e',
-      script,
-      root,
-      out_dir,
-      top.to_s,
-      out_file
-    )
-    raise "Raised Verilog export failed:\n#{stderr}\n#{stdout}" unless status.success? && File.file?(out_file)
-
-    out_file
-  end
-
-  def underscore_name(value)
-    text = value.to_s.gsub('::', '/')
-    text = text.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
-    text = text.gsub(/([a-z\d])([A-Z])/, '\1_\2')
-    text.tr('-', '_').downcase
-  end
-
   def sampled_state(headless)
     state = headless.cpu_state
     debug = runtime_debug_snapshot(headless)
-    sampled_pc = debug.fetch(:gb_core_cpu_pc, nil).to_i & 0xFFFF
-    sampled_pc = state[:pc].to_i & 0xFFFF if sampled_pc.zero?
+    sampled_pc = state.fetch(:pc) & 0xFFFF
+    register = debug[:gb_core_cpu_pc]
+    if register && register != sampled_pc
+      raise format('Game Boy PC mismatch at cycle %d, runner=$%04X register=$%04X',
+                   headless.cycle_count, sampled_pc, register)
+    end
     {
       pc: sampled_pc,
       opcode: debug.fetch(:gb_core_cpu_ir) & 0xFF,

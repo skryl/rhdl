@@ -2,32 +2,28 @@
 
 require 'spec_helper'
 require_relative './headless_runtime_support'
+require_relative '../hdl/lcd_fixture'
 
 RSpec.describe 'Imported Game Boy LCD pixel sampling', slow: true do
   include GameboyImportHeadlessRuntimeSupport
 
-  # A self-contained boot program avoids waiting for the scrolling logo.
-  # The PPU holds lcd_clkena high across all 160 pixels in each scanline.
-  let(:stripe_boot_rom) do
-    [
-      0x21, 0x00, 0x80, # LD HL,$8000 (tile zero)
-      0x06, 0x10,       # LD B,16
-      0x3e, 0x55,       # LD A,$55 (alternate colors zero and three)
-      0x22, 0x05,       # LD (HL+),A / DEC B
-      0x20, 0xfc,       # JR NZ, -4
-      0x3e, 0xe6, 0xe0, 0x47, # map to shades 2 and 3
-      0x3e, 0x91, 0xe0, 0x40, # turn on LCD and background
-      0x18, 0xfe        # JR -2
-    ].pack('C*').ljust(256, "\0")
-  end
+  include_context 'Game Boy LCD stripe firmware'
 
-  def expect_stripes(out_dir, legs)
+  def expect_stripes(sources, legs)
     legs.each do |leg|
-      with_headless_runner(leg: leg, out_dir: out_dir) do |headless|
+      with_headless_runner(leg: leg, out_dir: sources.fetch(leg)) do |headless|
         headless.load_boot_rom(stripe_boot_rom)
-        headless.load_rom("\0" * 32_768)
+        headless.load_rom(loop_cartridge)
         headless.reset
-        headless.run_steps(1_200_000)
+        headless.run_steps(39_996)
+        expect(headless.debug_state).to include(
+          gb_core_boot_rom_enabled: 0, gb_core_cpu_addr: 0x101,
+          gb_core_cpu_rd_n: 0, gb_core_cpu_di: 0xfe
+        ), "#{leg} did not read the branch offset from the cartridge"
+        headless.run_steps(1_200_000 - headless.cycle_count)
+        expect(headless.debug_state).to include(
+          gb_core_cpu_rd_n: 1, gb_core_cpu_wr_n: 1, gb_core_cpu_di: 0xff
+        ), "#{leg} held cartridge data on the idle bus"
         expect(headless.frame_count).to eq(2), "frame count for #{leg}"
         pixels = headless.read_framebuffer
         expect(pixels.length).to eq(144), "row count for #{leg}"
@@ -42,9 +38,8 @@ RSpec.describe 'Imported Game Boy LCD pixel sampling', slow: true do
     require_reference_tree!
     %w[ghdl circt-verilog verilator].each { |tool| require_tool!(tool) }
     require_arcilator_aot_toolchain!
-    out_dir, workspace = stable_import_dirs('gameboy_lcd_parity')
-    import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: false)
-    expect_stripes(out_dir, %i[staged normalized raised arcilator])
+    sources = import_runtime_sources!('gameboy_lcd_parity', emit_runtime_json: false)
+    expect_stripes(sources, %i[staged normalized raised arcilator])
   end
 
   # A blank LCD during the standard boot sequence can hide pixel errors
@@ -54,8 +49,7 @@ RSpec.describe 'Imported Game Boy LCD pixel sampling', slow: true do
     %w[ghdl circt-verilog].each { |tool| require_tool!(tool) }
     require_arcilator_aot_toolchain!
     require_ir_compiler!
-    out_dir, workspace = stable_import_dirs('gameboy_core_lcd_parity')
-    import_gameboy!(out_dir: out_dir, workspace: workspace)
-    expect_stripes(out_dir, %i[arcilator_core ir])
+    sources = import_runtime_sources!('gameboy_core_lcd_parity')
+    expect_stripes(sources, %i[arcilator_core ir])
   end
 end

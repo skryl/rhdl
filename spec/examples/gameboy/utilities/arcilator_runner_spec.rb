@@ -7,6 +7,40 @@ require 'json'
 require_relative '../../../../examples/gameboy/utilities/runners/arcilator_runner'
 
 RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
+  describe '#cpu_state' do
+    let(:runner) { described_class.allocate }
+
+    before do
+      runner.instance_variable_set(:@sim_get_ext_bus_full_addr_fn, ->(_) { 0xFF0F })
+      runner.instance_variable_set(:@sim_get_last_fetch_addr_fn, ->(_) { 0x00D2 })
+    end
+
+    it 'reports the imported PC register in the compiled core, including address zero' do
+      runner.instance_variable_set(:@abi_signal_widths_by_name, { 'gb_core_cpu_pc' => 16 })
+      sim = double('Arcilator')
+      allow(sim).to receive(:peek).with('gb_core_cpu_pc').and_return(0x00D3, 0)
+      runner.instance_variable_set(:@sim, sim)
+
+      expect(runner.cpu_state[:pc]).to eq(0x00D3)
+      expect(runner.cpu_state[:pc]).to eq(0)
+    end
+
+    it 'reports the imported PC register from the JIT state' do
+      runner.instance_variable_set(:@jit, true)
+      runner.instance_variable_set(:@abi_signal_widths_by_name, { 'gb_core_cpu_pc' => 16 })
+      allow(runner).to receive(:send_jit_command).with('GET_STATE').and_return('STATE')
+      allow(runner).to receive(:parse_jit_state).with('STATE').and_return(
+        ext_bus_addr: 0xFF0F, last_fetch_addr: 0x00D2, gb_core_cpu_pc: 0x00D3
+      )
+      expect(runner.cpu_state[:pc]).to eq(0x00D3)
+    end
+
+    it 'keeps the last fetch address for layouts without the imported PC register' do
+      runner.instance_variable_set(:@abi_signal_widths_by_name, {})
+      expect(runner.cpu_state[:pc]).to eq(0x00D2)
+    end
+  end
+
   describe '#load_import_report!' do
     it 'falls back to the staged core mlir when import_report.json is absent' do
       Dir.mktmpdir('rhdl_gameboy_arc_report') do |dir|
@@ -197,6 +231,19 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
   end
 
   describe 'saved CIRCT source selection' do
+    it 'rebuilds the MLIR from Ruby declarations when RHDL source is requested' do
+      runner = described_class.allocate
+      top = double('raised board')
+      allow(runner).to receive(:rhdl_component_class).and_return(top)
+      allow(runner).to receive(:rhdl_top_module_name).and_return('gameboy')
+      expect(top).to receive(:to_mlir_hierarchy).with(top_name: 'gameboy', fresh: true).and_return('fresh')
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, 'gameboy.mlir')
+        runner.send(:build_rhdl_mlir!, mlir_path: path)
+        expect(File.read(path)).to eq('fresh')
+      end
+    end
+
     it 'tracks wrapper edits even when the file size and timestamp stay unchanged' do
       Dir.mktmpdir('rhdl_gameboy_wrapper') do |dir|
         path = File.join(dir, 'gameboy.rb')

@@ -453,20 +453,8 @@ module RHDL
         end
 
         def cpu_state
-          full_bus_addr, last_fetch_addr =
-            if jit_mode?
-              state = parse_jit_state(send_jit_command('GET_STATE'))
-              [state.fetch(:ext_bus_addr), state.fetch(:last_fetch_addr)]
-            else
-              [
-                @sim_get_ext_bus_full_addr_fn.call(@sim_ctx).to_i & 0xFFFF,
-                @sim_get_last_fetch_addr_fn.call(@sim_ctx).to_i & 0xFFFF
-              ]
-            end
-          pc = last_fetch_addr.zero? ? full_bus_addr : last_fetch_addr
-
           {
-            pc: pc,
+            pc: program_counter,
             a: 0,
             f: 0,
             b: 0,
@@ -577,6 +565,19 @@ module RHDL
         end
 
         private
+
+        def program_counter
+          state = parse_jit_state(send_jit_command('GET_STATE')) if jit_mode?
+          if @abi_signal_widths_by_name.key?('gb_core_cpu_pc')
+            return state ? state.fetch(:gb_core_cpu_pc) : @sim.peek('gb_core_cpu_pc')
+          end
+
+          # Older layouts and bare cores may lack the register probe.
+          last_fetch = state ? state.fetch(:last_fetch_addr) : @sim_get_last_fetch_addr_fn.call(@sim_ctx).to_i & 0xFFFF
+          return last_fetch unless last_fetch.zero?
+
+          state ? state.fetch(:ext_bus_addr) : @sim_get_ext_bus_full_addr_fn.call(@sim_ctx).to_i & 0xFFFF
+        end
 
         def resolve_import_root(hdl_dir)
           File.expand_path(hdl_dir || DEFAULT_IMPORT_DIR)
@@ -1030,7 +1031,7 @@ module RHDL
         end
 
         def build_rhdl_mlir!(mlir_path:)
-          File.write(mlir_path, rhdl_component_class.to_mlir_hierarchy(top_name: rhdl_top_module_name))
+          File.write(mlir_path, rhdl_component_class.to_mlir_hierarchy(top_name: rhdl_top_module_name, fresh: true))
           mlir_path
         end
 

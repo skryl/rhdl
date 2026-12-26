@@ -513,29 +513,8 @@ module RHDL
       end
 
       def cpu_state
-        debug_pc =
-          if signal_available?(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
-            @sim.peek(IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc))
-          elsif signal_available?('gb_core__cpu__debug_pc')
-            safe_peek('gb_core__cpu__debug_pc')
-          elsif signal_available?('debug_pc')
-            safe_peek('debug_pc')
-          end
-        bus_pc =
-          if signal_available?('ext_bus_addr')
-            ((safe_peek('ext_bus_a15') & 0x1) << 15) | (safe_peek('ext_bus_addr') & 0x7FFF)
-          end
-        pc =
-          if debug_pc.nil?
-            bus_pc || 0
-          elsif debug_pc.to_i.zero? && bus_pc.to_i.nonzero?
-            bus_pc
-          else
-            debug_pc
-          end
-
         {
-          pc: pc,
+          pc: program_counter,
           a: safe_peek('gb_core__cpu__debug_acc'),
           f: safe_peek('gb_core__cpu__debug_f'),
           b: safe_peek('gb_core__cpu__debug_b'),
@@ -580,6 +559,16 @@ module RHDL
       end
 
       private
+
+      def program_counter
+        # The bus can be reading operands or I/O while the actual PC is zero.
+        [IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc), 'gb_core__cpu__debug_pc', 'debug_pc'].each do |name|
+          return @sim.peek(name) if signal_available?(name)
+        end
+        return 0 unless signal_available?('ext_bus_addr')
+
+        ((safe_peek('ext_bus_a15') & 1) << 15) | (safe_peek('ext_bus_addr') & 0x7FFF)
+      end
 
       def resolve_component_class(hdl_dir:, top: nil)
         HdlLoader.component_class(hdl_dir: hdl_dir, top: top)

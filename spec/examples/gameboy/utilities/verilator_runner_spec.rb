@@ -651,6 +651,17 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       end
     end
 
+    it 'rebuilds the MLIR from Ruby declarations before exporting the selected RHDL source' do
+      runner = described_class.allocate
+      top = double('raised board')
+      design = double('verified design')
+      runner.instance_variable_set(:@use_rhdl_source, true)
+      runner.instance_variable_set(:@component_class, top)
+      expect(top).to receive(:to_circt_design).with(fresh: true).and_return(design)
+      expect(RHDL::Codegen).to receive(:verilog).with(design).and_return('module gameboy; endmodule')
+      expect(runner.send(:current_component_verilog)).to include('module gameboy;')
+    end
+
     it 'uses the RHDL component export when explicitly requested for imported hdl_dir runs' do
       Dir.mktmpdir('rhdl_gb_imported_hdl_rhdl') do |dir|
         File.write(
@@ -766,6 +777,15 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       expect(lines).not_to include('ctx->dut->cart_do = ctx->cart_do_latched;')
     end
 
+    it 'drives the same cartridge data for the raised board as for staged HDL, including idle cycles' do
+      runner.instance_variable_set(:@top_module_name, 'gameboy')
+      raised = runner.send(:c_cart_feed_lines, indent: '  ')
+      runner.instance_variable_set(:@direct_verilog_source_plan, { source_verilog_path: 'pure_verilog_entry.v' })
+
+      expect(raised).to eq(runner.send(:c_cart_feed_lines, indent: '  '))
+      expect(raised).to include('read_active ? cart_read_byte(ctx, full_addr) : 0xFFu')
+    end
+
     it 'drives cartridge data immediately for the DMG top in single-step mode' do
       runner.instance_variable_get(:@component_ports).concat(%w[speedup debug_pc])
       lines = runner.send(:c_cart_feed_lines, indent: '  ')
@@ -840,6 +860,53 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
   end
 
   describe '#create_cpp_wrapper' do
+    %w[gameboy game_boy_gameboy].each do |top|
+      it "re-evaluates #{top} external inputs only when the board drives a new value" do
+        Dir.mktmpdir('rhdl_gb_edges') do |dir|
+          runner.instance_variable_set(:@verilator_prefix, 'Vgameboy')
+          runner.instance_variable_set(:@top_module_name, top)
+          runner.instance_variable_set(:@output_port_aliases, {})
+          runner.instance_variable_set(:@input_port_aliases, {})
+          runner.instance_variable_set(:@component_ports, %w[
+            ext_bus_addr ext_bus_a15 cart_do cart_wr cart_di cart_rd boot_rom_do boot_rom_addr
+          ])
+          path = File.join(dir, 'sim_wrapper.cpp')
+          runner.send(:create_cpp_wrapper, path, File.join(dir, 'sim_wrapper.h'))
+          loop_body = File.read(path).split('void sim_run_cycles').last
+
+          expect(loop_body).to include('ctx->dut->cart_do != old_cart_do', 'ctx->dut->boot_rom_do != old_boot_rom_do')
+          expect(loop_body.scan('eval_edge();').size).to eq(2)
+        end
+      end
+
+      it "retains only read access to the #{top} signals used by the native wrapper" do
+        Dir.mktmpdir('rhdl_gb_probes') do |dir|
+          runner.instance_variable_set(:@output_port_aliases, {})
+          runner.instance_variable_set(:@top_module_name, top)
+          cpp = File.join(dir, 'sim_wrapper.cpp')
+          File.write(cpp, <<~CPP)
+            return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcdc_q;
+            return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__vram__DOT__Memory[addr];
+            return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcdc_q;
+          CPP
+          simulator = runner.send(:verilog_simulator)
+          allow(simulator).to receive(:compile_backend)
+          runner.send(:compile_verilator, ['core.v', 'board.v'], cpp)
+
+          expect(simulator).to have_received(:compile_backend) do |verilog_files:, wrapper_file:|
+            expect(wrapper_file).to eq(cpp)
+            config, *sources = verilog_files
+            expect(sources).to eq(%w[core.v board.v])
+            expect(File.readlines(config, chomp: true)).to eq([
+              '`verilator_config',
+              'public_flat_rd -module "*" -var "Memory"',
+              'public_flat_rd -module "*" -var "lcdc_q"'
+            ])
+          end
+        end
+      end
+    end
+
     it 'keeps a delayed address pipeline in the native cartridge shim' do
       Dir.mktmpdir('rhdl_gb_cpp_wrapper') do |dir|
         header = File.join(dir, 'sim_wrapper_custom.h')
@@ -1003,6 +1070,11 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
 
       lines = runner.send(:c_peek_dispatch_lines)
 
+      expect(lines).to include('strcmp(name, "cpu_pc_internal") == 0) return ctx->dut->debug_pc;')
+      expect(lines).to include('strcmp(name, "cpu_di_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__cpu__DOT__data_in;')
+      %w[lcdc scy scx h_cnt v_cnt].each do |field|
+        expect(lines).to include(%Q{strcmp(name, "video_#{field}_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__video_unit__DOT__#{field}_q;})
+      end
       expect(lines).to include('strcmp(name, "cpu_addr_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus;')
       expect(lines).to include('strcmp(name, "cpu_do_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_data_out;')
       expect(lines).to include('strcmp(name, "cpu_rd_n_internal") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_rd_n;')
@@ -1086,6 +1158,16 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
       allow(runner).to receive(:verilator_peek).with('debug_halt_n').and_return(0, 1)
       expect(runner.cpu_state[:halted]).to be(true)
       expect(runner.halted?).to be(false)
+    end
+
+    it 'reports the imported PC register during data reads, including address zero' do
+      runner.instance_variable_set(:@top_module_name, 'gameboy')
+      allow(runner).to receive(:verilator_peek).with('ext_bus_a15').and_return(1)
+      allow(runner).to receive(:verilator_peek).with('ext_bus_addr').and_return(0x7F0F)
+      allow(runner).to receive(:verilator_peek).with('cpu_pc_internal').and_return(0x00D3, 0)
+
+      expect(runner.cpu_state[:pc]).to eq(0x00D3)
+      expect(runner.cpu_state[:pc]).to eq(0)
     end
 
     it 'falls back to bus pc when debug pc is zero' do

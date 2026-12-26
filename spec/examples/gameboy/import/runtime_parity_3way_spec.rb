@@ -37,14 +37,13 @@ RSpec.describe 'GameBoy mixed import runtime parity (Verilator, Arcilator and co
     require_arcilator_aot_toolchain!
     require_ir_compiler!
 
-    out_dir, workspace = stable_import_dirs('gameboy_runtime_parity')
     rom_bytes = File.binread(require_pop_rom!)
-    import_gameboy!(out_dir: out_dir, workspace: workspace)
+    sources = import_runtime_sources!('gameboy_runtime_parity')
 
     results = {}
     parity_legs.each do |leg|
       announce_parity_phase!("collecting #{leg} capture")
-      with_headless_runner(leg: leg, out_dir: out_dir) do |headless|
+      with_headless_runner(leg: leg, out_dir: sources.fetch(leg)) do |headless|
         results[leg] = collect_runtime_capture(
           headless,
           rom_bytes: rom_bytes,

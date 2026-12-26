@@ -5,6 +5,32 @@ require_relative '../../../../examples/gameboy/utilities/runners/headless_runner
 require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
 
 RSpec.describe RHDL::Examples::GameBoy::IrRunner do
+  describe '#cpu_state' do
+    let(:runner) { described_class.allocate }
+    let(:signals) { { 'ext_bus_a15' => 1, 'ext_bus_addr' => 0x7F0F } }
+
+    before do
+      sim = double('compiled simulation', simulator_type: :ir_compiler)
+      allow(sim).to receive(:has_signal?) { |name| signals.key?(name) }
+      allow(sim).to receive(:peek) { |name| signals.fetch(name) }
+      runner.instance_variable_set(:@sim, sim)
+      allow(runner).to receive(:safe_peek) { |name| signals.fetch(name, 0) }
+    end
+
+    [described_class::IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc), 'gb_core__cpu__debug_pc', 'debug_pc'].each do |name|
+      it "reports #{name} even at address zero during a data read" do
+        signals[name] = 0
+        expect(runner.cpu_state[:pc]).to eq(0)
+        signals[name] = 0xD3
+        expect(runner.cpu_state[:pc]).to eq(0xD3)
+      end
+    end
+
+    it 'falls back to the full bus address only without a CPU probe' do
+      expect(runner.cpu_state[:pc]).to eq(0xFF0F)
+    end
+  end
+
   it 'releases the compiled input in headless mode and keeps running' do
     headless = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: :interpret)
     expect(headless.runner.ir_json.nil?).to be(true)

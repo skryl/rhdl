@@ -399,13 +399,12 @@ module RHDL
         rescue StandardError
           0
         end
-        pc = if debug_port_available?('debug_pc')
-               if debug_pc.to_i.zero?
-                 next_pc = bus_pc.to_i.zero? ? internal_pc : bus_pc
-                 next_pc
-               else
-                 debug_pc
-               end
+        # On the SM83 the external bus also carries data
+        # addresses. The PC register is valid even at address zero.
+        pc = if wrapped_gameboy? || lowered_gb_core?
+               internal_pc
+             elsif debug_port_available?('debug_pc') && debug_pc.to_i.nonzero?
+               debug_pc
              else
                bus_pc.to_i.zero? ? internal_pc : bus_pc
              end
@@ -1136,8 +1135,16 @@ module RHDL
             lines << "#{keyword} (strcmp(name, \"#{probe}_internal\") == 0) return #{value};"
             keyword = 'else if'
           end
-        elsif @top_module_name == 'game_boy_gameboy' && !direct_verilog_mode?
+        elsif handwritten_board?
           lines << "#{keyword} (strcmp(name, \"cpu_addr_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus;"
+          { pc: 'debug_pc', ir: 'debug_ir', tstate: 'debug_t_state', mcycle: 'debug_m_cycle' }.each do |field, port|
+            lines << %(else if (strcmp(name, "cpu_#{field}_internal") == 0) return ctx->dut->#{port};)
+          end
+          core = 'ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT__'
+          lines << %(else if (strcmp(name, "cpu_di_internal") == 0) return #{core}cpu__DOT__data_in;)
+          %w[lcdc scy scx h_cnt v_cnt].each do |field|
+            lines << %(else if (strcmp(name, "video_#{field}_internal") == 0) return #{core}video_unit__DOT__#{field}_q;)
+          end
           lines << "else if (strcmp(name, \"cpu_do_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_data_out;"
           lines << "else if (strcmp(name, \"cpu_rd_n_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_rd_n;"
           lines << "else if (strcmp(name, \"cpu_wr_n_internal\") == 0) return ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_wr_n;"
@@ -1221,7 +1228,7 @@ module RHDL
               "#{indent}write_addr = #{probes[:cpu_addr]};",
               "#{indent}write_data = #{probes[:cpu_do]} & 0xFFu;"
             ]
-          elsif @top_module_name == 'game_boy_gameboy' && !direct_verilog_mode?
+          elsif handwritten_board?
             [
               "#{indent}write_active = (ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_wr_n == 0u);",
               "#{indent}write_addr = ctx->dut->rootp->game_boy_gameboy__DOT__gb_core__DOT___cpu_addr_bus;",
@@ -1459,7 +1466,9 @@ module RHDL
       end
 
       def immediate_cartridge_response?
-        direct_verilog_mode? || dmg_step?
+        # The imported board has the same cartridge interface after raising.
+        # Only the legacy generated core expects the delayed data latch.
+        direct_verilog_mode? || imported_board? || dmg_step?
       end
 
       def selected_verilog_source_path
@@ -1517,6 +1526,18 @@ module RHDL
           .downcase
       end
 
+      def imported_board?
+        lowered_gb_wrapper? || staged_direct_verilog_import_wrapper_gameboy?
+      end
+
+      def handwritten_board?
+        @top_module_name == 'game_boy_gameboy' && !direct_verilog_mode?
+      end
+
+      def wrapped_gameboy?
+        handwritten_board? || imported_board?
+      end
+
       def verilog_simulator
         @verilog_simulator ||= RHDL::Codegen::Verilog::VerilogSimulator.new(
           backend: :verilator,
@@ -1524,7 +1545,7 @@ module RHDL
           library_basename: "gameboy_sim_#{build_artifact_stem}",
           top_module: @top_module_name,
           verilator_prefix: @verilator_prefix,
-          extra_verilator_flags: ['--public-flat-rw', *VERILATOR_WARN_FLAGS],
+          extra_verilator_flags: wrapped_gameboy? ? VERILATOR_WARN_FLAGS : ['--public-flat-rw', *VERILATOR_WARN_FLAGS],
           threads: @threads
         )
       end
@@ -1595,11 +1616,14 @@ module RHDL
       end
 
       def current_component_verilog
-        # Export selected top via CIRCT-backed DSL codegen.
-        all_verilog = @component_class.to_verilog
-
-        # Post-process for Verilator compatibility
-        make_verilator_compatible(all_verilog)
+        # --use-rhdl-source must elaborate even if an imported component
+        # still has its original CIRCT module available for export.
+        source = if @use_rhdl_source
+                   @component_class.to_circt_design(fresh: true)
+                 else
+                   @component_class
+                 end
+        make_verilator_compatible(RHDL::Codegen.verilog(source))
       end
 
       def needs_component_verilog_export?(verilog_file, export_deps:, current_verilog:)
@@ -1745,6 +1769,11 @@ module RHDL
         write_watch = c_cpu_write_watch_lines(indent: '        ')
         cart_feed = c_cart_feed_lines(indent: '        ')
         joypad_feed = c_joypad_drive_lines(indent: '        ')
+        # Only the external buses can change inputs between the two evaluations
+        # of an edge. Verilator already settles combinational logic in eval().
+        bus_inputs = wrapped_gameboy? ? %w[boot_rom_do cart_do cart_oe joy_din].select { |pin| @component_ports.include?(pin) } : []
+        snapshot = bus_inputs.map { |name| "const auto old_#{name} = ctx->dut->#{name};" }.join("\n                ")
+        changed = bus_inputs.map { |name| "ctx->dut->#{name} != old_#{name}" }.join(' || ')
         # The hand-written DMG top and native runner start at the first instruction.
         # Imported systems still need their external reset and download sequence.
         lcd_ce_pin = resolve_port_name('lcd_ce', 'ce')
@@ -2479,27 +2508,27 @@ module RHDL
               result->cycles_run = 0;
               result->frames_completed = 0;
 
-              while (result->cycles_run < n_cycles) {
-                  // Falling edge
-                  ctx->dut->clk_sys = 0;
-          #{ce_feed_low}
+              const auto eval_edge = [ctx]() {
                   ctx->dut->eval();
+                  #{snapshot}
           #{joypad_feed}
           #{boot_feed}
           #{cart_feed}
           #{write_watch}
-                  ctx->dut->eval();
+                  #{changed.empty? ? '' : "if (#{changed}) "}ctx->dut->eval();
+              };
+
+              while (result->cycles_run < n_cycles) {
+                  // Falling edge
+                  ctx->dut->clk_sys = 0;
+          #{ce_feed_low}
+                  eval_edge();
 
                   const bool lcd_enabled = #{lcd_enable};
                   // Rising edge
                   ctx->dut->clk_sys = 1;
           #{ce_feed_high}
-                  ctx->dut->eval();
-          #{joypad_feed}
-          #{boot_feed}
-          #{cart_feed}
-          #{write_watch}
-                  ctx->dut->eval();
+                  eval_edge();
 
                   // Count the completed system clock.
                   ctx->clk_counter++;
@@ -2674,6 +2703,16 @@ module RHDL
       end
 
       def compile_verilator(verilog_file_or_files, wrapper_file)
+        if wrapped_gameboy?
+          # Keep read access to the signals the generated wrapper actually
+          # probes. Marking every net writable forces a full recomputation
+          # of the CPU and PPU on every eval(), even between edges.
+          names = File.read(wrapper_file).scan(/\brootp->\w+__DOT__(\w+)/).flatten.uniq.sort
+          config = "#{wrapper_file}.vlt"
+          directives = names.map { |name| %(public_flat_rd -module "*" -var "#{name}") }
+          write_file_if_changed(config, (['`verilator_config'] + directives).join("\n") + "\n")
+          verilog_file_or_files = [config, *Array(verilog_file_or_files)]
+        end
         if verilog_file_or_files.is_a?(Array)
           verilog_simulator.compile_backend(verilog_files: verilog_file_or_files, wrapper_file: wrapper_file)
         else

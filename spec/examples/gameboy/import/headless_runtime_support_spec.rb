@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 
 require_relative './headless_runtime_support'
 
@@ -24,6 +25,37 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
       mode: :verilog, use_normalized_verilog: true
     ))
     helper.build_headless_runner_for_leg(leg: :normalized, out_dir: 'imported')
+  end
+
+  it 'forces a new RHDL export even if an older Verilog export exists' do
+    Dir.mktmpdir do |dir|
+      cache = File.join(dir, '.parity_raised_verilog')
+      FileUtils.mkdir_p(cache)
+      File.write(File.join(cache, 'gameboy.v'), 'stale')
+      expect(RHDL::Examples::GameBoy::HeadlessRunner).to receive(:new).with(
+        mode: :verilog, hdl_dir: dir, top: 'Gameboy', use_rhdl_source: true
+      )
+      helper.build_headless_runner_for_leg(leg: :raised, out_dir: dir)
+    end
+  end
+
+  it 'isolates the entire raised Ruby hierarchy from source and runtime artifacts' do
+    Dir.mktmpdir do |dir|
+      out = File.join(dir, 'import')
+      FileUtils.mkdir_p(File.join(out, 'cpu'))
+      %w[gameboy.rb cpu/registers.rb import_report.json gb.core.mlir cpu/registers.v].each do |name|
+        File.write(File.join(out, name), name)
+      end
+      allow(helper).to receive(:stable_import_dirs).with('fixture').and_return([out, dir])
+      expect(helper).to receive(:import_gameboy!).with(out_dir: out, workspace: dir, emit_runtime_json: true)
+      sources = helper.import_runtime_sources!('fixture')
+      root = sources.fetch(:raised)
+
+      expect(sources.fetch(:ir)).to eq(root)
+      %i[staged normalized arcilator arcilator_core].each { |leg| expect(sources.fetch(leg)).to eq(out) }
+      expect(Dir.glob('**/*', base: root)).to contain_exactly('cpu', 'cpu/registers.rb', 'gameboy.rb')
+      expect(File.read(File.join(root, 'cpu/registers.rb'))).to eq('cpu/registers.rb')
+    end
   end
 
   it 'compares all three Verilator sources unless a pair is explicitly selected' do
@@ -81,7 +113,19 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
   end
 
   describe '#sampled_state' do
-    it 'falls back to cpu_state pc when imported debug pc is zero' do
+    it 'detects a bus address reported as the PC even when the CPU is at zero' do
+      headless = instance_double(
+        'RHDL::Examples::GameBoy::HeadlessRunner',
+        cpu_state: { pc: 0xFF0F }, debug_state: { gb_core_cpu_pc: 0, gb_core_cpu_ir: 0 },
+        frame_count: 0, cycle_count: 128
+      )
+
+      expect { helper.sampled_state(headless) }.to raise_error(
+        /PC mismatch.*128.*FF0F.*0000/
+      )
+    end
+
+    it 'uses cpu_state pc when the layout lacks a debug register' do
       headless = instance_double(
         'RHDL::Examples::GameBoy::HeadlessRunner',
         cpu_state: { pc: 0x8000, cycles: 128 },
@@ -90,7 +134,7 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
       )
 
       allow(helper).to receive(:runtime_debug_snapshot).with(headless).and_return(
-        gb_core_cpu_pc: 0,
+        gb_core_cpu_pc: nil,
         gb_core_cpu_ir: 0x6C,
         gb_core_cpu_tstate: 0,
         gb_core_cpu_mcycle: 1,
