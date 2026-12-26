@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/apu/channel_wave'
 
 # Game Boy Wave Channel Tests (Channel 3)
 # Tests the ChannelWave component
@@ -13,19 +14,6 @@ require 'spec_helper'
 # - Output generation
 
 RSpec.describe 'RHDL::Examples::GameBoy::ChannelWave' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      @component_available = true
-    rescue LoadError => e
-      @component_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'GameBoy components not available' unless @component_available
-  end
-
   # Helper to create a clock cycle
   def clock_cycle(component, ce: 1)
     component.set_input(:ce, ce)

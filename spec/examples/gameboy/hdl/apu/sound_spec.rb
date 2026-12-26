@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/apu/sound'
 
 # Game Boy APU (Audio Processing Unit) Tests
 # Tests the main Sound component that combines all 4 channels
@@ -12,19 +13,6 @@ require 'spec_helper'
 # - CPU interface
 
 RSpec.describe 'RHDL::Examples::GameBoy::Sound' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/hdl/gameboy'
-      @component_available = true
-    rescue LoadError => e
-      @component_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'GameBoy components not available' unless @component_available
-  end
-
   # Helper to create a clock cycle
   def clock_cycle(component, ce: 1)
     component.set_input(:ce, ce)
@@ -247,159 +235,271 @@ RSpec.describe 'RHDL::Examples::GameBoy::Sound' do
       end
     end
 
-    # ============================================================================
-    # Missing functionality tests (from reference comparison)
-    # These tests verify features that should be implemented to match the
-    # MiSTer reference implementation (reference/rtl/gbc_snd.vhd)
-    # ============================================================================
-
-    describe 'Frame Sequencer Timing' do
-      it 'clocks length counters at 256 Hz (steps 0,2,4,6)' do
-        # Reference: Uses framecnt(0-7) with en_len at steps 0,2,4,6
-        pending 'Frame sequencer length counter timing'
-        fail
+    # Clock counts and port values were checked against gbc_snd.vhd with
+    # one idle CE between writes. Tests drive the exposed CPU bus, including
+    # the real 16,384-enable frame divider, without forcing internal state.
+    describe 'CPU-visible sound behavior', timeout: 90 do
+      before(:context) do
+        design = RHDL::Examples::GameBoy::Sound.to_circt_design(fresh: true)
+        @sound = RHDL::Sim::Native::IR::Simulator.new(design.runtime_json, backend: :compile)
       end
 
-      it 'clocks sweep at 128 Hz (steps 2,6)' do
-        # Reference: en_sweep active at framecnt steps 2 and 6
-        pending 'Frame sequencer sweep timing'
-        fail
+      after(:context) { @sound&.close }
+
+      def advance(count = 1)
+        raise 'non-monotonic clock' if count.negative?
+
+        count.times do
+          @sound.poke('clk', 0)
+          @sound.tick
+          @sound.poke('clk', 1)
+          @sound.tick
+        end
+        @clock += count
       end
 
-      it 'clocks envelope at 64 Hz (step 7)' do
-        # Reference: en_env active at framecnt step 7
-        pending 'Frame sequencer envelope timing'
-        fail
+      def write(offset, data)
+        @sound.poke('s1_addr', offset)
+        @sound.poke('s1_writedata', data)
+        @sound.poke('s1_write', 1)
+        advance
+        @sound.poke('s1_write', 0)
+        yield if block_given?
+        advance
+      end
+
+      def read(offset = 0x16, at: @clock)
+        advance(at - @clock)
+        @sound.poke('s1_addr', offset)
+        @sound.poke('s1_read', 1)
+        @sound.evaluate
+        @sound.peek('s1_readdata')
+      end
+
+      def stereo
+        @sound.evaluate
+        %w[snd_left snd_right].map { |port| (@sound.peek(port) ^ 0x8000) - 0x8000 }
+      end
+
+      def square(channel = 1, envelope: 0xf0, duty: 0xc0, frequency: 0x7ff, control: 0x80)
+        offset = channel == 1 ? 1 : 6
+        write(offset, duty)
+        write(offset + 1, envelope)
+        write(offset + 2, frequency & 0xff)
+        write(offset + 3, control | (frequency >> 8))
+      end
+
+      def wave
+        write(0x20, 0xab)
+        write(0x21, 0xcd)
+        [0x80, 0, 0x20, 0xff, 0x87].each_with_index { |value, i| write(10 + i, value) }
+      end
+
+      def noise
+        [0, 0xb0, 8, 0x80].each_with_index { |value, i| write(0x10 + i, value) }
+      end
+
+      before do
+        @clock = 0
+        @sound.reset
+        { ce: 1, reset: 1, is_gbc: 1, remove_pops: 0, s1_write: 0, s1_read: 0 }.each do |port, value|
+          @sound.poke(port.to_s, value)
+        end
+        advance(4)
+        @clock = 0
+        @sound.poke('reset', 0)
+        write(0x16, 0x80)
+      end
+
+      it 'clocks length at steps 0, 2, 4 and 6 of the 512 Hz sequencer' do
+        # A length of four must last through steps 0, 2 and 4.
+        square(duty: 0xfc, control: 0xc0)
+        expect(read(at: 7 * 16_384 + 1)).to eq(0xf1)
+        expect(read(at: 7 * 16_384 + 2)).to eq(0xf0)
+      end
+
+      it 'runs the 128 Hz channel 1 sweep and stops on the second overflow calculation' do
+        write(0, 0x11)
+        square(frequency: 1024)
+        # 1024 + 512 fits. The next candidate, 1536 + 768, does not.
+        expect(read(at: 49_154)).to eq(0xf1)
+        expect(read(at: 49_155)).to eq(0xf0)
+      end
+
+      it 'clocks the envelope only at step 7 (64 Hz)' do
+        square(envelope: 0x29)
+        expect(read(0x66, at: 131_073)).to eq(2)
+        expect(read(0x66, at: 131_074)).to eq(3)
+      end
+
+      it 'uses four 2 MHz delay ticks for a cold square trigger and two on retrigger' do
+        square(envelope: 0x20)
+        expect(read(at: 28)).to eq(0xf0)
+        expect(read(at: 29)).to eq(0xf1)
+        expect(read(0x66, at: 32)).to eq(2)
+        write(2, 0x50)
+        write(4, 0x87)
+        expect(read(0x66, at: 44)).to eq(2)
+        expect(read(0x66, at: 45)).to eq(5)
+      end
+
+      it 'delays the wave trigger by two ticks and advances through alternating nibbles' do
+        wave
+        expect(read(at: 24)).to eq(0xf0)
+        expect(read(at: 25)).to eq(0xf4)
+        expect([28, 32, 36].map { |tick| read(0x67, at: tick) }).to eq([0xb, 0xc, 0xd])
+      end
+
+      it 'delays a noise trigger by two ticks and a retrigger by four' do
+        noise
+        expect(read(at: 20)).to eq(0xf0)
+        expect(read(at: 21)).to eq(0xf8)
+        expect(read(0x67, at: 132)).to eq(0xb0)
+        write(0x11, 0x90)
+        write(0x13, 0x80)
+        expect(read(0x67, at: 152)).to eq(0xb0)
+        expect(read(0x67, at: 153)).to eq(0x90)
+      end
+
+      it 'updates live volume on zero-period writes and changes of envelope direction' do
+        square(envelope: 0x28)
+        expect(read(0x66, at: 32)).to eq(2)
+        write(2, 0x28) { expect(read(0x66)).to eq(2) }
+        expect(read(0x66)).to eq(3)
+        write(2, 0x20) { expect(read(0x66)).to eq(3) }
+        expect(read(0x66)).to eq(13)
+      end
+
+      it 'applies the extra length decrement only when enabling length in the non-length phase' do
+        square(duty: 0xff)
+        expect(read(at: 16_387)).to eq(0xf1)
+        write(4, 0x47)
+        expect(read).to eq(0xf0)
+      end
+
+      it 'suppresses the first square sample until the oscillator advances and honors CE stalls' do
+        square
+        expect(read(at: 31)).to eq(0xf1)
+        expect(read(0x66)).to eq(0)
+        @sound.poke('ce', 0)
+        advance(10)
+        expect(read(0x66)).to eq(0)
+        @sound.poke('ce', 1)
+        advance
+        expect(read(0x66)).to eq(15)
+      end
+
+      it 'decays the disabled DAC by one signed step every 101 enabled clocks and stops at zero' do
+        write(0x15, 0x10)
+        write(0x14, 0)
+        write(2, 0xf0)
+        advance
+        write(2, 0)
+        expect(stereo).to eq([224, 0])
+        advance(99)
+        expect(stereo).to eq([224, 0])
+        advance
+        expect(stereo).to eq([223, 0])
+        advance(101 * 224)
+        expect(stereo).to eq([0, 0])
+      end
+
+      it 'removes the silent DC level with pop removal and scales each stereo output separately' do
+        write(0x14, 0x21)
+        write(0x15, 0x11)
+        square
+        expect(stereo).to eq([672, 448])
+        @sound.poke('remove_pops', 1)
+        advance
+        expect(stereo).to eq([0, 0])
+        advance(26)
+        expect(stereo).to eq([1440, 960])
+        @sound.poke('remove_pops', 0)
+        advance
+        expect(stereo).to eq([-768, -512])
+        write(2, 0)
+        advance(100)
+        expect(stereo).to eq([-765, -510])
+      end
+
+      it 'reports NR52 playing bits and CGB PCM12 nibbles independently of panning' do
+        square
+        square(2, envelope: 0x90)
+        expect(read(0x66, at: 40)).to eq(0x9f)
+        expect(read).to eq(0xf3)
+        write(2, 0)
+        expect(read(0x66)).to eq(0x90)
+        expect(read).to eq(0xf2)
+        @sound.poke('is_gbc', 0)
+        expect(read(0x66)).to eq(0xff)
+      end
+
+      it 'reports wave and noise in CGB PCM34 and disables both at power off' do
+        16.times { |index| write(0x20 + index, 0xbb) }
+        wave
+        noise
+        expect(read(0x67, at: 176)).to eq(0xbb)
+        expect(read).to eq(0xfc)
+        write(0x16, 0)
+        expect(read).to eq(0x70)
+        expect(read(0x67)).to eq(0)
+        @sound.poke('is_gbc', 0)
+        expect(read(0x67)).to eq(0xff)
       end
     end
 
-    describe 'Trigger Timing Delays' do
-      it 'applies 2-4 cycle trigger delay for square channels' do
-        # Reference: sq1_trigger_cnt delays trigger by 2 cycles if already playing, 4 if not
-        pending 'Square channel trigger delay implementation'
-        fail
-      end
-
-      it 'applies 2 cycle trigger delay for wave channel' do
-        # Reference: wav_trigger_cnt delays wave channel trigger by 2 cycles
-        pending 'Wave channel trigger delay implementation'
-        fail
-      end
-
-      it 'applies 2-4 cycle trigger delay for noise channel' do
-        # Reference: noi_trigger_cnt delays noise trigger
-        pending 'Noise channel trigger delay implementation'
-        fail
-      end
-    end
-
-    describe 'Zombie Mode Envelope' do
-      it 'modifies envelope on NR12/NR22/NR42 write while playing' do
-        # Reference: Zombie mode modifies volume when envelope register written mid-note
-        # sq1_envsgn_old, sq1_envper_old track previous state
-        pending 'Zombie mode envelope calculation'
-        fail
-      end
-    end
-
-    describe 'Length Counter Quirk' do
-      it 'extra length decrement when length enable transitions 0->1' do
-        # Reference: sq1_lenquirk signal triggers extra decrement on edge
-        pending 'Length enable edge quirk'
-        fail
-      end
-    end
-
-    describe 'First Sample Suppression' do
-      it 'suppresses first sample after APU power-on' do
-        # Reference: sq1_suppressed signal prevents first sample output
-        pending 'First sample suppression after power-on'
-        fail
-      end
-    end
-
-    describe 'DAC Decay' do
-      it 'applies 61ms decay when DAC is disabled' do
-        # Reference: apu_dac component has decay timer
-        pending 'DAC decay timer implementation'
-        fail
-      end
-    end
-
-    describe 'Pop Removal' do
-      it 'removes audio pops when remove_pops=1' do
-        # Reference: dac_invert logic prevents discontinuous jumps
-        pending 'Pop removal implementation'
-        fail
-      end
-    end
-
-    describe 'NR52 Read Behavior' do
-      it 'returns channel playing status in lower 4 bits' do
-        # Reference: NR52 read = snd_enable & "111" & noi_playing & wav_playing & sq2_playing & sq1_playing
+    describe 'Ruby register interface' do
+      before do
+        apu.cache_combinational_behavior!(static_expressions: true)
         apu.set_input(:reset, 1)
         clock_cycle(apu)
         apu.set_input(:reset, 0)
-        clock_cycle(apu)
-
-        # Read NR52 (offset 0x16)
-        apu.set_input(:s1_addr, 0x16)
-        apu.set_input(:s1_read, 1)
-        apu.propagate
-
-        # Lower 4 bits should reflect channel status
-        nr52 = apu.get_output(:s1_readdata)
-        # Bit 7 = sound on/off, bits 3-0 = channel playing status
-        expect(nr52 & 0x80).to be >= 0  # Basic check that it's valid
-      end
-    end
-
-    describe 'GBC PCM Registers' do
-      it 'reads PCM12 register (FF76) with current channel outputs' do
-        # Reference: PCM12 returns upper=SQ2, lower=SQ1 current output (GBC only)
-        pending 'PCM12 register implementation (GBC mode)'
-        fail
       end
 
-      it 'reads PCM34 register (FF77) with current channel outputs' do
-        # Reference: PCM34 returns upper=Noise, lower=Wave current output (GBC only)
-        pending 'PCM34 register implementation (GBC mode)'
-        fail
-      end
-    end
-
-    describe 'Register Write Protection' do
-      it 'prevents writes when APU is disabled (NR52 bit 7 = 0)' do
-        # Reference: Conditional register access based on snd_enable
-        apu.set_input(:reset, 1)
-        clock_cycle(apu)
-        apu.set_input(:reset, 0)
-        clock_cycle(apu)
-
-        # Disable APU by writing 0 to NR52
-        apu.set_input(:s1_addr, 0x16)  # NR52
+      def put_register(offset, data)
+        apu.set_input(:s1_addr, offset)
         apu.set_input(:s1_write, 1)
-        apu.set_input(:s1_writedata, 0x00)
+        apu.set_input(:s1_writedata, data)
         clock_cycle(apu)
         apu.set_input(:s1_write, 0)
-
-        # Try to write to NR10
-        apu.set_input(:s1_addr, 0x00)  # NR10
-        apu.set_input(:s1_write, 1)
-        apu.set_input(:s1_writedata, 0x77)
         clock_cycle(apu)
-        apu.set_input(:s1_write, 0)
+      end
 
-        # Read back NR10 - should not be 0x77 if write was blocked
-        apu.set_input(:s1_addr, 0x00)
+      def read_register(offset)
         apu.set_input(:s1_read, 1)
+        apu.set_input(:s1_addr, offset)
         apu.propagate
+        apu.get_output(:s1_readdata)
+      end
 
-        # Write should have been blocked when APU is off
-        # (except for DMG mode where some registers are writable)
-        nr10 = apu.get_output(:s1_readdata)
-        # NR10 has fixed bits, so we just verify read works
-        expect(nr10).to be_a(Integer)
+      it 'blocks NR10 when powered down but allows wave RAM reads and writes' do
+        expect(read_register(0x16)).to eq(0x70)
+        put_register(0, 0x77)
+        expect(read_register(0)).to eq(0x80)
+        expect(read_register(0x22)).to eq(0x43)
+        put_register(0x22, 0x59)
+        put_register(0x16, 0x80)
+        expect(read_register(0x22)).to eq(0x59)
+        put_register(0, 0x77)
+        expect(read_register(0)).to eq(0xf7)
+        put_register(0x16, 0)
+        expect(read_register(0)).to eq(0x80)
+      end
+
+      it 'reports NR52 status and PCM at the same enabled clocks in the Ruby simulator', timeout: 60 do
+        apu.set_input(:is_gbc, 1)
+        put_register(0x16, 0x80)
+        put_register(1, 0xc0)
+        put_register(2, 0xf0)
+        put_register(3, 0xff)
+        put_register(4, 0x87)
+        run_cycles(apu, 18)
+        expect(read_register(0x16)).to eq(0xf0)
+        clock_cycle(apu)
+        expect(read_register(0x16)).to eq(0xf1)
+        expect(read_register(0x66)).to eq(0)
+        run_cycles(apu, 3)
+        expect(read_register(0x66)).to eq(0xf)
       end
     end
   end

@@ -229,6 +229,9 @@ module RHDL
     wire :sc_int_clock_in
     wire :timer_do, width: 8
     wire :video_do, width: 8
+    wire :audio_address, width: 7
+    wire :audio_read
+    wire :audio_write
     wire :audio_do, width: 8
     wire :boot_do, width: 8
     wire :vram_do, width: 8
@@ -404,6 +407,14 @@ module RHDL
     port [:video_unit, :dma_addr] => :dma_addr
 
     # Audio connections
+    port :ce_2x => [:audio_unit, :ce]
+    port :reset => [:audio_unit, :reset]
+    port :is_gbc => [:audio_unit, :is_gbc]
+    port :audio_no_pops => [:audio_unit, :remove_pops]
+    port :audio_read => [:audio_unit, :s1_read]
+    port :audio_write => [:audio_unit, :s1_write]
+    port :audio_address => [:audio_unit, :s1_addr]
+    port :cpu_do => [:audio_unit, :s1_writedata]
     port [:audio_unit, :snd_left] => :audio_l
     port [:audio_unit, :snd_right] => :audio_r
     port [:audio_unit, :s1_readdata] => :audio_do
@@ -471,6 +482,10 @@ module RHDL
                     (cpu_addr[7..4] == lit(0b0001, width: 4)) |
                     (cpu_addr[7..0] == lit(0x76, width: 8)) |
                     (cpu_addr[7..0] == lit(0x77, width: 8)))
+      # Sound exposes offsets from FF10, including CGB PCM at 66/67.
+      audio_address <= cpu_addr[6..0] - lit(0x10, width: 7)
+      audio_read <= sel_audio & ~cpu_mreq_n & ~cpu_rd_n
+      audio_write <= sel_audio & ~cpu_mreq_n & ~cpu_wr_n
       sel_ext_bus <= sel_rom | sel_cram | sel_wram
 
       # Boot ROM disable register ($FF50) - SameBoy fast boot check reads this
