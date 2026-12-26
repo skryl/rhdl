@@ -275,10 +275,9 @@ module GameboyImportHeadlessRuntimeSupport
       ENV['RSPEC_QUIET_OUTPUT'] = '1'
       Dir.chdir(root)
       require 'fileutils'
-      require File.join(root, 'examples/gameboy/utilities/runners/verilator_runner')
+      require File.join(root, 'examples/gameboy/utilities/hdl_loader')
 
-      runner = RHDL::Examples::GameBoy::VerilogRunner.allocate
-      component_class = runner.send(:resolve_component_class, hdl_dir: hdl_dir, top: top)
+      component_class = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: hdl_dir, top: top)
       FileUtils.mkdir_p(File.dirname(out_file))
       File.write(out_file, component_class.to_verilog)
       STDOUT.write(out_file)

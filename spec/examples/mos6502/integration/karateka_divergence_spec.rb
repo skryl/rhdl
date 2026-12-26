@@ -5,7 +5,7 @@ require 'rhdl/codegen'
 require_relative '../../../../examples/mos6502/utilities/apple2/bus'
 require_relative '../../../../examples/mos6502/utilities/simulators/isa_simulator_native'
 require_relative '../../../../examples/mos6502/utilities/runners/ir_runner'
-require_relative '../../../../examples/mos6502/utilities/runners/verilator_runner'
+require_relative '../../../../examples/mos6502/utilities/runners/headless_runner'
 
 RSpec.describe 'Karateka MOS6502 4-Way Divergence Analysis' do
   before do
@@ -61,7 +61,7 @@ RSpec.describe 'Karateka MOS6502 4-Way Divergence Analysis' do
   end
 
   def create_verilator_simulator
-    runner = RHDL::Examples::MOS6502::VerilogRunner.new
+    runner = RHDL::Examples::MOS6502::HeadlessRunner.new(mode: :verilog).runner
     karateka_rom = create_karateka_rom
 
     runner.load_memory(karateka_rom, 0xD000)
@@ -73,7 +73,7 @@ RSpec.describe 'Karateka MOS6502 4-Way Divergence Analysis' do
   end
 
   def opcode_trace(runner, count)
-    if runner.is_a?(RHDL::Examples::MOS6502::VerilogRunner)
+    if runner.respond_to?(:run_instructions_with_opcodes)
       runner.run_instructions_with_opcodes(count)
     else
       runner.sim.runner_run_instructions_with_opcodes(count)

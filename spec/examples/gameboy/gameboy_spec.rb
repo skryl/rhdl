@@ -733,8 +733,7 @@ RSpec.describe 'GameBoy RHDL Implementation' do
     before do
       skip 'pop.gb ROM not found' unless File.exist?(test_rom_path)
       skip 'Verilator not available' unless HdlToolchain.verilator_available?
-      require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
-      require_relative '../../../examples/gameboy/utilities/runners/verilator_runner'
+      require_relative '../../../examples/gameboy/utilities/runners/headless_runner'
     end
 
     after do
@@ -744,9 +743,9 @@ RSpec.describe 'GameBoy RHDL Implementation' do
     def start_runners(*backends)
       backends.each do |backend|
         runner = if backend == :verilator
-                   RHDL::Examples::GameBoy::VerilogRunner.new
+                   RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :verilog)
                  else
-                   RHDL::Examples::GameBoy::IrRunner.new(backend: backend)
+                   RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: backend)
                  end
         runners[backend] = runner
         expect(runner.native?).to be(true)

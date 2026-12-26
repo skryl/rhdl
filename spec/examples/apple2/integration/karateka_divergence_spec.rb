@@ -82,20 +82,10 @@ RSpec.describe 'Karateka ISA vs IR Compiler Divergence' do
     sim
   end
 
-  def verilator_runner_available?
-    return false unless HdlToolchain.verilator_available?
-    begin
-      require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
-      true
-    rescue LoadError
-      false
-    end
-  end
-
   def create_verilator_runner
-    require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
+    require_relative '../../../../examples/apple2/utilities/runners/headless_runner'
 
-    runner = RHDL::Examples::Apple2::VerilogRunner.new(sub_cycles: 14)
+    runner = RHDL::Examples::Apple2::HeadlessRunner.new(mode: :verilog, sub_cycles: 14).runner
 
     karateka_rom = create_karateka_rom
     runner.load_rom(karateka_rom, base_addr: 0xD000)
@@ -861,9 +851,6 @@ RSpec.describe 'Karateka ISA vs IR Compiler Divergence' do
 
     if arcilator_sim
       arcilator_unique_pcs = results.map { |r| r[:arcilator_pc] }.uniq
-      if arcilator_unique_pcs.length <= 1
-        skip 'Arcilator PC remained constant in this run; Verilator parity checks in this spec and runner parity specs cover correctness'
-      end
       expect(arcilator_unique_pcs.length).to be > 1,
         "Arcilator should visit multiple PCs, not stuck at one location"
 

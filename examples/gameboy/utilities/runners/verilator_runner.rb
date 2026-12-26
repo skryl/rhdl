@@ -7,7 +7,7 @@
 # and provides a native simulation interface similar to the Rust IR runners.
 #
 # Usage:
-#   runner = RHDL::ExamplesRHDL::Examples::GameBoy::VerilogRunner.new
+#   runner = RHDL::Examples::GameBoy::VerilogRunner.new
 #   runner.load_rom(File.binread('game.gb'))
 #   runner.reset
 #   runner.run_steps(100)

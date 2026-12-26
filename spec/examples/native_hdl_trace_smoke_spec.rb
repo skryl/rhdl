@@ -5,12 +5,11 @@ require 'rhdl'
 require_relative 'gameboy/import/headless_runtime_support'
 
 require_relative '../../examples/riscv/utilities/assembler'
-require_relative '../../examples/riscv/utilities/runners/verilator_runner'
+require_relative '../../examples/riscv/utilities/runners/headless_runner'
 require_relative '../../examples/riscv/utilities/runners/arcilator_runner'
-require_relative '../../examples/apple2/utilities/runners/verilator_runner'
+require_relative '../../examples/apple2/utilities/runners/headless_runner'
 require_relative '../../examples/apple2/utilities/runners/arcilator_runner'
-require_relative '../../examples/mos6502/utilities/runners/verilator_runner'
-require_relative '../../examples/gameboy/utilities/runners/verilator_runner'
+require_relative '../../examples/mos6502/utilities/runners/headless_runner'
 require_relative '../../examples/gameboy/utilities/runners/arcilator_runner'
 require_relative '../../examples/gameboy/utilities/runners/headless_runner'
 
@@ -39,7 +38,7 @@ RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
     skip 'Verilator not available' unless HdlToolchain.verilator_available?
 
     asm = RHDL::Examples::RISCV::Assembler
-    runner = RHDL::Examples::RISCV::VerilogRunner.new(mem_size: 4096)
+    runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :verilog, mem_size: 4096).cpu
     runner.load_program([asm.addi(1, 0, 42), asm.addi(2, 1, 1)])
 
     expect_trace_smoke(runner) do |cpu, sim|
@@ -70,7 +69,7 @@ RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
   it 'traces Apple II Verilator' do
     skip 'Verilator not available' unless HdlToolchain.verilator_available?
 
-    runner = RHDL::Examples::Apple2::VerilogRunner.new(sub_cycles: 2)
+    runner = RHDL::Examples::Apple2::HeadlessRunner.new(mode: :verilog, sub_cycles: 2).runner
 
     expect_trace_smoke(runner) do |cpu, sim|
       cpu.reset
@@ -98,7 +97,7 @@ RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
   it 'traces MOS6502 Verilator' do
     skip 'Verilator not available' unless HdlToolchain.verilator_available?
 
-    runner = RHDL::Examples::MOS6502::VerilogRunner.new
+    runner = RHDL::Examples::MOS6502::HeadlessRunner.new(mode: :verilog).runner
     runner.load_program([0xA9, 0x42, 0x00], 0x8000)
 
     expect_trace_smoke(runner) do |cpu, sim|
@@ -113,7 +112,7 @@ RSpec.describe 'Native HDL trace smoke', :slow, timeout: 300 do
   it 'traces Game Boy Verilator' do
     skip 'Verilator not available' unless HdlToolchain.verilator_available?
 
-    runner = RHDL::Examples::GameBoy::VerilogRunner.new
+    runner = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :verilog).runner
     runner.load_rom(RHDL::Examples::GameBoy::HeadlessRunner.create_test_rom)
 
     expect_trace_smoke(runner) do |cpu, sim|
