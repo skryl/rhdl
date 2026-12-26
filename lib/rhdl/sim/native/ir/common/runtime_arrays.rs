@@ -10,48 +10,50 @@ use crate::runtime_value::RuntimeValue;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// A firreg preset and a constant bitcast both store word zero in the low
-/// bits. Keep empty images sparse and avoid a giant integer for hex images.
+/// A firreg preset and a constant bitcast store address zero in the low
+/// bits. Extract each word in place, including non-aligned words wider than
+/// a host integer. Omitted high words of hexadecimal images are zero.
 pub(super) fn unpack_image(text: &str, depth: usize, width: usize) -> Result<Vec<Value>, String> {
+    use std::fmt::Write;
+
+    if width == 0 || depth == 0 {
+        return Err(format!("Unsupported memory image type: {depth} x {width}"));
+    }
+    let mut bits = depth.checked_mul(width).ok_or("Invalid memory size")?;
     if text == "0" || text == "false" {
         return Ok(Vec::new());
-    }
-    let bits = depth.checked_mul(width).ok_or("Invalid memory size")?;
-    if width == 0 || width > 128 || depth == 0 {
-        return Err(format!("Unsupported memory image type: {depth} x {width}"));
     }
     if let Some(hex) = text.strip_prefix("0x") {
         if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(format!("Invalid hexadecimal memory image: {text}"));
         }
-        let mut packed = hex.chars().rev().flat_map(|ch| {
-            let digit = ch.to_digit(16).unwrap();
-            (0..4).map(move |i| (digit >> i) & 1)
-        });
-        let mut image = Vec::new();
-        for _ in 0..depth {
-            let mut word = 0u128;
-            for i in 0..width {
-                if let Some(bit) = packed.next() {
-                    word |= (bit as u128) << i;
-                } else {
-                    image.push(Value::String(word.to_string()));
-                    return Ok(image);
-                }
-            }
-            image.push(Value::String(word.to_string()));
+        bits = bits.min(hex.len().saturating_mul(4));
+    } else {
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("Invalid memory image: {text}"));
         }
-        return Ok(image);
     }
 
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(format!("Invalid memory image: {text}"));
-    }
     let packed = RuntimeValue::from_signed_text(text, bits);
-    Ok((0..depth)
-        .map(|i| Value::String(packed.slice(i * width, width).low_u128().to_string()))
-        .collect())
+    let mut image = Vec::new();
+    for start in (0..bits).step_by(width) {
+        let mut word = String::from("0x");
+        for offset in (0..width).step_by(64).rev() {
+            let pos = start + offset;
+            let shift = pos % 64;
+            let mut limb = packed.word(bits, pos / 64) >> shift;
+            if shift != 0 {
+                limb |= packed.word(bits, pos / 64 + 1) << (64 - shift);
+            }
+            if width - offset < 64 {
+                limb &= (1 << (width - offset)) - 1;
+            }
+            write!(word, "{limb:016x}").unwrap();
+        }
+        image.push(Value::String(word));
+    }
+    Ok(image)
 }
 
 #[derive(Default)]
@@ -228,5 +230,45 @@ impl ArrayRegisters {
             return Err("Unsupported array update outside a clocked memory".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpack_crosses_limb_and_row_boundaries_without_sign_extension() {
+        // Bits 0, 128 and 129. The final two rows are implicitly zero.
+        let packed = format!("0x3{:032x}", 1);
+        let image = unpack_image(&packed, 4, 129).unwrap();
+        assert_eq!(image.len(), 2);
+        let row = |i: usize| RuntimeValue::from_signed_text(image[i].as_str().unwrap(), 129);
+        assert_eq!(row(0).low_u128(), 1);
+        assert_eq!(row(0).word(129, 2), 1);
+        assert_eq!(row(1).low_u128(), 1);
+        assert_eq!(row(1).word(129, 2), 0);
+        assert!(unpack_image("0", 65_536, 257).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unpack_signed_and_hex_images_agree_at_the_declared_width() {
+        // -2 in 15 bits, packed into three five-bit rows.
+        let signed = unpack_image("-2", 3, 5).unwrap();
+        assert_eq!(signed, unpack_image("0x7ffe", 3, 5).unwrap());
+        let words = signed.iter().map(|v| {
+            RuntimeValue::from_signed_text(v.as_str().unwrap(), 5).low_u128()
+        });
+        assert_eq!(words.collect::<Vec<_>>(), [30, 31, 31]);
+    }
+
+    #[test]
+    fn unpack_rejects_malformed_images_and_dimensions() {
+        for text in ["", "-", "0x", "0xzz", "123.4"] {
+            assert!(unpack_image(text, 4, 8).is_err());
+        }
+        for (depth, width) in [(0, 1), (1, 0), (usize::MAX, 2)] {
+            assert!(unpack_image("0", depth, width).is_err());
+        }
     }
 }

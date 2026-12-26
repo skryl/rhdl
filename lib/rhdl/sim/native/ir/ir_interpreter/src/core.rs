@@ -182,7 +182,7 @@ pub struct CoreSimulator {
     wide_signal_words: Vec<Vec<u64>>,
     /// Memory arrays
     pub memory_arrays: Vec<Vec<SignalValue>>,
-    initial_memory: Vec<Vec<SignalValue>>,
+    initial_memory: Vec<MemoryDef>,
     memory_widths: Vec<usize>,
     /// High words for memory entries wider than 128 bits
     wide_memory_words: Vec<Vec<Vec<u64>>>,
@@ -244,7 +244,17 @@ impl CoreSimulator {
         let signal_count = signals.len();
 
         // Build memory arrays
-        let (memory_arrays, mem_name_to_idx) = Self::build_memory_arrays(&ir.memories);
+        let mut memory_arrays = Vec::new();
+        let mut wide_memory_words = Vec::new();
+        let mut mem_name_to_idx = HashMap::new();
+        for (idx, mem) in ir.memories.iter().enumerate() {
+            let mut low = vec![0; mem.depth];
+            let mut high = Vec::new();
+            mem.restore_image(&mut low, &mut high);
+            memory_arrays.push(low);
+            wide_memory_words.push(high);
+            mem_name_to_idx.insert(mem.name.clone(), idx);
+        }
         let mem_depths: Vec<usize> = ir.memories.iter().map(|m| m.depth).collect();
         let mem_widths: Vec<usize> = ir.memories.iter().map(|m| m.width).collect();
 
@@ -354,19 +364,6 @@ impl CoreSimulator {
                 wide_signal_words[*idx] = value.high_words(widths[*idx]);
             }
         }
-        let mut wide_memory_words = Vec::new();
-        for mem in &ir.memories {
-            let mut high_arr = Vec::new();
-            for _ in 0..mem.depth {
-                if mem.width > 128 {
-                    high_arr.push(vec![0u64; mem.width.div_ceil(64).saturating_sub(2)]);
-                } else {
-                    high_arr.push(Vec::new());
-                }
-            }
-            wide_memory_words.push(high_arr);
-        }
-
         Ok(Self {
             signals,
             temps,
@@ -396,7 +393,7 @@ impl CoreSimulator {
             reset_values,
             wide_signal_words,
             memory_arrays,
-            initial_memory: ir.memories.into_iter().map(|mem| mem.initial_data).collect(),
+            initial_memory: ir.memories,
             memory_widths: mem_widths,
             wide_memory_words,
             memory_name_to_idx: mem_name_to_idx,
@@ -531,23 +528,6 @@ impl CoreSimulator {
         }
     }
 
-    fn build_memory_arrays(memories: &[MemoryDef]) -> (Vec<Vec<SignalValue>>, HashMap<String, usize>) {
-        let mut arrays = Vec::new();
-        let mut name_to_idx = HashMap::new();
-        for (idx, mem) in memories.iter().enumerate() {
-            let mut data = vec![0u128; mem.depth];
-            for (i, &val) in mem.initial_data.iter().enumerate() {
-                if i < data.len() {
-                    data[i] = val;
-                }
-            }
-            arrays.push(data);
-            name_to_idx.insert(mem.name.clone(), idx);
-        }
-        (arrays, name_to_idx)
-    }
-
-    /// Extract signal dependencies from an expression
     fn compile_to_flat_ops(
         expr: &ExprDef,
         target: usize,
@@ -1286,13 +1266,9 @@ impl CoreSimulator {
     }
 
     pub fn reset(&mut self) {
-        for (words, image) in self.memory_arrays.iter_mut().zip(&self.initial_memory) {
-            let len = image.len().min(words.len());
-            words[..len].copy_from_slice(&image[..len]);
-            words[len..].fill(0);
-        }
-        for words in self.wide_memory_words.iter_mut().flatten() {
-            words.fill(0);
+        for (idx, mem) in self.initial_memory.iter().enumerate() {
+            self.memory_arrays[idx][mem.initial_data.len()..].fill(0);
+            mem.restore_image(&mut self.memory_arrays[idx], &mut self.wide_memory_words[idx]);
         }
         for val in self.signals.iter_mut() {
             *val = 0;

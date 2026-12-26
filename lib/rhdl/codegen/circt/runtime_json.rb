@@ -2982,7 +2982,7 @@ module RHDL
             name: memory.name.to_s,
             depth: memory.depth.to_i,
             width: memory.width.to_i,
-            initial_data: memory.initial_data
+            initial_data: Array(memory.initial_data).map { |word| serialize_runtime_integer(word) }
           }
         end
 

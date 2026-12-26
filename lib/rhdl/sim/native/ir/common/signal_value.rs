@@ -40,17 +40,6 @@ pub fn compute_mask(width: usize) -> SignalValue {
     }
 }
 
-pub fn deserialize_signal_values<'de, D>(deserializer: D) -> Result<Vec<SignalValue>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let values = Vec::<Value>::deserialize(deserializer)?;
-    values
-        .iter()
-        .map(|value| parse_signal_value(value).map_err(D::Error::custom))
-        .collect()
-}
-
 pub fn deserialize_integer_text<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -68,19 +57,6 @@ where
         return Err(D::Error::custom(format!("Invalid integer literal {text:?}")));
     }
     Ok(text)
-}
-
-pub fn parse_signal_value(value: &Value) -> Result<SignalValue, String> {
-    let text = integer_text(value)?;
-    if let Some(stripped) = text.strip_prefix('-') {
-        let signed = stripped
-            .parse::<SignalValue>()
-            .map_err(|e| format!("Invalid negative signal value {}: {}", text, e))?;
-        Ok((0u128).wrapping_sub(signed))
-    } else {
-        text.parse::<SignalValue>()
-            .map_err(|e| format!("Invalid signal value {}: {}", text, e))
-    }
 }
 
 fn integer_text(value: &Value) -> Result<String, String> {

@@ -1,7 +1,7 @@
 //! Common executable representation for native and WebAssembly backends.
 //! Operands retain expression sharing and arbitrary-width literal text.
 use crate::runtime_value::RuntimeValue;
-use crate::signal_value::{deserialize_integer_text, deserialize_signal_values, SignalValue};
+use crate::signal_value::{deserialize_integer_text, SignalValue};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -127,15 +127,65 @@ pub struct ProcessDef {
     pub statements: Vec<SeqAssignDef>,
 }
 
+#[derive(Deserialize)]
+struct MemoryWord(#[serde(deserialize_with = "deserialize_integer_text")] String);
+
+#[derive(Deserialize)]
+struct MemoryInput {
+    name: String,
+    depth: usize,
+    width: usize,
+    #[serde(default)]
+    initial_data: Vec<MemoryWord>,
+}
+
+// Decode each word at its declared width. The split storage in two of the
+// engines is an execution detail and must not narrow the reset image.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "MemoryInput")]
 pub struct MemoryDef {
     pub name: String,
     pub depth: usize,
-    #[allow(dead_code)]
     pub width: usize,
-    #[serde(default)]
-    #[serde(deserialize_with = "deserialize_signal_values")]
-    pub initial_data: Vec<SignalValue>,
+    pub initial_data: Vec<RuntimeValue>,
+}
+
+impl From<MemoryInput> for MemoryDef {
+    fn from(input: MemoryInput) -> Self {
+        let initial_data = input
+            .initial_data
+            .into_iter()
+            .take(input.depth)
+            .map(|word| RuntimeValue::from_signed_text(&word.0, input.width))
+            .collect();
+        Self {
+            name: input.name,
+            depth: input.depth,
+            width: input.width,
+            initial_data,
+        }
+    }
+}
+
+impl MemoryDef {
+    /// Restore a memory whose low words share a pre-cleared signal buffer.
+    pub fn restore_image(&self, low: &mut [SignalValue], high: &mut Vec<Vec<u64>>) {
+        if self.width > 128 {
+            let limbs = self.width.div_ceil(64) - 2;
+            high.resize_with(self.depth, || vec![0; limbs]);
+            for words in &mut high[self.initial_data.len()..] {
+                words.fill(0);
+            }
+        }
+        for (address, value) in self.initial_data.iter().enumerate() {
+            low[address] = value.low_u128();
+            if self.width > 128 {
+                for (i, word) in high[address].iter_mut().enumerate() {
+                    *word = value.word(self.width, i + 2);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

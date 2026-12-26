@@ -6,7 +6,48 @@ require 'rhdl'
 RSpec.describe 'Native CIRCT payload validation and design memory' do
   let(:simulator) { RHDL::Sim::Native::IR::Simulator }
 
+  def initialized_memory(width, words)
+    component = stub_const("LoadedRam#{width}", Class.new(RHDL::Sim::Component))
+    component.include RHDL::DSL::Memory
+    component.input :clk
+    component.input :we
+    component.input :addr, width: 2
+    component.input :d, width: width
+    component.output :q, width: width
+    component.memory :mem, depth: 4, width: width, initial: words
+    component.sync_write :mem, clock: :clk, enable: :we, addr: :addr, data: :d
+    component.async_read :q, from: :mem, addr: :addr
+    component.to_circt_design
+  end
+
   %i[interpreter jit compiler].each do |backend|
+    %i[mlir runtime_json].each do |format|
+      it "preserves wide memory images through writes and reset on #{backend} from #{format}" do
+        [80, 129, 257].each do |width|
+          words = [(1 << (width - 1)) | 9, (1 << width) - 1, 0, 11]
+          payload = initialized_memory(width, words).public_send(format)
+          sim = simulator.new(payload, backend: backend)
+          read = lambda do |address|
+            sim.poke('addr', address)
+            sim.evaluate
+            sim.peek('q')
+          end
+          expect(4.times.map(&read)).to eq(words)
+
+          sim.poke('addr', 0)
+          sim.poke('we', 1)
+          sim.poke('d', 23)
+          sim.poke('clk', 1)
+          sim.tick
+          expect(read.call(0)).to eq(23)
+          sim.reset
+          expect(4.times.map(&read)).to eq(words)
+        ensure
+          sim&.close
+        end
+      end
+    end
+
     it "initializes a named memory at a nonzero offset on #{backend}" do
       sim = simulator.new(RHDL::HDL::ROM.to_circt_runtime_json, backend: backend)
       expect(sim.write_memory('mem', [0x7d, 0x83], offset: 5)).to eq(2)

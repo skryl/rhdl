@@ -796,7 +796,7 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
     expect(expr_signal_names(q_assign.expr)).to include('bridge_out')
   end
 
-  it 'serializes wide literal and reset values beyond serde_json integer range as decimal strings' do
+  it 'serializes wide literal, reset and memory values beyond serde_json integer range as decimal strings' do
     huge_positive = 1 << 111
     huge_negative = -(1 << 111)
 
@@ -814,14 +814,20 @@ RSpec.describe RHDL::Codegen::CIRCT::RuntimeJSON do
       ],
       processes: [],
       instances: [],
-      memories: [],
+      memories: [
+        ir::Memory.new(name: :ram, depth: 4, width: 112, initial_data: [huge_positive, huge_negative, 0, 1])
+      ],
       write_ports: [],
       sync_read_ports: [],
       parameters: {}
     )
 
     payload = JSON.parse(described_class.dump(mod))
+    io = StringIO.new
+    described_class.dump_to_io(mod, io)
+    expect(JSON.parse(io.string)).to eq(payload)
     runtime_mod = payload.fetch('modules').fetch(0)
+    expect(runtime_mod.fetch('memories').fetch(0).fetch('initial_data')).to eq([huge_positive.to_s, huge_negative.to_s, 0, 1])
 
     expect(runtime_mod.fetch('ports').fetch(0).fetch('default')).to eq(huge_positive.to_s)
     expect(runtime_mod.fetch('regs').fetch(0).fetch('reset_value')).to eq(huge_positive.to_s)

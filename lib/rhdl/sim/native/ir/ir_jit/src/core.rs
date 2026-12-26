@@ -192,9 +192,7 @@ impl CoreSimulator {
 
         for (idx, mem) in ir.memories.iter().enumerate() {
             let mut data = vec![RuntimeValue::zero(mem.width); mem.depth];
-            for (cell, &val) in data.iter_mut().zip(&mem.initial_data) {
-                *cell = RuntimeValue::from_u128(val, mem.width);
-            }
+            data[..mem.initial_data.len()].clone_from_slice(&mem.initial_data);
             memory_arrays.push(data);
             mem_name_to_idx.insert(mem.name.clone(), idx);
             mem_depths.push(mem.depth);

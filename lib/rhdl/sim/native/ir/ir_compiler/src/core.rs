@@ -405,14 +405,10 @@ impl CoreSimulator {
             let start = signals.len();
             let end = start.checked_add(mem.depth).ok_or("Memory size overflow")?;
             signals.resize(end, 0);
-            let len = mem.initial_data.len().min(mem.depth);
-            signals[start..start + len].copy_from_slice(&mem.initial_data[..len]);
+            let mut high = Vec::new();
+            mem.restore_image(&mut signals[start..end], &mut high);
             memory_ranges.push(start..end);
-            wide_memory_words.push(if mem.width > 128 {
-                vec![RuntimeValue::zero(mem.width).high_words(mem.width); mem.depth]
-            } else {
-                Vec::new()
-            });
+            wide_memory_words.push(high);
             memory_name_to_idx.insert(mem.name.clone(), idx);
         }
 
@@ -1416,12 +1412,8 @@ impl CoreSimulator {
         }
 
         // The buffer was cleared above. Restore this instance's ROM and RAM.
-        for (range, mem) in self.memory_ranges.iter().zip(&self.ir.memories) {
-            let len = range.len().min(mem.initial_data.len());
-            self.signals[range.start..range.start + len].copy_from_slice(&mem.initial_data[..len]);
-        }
-        for words in self.wide_memory_words.iter_mut().flatten() {
-            words.fill(0);
+        for ((range, mem), high) in self.memory_ranges.iter().zip(&self.ir.memories).zip(&mut self.wide_memory_words) {
+            mem.restore_image(&mut self.signals[range.clone()], high);
         }
     }
 
