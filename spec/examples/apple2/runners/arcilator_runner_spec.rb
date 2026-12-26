@@ -23,18 +23,6 @@ RSpec.describe 'ArcilatorRunner' do
     load_karateka_fixtures
   end
 
-  def create_arcilator_runner
-    runner = RHDL::Examples::Apple2::ArcilatorRunner.new(sub_cycles: 14)
-
-    karateka_rom = create_karateka_rom
-    runner.load_rom(karateka_rom, base_addr: 0xD000)
-    runner.load_ram(@karateka_mem, base_addr: 0x0000)
-
-    runner.reset
-
-    runner
-  end
-
   # Categorize PC into memory regions
   def pc_region(pc)
     case pc
@@ -260,7 +248,6 @@ RSpec.describe 'ArcilatorRunner' do
 
       # Collect PC samples while running
       pc_samples = []
-      cycle_samples = []
       total_cycles = 10_000  # Run 10K cycles for quick verification
 
       puts "\nRunning #{total_cycles} cycles..."
@@ -271,7 +258,6 @@ RSpec.describe 'ArcilatorRunner' do
         runner.run_steps(sample_interval)
         state = runner.cpu_state
         pc_samples << state[:pc]
-        cycle_samples << state[:cycle_count] if state.key?(:cycle_count)
 
         if (i + 1) % 5 == 0
           elapsed = Time.now - run_start
@@ -300,7 +286,6 @@ RSpec.describe 'ArcilatorRunner' do
           runner.run_steps(1)
           state = runner.cpu_state
           pc_samples << state[:pc]
-          cycle_samples << state[:cycle_count] if state.key?(:cycle_count)
         end
         unique_pcs = pc_samples.uniq
         regions = pc_samples.map { |pc| pc_region(pc) }
@@ -311,13 +296,7 @@ RSpec.describe 'ArcilatorRunner' do
       puts "  Unique PCs: #{unique_pcs.length}"
       puts "  Regions visited: #{region_counts.map { |r, c| "#{r}=#{c}" }.join(', ')}"
 
-      # Verify the simulation is executing code (not stuck)
-      cycle_progress = cycle_samples.compact.uniq.length > 1
-      if unique_pcs.length <= 1 && !cycle_progress
-        skip 'Arcilator PC remained constant in this sampling window; cross-backend state parity is covered by the next spec'
-      end
-      expect(unique_pcs.length > 1 || cycle_progress).to be(true),
-        "Simulation should advance PC or cycle_count; PCs=#{unique_pcs.length}, cycles=#{cycle_samples.compact.uniq.length}"
+      expect(unique_pcs.length).to be > 1
 
       # Verify it's executing from expected regions (ROM or high RAM for Karateka)
       game_regions = [:rom, :high_ram, :user]
@@ -336,128 +315,39 @@ RSpec.describe 'ArcilatorRunner' do
       skip 'AppleIIgo ROM not found' unless @rom_available
       skip 'Karateka memory dump not found' unless @karateka_available
 
-      require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
+      require_relative '../../../../examples/apple2/utilities/runners/headless_runner'
 
-      puts "\n" + "=" * 70
-      puts "Arcilator vs Verilator Cross-Backend Correctness"
-      puts "=" * 70
-
-      # Initialize both runners
-      puts "\nInitializing runners..."
-      arc_runner = create_arcilator_runner
-      ver_runner = RHDL::Examples::Apple2::VerilogRunner.new(sub_cycles: 14)
-
-      karateka_rom = create_karateka_rom
-      ver_runner.load_rom(karateka_rom, base_addr: 0xD000)
-      ver_runner.load_ram(@karateka_mem, base_addr: 0x0000)
-      ver_runner.reset
-
-      puts "  Both runners initialized and loaded with Karateka"
-
-      # Run both for increasing cycle counts and compare at checkpoints
-      checkpoints = [100, 500, 1_000, 5_000, 10_000]
-      prev_checkpoint = 0
-      mismatches = []
-
-      checkpoints.each do |checkpoint|
-        steps = checkpoint - prev_checkpoint
-        arc_runner.run_steps(steps)
-        ver_runner.run_steps(steps)
-        prev_checkpoint = checkpoint
-
-        arc_state = arc_runner.cpu_state
-        ver_state = ver_runner.cpu_state
-
-        pc_match = arc_state[:pc] == ver_state[:pc]
-        a_match = arc_state[:a] == ver_state[:a]
-        x_match = arc_state[:x] == ver_state[:x]
-        y_match = arc_state[:y] == ver_state[:y]
-
-        all_match = pc_match && a_match && x_match && y_match
-
-        status = all_match ? "MATCH" : "MISMATCH"
-        puts format("  @%6d cycles: %s  PC: arc=$%04X ver=$%04X  A: arc=$%02X ver=$%02X  X: arc=$%02X ver=$%02X  Y: arc=$%02X ver=$%02X",
-                    checkpoint, status,
-                    arc_state[:pc], ver_state[:pc],
-                    arc_state[:a], ver_state[:a],
-                    arc_state[:x], ver_state[:x],
-                    arc_state[:y], ver_state[:y])
-
-        unless all_match
-          mismatches << {
-            cycle: checkpoint,
-            arc: arc_state,
-            ver: ver_state
-          }
-        end
+      arc = RHDL::Examples::Apple2::HeadlessRunner.new(mode: :circt)
+      ver = RHDL::Examples::Apple2::HeadlessRunner.new(mode: :verilog)
+      [arc, ver].each do |runner|
+        runner.load_rom(create_karateka_rom)
+        runner.load_program_bytes(@karateka_mem, base_addr: 0)
+        runner.reset
       end
 
-      # Also compare memory at key regions
-      puts "\nMemory comparison at #{checkpoints.last} cycles:"
-      memory_regions = {
-        zero_page: (0x00..0xFF),
-        stack: (0x100..0x1FF),
-        text_page: (0x400..0x7FF),
-      }
-
-      mem_mismatches = {}
-      memory_regions.each do |name, range|
-        diffs = 0
-        range.each do |addr|
-          arc_val = arc_runner.read(addr) & 0xFF
-          ver_val = ver_runner.read(addr) & 0xFF
-          diffs += 1 if arc_val != ver_val
-        end
-        mem_mismatches[name] = diffs
-        status = diffs == 0 ? "MATCH" : "#{diffs} differences"
-        puts "  #{name}: #{status}"
+      previous = 0
+      pcs = []
+      fields = %i[pc a x y sp p cycles halted]
+      [100, 500, 1_000, 5_000, 10_000].each do |checkpoint|
+        [arc, ver].each { |runner| runner.run_steps(checkpoint - previous) }
+        previous = checkpoint
+        actual = arc.cpu_state.slice(*fields)
+        reference = ver.cpu_state.slice(*fields)
+        expect(actual).to eq(reference), "CPU mismatch at #{checkpoint} cycles: #{actual} vs #{reference}"
+        expect(actual).to include(cycles: checkpoint, halted: false)
+        pcs << actual.fetch(:pc)
       end
+      expect(pcs.uniq.size).to be > 1
+      expect(pc_region(pcs.first)).not_to eq(:unknown)
 
-      puts "\n" + "=" * 70
-
-      if mismatches.empty? && mem_mismatches.values.all?(&:zero?)
-        puts "Cross-backend correctness PASSED - all states match"
-      else
-        puts "Cross-backend correctness: #{mismatches.length} register mismatches, #{mem_mismatches.values.sum} memory differences"
-
-        # The first divergence point is the most interesting for debugging
-        if mismatches.any?
-          first = mismatches.first
-          puts "\nFirst divergence at cycle #{first[:cycle]}:"
-          puts "  Arcilator: PC=$%04X A=$%02X X=$%02X Y=$%02X" % [first[:arc][:pc], first[:arc][:a], first[:arc][:x], first[:arc][:y]]
-          puts "  Verilator: PC=$%04X A=$%02X X=$%02X Y=$%02X" % [first[:ver][:pc], first[:ver][:a], first[:ver][:x], first[:ver][:y]]
-        end
+      # Compare zero page, stack and text memory after the final checkpoint.
+      [0x00..0x1ff, 0x400..0x7ff].each do |range|
+        mismatch = range.find { |addr| (arc.read(addr) & 0xFF) != (ver.read(addr) & 0xFF) }
+        expect(mismatch).to be_nil, "Memory mismatch at $%04X" % mismatch.to_i
       end
-
-      # Expect registers to match at the first checkpoint at minimum
-      # (both runners should be executing the same reset sequence)
-      first_arc = nil
-      first_ver = nil
-      arc_runner2 = create_arcilator_runner
-      ver_runner2 = RHDL::Examples::Apple2::VerilogRunner.new(sub_cycles: 14)
-      ver_runner2.load_rom(create_karateka_rom, base_addr: 0xD000)
-      ver_runner2.load_ram(@karateka_mem, base_addr: 0x0000)
-      ver_runner2.reset
-
-      # Run just 100 cycles and check PC is in a valid ROM/RAM region
-      arc_runner2.run_steps(100)
-      ver_runner2.run_steps(100)
-      first_arc = arc_runner2.cpu_state
-      first_ver = ver_runner2.cpu_state
-
-      # Both should be executing from ROM after reset (reset vector points to $B82A)
-      expect(pc_region(first_arc[:pc])).not_to eq(:unknown),
-        "Arcilator PC should be in a known region after 100 cycles, got $%04X" % first_arc[:pc]
-      expect(pc_region(first_ver[:pc])).not_to eq(:unknown),
-        "Verilator PC should be in a known region after 100 cycles, got $%04X" % first_ver[:pc]
-
-      # Report final comparison
-      if first_arc[:pc] == first_ver[:pc]
-        puts "\nEarly execution (100 cycles): PCs MATCH at $%04X" % first_arc[:pc]
-      else
-        puts "\nEarly execution (100 cycles): PCs DIVERGE - arc=$%04X ver=$%04X" % [first_arc[:pc], first_ver[:pc]]
-        puts "  This indicates a behavioral difference in the FIRRTL lowering path"
-      end
+    ensure
+      arc&.close
+      ver&.close
     end
   end
 end

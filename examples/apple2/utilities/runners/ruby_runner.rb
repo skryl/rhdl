@@ -336,8 +336,8 @@ module RHDL
           a: @apple2.get_output(:a_debug),
           x: @apple2.get_output(:x_debug),
           y: @apple2.get_output(:y_debug),
-          sp: 0xFF,  # TODO: Add S register debug output
-          p: 0,      # TODO: Add P register debug output
+          sp: @apple2.get_output(:s_debug),
+          p: @apple2.get_output(:p_debug),
           cycles: @cycles,
           halted: @halted,
           simulator_type: :hdl_ruby

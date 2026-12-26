@@ -341,6 +341,28 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     end
   end
 
+  %i[ruby ir netlist verilog circt].each do |mode|
+    it "reports the stack pointer and status from the CPU in #{mode} mode", timeout: 240 do
+      skip 'IR compiler unavailable' if mode == :ir && !ir_compiler_available?
+      skip 'Netlist compiler unavailable' if mode == :netlist && !netlist_compiler_available?
+      skip 'Verilator unavailable' if mode == :verilog && !HdlToolchain.verilator_available?
+      skip 'Arcilator unavailable' if mode == :circt && !arcilator_available?
+
+      backend = :compile if %i[ir netlist].include?(mode)
+      runner = described_class.new(mode: mode, sim: backend)
+      rom = Array.new(0x3000, 0xEA)
+      rom[0x2FFC, 2] = [0x00, 0xD0]
+      # LDX #$6D, TXS, SEC, JMP $D004. Hold both registers at known values.
+      rom[0, 7] = [0xA2, 0x6D, 0x9A, 0x38, 0x4C, 0x04, 0xD0]
+      runner.load_rom(rom.pack('C*'))
+      runner.reset
+      runner.run_steps(100)
+      expect(runner.cpu_state).to include(x: 0x6D, sp: 0x6D, p: 0x25, cycles: 100)
+    ensure
+      runner&.close
+    end
+  end
+
   describe 'runner interface' do
     it 'returns all cpu_state fields' do
       runner = described_class.with_demo

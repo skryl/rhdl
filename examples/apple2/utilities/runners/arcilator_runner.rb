@@ -274,7 +274,7 @@ module RHDL
             a: peek('a_debug'),
             x: peek('x_debug'),
             y: peek('y_debug'),
-            sp: 0xFF,
+            sp: peek('s_debug'),
             p: peek('p_debug'),
             cycles: @cycles,
             halted: @halted,

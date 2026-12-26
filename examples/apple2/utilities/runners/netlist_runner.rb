@@ -421,8 +421,8 @@ module RHDL
           a: safe_peek(:a_debug),
           x: safe_peek(:x_debug),
           y: safe_peek(:y_debug),
-          sp: 0xFF,  # TODO: Add S register debug output
-          p: 0,      # TODO: Add P register debug output
+          sp: safe_peek(:s_debug),
+          p: safe_peek(:p_debug),
           cycles: @cycles,
           halted: @halted,
           simulator_type: simulator_type

@@ -368,8 +368,8 @@ module RHDL
           a: verilator_peek('a_debug'),
           x: verilator_peek('x_debug'),
           y: verilator_peek('y_debug'),
-          sp: 0xFF,
-          p: 0,
+          sp: verilator_peek('s_debug'),
+          p: verilator_peek('p_debug'),
           cycles: @cycles,
           halted: @halted,
           simulator_type: simulator_type

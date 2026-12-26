@@ -4,6 +4,7 @@ require_relative 'ruby_runner'
 require_relative 'ir_runner'
 require_relative '../assembler'
 require 'rhdl/sim/native/headless_trace'
+require_relative '../../../common/runner_input'
 
 module RHDL
   module Examples
@@ -102,7 +103,7 @@ module RHDL
         end
 
         def load_program(path_or_bytes, base_addr: 0)
-          bytes = path_or_bytes.is_a?(String) && File.exist?(path_or_bytes) ? File.binread(path_or_bytes) : path_or_bytes
+          bytes = RunnerInput.bytes(path_or_bytes)
           load_program_bytes(bytes, base_addr: base_addr)
         end
 

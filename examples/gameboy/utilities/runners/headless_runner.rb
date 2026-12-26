@@ -9,6 +9,7 @@
 require 'rhdl'
 require_relative 'ruby_runner'
 require 'rhdl/sim/native/headless_trace'
+require_relative '../../../common/runner_input'
 
 module RHDL
   module Examples
@@ -85,11 +86,7 @@ module RHDL
 
       # Load ROM
       def load_rom(path_or_bytes, base_addr: 0)
-        bytes = if path_or_bytes.is_a?(String) && !path_or_bytes.include?("\x00") && File.exist?(path_or_bytes)
-                  File.binread(path_or_bytes)
-                else
-                  path_or_bytes
-                end
+        bytes = RunnerInput.bytes(path_or_bytes)
         @runner.load_rom(bytes, base_addr: base_addr)
       end
 
