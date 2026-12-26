@@ -1102,21 +1102,13 @@ module RHDL
         def strip_reset_from_seq_expr(expr, reset_name:, active_low:, reset_value:)
           return expr if reset_name.nil?
 
-          if active_low
-            if expr.is_a?(IR::BinaryOp) && expr.op == :&
-              return expr.right if signal_matches_name?(expr.left, reset_name) && literal_value?(expr.left).nil?
-              return expr.left if signal_matches_name?(expr.right, reset_name) && literal_value?(expr.right).nil?
-            end
+          if expr.is_a?(IR::Mux)
+            return expr.without_reset_guard(reset_name: reset_name, active_low: active_low, reset_value: reset_value)
+          end
 
-            if expr.is_a?(IR::Mux) &&
-               signal_matches_name?(expr.condition, reset_name) &&
-               literal_matches_value?(expr.when_false, reset_value || 0)
-              return expr.when_true
-            end
-          elsif expr.is_a?(IR::Mux) &&
-                signal_matches_name?(expr.condition, reset_name) &&
-                literal_matches_value?(expr.when_true, reset_value || 0)
-            return expr.when_false
+          if active_low && expr.is_a?(IR::BinaryOp) && expr.op == :&
+            return expr.right if signal_matches_name?(expr.left, reset_name)
+            return expr.left if signal_matches_name?(expr.right, reset_name)
           end
 
           expr
@@ -1156,10 +1148,6 @@ module RHDL
 
         def signal_matches_name?(expr, name)
           expr.is_a?(IR::Signal) && sanitize_name(expr.name) == sanitize_name(name)
-        end
-
-        def literal_value?(expr)
-          expr.is_a?(IR::Literal) ? expr.value.to_i : nil
         end
 
         def literal_matches_value?(expr, value)

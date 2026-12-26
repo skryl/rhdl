@@ -54,8 +54,8 @@
     "design/mos6502": "45464c3044c9c20d1d5f1d7dd4faebba4f6da0ebd70988e6684fbb6f72cbc1c7",
     "design/gameboy": "674546d677ab5655619a748c3a851abcd8c35f6566cf258b2bcf9f8a787132a1",
     "design/riscv": "d9cdd5f92e0a4b9579cba62eb39590502ccdb5abc068a556de86280fb7d0b8a9",
-    "hierarchy/apple2": "2e67972f5cdb4566009f547802e5a3d5b82ee734b283ecb71dfd1c07d50f6898",
-    "hierarchy/riscv": "6655b8e2e8ef79e5c43aa5f801819a2fea2cd3e12173c03b5daa9799b00b4df0",
+    "hierarchy/apple2": "4b4403fe74d26eb1e906c745444e08e3c03688d678d6184c8ec16b903b0ac3fa",
+    "hierarchy/riscv": "1e945ed947677e8cc4a68c0074f3a3d6512a302d377642f8df6dc15f75c6c89b",
     "examples/riscv/utilities/runners/hdl_cycles.h": "cfcb6a2f313b8f564bd33fc156a9d3034a2f4f91b0ff5baf6e8eb4fb6d812286",
     "examples/riscv/utilities/runners/hdl_memory.h": "16081e2e0a84593911ae6d98d26ef741f82c78ae4139c2d53848001785bc1a42",
     "lib/rhdl/cli/tasks/utilities/web_apple2_arcilator_build.rb": "9a6f2bcddeafe48e05bbf9d2ceb3c2d3b07cb597bb106692dba961548f00c277",
@@ -75,9 +75,9 @@
     "ir_compiler_mos6502.wasm": "b90b40a16f686883face934434a2105c5671578061de983946b1601a41b91bf1",
     "ir_compiler_gameboy.wasm": "18abfbf2e5bb8c3356c0e6aff1c12bc32e17e320e6bc4490b3920dcbe0d80a60",
     "ir_compiler_riscv.wasm": "799b08a883c307c75da2687e3da76d2fb263c993107b50702040a497d0ea483b",
-    "apple2_arcilator.wasm": "ef6cf2af0142bdb82d262bfc35679642084635cafef9eb2ac7ea48a67ca04b3f",
-    "apple2_verilator.wasm": "681afe9bcbed9225fd69b9d886df69a04a389e8728f44bbf259bf8491f453833",
-    "riscv_arcilator.wasm": "3b8e0ef8c4f82065e66ba251e000e1bdae19611b71d516deef67eb96f96090f0",
-    "riscv_verilator.wasm": "dfdca816de091c818041e2408498a14284703f621d5d8ee3c85f6e6155f3622a"
+    "apple2_arcilator.wasm": "aea2be2563f4527527001df3e60bb08cd67383e16d178398da3482029562259a",
+    "apple2_verilator.wasm": "a3700244d7b60885adbfb3a1b0be0a012a711fe1ac3e1af95eb049f7737438f1",
+    "riscv_arcilator.wasm": "122fe7fa32eeb0dd1737d3a8d3f783de7b03f04f8f795fb60ed4cb0b75e4516f",
+    "riscv_verilator.wasm": "e8100364eb1ce5d2a7217a76b6e93ec8ff724083e06f851d3ea4cdecc832e078"
   }
 }

@@ -53,6 +53,55 @@ RSpec.describe 'CIRCT register presets' do
     end
   end
 
+  def capture_trace(payload, active_low)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
+    [[1, 0, 2], [0, 1, 17], [0, 0, 42], [1, 1, 37]].map do |reset, enable, data|
+      sim.poke('clk', 0)
+      sim.poke('rst', active_low ? 1 - reset : reset)
+      sim.poke('en', enable)
+      sim.poke('data', data)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      sim.peek('q')
+    end
+  ensure
+    sim&.close
+  end
+
+  [false, true].each do |active_low|
+    it "keeps one data mux and one active-#{active_low ? 'low' : 'high'} reset through repeated fresh builds" do
+      reset = active_low ? '%inverted' : '%rst'
+      source = <<~MLIR
+        hw.module @capture(in %clk: i1, in %rst: i1, in %en: i1, in %data: i8, out q: i8) {
+          %clock = seq.to_clock %clk
+          %one = hw.constant true
+          %inverted = comb.xor %rst, %one : i1
+          %clear = hw.constant -1 : i8
+          %next = comb.mux %en, %data, %state : i8
+          %state = seq.firreg %next clock %clock reset async #{reset}, %clear : i8
+          hw.output %state : i8
+        }
+      MLIR
+
+      2.times do
+        result = RHDL::Codegen.raise_circt_components(source, namespace: Module.new, top: 'capture', strict: true)
+        expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+        source = result.components.fetch('capture').to_circt_design(fresh: true).mlir
+        expect(source.scan('reset async').size).to eq(1)
+        expect(source.scan('comb.mux').size).to eq(1)
+        expect(source).to include('comb.mux %en,')
+        design = RHDL::Codegen::CIRCT::Design.from_mlir(source)
+        process = design.top.processes.fetch(0)
+        expect(process.reset_active_low).to eq(active_low)
+        expect(process.reset_values.values.first & 0xff).to eq(255)
+        [source, design.runtime_json].each do |payload|
+          expect(capture_trace(payload, active_low)).to eq([255, 17, 17, 255])
+        end
+      end
+    end
+  end
+
   it 'restores all words of a wide preset on the native engines' do
     preset = (1 << 256) | (1 << 163) | (1 << 76) | 42
     wide = <<~MLIR

@@ -219,6 +219,13 @@ module RHDL
             result_width == width ? result : Resize.new(expr: result, width: width)
           end
 
+          def inverted_bit_signal
+            return unless op == :^ && width == 1
+
+            signal, mask = left.is_a?(Literal) ? [right, left] : [left, right]
+            signal if signal.is_a?(Signal) && mask.is_a?(Literal) && mask.value.to_i.odd?
+          end
+
           def signed?
             SIGNED_OPS.include?(op.to_sym)
           end
@@ -269,6 +276,24 @@ module RHDL
             @when_true = when_true
             @when_false = when_false
             super(width: width)
+          end
+
+          # Process statements carry reset behavior for runtime consumers.
+          # When the register itself owns the reset, expose just its data
+          # input. Preserve enables and any unrelated synchronous clear.
+          def without_reset_guard(reset_name:, active_low:, reset_value:)
+            guard = condition
+            if guard.is_a?(BinaryOp) && (inverted = guard.inverted_bit_signal)
+              guard = inverted
+              active_low = !active_low
+            end
+            return self unless guard.is_a?(Signal) && guard.name.to_s == reset_name.to_s
+
+            clear = active_low ? when_false : when_true
+            return self unless clear.is_a?(Literal) && clear.width == width
+            return self unless ((clear.value.to_i ^ reset_value.to_i) & ((1 << width) - 1)).zero?
+
+            active_low ? when_true : when_false
           end
         end
 

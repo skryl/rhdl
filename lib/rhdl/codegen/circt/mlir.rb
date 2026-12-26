@@ -430,7 +430,6 @@ module RHDL
             reg_tokens = {}
             target_order.each do |target|
               next unless seq_state.key?(target)
-              expr = seq_state[target]
               width = find_width(target)
               reg_tokens[target] = shared_reg_tokens&.fetch(target, nil) || fresh(width)
               # Make current-cycle register values available while emitting next-state logic.
@@ -448,13 +447,19 @@ module RHDL
               next unless seq_state.key?(target)
               expr = seq_state[target]
               width = find_width(target)
+              has_reset = reset_signal && reset_values&.key?(target)
+              if has_reset && expr.is_a?(IR::Mux) && expr.width == width
+                expr = expr.without_reset_guard(
+                  reset_name: reset, active_low: reset_active_low, reset_value: reset_values[target]
+                )
+              end
               input_raw = emit_expr(expr)
               input_raw_width = expr.respond_to?(:width) ? expr.width : find_value_width(input_raw)
               input_value = resize_value(input_raw, input_raw_width, width)
               reg = reg_tokens[target] || fresh(width)
               preset = @presets[target.to_s]
 
-              if reset_signal && reset_values&.key?(target)
+              if has_reset
                 reset_val = reset_values[target].to_i
                 reset_const = emit_const(reset_val, width)
                 @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value} reset async #{reset_signal}, #{reset_const}#{preset} : #{iwidth(width)}"

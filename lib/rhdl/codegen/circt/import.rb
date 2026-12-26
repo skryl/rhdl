@@ -2618,12 +2618,8 @@ module RHDL
           # Inverted resets are inlined expressions, not named wires. Recover
           # the input and its polarity before the SSA temporary disappears.
           expr = lookup_value(value_map, token, width: 1)
-          if expr.is_a?(IR::BinaryOp) && expr.op == :^ && expr.width == 1
-            signal, mask = expr.left, expr.right
-            signal, mask = mask, signal if signal.is_a?(IR::Literal)
-            if signal.is_a?(IR::Signal) && mask.is_a?(IR::Literal) && mask.value.to_i.odd?
-              return { name: signal.name.to_s, active_low: true, reset_value: reset_value || 0 }
-            end
+          if expr.is_a?(IR::BinaryOp) && (signal = expr.inverted_bit_signal)
+            return { name: signal.name.to_s, active_low: true, reset_value: reset_value || 0 }
           end
 
           { name: clock_name_for_token(value_map, token), active_low: false, reset_value: reset_value || 0 }

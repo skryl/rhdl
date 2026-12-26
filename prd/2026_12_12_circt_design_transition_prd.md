@@ -307,6 +307,16 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   code-generation checks passed. A separate sweep matched 8,064 expected
   values across direct MLIR, saved runtime data and three native engines
   for full and partial updates at widths from 2 through 64 bits.
+- **Reset guard round trips** — The full AO486 round trip found 26
+  register differences in eight modules. Each fresh emission added a
+  second selector for the same asynchronous reset. Two new failures
+  reproduced the growth for opposite reset polarities. Both keep one
+  data enable across two fresh rebuilds, including a nonzero reset
+  value. The original whole-tree comparison and all 497 CIRCT and
+  native input-format checks passed. The boot model was byte-identical
+  to the FreeDOS test input, and a 57-component check agreed on 29,696
+  outputs. The web stamp correctly detected the changed Apple II and
+  RISC-V hierarchies. Both Verilator and Arcilator binaries were rebuilt.
 
 ## Cost of verification and execution
 
