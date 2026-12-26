@@ -853,7 +853,8 @@ module RHDL
               assigned = preferred_assigned_expr(key, assigned_exprs)
               # HW modules permit forward SSA references. A transparent latch
               # must read its own mux result on the hold branch.
-              if assigned.is_a?(IR::Mux) && signal_expr_references_target?(assigned, key)
+              if assigned.is_a?(IR::Mux) && IR.references_signal?(assigned, key) &&
+                 feedback_mask(assigned, key).positive?
                 @values[key] = @feedback_tokens[assigned.object_id] = named_token(sanitize(key), assigned.width)
               end
               @resolving << key
@@ -873,6 +874,10 @@ module RHDL
           end
 
           def emit_expr(expr)
+            # Signals already have a per-name cache in resolve_signal. A hold
+            # branch may share the exact signal node with its caller.
+            return resolve_signal(expr.name.to_s, expr.width) if expr.is_a?(IR::Signal)
+
             expr_key = expr.object_id
             return @expr_values[expr_key] if @expr_values.key?(expr_key)
 
@@ -885,8 +890,6 @@ module RHDL
             case expr
             when IR::Literal
               emitted = emit_const(expr.value, expr.width)
-            when IR::Signal
-              emitted = resolve_signal(expr.name.to_s, expr.width)
             when IR::BinaryOp
               emitted = emit_binary(expr)
             when IR::UnaryOp
@@ -1295,53 +1298,60 @@ module RHDL
             end
           end
 
-          def signal_expr_references_target?(expr, target_name, visiting = Set.new, memo = {})
-            return false if expr.nil?
+          # A blocking write to a slice preserves the other bits temporarily.
+          # Only feed the old word back if some bit can survive the complete
+          # chain of updates. Otherwise Arcilator sees a combinational cycle.
+          def feedback_mask(expr, name, memo = {}.compare_by_identity)
+            return memo[expr] if memo.key?(expr)
 
-            key = [expr.object_id, target_name.to_s]
-            return memo[key] if memo.key?(key)
-            return false if visiting.include?(key)
+            width_mask = (1 << expr.width) - 1
+            memo[expr] = width_mask
+            bits = case expr
+                   when IR::Literal then 0
+                   when IR::Signal then expr.name.to_s == name ? width_mask : 0
+                   when IR::Mux
+                     if feedback_mask(expr.condition, name, memo).zero?
+                       feedback_mask(expr.when_true, name, memo) | feedback_mask(expr.when_false, name, memo)
+                     else
+                       width_mask
+                     end
+                   when IR::BinaryOp
+                     left = feedback_mask(expr.left, name, memo)
+                     right = feedback_mask(expr.right, name, memo)
+                     binary_feedback_mask(expr, left | right, width_mask)
+                   when IR::Concat
+                     expr.parts.reduce(0) do |mask, part|
+                       (mask << part.width) | feedback_mask(part, name, memo)
+                     end
+                   when IR::Slice
+                     last = expr.range.end - (expr.range.exclude_end? ? 1 : 0)
+                     feedback_mask(expr.base, name, memo) >> [expr.range.begin, last].min
+                   when IR::Resize then feedback_mask(expr.expr, name, memo)
+                   else IR.references_signal?(expr, name) ? width_mask : 0
+                   end
+            memo[expr] = bits & width_mask
+          end
 
-            visiting.add(key)
-            case expr
-            when IR::Signal
-              memo[key] = expr.name.to_s == target_name.to_s
-            when IR::UnaryOp
-              memo[key] = signal_expr_references_target?(expr.operand, target_name, visiting, memo)
-            when IR::BinaryOp
-              memo[key] =
-                signal_expr_references_target?(expr.left, target_name, visiting, memo) ||
-                signal_expr_references_target?(expr.right, target_name, visiting, memo)
-            when IR::Mux
-              memo[key] =
-                signal_expr_references_target?(expr.condition, target_name, visiting, memo) ||
-                signal_expr_references_target?(expr.when_true, target_name, visiting, memo) ||
-                signal_expr_references_target?(expr.when_false, target_name, visiting, memo)
-            when IR::Concat
-              memo[key] = Array(expr.parts).any? { |part| signal_expr_references_target?(part, target_name, visiting, memo) }
-            when IR::Slice
-              memo[key] = signal_expr_references_target?(expr.base, target_name, visiting, memo)
-            when IR::Resize
-              memo[key] = signal_expr_references_target?(expr.expr, target_name, visiting, memo)
-            when IR::Case
-              memo[key] =
-                signal_expr_references_target?(expr.selector, target_name, visiting, memo) ||
-                expr.cases.any? { |_keys, branch| signal_expr_references_target?(branch, target_name, visiting, memo) } ||
-                signal_expr_references_target?(expr.default, target_name, visiting, memo)
-            when IR::MemoryRead
-              memo[key] = signal_expr_references_target?(expr.addr, target_name, visiting, memo)
-            else
-              memo[key] = false
+          def binary_feedback_mask(expr, bits, width_mask)
+            return 0 if bits.zero?
+            return width_mask unless %i[& | ^].include?(expr.op.to_sym)
+
+            constant = [expr.left, expr.right].find { |operand| operand.is_a?(IR::Literal) }
+            return bits unless constant
+
+            value = constant.value & ((1 << constant.width) - 1)
+            case expr.op.to_sym
+            when :& then bits & value
+            when :| then bits & ~value
+            else bits
             end
-          ensure
-            visiting.delete(key) if defined?(key)
           end
 
           def preferred_assigned_expr(target_name, exprs)
             candidates = Array(exprs).compact
             return IR::Literal.new(value: 0, width: 1) if candidates.empty?
 
-            non_self = candidates.reject { |expr| signal_expr_references_target?(expr, target_name) }
+            non_self = candidates.reject { |expr| IR.references_signal?(expr, target_name) }
             candidates = non_self unless non_self.empty?
 
             non_default = candidates.reject { |expr| zero_literal?(expr) }

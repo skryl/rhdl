@@ -29,7 +29,7 @@ RSpec.describe RHDL::Codegen::CIRCT::MLIR do
 
       selected = nil
       Timeout.timeout(2) do
-        expect(emitter.send(:signal_expr_references_target?, cyclic_expr, :y)).to be(false)
+        expect(ir.references_signal?(cyclic_expr, :y)).to be(false)
         selected = emitter.send(:preferred_assigned_expr, :y, [cyclic_expr, literal])
       end
 

@@ -152,8 +152,8 @@ module RHDL
             process_results = {}
             signal_seeds = {}
             initial_drives = {}
-            unresolved = strict ? {} : nil
-            Thread.current[:rhdl_circt_unresolved] = unresolved
+            forward_refs = {}
+            Thread.current[:rhdl_circt_unresolved] = forward_refs
             while idx < lines.length && body_depth.positive?
               body_raw = lines[idx]
               body = body_raw.strip
@@ -454,18 +454,20 @@ module RHDL
 
             # A reference can legally precede its definition in an HW graph.
             # Resolve the whole module before reporting absent SSA operands.
-            unresolved&.each_key do |token|
-              next if value_map.key?(token)
-              # Resultful LLHD blocks can lower directly into assignments.
-              # Their SSA tuple is declared even when it leaves no scalar entry.
-              base, index = token.split('#', 2)
-              count = process_results[base]
-              next if count && (index ? index.match?(/\A\d+\z/) && index.to_i < count : count == 1)
+            if strict
+              forward_refs.each_key do |token|
+                next if value_map.key?(token)
+                # Resultful LLHD blocks can lower directly into assignments.
+                # Their SSA tuple is declared even when it leaves no scalar entry.
+                base, index = token.split('#', 2)
+                count = process_results[base]
+                next if count && (index ? index.match?(/\A\d+\z/) && index.to_i < count : count == 1)
 
-              diagnostics << Diagnostic.new(
-                severity: :error, message: "Unresolved operand #{token.inspect} in @#{mod_name}",
-                line: module_start_line, column: 1, op: 'hw.module'
-              )
+                diagnostics << Diagnostic.new(
+                  severity: :error, message: "Unresolved operand #{token.inspect} in @#{mod_name}",
+                  line: module_start_line, column: 1, op: 'hw.module'
+                )
+              end
             end
 
             apply_llhd_initial_drives!(initial_drives, regs, memories, assigns) unless initial_drives.empty?
@@ -4144,10 +4146,10 @@ module RHDL
             when_false: lookup_expr_value(value_map, m[4], width: width),
             width: width
           )
-          if m[1] == m[3] || m[1] == m[4]
-            # An HW mux can use its own result as a hold value. Keep this
-            # storage explicit even when the result is not named for a port.
-            name = m[1].delete_prefix('%')
+          # A hold can be nested under a second mux (e.g. reset over set).
+          # Preserve the net when its SSA name was read before it was defined.
+          name = m[1].delete_prefix('%')
+          if Thread.current[:rhdl_circt_unresolved]&.key?(m[1]) && IR.references_signal?(mux, name)
             declare_result_net!(nets: nets, regs: regs, output_ports: output_ports, name: name, width: width)
             assigns << IR::Assign.new(target: name, expr: mux)
             value_map[m[1]] = import_signal(name: name, width: width)

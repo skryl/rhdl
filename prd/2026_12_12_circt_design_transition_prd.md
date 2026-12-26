@@ -296,6 +296,17 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   and a stalled loader was reaped. All 62 focused checks passed. Both the
   default and slow inventories retained every original example at reduced
   priority. A missing library now leaves a visible prerequisite in RSpec.
+- **Combinational feedback** — A whole-chip SPARC64 run exposed a
+  dangling TLB operand in the native runtime and an instruction-cache
+  cycle in Arcilator. Both Verilog blocks overwrite every slice. The
+  emitter now tracks which bits can still depend on the previous word,
+  and the importer retains genuine holds nested under other muxes.
+  All four new cases failed first, including a shared-node bit hold.
+  The rebuild changed only the two affected modules out of 140. The
+  staged Wishbone trace, imported Arcilator build and all 431 CIRCT
+  code-generation checks passed. A separate sweep matched 8,064 expected
+  values across direct MLIR, saved runtime data and three native engines
+  for full and partial updates at widths from 2 through 64 bits.
 
 ## Cost of verification and execution
 

@@ -126,6 +126,32 @@ module RHDL
           end
         end
 
+        # Expressions form shared graphs. Visit a node only once, even when
+        # scanning a long chain of conditional updates to the same word.
+        def self.references_signal?(expr, target, seen = {}.compare_by_identity)
+          return false if !expr || seen.key?(expr)
+
+          seen[expr] = true
+          case expr
+          when Signal then expr.name.to_s == target.to_s
+          when UnaryOp then references_signal?(expr.operand, target, seen)
+          when BinaryOp
+            references_signal?(expr.left, target, seen) || references_signal?(expr.right, target, seen)
+          when Mux
+            references_signal?(expr.condition, target, seen) ||
+              references_signal?(expr.when_true, target, seen) || references_signal?(expr.when_false, target, seen)
+          when Concat then expr.parts.any? { |part| references_signal?(part, target, seen) }
+          when Slice then references_signal?(expr.base, target, seen)
+          when Resize then references_signal?(expr.expr, target, seen)
+          when Case
+            references_signal?(expr.selector, target, seen) ||
+              expr.cases.each_value.any? { |branch| references_signal?(branch, target, seen) } ||
+              references_signal?(expr.default, target, seen)
+          when MemoryRead then references_signal?(expr.addr, target, seen)
+          else false
+          end
+        end
+
         class Expr
           attr_reader :width
 
