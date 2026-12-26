@@ -265,6 +265,18 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   checked an independently authored MLIR hierarchy, failed compilation
   without the tools, and successful tool-free execution of an existing
   payload and the pure Ruby simulator.
+- **SPARC tool selection** — Putting the pinned CIRCT directory before
+  system LLVM made two real image builds fail. The included `llvm-mc`
+  supports only x86. Two additional checks exposed target selection and
+  diagnostic failures, and a fifth caught duplicate probes. The builder
+  now assembles one SPARCV9 instruction to select the first capable tool
+  for a cold build. All seven focused tests passed. Fresh builds of all
+  three benchmark images produced identical boot and program bytes with
+  both search orders. Cached images still need no assembler.
+- **Unpacked runtime** — A clean gem build outside the checkout compiled
+  the packaged IR interpreter with its lock file. A 257-bit ROM worked
+  through MLIR and saved JSON. With an empty `PATH`, the saved payload and
+  Ruby ALU ran and a new design reported the missing pinned compiler.
 
 ## Cost of verification and execution
 

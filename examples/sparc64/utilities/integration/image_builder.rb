@@ -73,17 +73,18 @@ module RHDL
               program_bin_path: program_bin_path
             ) if File.file?(boot_bin_path) && File.file?(program_bin_path)
 
+            assembler = Toolchain.llvm_mc
             FileUtils.mkdir_p(build_dir)
 
             File.write(boot_source_path, boot_source(program))
             File.write(boot_linker_path, boot_linker_script)
-            compile_source(boot_source_path, boot_object_path)
+            compile_source(assembler, boot_source_path, boot_object_path)
             link_object(boot_object_path, boot_linker_path, boot_elf_path)
             objcopy_binary(boot_elf_path, boot_bin_path)
 
             File.write(program_source_path, program_source(program))
             File.write(program_linker_path, program_linker_script)
-            compile_source(program_source_path, program_object_path)
+            compile_source(assembler, program_source_path, program_object_path)
             link_object(program_object_path, program_linker_path, program_elf_path)
             objcopy_binary(program_elf_path, program_bin_path)
 
@@ -118,11 +119,10 @@ module RHDL
             ].join("\n"))
           end
 
-          def compile_source(source_path, object_path)
+          def compile_source(assembler, source_path, object_path)
             run!(
-              Toolchain.llvm_mc,
-              '-triple=sparcv9-unknown-none-elf',
-              '-filetype=obj',
+              assembler,
+              *Toolchain::MC_FLAGS,
               source_path,
               '-o',
               object_path

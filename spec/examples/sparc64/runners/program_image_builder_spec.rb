@@ -58,6 +58,8 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ProgramImageBuilder do
     skip 'llvm-objcopy not available' unless RHDL::Examples::SPARC64::Integration::Toolchain.which('llvm-objcopy')
 
     program = RHDL::Examples::SPARC64::Integration::Programs.fetch(:prime_sieve)
+    # One target probe serves both source files. A cache hit needs no tools.
+    expect(RHDL::Examples::SPARC64::Integration::Toolchain).to receive(:llvm_mc).once.and_call_original
     first = builder.build(program)
     second = builder.build(program)
 

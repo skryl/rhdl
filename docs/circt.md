@@ -124,10 +124,11 @@ and verify the precompiled browser runtimes when a design changes.
 ## Verify the transition
 
 Use a checkout with its submodules initialized. The HDL checks use
-Verilator, GHDL, Arcilator, LLVM and a C++ compiler. For SPARC64, check
-that `llvm-mc --version` lists the SPARC target and that `llvm-objcopy`
-and `ld.lld` are on `PATH`. Use Rust stable for native compilation and
-Bun for the browser tests.
+Verilator, GHDL, Arcilator, LLVM and a C++ compiler. For SPARC64, put
+`llvm-objcopy`, `ld.lld` and a SPARCV9-capable `llvm-mc` on `PATH`.
+The image builder checks assemblers in path order and skips host-only
+copies such as the one in the Linux CIRCT distribution. Use Rust stable
+for native compilation and Bun for the browser tests.
 
 ```bash
 git submodule update --init --recursive
