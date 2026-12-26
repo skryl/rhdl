@@ -400,7 +400,7 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 
 ## Cost of verification and execution
 
-Compared `002c650` with `e46084f1` on Linux x86-64, Ruby 3.3.9 and
+Compared `002c650` with `e44670f7` on Linux x86-64, Ruby 3.3.9 and
 Rust 1.101.0, using the same Cargo dependencies for both. Each design
 ran in 12 pairs of fresh Ruby processes with alternating order, a fresh
 temporary directory per process and the same CPU affinity. Other tests
@@ -410,39 +410,44 @@ from that memory figure.
 
 | Design | Revision | Cold export | Warm export | First native load | Cached load | 100k ticks | Peak MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Counter | Before | 13.0 | 2.8 | 170.7 | 0.82 | 48.7 | 35.4 |
-| Counter | After | 342.5 | 7.0 | 132.3 | 0.54 | 1.7 | 34.0 |
-| 8-bit CPU | Before | 167.9 | 146.6 | 372.9 | 15.37 | 945.8 | 41.2 |
-| 8-bit CPU | After | 597.6 | 68.9 | 422.0 | 10.13 | 23.6 | 39.9 |
-| MOS6502 | Before | 1003.9 | 740.4 | 2784.8 | 90.92 | 308.6 | 67.1 |
-| MOS6502 | After | 1323.9 | 513.8 | 2665.5 | 65.65 | 84.3 | 68.9 |
+| Counter | Before | 14.5 | 2.50 | 285.7 | 0.68 | 65.3 | 35.3 |
+| Counter | After | 577.5 | 2.54 | 233.7 | 0.68 | 2.2 | 34.2 |
+| 8-bit CPU | Before | 215.6 | 205.1 | 638.2 | 13.86 | 908.4 | 41.2 |
+| 8-bit CPU | After | 802.6 | 84.1 | 756.2 | 11.08 | 24.2 | 39.4 |
+| MOS6502 | Before | 1,073.1 | 1,013.2 | 3,621.9 | 109.33 | 297.9 | 67.1 |
+| MOS6502 | After | 1,885.9 | 594.0 | 4,040.8 | 79.18 | 107.7 | 66.7 |
 
 Export calls `to_mlir_hierarchy` and
 `IR.sim_json(klass.to_flat_circt_nodes, backend: :compiler)`.
 Each process checked deterministic output over five warm exports.
 The first load used `IR::Simulator.new` with the JSON and compiler backend.
 Three more loads reused the compiled library. The tick benchmark resets
-before each of five batches of 100,000 ticks. It measures synthetic
-stepping, not instruction throughput or boot speed.
+before each of five batches of 100,000 ticks. These figures measure
+synthetic stepping. The system checks above cover boot behavior.
 
 | Design | MLIR bytes before | MLIR bytes after | JSON bytes before | JSON bytes after |
 | --- | ---: | ---: | ---: | ---: |
-| Counter | 1,503 | 1,452 | 2,494 | 2,494 |
-| 8-bit CPU | 67,857 | 58,474 | 93,067 | 81,291 |
-| MOS6502 | 497,807 | 497,144 | 510,073 | 512,459 |
+| Counter | 1,503 | 1,352 | 2,494 | 2,561 |
+| 8-bit CPU | 67,857 | 57,969 | 93,067 | 82,272 |
+| MOS6502 | 497,807 | 495,626 | 510,073 | 513,395 |
 
-Three regressions exceeded 10% in these runs.
+### Investigating regressions above 10%
 
-- **Cold export** — Version checking and emitting verified bytecode
-  cost 185 ms and 173 ms respectively on Counter in 16 separate trials.
-  This explains most of the initial cost. Reuse the verified `Design`
-  across consumers. The version and content checks are cached per process.
-- **Warm Counter export** — The first five iterations were noisy. In two
-  further runs of 201 exports per version with reversed order, the medians
-  improved from 3.45 and 3.42 ms to 2.16 and 2.24 ms. Reusing one design
-  measured 1.09 and 0.74 ms. The larger designs improved in both cases.
-- **First 8-bit CPU load** — The generated Rust source shrank from 26,427
-  to 22,431 bytes. Compiling it directly with identical flags in 40
-  alternating pairs took 285 and 311 ms. Keep the optimized build for
-  long runs and reuse the compiled library. Cached loads improved for
-  all three designs.
+- **Cold export** took longer on all three examples. For Counter, 24
+  trials with the same tools gave medians of 215 ms for the version
+  check and 203 ms for verification and bytecode emission. The pinned
+  tool and verified content are cached within a process. Reuse the
+  verified `Design` across consumers to avoid rebuilding the hierarchy.
+  Counter's warm time was essentially unchanged. The other two warm
+  exports were 59% and 41% faster.
+- **First native load** rose by 18% for the 8-bit CPU and 12% for
+  MOS6502 in the first series. A second set of 12 fresh pairs measured
+  both elapsed time and CPU time, including child processes. The
+  8-bit CPU took 507 and 518 ms elapsed, with 409 and 404 ms of total
+  CPU time. MOS6502 took 3,520 and 3,222 ms elapsed, with 2,692 and
+  2,564 ms of total CPU time. Neither increase repeated.
+- **Generated code** was compiled separately with identical flags in
+  40 alternating pairs per design. Median Rust compiler CPU time was
+  132 and 136 ms for Counter, 379 and 404 ms for the 8-bit CPU and
+  2,435 and 2,453 ms for MOS6502. All were within 7%. The measured
+  stepping gains support keeping the optimized compilation settings.
