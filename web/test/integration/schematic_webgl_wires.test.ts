@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {
   createStaticServer,
   resolveWebRoot,
-  serverBaseUrl
+  serverBaseUrl,
+  waitForApple2Startup
 } from './browser_test_harness';
 
 const WEBGL_LAUNCH_ARGS = ['--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
@@ -66,6 +67,9 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
   });
 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
+  // Playwright checks button stability across rendered frames. On software
+  // WebGL those frames need the same budget as the panel and canvas below.
+  page.setDefaultTimeout(120000);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
 
@@ -152,13 +156,7 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
   });
 
   await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#simStatus', { timeout: 20000 });
-
-  await page.click('#loadRunnerBtn');
-  await page.waitForFunction(() => {
-    const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('Apple II System Runner');
-  }, null, { timeout: 120000 });
+  await waitForApple2Startup(page);
 
   await page.click('[data-tab="componentGraphTab"]');
   await page.waitForFunction(() => {

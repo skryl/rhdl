@@ -5,7 +5,8 @@ import type { Page } from 'playwright';
 import {
   createStaticServer,
   resolveWebRoot,
-  serverBaseUrl
+  serverBaseUrl,
+  waitForApple2Startup
 } from './browser_test_harness';
 
 const BENIGN_PAGE_ERRORS = [
@@ -109,13 +110,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   });
 
   await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#simStatus', { timeout: 20000 });
-
-  await page.click('#loadRunnerBtn');
-  await page.waitForFunction(() => {
-    const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('Apple II System Runner');
-  }, null, { timeout: 120000 });
+  await waitForApple2Startup(page);
 
   let point: CanvasPoint | null = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {

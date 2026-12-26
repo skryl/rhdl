@@ -367,6 +367,21 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   program drew alternating shades on every row. Both the saved-core
   Arcilator runner and the native compiler completed two frames and
   returned the expected values at all 23,040 pixel positions.
+- **Web assets** — The reset and mixed-width changes required a new
+  interpreter and five compiler binaries. Two successive builds matched
+  across all ten simulators and the stamp. The web check executed each
+  bundled simulator, including the pulse that failed on the previous
+  interpreter. TypeScript and the 416 web unit tests passed. A schematic
+  test tried to reload the default runner during startup. Waiting for
+  Apple II initialization and using the same rendering budget for WebGL
+  controls and the canvas fixed the failure. The 16 browser scenarios
+  that use the standard bundle passed, including xv6 shell input. Two
+  optional mruby tests returned early when the assets were missing.
+- **Packaging** — An unpacked gem built its own interpreter and ran the
+  257-bit memory from both MLIR and a saved payload. With an empty
+  `PATH`, the saved payload and pure Ruby ALU ran while a new design
+  requested the pinned compiler. The independent review passed its 79
+  checks, covering 90 simulator inputs and 1, 57 and 73 exported files.
 
 ## Cost of verification and execution
 

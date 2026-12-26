@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
+import type { Page } from 'playwright';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -73,6 +74,17 @@ export async function createStaticServer(rootDir: string): Promise<Server> {
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   return server;
+}
+
+// The default Apple II preset loads on startup. The status element exists
+// before the simulator is ready, and reloading it replaces the active graph.
+export async function waitForApple2Startup(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const status = document.querySelector('#runnerStatus')?.textContent || '';
+    return status.includes('Apple II System Runner')
+      && !!document.querySelector('#runnerSelect:enabled')
+      && !!document.querySelector('#loadRunnerBtn:enabled');
+  }, null, { timeout: 120000 });
 }
 
 export function serverBaseUrl(server: Server): string {
