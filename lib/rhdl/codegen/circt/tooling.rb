@@ -343,10 +343,17 @@ module RHDL
             prepared[:hwseq_mlir_path]
         end
 
+        def validate_verilog_export_tool!(tool)
+          return if tool_basename(tool) == DEFAULT_VERILOG_EXPORT_TOOL
+
+          raise ArgumentError, 'Verilog export requires firtool from the pinned CIRCT release'
+        end
+
         def circt_mlir_to_verilog(mlir_path:, out_path:, tool: DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [], input_format: nil, split: false)
-          unless tool_basename(tool) == DEFAULT_VERILOG_EXPORT_TOOL
-            return failed_result(tool: tool, out_path: out_path, cmd: [tool],
-                                 stderr: 'Verilog export requires firtool from the pinned CIRCT release')
+          begin
+            validate_verilog_export_tool!(tool)
+          rescue ArgumentError => e
+            return failed_result(tool: tool, out_path: out_path, cmd: [tool], stderr: e.message)
           end
 
           cmd = mlir_export_command(

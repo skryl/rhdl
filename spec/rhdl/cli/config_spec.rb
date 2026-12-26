@@ -158,7 +158,9 @@ RSpec.describe RHDL::CLI::Config do
       described_class::EXAMPLE_COMPONENTS.each do |_key, (require_path, class_name)|
         expect(require_path).to be_a(String)
         expect(class_name).to be_a(String)
-        expect(class_name).to include('MOS6502::')
+        expect(File.file?(File.join(described_class.project_root, "#{require_path}.rb"))).to be(true)
+        expected = require_path.start_with?('examples/8bit/') ? 'RHDL::HDL::CPU::' : 'RHDL::Examples::MOS6502::'
+        expect(class_name).to start_with(expected)
       end
     end
 

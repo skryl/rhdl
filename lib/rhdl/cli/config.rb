@@ -206,6 +206,9 @@ module RHDL
 
       # Example components with to_verilog methods
       EXAMPLE_COMPONENTS = {
+        'cpu/cpu' => ['examples/8bit/hdl/cpu/cpu', 'RHDL::HDL::CPU::CPU'],
+        'cpu/control_unit' => ['examples/8bit/hdl/cpu/control_unit', 'RHDL::HDL::CPU::ControlUnit'],
+        'cpu/instruction_decoder' => ['examples/8bit/hdl/cpu/instruction_decoder', 'RHDL::HDL::CPU::InstructionDecoder'],
         'mos6502/mos6502_registers' => ['examples/mos6502/hdl/registers/registers', 'RHDL::Examples::MOS6502::Registers'],
         'mos6502/mos6502_stack_pointer' => ['examples/mos6502/hdl/registers/stack_pointer', 'RHDL::Examples::MOS6502::StackPointer'],
         'mos6502/mos6502_program_counter' => ['examples/mos6502/hdl/registers/program_counter', 'RHDL::Examples::MOS6502::ProgramCounter'],

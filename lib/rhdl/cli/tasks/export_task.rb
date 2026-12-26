@@ -25,7 +25,9 @@ module RHDL
         def export_all
           require 'rhdl'
 
-          ensure_dir(Config.verilog_dir)
+          validate_batch!
+          out_dir = options[:out] || Config.verilog_dir
+          ensure_dir(out_dir)
           exported_count = 0
           failures = []
 
@@ -33,17 +35,19 @@ module RHDL
           if %w[all lib].include?(options[:scope] || 'all')
             puts "Exporting lib/ components..."
             components = RHDL::Codegen.list_components
+            example_names = Config::EXAMPLE_COMPONENTS.values.map(&:last)
 
             components.each do |info|
               component = info[:class]
-              # ObjectSpace also contains imported designs and examples
-              # loaded by other commands. Export those only when requested.
+              # Explicit examples include the 8-bit CPU, which still lives
+              # under RHDL::HDL. Emit those only in the examples scope.
               next unless component.name.to_s.start_with?('RHDL::HDL::')
+              next if example_names.include?(component.name)
 
               relative_path = info[:relative_path]
 
               begin
-                verilog_file = File.join(Config.verilog_dir, "#{relative_path}.v")
+                verilog_file = File.join(out_dir, "#{relative_path}.v")
                 write_component_verilog(component, verilog_file)
                 puts_ok(component.name)
                 exported_count += 1
@@ -63,7 +67,7 @@ module RHDL
                 require File.join(Config.project_root, require_path)
                 component = class_name.split('::').inject(Object) { |o, c| o.const_get(c) }
 
-                verilog_file = File.join(Config.verilog_dir, "#{relative_path}.v")
+                verilog_file = File.join(out_dir, "#{relative_path}.v")
                 write_component_verilog(component, verilog_file)
                 puts_ok(class_name)
                 exported_count += 1
@@ -74,7 +78,7 @@ module RHDL
             end
           end
 
-          puts "\nExported #{exported_count} components to: #{Config.verilog_dir}"
+          puts "\nExported #{exported_count} components to: #{out_dir}"
           unless failures.empty?
             raise "Verilog export failed for #{failures.size} component(s)\n#{failures.join("\n")}"
           end
@@ -117,6 +121,23 @@ module RHDL
         end
 
         private
+
+        # Fail once for a missing compiler or exporter. Per-module errors
+        # still include every affected component in the batch summary.
+        def validate_batch!
+          lang = options[:lang]
+          if lang && lang != 'verilog'
+            raise ArgumentError, "Unknown language: #{lang}. Only 'verilog' is supported."
+          end
+
+          begin
+            RHDL::Codegen::CIRCT::Tooling.validate_verilog_export_tool!(export_tool)
+            RHDL::Codegen::CIRCT::Verifier.require_tool!(export_tool)
+            RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
+          rescue ArgumentError, RuntimeError => e
+            raise "Verilog export failed. Exported 0 components. #{e.message}"
+          end
+        end
 
         def write_component_verilog(component_class, path, top_name: nil)
           verilog = generate_component_verilog(component_class, top_name: top_name)

@@ -222,20 +222,18 @@ module RHDL
 
       # Component discovery and batch codegen
 
-      # Find all classes that are exportable (DSL or HDL with behavior blocks)
+      # Find named DSL classes and HDL components with hardware declarations.
       def discover_components
-        dsl_components = ObjectSpace.each_object(Class).select do |klass|
-          klass.included_modules.include?(RHDL::DSL) && klass != RHDL::Component
-        end
+        # A sequential block, memory or child hierarchy can define the
+        # whole module. Such components need no combinational behavior block.
+        definitions = %i[behavior_defined? sequential_defined? memory_dsl_defined? structure_defined?]
+        ObjectSpace.each_object(Class).select do |klass|
+          next false if klass == RHDL::Component || klass.name.nil?
+          next true if klass.included_modules.include?(RHDL::DSL)
 
-        # Also find HDL Component subclasses with behavior blocks
-        hdl_components = ObjectSpace.each_object(Class).select do |klass|
           klass < RHDL::Sim::Component &&
-            klass.respond_to?(:behavior_defined?) &&
-            klass.behavior_defined?
+            definitions.any? { |method| klass.respond_to?(method) && klass.public_send(method) }
         end
-
-        (dsl_components + hdl_components).uniq
       end
 
       # Export all discovered components to Verilog

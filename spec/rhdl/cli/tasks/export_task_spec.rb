@@ -117,6 +117,7 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
       allow(RHDL::Codegen).to receive(:list_components).and_return([
         { class: RHDL::HDL::NotGate, relative_path: 'not_gate' },
         { class: example_component, relative_path: 'examples/export_fixture' },
+        { class: RHDL::HDL::CPU::CPU, relative_path: 'cpu/cpu' },
         { class: RHDL::SpecFixtures::ExportTaskDummy, relative_path: 'export_task_dummy' }
       ])
       allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(temp_dir)
@@ -125,6 +126,40 @@ RSpec.describe RHDL::CLI::Tasks::ExportTask do
       described_class.new(all: true, scope: 'lib').run
 
       expect(Dir.glob('**/*.v', base: temp_dir)).to eq(['not_gate.v'])
+    end
+
+    it 'rejects the wrong language before generating any modules' do
+      task = described_class.new(all: true, scope: 'lib', out: temp_dir, lang: 'vhdl')
+      expect(RHDL::Codegen).not_to receive(:verilog_via_circt)
+      expect { task.run }.to raise_error(ArgumentError, /Unknown language/)
+    end
+
+    it 'reports an unavailable firtool once before compiling the batch' do
+      task = described_class.new(all: true, scope: 'lib', out: temp_dir, tool: File.join(temp_dir, 'firtool'))
+      expect(RHDL::Codegen).not_to receive(:verilog_via_circt)
+      expect { task.run }.to raise_error(RuntimeError, /Exported 0 components.*firtool/)
+    end
+
+    it 'writes a library batch under the explicit output directory' do
+      fallback = File.join(temp_dir, 'default')
+      requested = File.join(temp_dir, 'requested')
+      allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(fallback)
+      allow(RHDL::Codegen).to receive(:verilog_via_circt).and_return("module generated; endmodule")
+      described_class.new(all: true, scope: 'lib', out: requested).run
+
+      expect(Dir.glob('**/*.v', base: requested)).to contain_exactly('and_gate.v', 'not_gate.v')
+      expect(Dir.exist?(fallback)).to be(false)
+    end
+
+    it 'exports the 8-bit CPU with the examples under the same paths used by a full batch' do
+      fallback = File.join(temp_dir, 'default')
+      allow(RHDL::CLI::Config).to receive(:verilog_dir).and_return(fallback)
+      allow(RHDL::Codegen).to receive(:verilog_via_circt).and_return("module generated; endmodule")
+      described_class.new(all: true, scope: 'examples', out: temp_dir).run
+      expect(Dir.glob('cpu/*.v', base: temp_dir)).to contain_exactly(
+        'cpu/cpu.v', 'cpu/control_unit.v', 'cpu/instruction_decoder.v'
+      )
+      expect(Dir.exist?(fallback)).to be(false)
     end
 
     it 'exports lib components when scope includes lib' do

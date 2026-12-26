@@ -17,14 +17,8 @@ RSpec.describe 'rhdl export executable', timeout: 60 do
 
   it 'returns a failure if components fail in a batch' do
     Dir.mktmpdir do |dir|
-      # Set the output path explicitly to keep this test independent of the checkout.
-      script = <<~'RB'
-        require 'rhdl/cli/config'
-        RHDL::CLI::Config.instance_variable_set(:@verilog_dir, ARGV.shift)
-        load 'exe/rhdl'
-      RB
-      out, err, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, dir,
-                                       'export', '--all', '--scope', 'lib', '--tool', File.join(dir, 'absent'))
+      out, err, status = Open3.capture3(RbConfig.ruby, '-Ilib', 'exe/rhdl', 'export',
+                                       '--all', '--scope', 'lib', '--out', dir, '--tool', File.join(dir, 'absent'))
       expect(status.success?).to be(false)
       expect(out + err).to include('Exported 0 components', 'failed')
     end

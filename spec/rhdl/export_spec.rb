@@ -39,6 +39,21 @@ RSpec.describe RHDL::Codegen do
       expect(components).to include(ExportTestCounter)
     end
 
+    it 'includes memory, sequential and structural designs without a behavior block' do
+      board = stub_const('ExportTestBoard', Class.new(RHDL::HDL::Component))
+      board.input :a
+      board.output :y
+      board.instance :inv, RHDL::HDL::NotGate
+      board.port :a => [:inv, :a]
+      board.port [:inv, :y] => :y
+
+      classes = described_class.list_components.map { |entry| entry.fetch(:class) }
+      expect(classes).to include(
+        board, RHDL::HDL::RAM, RHDL::HDL::ROM, RHDL::HDL::DualPortRAM, RHDL::HDL::RegisterFile,
+        RHDL::HDL::Register, RHDL::HDL::RegisterLoad, RHDL::HDL::ProgramCounter
+      )
+    end
+
     it 'excludes RHDL::Component base class' do
       components = RHDL::Codegen.discover_components
       expect(components).not_to include(RHDL::Component)

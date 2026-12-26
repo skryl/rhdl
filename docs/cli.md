@@ -243,16 +243,13 @@ rhdl export [options] [ComponentRef]
 # Export all components to Verilog
 rhdl export --all
 
-# Export only lib/ components
-rhdl export --all --scope lib
+# Write library components to a separate directory
+rhdl export --all --scope lib --out ./library
 
 # Export only examples/ components
 rhdl export --all --scope examples
 
 # Export a single component
-rhdl export --lang verilog --out ./output RHDL::HDL::Counter
-
-# Export via CIRCT MLIR + external tooling
 rhdl export --lang verilog --out ./output RHDL::HDL::Counter
 
 # Export via firtool explicitly
@@ -265,24 +262,26 @@ rhdl export --lang verilog --out ./output --top my_counter RHDL::HDL::Counter
 rhdl export --clean
 ```
 
-### Output Directory Structure
+### Output directory
 
-```
+Batch export defaults to `export/verilog/`. Pass `--out DIR` to choose a
+different destination. The `lib` scope includes combinational, sequential
+and memory components. The `examples` scope includes the 8-bit CPU and
+the selected MOS 6502 modules. A full batch uses the same relative paths
+as the two scopes.
+
+```text
 export/verilog/
-├── gates/
-│   ├── and_gate.v
-│   ├── or_gate.v
-│   └── ...
-├── sequential/
-│   ├── counter.v
-│   ├── register.v
-│   └── ...
-├── arithmetic/
-│   ├── alu.v
-│   └── ...
+├── and_gate.v
+├── counter.v
+├── ram.v
+├── register_load.v
+├── cpu/
+│   ├── cpu.v
+│   └── instruction_decoder.v
 └── mos6502/
     ├── mos6502_alu.v
-    └── ...
+    └── mos6502_memory.v
 ```
 
 ---
