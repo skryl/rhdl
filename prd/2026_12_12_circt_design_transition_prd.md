@@ -626,10 +626,30 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   finished without a fault or timeout. Three imports produced identical
   Ruby files, raw and normalized MLIR and runtime JSON. The separate
   Ruby-only export matched the normalized MLIR byte for byte.
-- [ ] Repeat the import, runner, integration and new multicore tests.
-  Track single-core behavior independently of the new multicore mode.
+- [x] Repeat the import, runner, integration and new multicore tests.
+  The run logs cover all 628 distinct SPARC64 examples in the current
+  manifest, including 507 import, 84 runner and 37 integration tests.
+  Eight tests exercise the opt-in dual-core path. The four variants
+  of the ordinary 489-module W1 optimization matrix imported and raised
+  the staged design, exported MLIR and compiled it with both backends.
+  All four native compilations reported MLIR as the effective input.
+  This path allows imported operations to be reused. The separate
+  490-module fast-boot tests above require Ruby-only elaboration.
+- [ ] Check the four matrix exports with operation reuse disabled.
+  Compare the generated hierarchy and optimized output, then verify
+  the backend inputs if the stronger check changes any of them.
 
 ### Release checks from the documented entry points
+
+- [x] Check runner startup and the complete browser suite. After the
+  terminal test caught an enabled button with no handler, the startup
+  fix passed all 14 required Chromium checks in
+  [CI on `c26a619a`](https://github.com/skryl/rhdl/actions/runs/52081874589).
+  All 6,084 default Ruby examples, 55 Rust tests and 510 Bun tests
+  also passed. A local run at `337cbc9b` passed all 30 Chromium cases
+  across 21 files, including the two xv6 shell boots. All 107 opt-in
+  library examples passed on a fresh run with the exact names and
+  occurrence counts from discovery.
 
 - [x] Verify the updated web worker and Game Boy builds with the compiler
   changes. [CI on `106e086b`](https://github.com/skryl/rhdl/actions/runs/52077223417)

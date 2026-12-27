@@ -126,8 +126,10 @@ The output includes individual samples so scheduling delays are visible.
 #### Checking live Game Boy presentation
 
 The [live benchmark](../web/bench/gameboy_live_bench.ts) drives the focused
-Game Boy canvas with Right, Down and Right from Level 1. Include the
-production bundle and Chromium prerequisites above.
+Game Boy canvas with Right, Down and Right from Level 1. It uses the
+ordinary **I/O** tab with its live debugger, tracing off and the other
+panels hidden. Include the production bundle and Chromium prerequisites
+above.
 
 ```bash
 bundle exec rake web:check
@@ -135,7 +137,7 @@ bundle exec rake web:check
 (cd web && bun run bench:gameboy:live 600 24 native)
 ```
 
-The first command measures 180 complete frame periods following 24 warmup
+The first benchmark measures 180 complete frame periods following 24 warmup
 periods and requires 30 FPS. The second checks at least 600 periods at
 native DMG pace. It requires at least 60 direct frames/s of clock headroom
 and a live time within one refresh of the physical DMG clock. At
@@ -197,6 +199,22 @@ A later run with optimized live counters delivered **59.41 FPS** on the
 same three-CPU setup. Scheduled Verilator alone ran at 114.05 FPS. The
 browser presented all 600 new frames once each and took 54 ms longer
 than the DMG clock allows. That exceeds the one-frame timing tolerance.
+
+Three repeats on the integrated build at `337cbc9b` delivered **59.80,
+59.51 and 58.83 FPS**. The first passed the native timing check. The
+other two finished 37 and 153 ms late. All 1,800 new frames appeared
+once each. The three replays per trial matched every LCD image, frame
+ID, program counter and button sample. The results show that this host
+can reach native speed, with variation between runs.
+
+The [panel activity test](../web/test/integration/renderer_visibility.test.ts)
+checks the cost of live signal and wire updates separately. It counts
+draws, DOM updates, geometry copies and display requests, and exercises
+both trace settings. Run it from `web/` after building the simulator.
+
+```bash
+RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
+```
 
 ## Backend Selection Guide
 
