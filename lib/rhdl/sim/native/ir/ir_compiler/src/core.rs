@@ -3262,18 +3262,32 @@ mod tests {
     #[test]
     #[cfg(not(feature = "aot"))]
     fn generated_tick_settles_a_reset_chain_even_when_the_clock_is_low() {
-        let mlir = r#"
-hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
-  %clock = seq.to_clock %clk
-  %one = hw.constant true
-  %zero = hw.constant false
-  %clear = hw.constant 42 : i8
-  %state = seq.firreg %state clock %clock reset async %active, %clear preset 0xB : i8
-  %active = seq.firreg %zero clock %clock reset async %rst, %one preset 0x0 : i1
-  hw.output %state : i8
-}
-"#;
-        let mut core = CoreSimulator::new(mlir).unwrap();
+        let fixture = serde_json::json!({
+            "circt_json_version": 1, "modules": [{
+                "name": "chain",
+                "ports": [
+                    {"name": "clk", "direction": "in", "width": 1},
+                    {"name": "rst", "direction": "in", "width": 1},
+                    {"name": "y", "direction": "out", "width": 8}
+                ],
+                "regs": [
+                    {"name": "state", "width": 8, "reset_value": 11},
+                    {"name": "active", "width": 1, "reset_value": 0}
+                ],
+                "assigns": [{"target": "y", "expr": {"kind": "signal", "name": "state", "width": 8}}],
+                "processes": [
+                    {"name": "data", "clocked": true, "clock": "clk",
+                     "async_reset": {"signal": "active", "values": {"state": 42}},
+                     "statements": [{"kind": "seq_assign", "target": "state",
+                         "expr": {"kind": "signal", "name": "state", "width": 8}}]},
+                    {"name": "enable", "clocked": true, "clock": "clk",
+                     "async_reset": {"signal": "rst", "values": {"active": 1}},
+                     "statements": [{"kind": "seq_assign", "target": "active",
+                         "expr": {"kind": "literal", "value": 0, "width": 1}}]}
+                ]
+            }]
+        });
+        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();
         let code = core.generate_core_code(true);
         core.compile_code(&code).unwrap();
         assert!(core.compiled_tick().is_some());
@@ -3290,16 +3304,30 @@ hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
     #[test]
     #[cfg(not(feature = "aot"))]
     fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {
-        let mlir = r#"
-hw.module @slices(in %clk: i1, in %word: i257, out previous: i8, out current: i257) {
-  %clock = seq.to_clock %clk
-  %wide = seq.compreg %word, %clock : i257
-  %byte = comb.extract %wide from 200 : (i257) -> i8
-  %saved = seq.compreg %byte, %clock : i8
-  hw.output %saved, %wide : i8, i257
-}
-"#;
-        let mut core = CoreSimulator::new(mlir).unwrap();
+        let fixture = serde_json::json!({
+            "circt_json_version": 1, "modules": [{
+                "name": "slices",
+                "ports": [
+                    {"name": "clk", "direction": "in", "width": 1},
+                    {"name": "word", "direction": "in", "width": 257},
+                    {"name": "previous", "direction": "out", "width": 8},
+                    {"name": "current", "direction": "out", "width": 257}
+                ],
+                "regs": [{"name": "wide", "width": 257}, {"name": "saved", "width": 8}],
+                "assigns": [
+                    {"target": "previous", "expr": {"kind": "signal", "name": "saved", "width": 8}},
+                    {"target": "current", "expr": {"kind": "signal", "name": "wide", "width": 257}}
+                ],
+                "processes": [{"name": "sample", "clocked": true, "clock": "clk", "statements": [
+                    {"kind": "seq_assign", "target": "wide",
+                     "expr": {"kind": "signal", "name": "word", "width": 257}},
+                    {"kind": "seq_assign", "target": "saved",
+                     "expr": {"kind": "slice", "range_begin": 200, "range_end": 208, "width": 8,
+                              "base": {"kind": "signal", "name": "wide", "width": 257}}}
+                ]}]
+            }]
+        });
+        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();
         let code = core.generate_core_code(false);
         core.compile_code(&code).unwrap();
         assert!(core.compiled_sample_fn.is_some());
