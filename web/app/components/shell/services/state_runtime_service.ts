@@ -67,6 +67,8 @@ export function createShellStateRuntimeService({
 
   function setActiveTab(tabId: unknown) {
     setActiveTabState(tabId);
+    dom.gameboyPanel?.sync(runtime.gameboy ?? null, state.running, tabId === 'ioTab',
+      runtime.throughput?.cyclesPerSecond);
     for (const btn of dom.tabButtons) {
       const selected = btn.dataset.tab === tabId;
       btn.classList.toggle('active', selected);

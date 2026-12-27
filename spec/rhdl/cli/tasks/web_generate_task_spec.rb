@@ -5,6 +5,28 @@ require 'rhdl/cli'
 require 'rhdl/codegen'
 
 RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
+  it 'packages the handwritten Game Boy runner with its DMG boot and Prince of Persia cartridge' do
+    preset = described_class.new.send(:runner_configs).find { |config| config[:id] == 'gameboy' }.fetch(:preset)
+    expect(preset['preferredBackend']).to eq('verilator')
+    %w[arcilator verilator].each do |backend|
+      binary = "gameboy_#{backend}.wasm"
+      expect(preset["#{backend}WasmPath"]).to eq("./assets/pkg/#{binary}")
+      expect(described_class::AUXILIARY_WASM).to include(binary)
+    end
+    expect(preset.dig('io', 'api')).to eq('gameboy')
+    expect(preset.dig('io', 'display', 'mode')).to eq('gameboy')
+    expect(preset.dig('io', 'keyboard', 'mode')).to eq('joypad')
+    paths = [preset.dig('defaultBin', 'path'), preset.dig('io', 'rom', 'path')]
+    %w[dmg_boot.bin pop.gb].zip(paths).each do |name, path|
+      expect(path).to eq("./assets/fixtures/gameboy/roms/#{name}")
+      source = File.join(described_class::PROJECT_ROOT, 'examples/gameboy/software/roms', name)
+      expect(File).to exist(source)
+      expect(described_class::DEFAULT_BIN_ASSETS).to include(
+        src: source, dst: File.expand_path(path, described_class::WEB_ROOT)
+      )
+    end
+  end
+
   describe '#run' do
     it 'generates the current runner assets before building missing wasm' do
       task = described_class.new
@@ -81,7 +103,7 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
         common = File.join(dir, 'common', 'runtime_frontend.rs')
         FileUtils.mkdir_p(File.dirname(common))
         binary = File.join(dir, 'test.wasm')
-        aux = %w[apple2_arcilator apple2_verilator riscv_arcilator riscv_verilator].map do |name|
+        aux = %w[apple2_arcilator apple2_verilator gameboy_arcilator gameboy_verilator riscv_arcilator riscv_verilator].map do |name|
           File.join(dir, "#{name}.wasm")
         end
         allow(task).to receive(:runner_exports).and_return([])
@@ -293,6 +315,7 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
       )
       expect(task).to receive(:build_arcilator_wasm)
       expect(task).to receive(:build_verilator_wasm)
+      expect(task).to receive(:build_gameboy_wasm).and_return(true)
 
       task.send(:build_wasm_backends)
     end

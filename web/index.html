@@ -183,6 +183,7 @@ rhdl-app-shell {
         </div>
 
         <section id="ioTab" class="tab-panel active">
+          <rhdl-gameboy id="gameboyPanel" hidden></rhdl-gameboy>
           <div class="io-layout">
             <section class="subpanel io-display-panel">
               <h2>Display</h2>
@@ -206,7 +207,7 @@ rhdl-app-shell {
               <p id="apple2SpeakerToggles" class="status">Speaker toggles: -</p>
             </section>
 
-            <section class="subpanel">
+            <section class="subpanel io-keyboard-panel">
               <h2>Keyboard</h2>
               <div class="row">
                 <input id="apple2KeyInput" type="text" maxlength="1" placeholder="key" />

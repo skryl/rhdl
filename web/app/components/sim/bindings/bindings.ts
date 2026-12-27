@@ -1,3 +1,5 @@
+import { startSimulation } from '../services/loop_runtime_service';
+import type { GameBoyAction } from '../../gameboy/ui/panel';
 import { createListenerGroup } from '../../../core/bindings/listener_group';
 
 export function bindSimBindings({
@@ -21,8 +23,56 @@ export function bindSimBindings({
     sim.initializeSimulator();
   });
 
+  function finishReset(traceEnabled: boolean) {
+    sim.initializeTrace({ enabled: traceEnabled });
+    watch.refreshTable();
+    apple2.refreshScreen();
+    apple2.refreshDebug();
+    apple2.refreshMemoryView();
+    if (components.isTabActive()) {
+      components.refreshActiveTab();
+    }
+    apple2.updateSpeakerAudio(0, 0);
+    sim.refreshStatus();
+  }
+
+  function restartGameBoy(action: GameBoyAction, run: boolean) {
+    const board = runtime.gameboy;
+    if (!board) return;
+    try {
+      const traceEnabled = runtime.sim.trace_enabled();
+      if (action.kind === 'insert') board.insert(action.name, action.bytes);
+      else if (action.kind === 'default') board.useDefault();
+      else board.restart(action.kind === 'start' ? action.start : undefined);
+      if (!run) store.setRunningState(false);
+      store.setCycleState(board.startDots);
+      store.setUiCyclesPendingState(0);
+      sim.resetThroughputSampling?.();
+      finishReset(traceEnabled);
+      if (run && !state.running) dom.runBtn.click();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      dom.gameboyPanel.showError(message);
+      log(message);
+    }
+  }
+
+  listeners.on(dom.gameboyPanel, 'gameboy-action', (event: Unsafe) => {
+    if (!runtime.gameboy) return;
+    const action: GameBoyAction = event.detail;
+    if (action.kind === 'toggle') {
+      (state.running ? dom.pauseBtn : dom.runBtn).click();
+    } else {
+      restartGameBoy(action, true);
+    }
+  });
+
   listeners.on(dom.resetBtn, 'click', () => {
     if (!runtime.sim) {
+      return;
+    }
+    if (runtime.gameboy) {
+      restartGameBoy({ kind: 'restart' }, false);
       return;
     }
     const traceEnabled = typeof runtime.sim.trace_enabled === 'function'
@@ -36,16 +86,7 @@ export function bindSimBindings({
       store.setUiCyclesPendingState(0);
       runtime.sim.reset();
     }
-    sim.initializeTrace({ enabled: traceEnabled });
-    watch.refreshTable();
-    apple2.refreshScreen();
-    apple2.refreshDebug();
-    apple2.refreshMemoryView();
-    if (components.isTabActive()) {
-      components.refreshActiveTab();
-    }
-    apple2.updateSpeakerAudio(0, 0);
-    sim.refreshStatus();
+    finishReset(traceEnabled);
     log('Simulator reset');
   });
 
@@ -54,15 +95,14 @@ export function bindSimBindings({
   });
 
   listeners.on(dom.runBtn, 'click', () => {
-    if (!runtime.sim || state.running) {
-      return;
-    }
-    if (typeof sim.resetThroughputSampling === 'function') {
-      sim.resetThroughputSampling();
-    }
-    store.setRunningState(true);
-    sim.refreshStatus();
-    scheduleFrame(sim.runFrame);
+    startSimulation({
+      runtime, state,
+      resetThroughputSampling: sim.resetThroughputSampling,
+      setRunningState: store.setRunningState,
+      refreshStatus: sim.refreshStatus,
+      requestFrame: scheduleFrame,
+      runFrame: sim.runFrame
+    });
   });
 
   listeners.on(dom.pauseBtn, 'click', () => {

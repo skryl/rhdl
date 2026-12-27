@@ -1,4 +1,6 @@
+import { gameBoySlice } from '../../gameboy/lib/controls';
 import {
+  scheduleRunFrame,
   normalizeApple2KeyCode,
   normalizeUartKeyCode,
   normalizeMappedKeyCode,
@@ -63,7 +65,10 @@ export function createSimLoopRunnerService({
   requireFn('requestFrame', requestFrame);
   requireFn('nowMs', nowMs);
 
+  let lastStatus = -Infinity;
+
   function resetThroughputSampling() {
+    lastStatus = -Infinity;
     if (!runtime.throughput || typeof runtime.throughput !== 'object') {
       runtime.throughput = {};
     }
@@ -250,6 +255,7 @@ export function createSimLoopRunnerService({
     state.apple2.lastCpuResult = result;
     state.apple2.lastSpeakerToggles = speakerToggles;
     state.cycle += cyclesRun;
+    runtime.gameboy?.pad.advance(cyclesRun);
     if (speakerToggles > 0) {
       updateApple2SpeakerAudio(speakerToggles, Math.max(1, cyclesRun));
     }
@@ -275,14 +281,21 @@ export function createSimLoopRunnerService({
     }
 
     const ticks = parseStepTickCount(dom.stepTicks?.value);
+    const board = runtime.gameboy;
+    const generation = board?.generation;
+    if (board && state.running) {
+      setRunningState(false);
+      refreshStatus();
+    }
 
     // Large hardware boots can take minutes. Yield between WASM calls so the
     // page can repaint and the user can reset or switch designs.
-    const controls = [dom.stepBtn, dom.runBtn].filter(control => control && !control.disabled);
+    const controls = (board ? [dom.stepBtn] : [dom.stepBtn, dom.runBtn])
+      .filter(control => control && !control.disabled);
     stepping = true;
     try {
       if (isApple2UiEnabled()) {
-        const batch = 4096;
+        const batch = runtime.gameboy ? 512 : 4096;
         if (ticks > batch) {
           for (const control of controls) control.disabled = true;
         }
@@ -292,6 +305,7 @@ export function createSimLoopRunnerService({
           const cycle = state.cycle;
           await new Promise<void>(resolve => setTimeout(resolve, 0));
           if (runtime.sim !== sim || state.cycle !== cycle) return;
+          if (board && (runtime.gameboy !== board || board.generation !== generation || state.running)) return;
         }
       } else {
         const clk = selectedClock();
@@ -338,8 +352,21 @@ export function createSimLoopRunnerService({
     try {
       if (isApple2UiEnabled()) {
         const before = state.cycle;
-        runApple2Cycles(batch);
+        const board = runtime.gameboy;
+        const start = board ? nowMs() : 0;
+        const count = board ? Math.min(board.slice, batch) : batch;
+        if (board && state.breakpoints?.length) {
+          // A batched call cannot expose an intermediate PC or input level.
+          for (let dot = 0; dot < count; dot++) {
+            runApple2Cycles(1);
+            hit = checkBreakpoints();
+            if (hit) break;
+          }
+        } else {
+          runApple2Cycles(count);
+        }
         cyclesRan = Math.max(0, state.cycle - before);
+        if (board) board.slice = gameBoySlice(cyclesRan, nowMs() - start, batch);
       } else {
         const genericRunResult = executeGenericRunBatch({
           runtime,
@@ -372,7 +399,8 @@ export function createSimLoopRunnerService({
       traceFollowEnabled
     });
 
-    if (shouldRefreshUi) {
+    const updateDebug = shouldRefreshUi || (runtime.gameboy && state.uiCyclesPending >= uiEvery);
+    if (updateDebug) {
       drainTrace();
       refreshWatchTable();
       refreshApple2Screen();
@@ -387,9 +415,13 @@ export function createSimLoopRunnerService({
     }
 
     updateThroughputSampling();
-    refreshStatus();
+    const now = nowMs();
+    if (!runtime.gameboy || updateDebug || now - lastStatus >= 100) {
+      lastStatus = now;
+      refreshStatus();
+    }
     if (state.running) {
-      requestFrame(runFrame);
+      scheduleRunFrame(runtime, requestFrame, runFrame);
     }
   }
 

@@ -71,6 +71,7 @@ web/dist/
 # Web wasm build artifacts
 web/assets/pkg/*
 # Web simulator intermediate build artifacts
+web/build/gameboy/
 web/build/arcilator/*
 !web/build/arcilator/.gitignore
 web/build/verilator/*

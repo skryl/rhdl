@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { setDomProperty } from '../../../core/lib/dom_updates';
 
 class RhdlApple2Debug extends LitElement {
   [key: string]: unknown;
@@ -108,9 +109,6 @@ export function renderApple2DebugRows(dom: Unsafe, rows: unknown, speakerText: u
     element.setData(rows, apple2Enabled);
   }
 
-  if (dom?.apple2SpeakerToggles) {
-    dom.apple2SpeakerToggles.textContent = apple2Enabled
-      ? String(speakerText || 'Speaker toggles: -')
-      : 'Speaker toggles: -';
-  }
+  const label = apple2Enabled ? String(speakerText || 'Speaker toggles: -') : 'Speaker toggles: -';
+  setDomProperty(dom?.apple2SpeakerToggles, 'textContent', label);
 }

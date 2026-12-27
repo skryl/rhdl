@@ -100,6 +100,13 @@ test('loadRunnerPreset runs manual preset initialization path', async () => {
   assert.equal(calls.some(([k]) => k === 'refreshStatus'), true);
 });
 
+test('a cancelled Game Boy load does not autostart a replacement board or overwrite failure status', async () => {
+  const { controller, calls } = createHarness({ initializeSimulator: async () => false });
+  await controller.loadRunnerPreset({ presetOverride: { id: 'gameboy', defaults: { runOnLoad: true } } });
+  assert.equal(calls.some(([k]) => k === 'applyRunnerDefaults'), false);
+  assert.equal(calls.some(([k]) => k === 'refreshStatus'), false);
+});
+
 test('loadRunnerPreset applies preset preferred backend before simulator initialization', async () => {
   const { controller, dom, calls } = createHarness({
     getRunnerPreset: () => ({

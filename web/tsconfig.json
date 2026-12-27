@@ -15,6 +15,6 @@
     "rootDir": ".",
     "baseUrl": "."
   },
-  "include": ["app/**/*.ts", "test/**/*.ts", "tools/verify_simulators.ts", "build.ts"],
+  "include": ["app/**/*.ts", "test/**/*.ts", "tools/verify_simulators.ts", "tools/generate_gameboy_checkpoints.ts", "bench/gameboy_wasm_bench.ts", "build.ts"],
   "exclude": ["node_modules", "dist", "assets"]
 }

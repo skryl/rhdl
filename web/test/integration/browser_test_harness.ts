@@ -138,6 +138,7 @@ export async function startBrowserTest(t: TestContext, { assets, args }: Browser
     const { chromium } = await import('playwright');
     browser = await chromium.launch({ headless: true, args });
   } catch (err) {
+    if (process.env.RHDL_REQUIRE_CHROMIUM === '1') throw err;
     const message = String(err);
     if (/Cannot find (module|package) ['"]playwright['"]/.test(message)) {
       t.skip('Install Playwright with bun install in web/');

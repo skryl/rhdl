@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { bindMemoryBindings } from '../../../../app/components/memory/bindings/bindings';
+import { hexByte, parseHexOrDec } from '../../../../app/core/lib/numeric_utils';
 
 type DumpFileLike = { name: string; size: number };
 type MockTarget<T extends object = Record<string, never>> = EventTarget & T;
@@ -194,4 +195,39 @@ test('bindMemoryBindings reports missing selection when neither local file nor a
 
   await dispatchAndDrain(dom.memoryDumpLoadBtn, 'click');
   assert.deepEqual(calls, ['Select a dump/snapshot file first.']);
+});
+
+test('Game Boy writes reject aliased addresses and truncated values without limiting other runners', () => {
+  const dom = makeDom();
+  const writes: number[][] = [];
+  const runtime = {
+    gameboy: {} as object | null,
+    sim: {
+      memory_write_byte(addr: number, value: number) {
+        writes.push([addr, value]);
+        return addr >= 0x8000;
+      }
+    }
+  };
+  bindMemoryBindings({
+    dom, runtime, util: { parseHexOrDec, hexByte },
+    apple2: { isUiEnabled: () => true, refreshMemoryView() {}, refreshScreen() {} },
+    scheduleReduxUxSync() {}
+  });
+  const write = (addr: string, value: string) => {
+    dom.memoryWriteAddr.value = addr;
+    dom.memoryWriteValue.value = value;
+    dom.memoryWriteBtn.dispatchEvent(new Event('click'));
+    return dom.memoryStatus.textContent;
+  };
+
+  assert.match(write('0x1C000', '1'), /address/i);
+  assert.match(write('0xC000', '256'), /value/i);
+  assert.match(write('0xC000z', '0x80'), /address/i);
+  assert.deepEqual(writes, []);
+  assert.match(write('0xFFFE', '255'), /Wrote \$FF/);
+  assert.match(write('0x0100', '1'), /failed/i);
+  runtime.gameboy = null;
+  assert.match(write('0x80000000', '1'), /Wrote/);
+  assert.deepEqual(writes, [[0xfffe, 255], [0x100, 1], [0x80000000, 1]]);
 });

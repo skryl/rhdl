@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { buttonForName } from '../../../gameboy/lib/controls';
+
 export async function handleSimWatchCommand({ cmd, tokens, context }: unknown) {
   const { dom, state, runtime, actions, helpers } = context;
 
@@ -145,6 +147,13 @@ export async function handleSimWatchCommand({ cmd, tokens, context }: unknown) {
 
   if (cmd === 'key') {
     const raw = String(tokens[0] || '').toLowerCase();
+    if (runtime.gameboy) {
+      const bit = buttonForName(raw);
+      if (!bit) throw new Error('Choose a Game Boy button (right, left, up, down, A, B, select or start).');
+      runtime.gameboy.pad.down('terminal', bit);
+      runtime.gameboy.pad.up('terminal', true);
+      return `Game Boy button pressed: ${raw.toUpperCase()}`;
+    }
     if (!raw) {
       throw new Error('Usage: key <char|enter|backspace>');
     }

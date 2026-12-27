@@ -1,3 +1,4 @@
+import { startSimulation } from '../../components/sim/services/loop_runtime_service';
 import { RUNNER_PRESETS } from '../../components/runner/config/presets';
 import { formatValue } from '../lib/numeric_utils';
 import { waveformFontFamily, waveformPalette } from '../lib/theme_utils';
@@ -465,6 +466,10 @@ export function createControllerRegistry(
     refreshApple2Screen();
     refreshApple2Debug();
     refreshMemoryView();
+
+    if (defaults.runOnLoad && runtime.gameboy) {
+      startSimulation({ runtime, state, resetThroughputSampling, setRunningState, refreshStatus, requestFrame, runFrame });
+    }
 
     if (defaults.loadKaratekaDumpOnLoad && ioConfig.api === 'apple2') {
       await loadKaratekaDump();

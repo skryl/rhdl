@@ -606,6 +606,16 @@ export const SHELL_BASE_STYLE = String.raw`
     grid-auto-rows: auto;
   }
 
+  #ioTab:has(> rhdl-gameboy:not([hidden])) :is(.io-display-panel, .io-keyboard-panel),
+  #ioTab:has(> rhdl-gameboy:not([hidden])) > .dashboard-row-resize-handle {
+    display: none;
+  }
+
+  #ioTab:has(> rhdl-gameboy:not([hidden])) {
+    grid-auto-rows: max-content;
+    align-content: start;
+  }
+
   .io-layout {
     display: grid;
     grid-template-columns: 1.2fr 0.9fr;

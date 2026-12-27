@@ -90,6 +90,25 @@ test('refreshStatus without simulator writes not-initialized labels', () => {
   assert.equal(scheduleCalls.includes('refreshStatus:no-sim'), true);
 });
 
+test('repeated status updates preserve unchanged labels but repair stale text', () => {
+  const { controller, dom } = createHarness();
+  controller.refreshStatus();
+  const writes: string[] = [];
+  const original = dom.backendStatus;
+  dom.backendStatus = new Proxy(original, {
+    set(target, key, value) {
+      writes.push(value);
+      return Reflect.set(target, key, value);
+    }
+  });
+  controller.refreshStatus();
+  assert.deepEqual(writes, []);
+  original.textContent = 'stale';
+  controller.refreshStatus();
+  assert.equal(writes.length, 1);
+  assert.match(dom.backendStatus.textContent, /Backend: compiler/);
+});
+
 test('refreshStatus with simulator writes running metrics and queues sync', () => {
   const { controller, dom, runtime, scheduleCalls, ioCalls } = createHarness();
   dom.clockSignal.value = 'clk';

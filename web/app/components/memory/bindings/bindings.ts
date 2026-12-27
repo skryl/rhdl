@@ -219,11 +219,21 @@ export function bindMemoryBindings({
       return;
     }
 
-    const addr = util.parseHexOrDec(dom.memoryWriteAddr?.value, -1);
-    const value = util.parseHexOrDec(dom.memoryWriteValue?.value, -1);
-    if (addr < 0 || value < 0) {
+    const rawAddr = dom.memoryWriteAddr?.value;
+    const rawValue = dom.memoryWriteValue?.value;
+    const addr = util.parseHexOrDec(rawAddr, -1);
+    const value = util.parseHexOrDec(rawValue, -1);
+    // A mapped Game Boy transfer masks the address to 16 bits. Reject bad
+    // input before it aliases a different RAM byte or truncates the value.
+    const invalidGameBoyWrite = runtime.gameboy && (
+      addr > 0xffff || value > 0xff ||
+      ![rawAddr, rawValue].every(raw => /^(?:0x[\da-f]+|\d+)$/i.test(String(raw).trim()))
+    );
+    if (addr < 0 || value < 0 || invalidGameBoyWrite) {
       if (dom.memoryStatus) {
-        dom.memoryStatus.textContent = 'Invalid address or value';
+        dom.memoryStatus.textContent = runtime.gameboy
+          ? 'Enter a Game Boy address from 0 to 0xFFFF and a value from 0 to 0xFF.'
+          : 'Invalid address or value';
       }
       return;
     }

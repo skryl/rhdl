@@ -664,7 +664,7 @@ namespace :bench do
     end
   end
 
-  desc "Run web benchmarks by scope (apple2, riscv)"
+  desc "Run web benchmarks by scope (apple2, riscv, gameboy). Game Boy count selects six-frame samples"
   task :web, [:scope, :count] do |_, args|
     load_cli_tasks
 
@@ -678,9 +678,15 @@ namespace :bench do
     when :riscv
       cycles = count || 100_000
       RHDL::CLI::Tasks::BenchmarkTask.new(type: :web_riscv, cycles: cycles).run
+    when :gameboy
+      Rake::Task['web:generate'].invoke
+      Rake::Task['web:bundle:prod'].invoke
+      Dir.chdir(File.join(__dir__, 'web')) do
+        sh 'bun', 'run', 'bench:gameboy', (count || 3).to_s
+      end
     else
       puts "Unknown web benchmark scope '#{scope}'."
-      puts "Available scopes: apple2, riscv"
+      puts "Available scopes: apple2, riscv, gameboy"
       exit 1
     end
   end
@@ -702,13 +708,9 @@ namespace :web do
   web_node_modules_dir = File.join(web_dir, 'node_modules')
 
   install_web_dependencies = lambda do
-    has_node_modules = if File.directory?(web_node_modules_dir)
-      Dir.entries(web_node_modules_dir).size > 2
-    else
-      false
-    end
-
-    return if has_node_modules
+    # A checkout can already have node_modules from before the checkpoint
+    # validator was added. Both the verifier and the browser import SHA-256.
+    return if File.file?(File.join(web_node_modules_dir, '@noble', 'hashes', 'sha2.js'))
 
     Dir.chdir(web_dir) do
       sh 'bun install --frozen-lockfile'
@@ -918,6 +920,7 @@ namespace :web do
 
   desc "Verify checked-in WASM binaries against freshly compiled CIRCT designs"
   task :verify do
+    install_web_dependencies.call
     load_cli_tasks
     RHDL::CLI::Tasks::WebGenerateTask.new.run_verify
   end
@@ -934,7 +937,13 @@ namespace :web do
 
       raise "Bundled simulator #{name} does not match the checked-in build stamp"
     end
-    puts "[web] Verified #{stamp.fetch('outputs').size} bundled simulators."
+    %w[dmg_boot.bin pop.gb pop.checkpoints pop.arcilator.checkpoints pop.verilator.checkpoints].each do |file|
+      path = File.join('assets/fixtures/gameboy/roms', file)
+      next if FileUtils.compare_file(File.join(web_dir, path), File.join(web_dir, 'dist', path))
+
+      raise "Missing or stale bundled Game Boy asset #{file}"
+    end
+    puts "[web] Verified #{stamp.fetch('outputs').size} bundled simulators and the Game Boy cartridge, firmware and checkpoints."
   end
 
   desc "Generate web simulator artifacts (IR, schematics, Ruby/Verilog source bundles)"

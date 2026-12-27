@@ -88,6 +88,14 @@ jobs:
       - name: Verify checked-in simulators against fresh designs and the production bundle
         run: bundle exec rake hygiene:check web:check
 
+      - name: Exercise the Game Boy display and inputs in Chromium
+        working-directory: web
+        env:
+          RHDL_REQUIRE_CHROMIUM: "1"
+        run: |
+          bunx playwright install --with-deps chromium --only-shell
+          bun test test/integration/gameboy_runner.test.ts
+
       - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
         run: |
           curl --fail --show-error --silent --location --retry 3 \

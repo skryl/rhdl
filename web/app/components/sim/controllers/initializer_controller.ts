@@ -133,7 +133,11 @@ export function createSimInitializerController({
     });
   }
 
+  let generation = 0;
+
   async function initializeSimulator(options: Unsafe = {}) {
+    const request = ++generation;
+    const isCurrent = () => request === generation;
     const shouldYieldToUi = options.yieldToUi === true;
     const deferComponentExplorerRebuild = options.deferComponentExplorerRebuild === true;
     const transferChunkBytes = Number.parseInt(options.transferChunkBytes, 10);
@@ -142,6 +146,8 @@ export function createSimInitializerController({
       : undefined;
     if (shouldYieldToUi) {
       await waitForUiPaint();
+      // Resolving the context also updates the visible source editor.
+      if (!isCurrent() && options.preset?.io?.api === 'gameboy') return false;
     }
     const initContext = resolveInitializationContext({
       options,
@@ -165,6 +171,8 @@ export function createSimInitializerController({
       explorerSource,
       explorerMeta
     } = initContext;
+    const gameBoy = preset.io?.api === 'gameboy';
+    if (gameBoy && !isCurrent()) return false;
     setRunnerPresetState(preset.id);
     setComponentSourceBundle(options.componentSourceBundle || null);
     setComponentSchematicBundle(options.componentSchematicBundle || null);
@@ -172,6 +180,7 @@ export function createSimInitializerController({
     try {
       if (shouldYieldToUi) {
         await waitForUiPaint();
+        if (gameBoy && !isCurrent()) return false;
       }
       // Always re-resolve backend instance so runner-specific compiler wasm paths
       // (e.g. mos6502/gameboy/cpu8bit) are honored when switching presets.
@@ -179,6 +188,8 @@ export function createSimInitializerController({
       if (shouldYieldToUi) {
         await waitForUiPaint();
       }
+      if (gameBoy && !isCurrent()) return false;
+      dom.gameboyPanel?.sync(null, false, false);
       resetSimulatorSession({
         runtime,
         state,
@@ -195,23 +206,28 @@ export function createSimInitializerController({
         setMemoryDumpStatus,
         setMemoryResetVectorInput
       });
-      if (shouldYieldToUi) {
+      if (shouldYieldToUi && !gameBoy) {
         await waitForUiPaint();
       }
 
       initializeTrace({ enabled: resolveTraceEnabledOnLoad(preset) });
       populateClockSelect();
       seedDefaultWatchSignals({ runtime, simMeta, addWatchSignal, selectedClock });
-      await initializeApple2Mode({
+      const initialized = await initializeApple2Mode({
         runtime,
+        simJson,
         state,
         preset,
         addWatchSignal,
+        isCurrent,
         transferChunkBytes: parsedChunkBytes,
         yieldControl: shouldYieldToUi ? waitForUiPaint : null,
         fetchImpl,
         log
       });
+
+      if (gameBoy && (!isCurrent() || initialized === false)) return false;
+      if (gameBoy && runtime.gameboy) setCycleState(runtime.gameboy.startDots);
 
       renderWatchList();
       renderBreakpointList();
@@ -230,7 +246,19 @@ export function createSimInitializerController({
       refreshStatus();
       log('Simulator initialized');
     } catch (err) {
-      log(`Initialization failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (gameBoy && !isCurrent()) return false;
+      const message = `Initialization failed: ${err instanceof Error ? err.message : String(err)}`;
+      log(message);
+      if (gameBoy) {
+        if (!runtime.sim) {
+          runtime.irMeta = null;
+          appStore.dispatch(storeActions.watchClear());
+          renderWatchList();
+          refreshStatus();
+        }
+        if (dom.simStatus) dom.simStatus.textContent = message;
+        return false;
+      }
     }
   }
 

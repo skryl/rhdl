@@ -1,5 +1,6 @@
 import {
   DEFAULT_RUNNER_PRESET_ID,
+  startupRunnerId,
   RUNNER_SELECT_OPTIONS,
   SAMPLE_SELECT_OPTIONS
 } from '../../components/runner/config/presets';
@@ -202,6 +203,10 @@ export function createStartupInitializationService({
   }
 
   async function initializePreset() {
+    const fallback = resolvedDom.runnerSelect?.value || resolvedState.runnerPreset || DEFAULT_RUNNER_PRESET_ID;
+    const initialRunnerId = startupRunnerId(globalThis.location?.search || '', fallback);
+    setRunnerPresetState(setSelectOptions(resolvedDom.runnerSelect, RUNNER_SELECT_OPTIONS, initialRunnerId));
+
     const preferredBackend = getBackendDef(resolvedDom.backendSelect?.value || resolvedState.backend).id;
     await resolveAvailableBackends(preferredBackend);
 
@@ -212,16 +217,6 @@ export function createStartupInitializationService({
 
     if (resolvedDom.simStatus) {
       resolvedDom.simStatus.textContent = `WASM ready (${resolvedState.backend})`;
-    }
-
-    const initialRunnerId = setSelectOptions(
-      resolvedDom.runnerSelect,
-      RUNNER_SELECT_OPTIONS,
-      resolvedDom.runnerSelect?.value || resolvedState.runnerPreset || DEFAULT_RUNNER_PRESET_ID
-    ) || resolvedState.runnerPreset || DEFAULT_RUNNER_PRESET_ID;
-    setRunnerPresetState(initialRunnerId);
-    if (resolvedDom.runnerSelect) {
-      resolvedDom.runnerSelect.value = initialRunnerId;
     }
 
     setSelectOptions(

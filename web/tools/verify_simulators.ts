@@ -1,8 +1,13 @@
 // Run with "bundle exec rake web:verify". Exercise the same ABI and metadata
 // reader as the browser, using the exact binaries served by the web bundle.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import {
+  initializeGameBoy, readGameBoyFrame, restoreGameBoyCheckpoint, setGameBoyButtons
+} from '../app/components/gameboy/lib/board';
+import { captureState, restoreState, scenes } from '../app/components/gameboy/lib/checkpoints';
 import { createWasmImportObject } from '../app/components/sim/controllers/runtime_controller';
 import { parseIrMeta } from '../app/core/lib/ir_meta_utils';
 import { WasmIrSimulator } from '../app/components/sim/runtime/wasm_ir_simulator';
@@ -50,6 +55,100 @@ function trace(path: string, json: string, backend: 'compiler' | 'interpreter') 
 
 const examples = join(import.meta.dir, '..', '..', 'examples');
 
+// A tap lasts exactly one simulated frame. Prince of Persia stores FF00's two
+// groups in FF8B with directions in the high nibble. On release, wait for the
+// game's normal animation and compare the full LCD with the Verilator replay.
+function exerciseGameBoyCheckpoints(
+  sim: WasmIrSimulator, backend: string, json: string, boot: Uint8Array, cartridge: Uint8Array
+) {
+  const file = backend === 'compiler' ? 'pop.checkpoints' : `pop.${backend}.checkpoints`;
+  const bundle = readFileSync(join(import.meta.dir, '..', 'assets/fixtures/gameboy/roms', file));
+  const taps = [
+    ['title', 0x80, 0x08, 2, '23236359e79a1622a96bf445e6dfee299b7fc8556b242a59700e3bba28ef0678'],
+    ['menu', 0x01, 0x10, 7, 'c9e0d07ae80310a16e4c6274b0d04d4a4d4e4a4b7546e7098b82055a466f1893'],
+    ['level1', 0x08, 0x80, 6, 'e4ddf0d1e3ff92176ab081339fefa749d2dcc1bc3be3db401c52d6d18f7ca3a6']
+  ] as const;
+  for (const [name, button, pressed, frames, lcd] of taps) {
+    const dots = restoreGameBoyCheckpoint(sim, boot, cartridge, json, bundle, name === 'menu' ? undefined : name);
+    assert.equal(dots, scenes[name].dots);
+    const frame = 456 * 154;
+    setGameBoyButtons(sim, button);
+    assert.equal(sim.runner_run_cycles(frame)?.cycles_run, frame);
+    assert.equal(sim.runner_read_zpram(0x0b), pressed, name + ' FF8B');
+    setGameBoyButtons(sim, 0);
+    assert.equal(sim.peek('joystick'), 0xff);
+    const remaining = frame * (frames - 1);
+    assert.equal(sim.runner_run_cycles(remaining)?.cycles_run, remaining);
+    assert.equal(createHash('sha256').update(readGameBoyFrame(sim)).digest('hex'), lcd, name + ' after tap');
+  }
+}
+
+function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
+  const roms = join(examples, 'gameboy/software/roms');
+  const boot = readFileSync(join(roms, 'dmg_boot.bin'));
+  const cartridge = readFileSync(join(roms, 'pop.gb'));
+  initializeGameBoy(sim, boot, cartridge);
+  assert.equal(sim.peek('speedup'), 1);
+  assert.equal(sim.peek('joystick'), 0xff);
+  assert.equal(sim.runner_frame_count(), 0);
+  assert.deepEqual(sim.runner_read_memory(0x100, 16), new Uint8Array(cartridge.subarray(0x100, 0x110)));
+  assert.equal(sim.runner_read_memory(0x4000, 1)[0], cartridge[0x4000]);
+  assert.equal(sim.runner_run_cycles(1000)?.cycles_run, 1000);
+  assert.equal(sim.peek('debug_pc'), 0x000b);
+  assert.equal(sim.peek('debug_sp'), 0xfffe);
+  assert(readGameBoyFrame(sim).every(shade => shade === 0));
+
+  // The real boot takes millions of dots to show its first nonblank pixels.
+  // This short guest reads both P1 groups and draws a striped tile instead.
+  const diagnostic = new Uint8Array(256);
+  diagnostic.set([
+    0x3e, 0x20, 0xe0, 0x00, 0xf0, 0x00, 0xe0, 0x80, // FF80 = directions
+    0x3e, 0x10, 0xe0, 0x00, 0xf0, 0x00, 0xe0, 0x81, // FF81 = buttons
+    0x21, 0x00, 0x80, 0x06, 0x10, 0x3e, 0x55,       // HL = tile 0, B = 16, A = $55
+    0x22, 0x05, 0x20, 0xfc,                         // fill both bitplanes
+    0x3e, 0xe6, 0xe0, 0x47, 0x3e, 0x91, 0xe0, 0x40, // palette and LCD enable
+    0x18, 0xfe                                      // wait
+  ]);
+  initializeGameBoy(sim, diagnostic, cartridge);
+  setGameBoyButtons(sim, 0x91); // Right, A and Start
+  assert.equal(sim.runner_run_cycles(1024)?.cycles_run, 1024);
+  assert.equal(sim.runner_read_zpram(0), 0xee);
+  assert.equal(sim.runner_read_zpram(1), 0xd6);
+  const pixels = readGameBoyFrame(sim);
+  assert(pixels.slice(0, 160).every((shade, x) => shade === 2 + (x & 1)), 'Game Boy LCD row');
+  setGameBoyButtons(sim, 0);
+  assert.equal(sim.peek('joystick'), 0xff);
+
+  // Resume mid-frame. Check every pin and memory byte against continuous
+  // execution after crossing the next scanline.
+  if (backend !== 'interpreter') {
+    const before = captureState(sim);
+    assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
+    const continued = captureState(sim);
+    initializeGameBoy(sim, diagnostic, cartridge);
+    restoreState(sim, before);
+    assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
+    assert.deepEqual(captureState(sim), continued);
+    // A malformed header, LCD cursor, mapper bank or pixel must not partially
+    // overwrite the current board, even if all preceding fields were valid.
+    for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [before.length - 1, 4]]) {
+      const invalid = before.slice();
+      invalid[offset] = value;
+      assert.throws(() => restoreState(sim, invalid), /checkpoint/);
+    }
+    assert.throws(() => restoreState(sim, before.slice(1)), /checkpoint/);
+    assert.deepEqual(captureState(sim), continued, 'Failed restore must leave the running board untouched');
+    exerciseGameBoyCheckpoints(sim, backend, json, boot, cartridge);
+  }
+
+  // A smaller cartridge cannot inherit stale banks, memory or LCD data.
+  initializeGameBoy(sim, diagnostic, new Uint8Array(0x4000));
+  assert.equal(sim.runner_read_memory(0x4000, 1)[0], 0xff);
+  assert.equal(sim.runner_read_zpram(0), 0);
+  assert.equal(sim.runner_read_vram(0), 0);
+  assert(readGameBoyFrame(sim).every(shade => shade === 0));
+}
+
 function exerciseRunner(json: string, path: string, backend: string, runner: string) {
   const instance = new WebAssembly.Instance(loadSimulator(path), createWasmImportObject());
   const sim = new WasmIrSimulator(instance, json, backend);
@@ -63,6 +162,8 @@ function exerciseRunner(json: string, path: string, backend: string, runner: str
       assert.equal(sim.peek('pc_out'), 0x20);
       assert.equal(sim.runner_run_cycles(12000)?.cycles_run, 12000);
       assert(sim.runner_read_memory(0x800, 80 * 24).includes(35), 'Expected a live glider cell');
+    } else if (runner === 'gameboy') {
+      exerciseGameBoy(sim, backend, json);
     } else if (runner === 'riscv') {
       const kernel = readFileSync(join(examples, 'riscv/software/bin/xv6_kernel.bin'));
       assert(sim.runner_load_memory(kernel, 0x80000000));
@@ -180,7 +281,7 @@ for (let i = 0; i < args.length; i += 2) {
   assert.deepEqual(trace(compiler, json, 'compiler'), reference, basename(compiler));
   const runner = basename(input, '.json').replace(/^cpu_lib_hdl$/, 'cpu8bit');
   const backends = { interpreter, compiler } as Record<string, string>;
-  if (runner === 'apple2' || runner === 'riscv') {
+  if (runner === 'apple2' || runner === 'riscv' || runner === 'gameboy') {
     for (const backend of ['arcilator', 'verilator']) {
       backends[backend] = join(dirname(compiler), runner + '_' + backend + '.wasm');
     }

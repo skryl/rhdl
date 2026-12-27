@@ -226,7 +226,7 @@ export function createRunnerActionsController({
         bundle = await loadRunnerIrBundle(preset, { logLoad: !!logLoad });
       }
 
-      await initializeSimulator({
+      const initialized = await initializeSimulator({
         preset,
         simJson: bundle.simJson,
         explorerSource: bundle.explorerJson,
@@ -236,6 +236,7 @@ export function createRunnerActionsController({
         yieldToUi: showLoadingUi,
         deferComponentExplorerRebuild: showLoadingUi
       });
+      if (initialized === false) return;
       await applyRunnerDefaults(preset);
     } catch (err: Unsafe) {
       log(`Failed to load runner ${preset.label}: ${err.message || err}`);

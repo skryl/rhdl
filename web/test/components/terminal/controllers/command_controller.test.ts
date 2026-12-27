@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { GameBoyPad } from '../../../../app/components/gameboy/lib/controls';
 
 import {
   parseTabToken,
@@ -169,7 +170,7 @@ function createControllerHarness({ mirbRunner }: { mirbRunner?: MirbRunner } = {
       getElementById: () => null
     }
   });
-  return { controller, dom, state };
+  return { controller, dom, state, runtime };
 }
 
 test('terminal parser helpers resolve known aliases', () => {
@@ -309,4 +310,21 @@ test('submitInput supports interactive mirb session with persistent state', asyn
   assert.match(dom.terminalOutput.textContent, /=> 3/);
   assert.doesNotMatch(dom.terminalOutput.textContent, /\$ a \+ 2\n=> 1\n=> 3/);
   assert.match(dom.terminalOutput.textContent, /mirb session closed/);
+});
+
+test('key pulses Game Boy inputs for simulated time, including across paused steps', async () => {
+  const { controller, dom, runtime } = createControllerHarness();
+  const levels: number[] = [];
+  const pad = new GameBoyPad(mask => levels.push(mask));
+  Object.assign(runtime, { gameboy: { pad } });
+  for (const key of ['enter', 'Right', 'x']) {
+    dom.terminalInput.value = 'key ' + key;
+    await controller.submitInput();
+  }
+  assert.deepEqual(levels, [128, 129, 161]);
+  pad.advance(150000);
+  assert.equal(levels.at(-1), 0);
+  dom.terminalInput.value = 'key q';
+  await controller.submitInput();
+  assert.match(dom.terminalOutput.textContent, /Game Boy button/);
 });

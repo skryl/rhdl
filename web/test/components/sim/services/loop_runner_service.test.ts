@@ -7,11 +7,13 @@ function createHarness({
   runBatch = '10',
   uiUpdateCycles = '10',
   nowSequence = null,
+  stopAt = null,
   traceEnabled = false
 }: {
   runBatch?: string | number;
   uiUpdateCycles?: string | number;
   nowSequence?: number[] | null;
+  stopAt?: number | null;
   traceEnabled?: boolean;
 } = {}) {
   const calls: string[] = [];
@@ -26,6 +28,7 @@ function createHarness({
     cycle: 0,
     uiCyclesPending: 0,
     activeTab: 'ioTab',
+    breakpoints: stopAt != null ? [{ name: 'debug_pc', value: 0x100n }] : [],
     apple2: {
       keyQueue: [],
       lastCpuResult: null,
@@ -84,7 +87,7 @@ function createHarness({
       calls.push(`setRunning:${v}`);
     },
     selectedClock: () => null,
-    checkBreakpoints: () => null,
+    checkBreakpoints: () => stopAt === state.cycle ? { signal: 'debug_pc', value: 0x100n } : null,
     formatValue: (value: unknown) => String(value),
     log: (message: unknown) => calls.push(`log:${message}`),
     drainTrace: () => calls.push('drainTrace'),
@@ -187,4 +190,71 @@ test('runner steps commit the requested tick count exactly once', async () => {
   assert.equal(runCalls.reduce((sum, n) => sum + n, 0), 20001);
   assert.equal(state.cycle, 20001);
   assert.equal(calls.filter(name => name === 'refreshStatus').length, 1);
+});
+
+test('Game Boy limits long calls, clocks the joypad and refreshes I/O without tracing', () => {
+  const { runtime, controller, runCalls, calls, state } = createHarness({
+    runBatch: 20000,
+    uiUpdateCycles: 128,
+    traceEnabled: false,
+    nowSequence: [0, 24, 25]
+  });
+  const advanced: number[] = [];
+  const gameboy = { slice: 128, pad: { advance: (dots: number) => advanced.push(dots) } };
+  Object.assign(runtime, { gameboy });
+  controller.runFrame();
+  assert.deepEqual(runCalls, [128]);
+  assert.equal(state.cycle, 128);
+  assert.equal(gameboy.slice, 64);
+  assert.deepEqual(advanced, runCalls);
+  assert.ok(calls.includes('refreshApple2Screen'));
+  assert.ok(calls.includes('requestFrame'));
+});
+
+test('Game Boy batches status updates independently of the next clock slice', () => {
+  const { controller, runtime, calls, runCalls } = createHarness({
+    runBatch: 2048, uiUpdateCycles: 20000, nowSequence: [10, 20, 20, 30, 40, 40]
+  });
+  Object.assign(runtime, { gameboy: { slice: 128, pad: { advance: () => {} } } });
+  controller.runFrame();
+  controller.runFrame();
+  assert.equal(runCalls.length, 2);
+  assert.equal(calls.filter(call => call === 'refreshStatus').length, 1);
+});
+
+test('Game Boy observes breakpoints inside a clock batch and stops on the matching dot', () => {
+  const { controller, runtime, calls, runCalls, state } = createHarness({ stopAt: 3 });
+  Object.assign(runtime, { gameboy: { slice: 128, pad: { advance: () => {} } } });
+  controller.runFrame();
+  assert.equal(state.cycle, 3);
+  assert.equal(state.running, false);
+  assert.deepEqual(runCalls, [1, 1, 1]);
+  assert.equal(calls.includes('requestFrame'), false);
+  assert.ok(calls.some(call => call.includes('Breakpoint hit at cycle 3: debug_pc=')));
+});
+
+test('a live Game Boy step pauses before yielding and ignores the old clock callback', async () => {
+  const { controller, dom, runtime, state } = createHarness();
+  Object.assign(runtime, { gameboy: { slice: 128, pad: { advance: () => {} } } });
+  dom.stepTicks.value = '1024';
+  const stepping = controller.stepSimulation();
+  controller.runFrame();
+  await stepping;
+  assert.equal(state.cycle, 1024);
+  assert.equal(state.running, false);
+});
+
+test('a restart at the same dot cancels any step in progress and can resume the board', async () => {
+  const { controller, dom, runtime, state } = createHarness();
+  const gameboy = { generation: 2, slice: 128, pad: { advance: () => {} } };
+  Object.assign(runtime, { gameboy });
+  const runBtn = { disabled: false };
+  Object.assign(dom, { runBtn });
+  state.running = false;
+  dom.stepTicks.value = '1024';
+  const stepping = controller.stepSimulation();
+  gameboy.generation++;
+  assert.equal(runBtn.disabled, false);
+  await stepping;
+  assert.equal(state.cycle, 512);
 });

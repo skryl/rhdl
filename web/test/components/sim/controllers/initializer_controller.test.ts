@@ -27,7 +27,8 @@ function createHarness(overrides: HarnessOverrides = {}) {
   };
   const dom = {
     irJson: { value: '' },
-    runnerSelect: { value: 'generic' }
+    runnerSelect: { value: 'generic' },
+    simStatus: { textContent: '' }
   };
   const storeActions = {
     watchClear: () => ({ type: 'watchClear' }),
@@ -205,4 +206,98 @@ test('initializeSimulator defers component explorer rebuild when requested', asy
   await controller.initializeSimulator({ deferComponentExplorerRebuild: true });
 
   assert.equal(calls.some(([k]) => k === 'rebuildComponentExplorer'), false);
+});
+
+const gameBoyPreset = {
+  id: 'gameboy',
+  defaultBin: { path: '/boot.bin', space: 'boot_rom' },
+  io: { api: 'gameboy', enabled: true, rom: { path: '/pop.gb' } }
+};
+
+test('a superseded Game Boy load waiting for paint cannot restore its source over a different runner', async () => {
+  const firstPaint = Promise.withResolvers<() => void>();
+  const h = createHarness({
+    requestFrame: (callback: () => void) => firstPaint.resolve(callback),
+    setTimeoutImpl: (callback: () => void) => callback()
+  });
+  const old = h.controller.initializeSimulator({ preset: gameBoyPreset, simJson: 'old', yieldToUi: true });
+  const paint = await firstPaint.promise;
+  await h.controller.initializeSimulator({ simJson: 'current' });
+  paint();
+  assert.equal(await old, false);
+  assert.equal(h.dom.irJson.value, 'current');
+});
+
+function gameBoyHarness(fetchImpl: (path: string) => Promise<Response>) {
+  const destroyed: number[] = [];
+  let serial = 0;
+  let cycle = 0;
+  const harness = createHarness({
+    fetchImpl,
+    setCycleState: (n: number) => { cycle = n; },
+    createSimulator() {
+      const id = ++serial;
+      return {
+        destroy: () => destroyed.push(id),
+        runner_kind: () => 'gameboy', runner_mode: () => true, output_names: () => [],
+        has_signal: () => false, poke: () => true, reset() {}, runner_reset_lcd() {},
+        runner_load_boot_rom: () => true, runner_load_rom: () => true,
+        runner_run_cycles: (cycles: number) => ({ cycles_run: cycles })
+      };
+    }
+  });
+  const start = (ir: string) => harness.controller.initializeSimulator({ preset: gameBoyPreset, simJson: ir });
+  return { ...harness, start, destroyed, advance: (n: number) => { cycle += n; }, cycle: () => cycle };
+}
+
+test('a superseded Game Boy cartridge fetch cannot rewind a later session or replace its explorer', async () => {
+  const request = Promise.withResolvers<Response>();
+  const fetching = Promise.withResolvers<void>();
+  let fetchingStarted = false;
+  const h = gameBoyHarness(async path => {
+    if (path === '/boot.bin') return new Response(new Uint8Array(256));
+    if (!fetchingStarted) {
+      fetchingStarted = true;
+      fetching.resolve();
+      return request.promise;
+    }
+    return new Response(new Uint8Array(0x8000));
+  });
+  const old = h.start('old design');
+  await fetching.promise;
+  await h.start('current design');
+  const board = h.runtime.gameboy;
+  assert.ok(board);
+  h.advance(777);
+  request.resolve(new Response(new Uint8Array(0x8000)));
+  const result = await old;
+  assert.equal(h.cycle(), 777);
+  assert.equal(h.runtime.gameboy, board);
+  assert.equal(result, false);
+  assert.deepEqual(h.destroyed, [1]);
+  assert.deepEqual(h.calls.filter(([name]) => name === 'rebuildComponentExplorer').map(call => call[2]),
+    ['current design']);
+});
+
+test('a missing Game Boy cartridge never exposes a runnable core and can be retried', async () => {
+  let available = false;
+  const h = gameBoyHarness(async path => {
+    if (path === '/boot.bin') return new Response(new Uint8Array(256));
+    return available ? new Response(new Uint8Array(0x8000)) : new Response(null, { status: 404 });
+  });
+  const result = await h.start('gameboy');
+  assert.equal(h.runtime.sim, null);
+  assert.equal(h.runtime.gameboy, null);
+  assert.equal(h.state.apple2.enabled, false);
+  assert.equal(result, false);
+  assert.deepEqual(h.destroyed, [1]);
+  assert.match(h.dom.simStatus.textContent, /pop\.gb.*404/);
+  assert.equal(h.calls.some(([name]) => name === 'rebuildComponentExplorer'), false);
+
+  available = true;
+  await h.start('gameboy');
+  assert.ok(h.runtime.sim);
+  assert.ok(h.runtime.gameboy);
+  assert.equal(h.state.apple2.enabled, true);
+  assert.deepEqual(h.destroyed, [1]);
 });

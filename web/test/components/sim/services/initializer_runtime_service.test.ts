@@ -726,3 +726,83 @@ test('initializeApple2Mode applies riscv aggressive fast-boot PHYSTOP patch when
   ]);
   assert.equal(logs.some((line) => line.includes('aggressive fast-boot PHYSTOP patch')), true);
 });
+
+test('Game Boy initializes both ROMs with the DMG pin sequence and a cold fallback', async () => {
+  const events: string[] = [];
+  const sim = {
+    runner_kind: () => 'gameboy',
+    runner_mode: () => true,
+    has_signal: () => false,
+    reset: () => events.push('reset'),
+    runner_load_boot_rom: (bytes: Uint8Array) => events.push('boot ' + bytes.length),
+    runner_load_rom: (bytes: Uint8Array) => events.push('cart ' + bytes[0] + ' ' + bytes[0x8000]),
+    poke: (pin: string, value: number) => events.push(pin + '=' + value),
+    runner_run_cycles: (n: number) => {
+      events.push('clock ' + n);
+      return { cycles_run: n };
+    },
+    runner_reset_lcd: () => events.push('lcd')
+  };
+  const { RUNNER_PRESETS } = await import('../../../../app/components/runner/config/presets');
+  const runtime = { sim, gameboy: null as Unsafe };
+  const log: string[] = [];
+  await initializeApple2Mode({
+    runtime,
+    state: { apple2: {}, backend: 'compiler' },
+    preset: RUNNER_PRESETS.gameboy,
+    addWatchSignal: () => {},
+    fetchImpl: async (path: string) => {
+      if (path.endsWith('.checkpoints')) return { ok: false, status: 404 };
+      return {
+        ok: true,
+        arrayBuffer: async () => path.endsWith('.gb')
+          ? new Uint8Array(0x8000).fill(44).buffer
+          : new Uint8Array(256).buffer
+      };
+    },
+    log: (text: string) => log.push(text)
+  });
+  assert.deepEqual(events, [
+    'reset', 'boot 256', 'cart 44 255', 'clk_sys=0', 'is_gbc=0', 'is_sgb=0',
+    'speedup=1', 'joystick=255', 'reset=1', 'clock 1', 'reset=0', 'lcd'
+  ]);
+  assert.equal(runtime.gameboy.name, 'Prince of Persia');
+  assert.equal(runtime.gameboy.start, 'boot');
+  assert.match(log.join('\n'), /cold boot/i);
+  runtime.gameboy.pad.down('z', 16);
+  assert.equal(events.at(-1), 'joystick=239');
+  const custom = new Uint8Array(0x8000);
+  custom[0] = 42;
+  runtime.gameboy.insert('custom.gb', custom);
+  assert.equal(runtime.gameboy.name, 'custom.gb');
+  assert.ok(events.includes('cart 42 255'));
+  assert.throws(() => runtime.gameboy.insert('invalid.gb', new Uint8Array(1)), /cartridge/i);
+  assert.equal(runtime.gameboy.name, 'custom.gb');
+  runtime.gameboy.useDefault();
+  assert.equal(runtime.gameboy.name, 'Prince of Persia');
+});
+
+test('Game Boy keeps partially loaded hardware away from Run and Step until both ROMs are ready', async () => {
+  const cartridge = Promise.withResolvers<Response>();
+  let destroyed = 0;
+  const sim = {
+    runner_kind: () => 'gameboy', runner_mode: () => true, has_signal: () => false,
+    destroy() { destroyed++; }
+  };
+  const runtime = { sim, gameboy: null };
+  const state = { apple2: { enabled: false }, backend: 'compiler' };
+  const load = initializeApple2Mode({
+    runtime, state, addWatchSignal() {},
+    preset: {
+      id: 'gameboy', defaultBin: { path: 'boot', space: 'boot_rom' },
+      io: { enabled: true, api: 'gameboy', rom: { path: 'cart' } }
+    },
+    fetchImpl: async (path: string) => path === 'boot' ? new Response(new Uint8Array(256)) : cartridge.promise
+  });
+  const pending = { sim: runtime.sim, enabled: state.apple2.enabled };
+  cartridge.resolve(new Response(null, { status: 404 }));
+  await assert.rejects(load, /cart.*404/);
+  assert.deepEqual(pending, { sim: null, enabled: false });
+  assert.equal(runtime.sim, null);
+  assert.equal(destroyed, 1);
+});

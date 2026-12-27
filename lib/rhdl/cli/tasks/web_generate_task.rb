@@ -32,7 +32,7 @@ module RHDL
           'gameboy' => [GAMEBOY_AOT_IR_PATH, 'ir_compiler_gameboy.wasm'],
           'riscv' => [RISCV_AOT_IR_PATH, 'ir_compiler_riscv.wasm']
         }.freeze
-        AUXILIARY_TOPS = { 'apple2' => 'apple2_apple2', 'riscv' => 'riscv_cpu' }.freeze
+        AUXILIARY_TOPS = { 'apple2' => 'apple2_apple2', 'gameboy' => 'game_boy_gameboy', 'riscv' => 'riscv_cpu' }.freeze
         AUXILIARY_WASM = AUXILIARY_TOPS.keys.product(%w[arcilator verilator]).map do |runner, backend|
           "#{runner}_#{backend}.wasm"
         end.freeze
@@ -43,7 +43,7 @@ module RHDL
         CPU8BIT_SOFTWARE_BIN_DIR = File.join(PROJECT_ROOT, 'examples/8bit/software/bin')
         MOS6502_DEFAULT_BIN_SOURCE = File.join(PROJECT_ROOT, 'examples/mos6502/software/disks/karateka_mem.bin')
         MOS6502_DEFAULT_SNAPSHOT_SOURCE = File.join(SCRIPT_DIR, 'apple2', 'memory', 'karateka_mem.rhdlsnap')
-        GAMEBOY_DEFAULT_BIN_SOURCE = File.join(PROJECT_ROOT, 'examples/gameboy/software/roms/dmg_boot.bin')
+        GAMEBOY_ROM_DIR = File.join(PROJECT_ROOT, 'examples/gameboy/software/roms')
         SNAPSHOT_KIND = 'rhdl.apple2.ram_snapshot'
         SNAPSHOT_VERSION = 1
         RISCV_DEFAULT_BIN_SOURCE = File.join(PROJECT_ROOT, 'examples/riscv/software/bin/xv6_kernel.bin')
@@ -76,8 +76,12 @@ module RHDL
             dst: File.join(SCRIPT_DIR, 'mos6502', 'memory', 'karateka_mem.rhdlsnap')
           },
           {
-            src: GAMEBOY_DEFAULT_BIN_SOURCE,
+            src: File.join(GAMEBOY_ROM_DIR, 'dmg_boot.bin'),
             dst: File.join(SCRIPT_DIR, 'gameboy', 'roms', 'dmg_boot.bin')
+          },
+          {
+            src: File.join(GAMEBOY_ROM_DIR, 'pop.gb'),
+            dst: File.join(SCRIPT_DIR, 'gameboy', 'roms', 'pop.gb')
           }
         ].freeze
 
@@ -158,7 +162,7 @@ module RHDL
         # Use content, including shared Rust sources and regenerated payloads.
         # Checkout timestamps have no relationship to the binary's provenance.
         def wasm_inputs
-          paths = Dir.glob(['common/**/*.rs', '{ir_interpreter,ir_compiler}/{src/**/*.rs,build.rs,Cargo.toml,Cargo.lock}'],
+          paths = Dir.glob(['common/**/*.rs', 'gameboy_wasm/*.{rs,cpp}', '{ir_interpreter,ir_compiler}/{src/**/*.rs,build.rs,Cargo.toml,Cargo.lock}'],
                            base: SIM_DIR).sort
           inputs = paths.to_h { |path| [path, Digest::SHA256.file(File.join(SIM_DIR, path)).hexdigest] }
           AOT_INPUTS.each { |id, (path, _)| inputs["design/#{id}"] = Digest::SHA256.file(path).hexdigest }
@@ -173,6 +177,7 @@ module RHDL
           end
           wrappers = ['lib/rhdl/cli/tasks/web_generate_task.rb',
                       'lib/rhdl/cli/tasks/utilities/web_*_build.rb',
+                      'lib/rhdl/codegen/circt/{tooling,arcilator_presets}.rb',
                       'examples/riscv/utilities/runners/hdl_*.h']
           Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|
             inputs[path] = Digest::SHA256.file(File.join(PROJECT_ROOT, path)).hexdigest
@@ -211,6 +216,12 @@ module RHDL
 
           build_arcilator_wasm
           build_verilator_wasm
+          raise 'Failed to build Game Boy WASM models' unless build_gameboy_wasm
+        end
+
+        def build_gameboy_wasm
+          require_relative 'utilities/web_gameboy_build'
+          WebGameBoyBuild.build(dest_dir: PKG_DIR)
         end
 
         def build_arcilator_wasm

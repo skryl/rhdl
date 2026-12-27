@@ -4,7 +4,7 @@
 use super::{CoreSimulator, GameBoyExtension, GbLcdState, GbState};
 
 const MAGIC: &[u8; 4] = b"GBS\x01";
-const HEADER: usize = 4 + 8 + 8; // magic, bus fields, little-endian frame counter
+include!("../../../../common/gameboy_checkpoint.rs");
 
 impl GameBoyExtension {
     // This format covers narrow signals, byte-addressed memories and one-bit
@@ -23,13 +23,8 @@ impl GameBoyExtension {
 
     pub fn save_checkpoint(&self, core: &CoreSimulator) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(self.checkpoint_len(core)?);
-        let lcd = self.state.lcd;
-        out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&[
-            lcd.x as u8, lcd.y as u8, lcd.prev_clkena as u8, lcd.prev_vsync as u8,
-            self.state.bank_low, self.state.bank_high, self.state.banking_mode, self.state.clock_phase,
-        ]);
-        out.extend_from_slice(&lcd.frame_count.to_le_bytes());
+        out.resize(HEADER, 0);
+        self.state.write_header(MAGIC, &mut out);
         let (pins, ram) = core.signals.split_at(core.signal_count());
         for &pin in pins {
             out.extend_from_slice(&u32::try_from(pin).ok()?.to_le_bytes());
@@ -44,21 +39,10 @@ impl GameBoyExtension {
     }
 
     pub fn load_checkpoint(&mut self, core: &mut CoreSimulator, data: &[u8]) -> Option<()> {
-        if data.len() != self.checkpoint_len(core)? || !data.starts_with(MAGIC) {
+        if data.len() != self.checkpoint_len(core)? {
             return None;
         }
-        let lcd = GbLcdState {
-            x: data[4].into(), y: data[5].into(),
-            prev_clkena: data[6].into(), prev_vsync: data[7].into(),
-            frame_count: u64::from_le_bytes(data[12..HEADER].try_into().ok()?),
-        };
-        // Validate the entire input before mutating the running simulation.
-        if lcd.x >= 160 || lcd.y > 144 || lcd.prev_clkena > 1 || lcd.prev_vsync > 1
-            || lcd.frame_count > u32::MAX.into() || data[8] > 31 || data[9] > 3
-            || data[10] > 1 || data[11] > 7
-        {
-            return None;
-        }
+        let state = GbState::read_header(MAGIC, data)?;
         let count = core.signal_count();
         let (pins, rest) = data[HEADER..].split_at(4 * count);
         let (ram, rest) = rest.split_at(core.signals.len() - count);
@@ -70,9 +54,7 @@ impl GameBoyExtension {
         {
             return None;
         }
-        self.state = GbState {
-            lcd, bank_low: data[8], bank_high: data[9], banking_mode: data[10], clock_phase: data[11],
-        };
+        self.state = state;
         for (slot, value) in core.signals.iter_mut().zip(words.chain(ram.iter().copied().map(u128::from))) {
             *slot = value;
         }

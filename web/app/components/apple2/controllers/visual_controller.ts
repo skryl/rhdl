@@ -169,6 +169,9 @@ export function createApple2VisualController({
       ioConfig.display?.mode || (runtime.sim.runner_kind?.() === 'apple2' ? 'apple2' : 'text')
     );
 
+    // The Game Boy panel draws its hardware LCD on VBlank and paused steps.
+    if (displayMode === 'gameboy') return;
+
     if (displayMode === 'apple2' && state.apple2.displayHires && dom.apple2HiresCanvas) {
       const mem = readRunnerMemory(0x2000, 0x2000, { mapped: false });
       if (!mem || mem.length === 0) {

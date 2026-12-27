@@ -661,33 +661,6 @@ module RHDL
           File.write(WRAPPER_SOURCE, build_wrapper_source)
         end
 
-        def generate_compat_source
-          source = <<~CPP
-            #include <pthread.h>
-            #include <sched.h>
-            #include <stddef.h>
-
-            extern "C" int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize, cpu_set_t* cpuset) {
-              (void)thread;
-              (void)cpusetsize;
-              (void)cpuset;
-              return 0;
-            }
-
-            extern "C" int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t* cpuset) {
-              (void)thread;
-              (void)cpusetsize;
-              (void)cpuset;
-              return 0;
-            }
-
-            extern "C" int sched_getcpu(void) {
-              return 0;
-            }
-          CPP
-          File.write(COMPAT_SOURCE, source)
-        end
-
         def export_verilog
           puts '  Exporting Apple2 to Verilog...'
           require File.join(PROJECT_ROOT, 'examples/apple2/hdl/apple2')

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { startBrowserTest } from './browser_test_harness';
 
 const EXPECTED_RUNNERS = ['cpu', 'mos6502', 'apple2', 'gameboy', 'riscv', 'riscv_linux'];
-const DEFAULT_BACKEND = 'compiler';
 const DEFAULT_MEMORY_LENGTH = 768;
 const DEFAULT_TRACE_ENABLED_ON_LOAD = false;
 
@@ -29,7 +28,7 @@ type RunnerSummary = {
 
 type RunnerSummaryMap = Record<string, RunnerSummary>;
 
-test('all runner presets default to compiler backend, 768 memory length, and trace disabled on load', { timeout: 120000 }, async (t) => {
+test('runner presets select Verilator for Game Boy and compiler for the other systems', { timeout: 120000 }, async (t) => {
   const session = await startBrowserTest(t);
   if (!session) return;
   const { browser, baseUrl } = session;
@@ -86,7 +85,7 @@ test('all runner presets default to compiler backend, 768 memory length, and tra
   });
 
   for (const runnerId of EXPECTED_RUNNERS) {
-    assert.equal(defaults[runnerId]?.preferredBackend, DEFAULT_BACKEND, `${runnerId} preferred backend`);
+    assert.equal(defaults[runnerId]?.preferredBackend, runnerId === 'gameboy' ? 'verilator' : 'compiler', `${runnerId} preferred backend`);
     assert.equal(defaults[runnerId]?.dumpLength, DEFAULT_MEMORY_LENGTH, `${runnerId} memory dump length`);
     assert.equal(
       defaults[runnerId]?.traceEnabledOnLoad,

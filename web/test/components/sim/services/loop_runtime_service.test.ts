@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  scheduleRunFrame,
   normalizeApple2KeyCode,
   normalizeUartKeyCode,
   parseStepTickCount,
@@ -95,4 +96,26 @@ test('shouldRefreshUiAfterRun suppresses follower refresh while running when tra
     isComponentTabActive: () => true,
     traceFollowEnabled: false
   }), true);
+});
+
+test('Game Boy schedules one visible task and drops callbacks from a previous run or board', () => {
+  const tasks: Array<() => void> = [];
+  const frames: Array<() => void> = [];
+  const runtime = { gameboy: {} };
+  let ticks = 0;
+  const schedule = () => scheduleRunFrame(
+    runtime, (cb: () => void) => frames.push(cb), () => ticks++, (cb: () => void) => tasks.push(cb)
+  );
+  schedule();
+  schedule(); // A pause and resume can occur before the next callback.
+  assert.equal(tasks.length, 2);
+  tasks[0]();
+  assert.equal(ticks, 0);
+  tasks[1]();
+  assert.equal(ticks, 1);
+  schedule();
+  runtime.gameboy = {};
+  tasks[2]();
+  assert.equal(ticks, 1);
+  assert.equal(frames.length, 0);
 });

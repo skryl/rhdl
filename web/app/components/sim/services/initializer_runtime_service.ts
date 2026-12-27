@@ -1,3 +1,4 @@
+import { GameBoySession, loadGameBoyAssets } from '../../gameboy/lib/session';
 import { resolveRunnerIoConfig } from '../../runner/lib/io_config';
 import { isSnapshotFileName, parseApple2SnapshotText } from '../../apple2/lib/snapshot';
 import { createRiscvSourceMap } from '../../riscv/lib/riscv_srcmap';
@@ -818,6 +819,8 @@ export function resetSimulatorSession({
   setMemoryDumpStatus,
   setMemoryResetVectorInput
 }: Unsafe = {}) {
+  runtime.gameboy?.pad.clear();
+  runtime.gameboy = null;
   if (runtime.sim) {
     runtime.sim.destroy();
   }
@@ -904,9 +907,11 @@ async function loadDefaultSrcmapAsset({
 
 export async function initializeApple2Mode({
   runtime,
+  simJson = '',
   state,
   preset,
   addWatchSignal,
+  isCurrent = () => true,
   transferChunkBytes = DEFAULT_TRANSFER_CHUNK_BYTES,
   yieldControl = null,
   fetchImpl = globalThis.fetch,
@@ -916,13 +921,32 @@ export async function initializeApple2Mode({
   const defaultAssets = resolveDefaultAssetsConfig(preset);
   const defaultDisk = resolveDefaultDiskConfig(preset);
   const defaultBin = resolveDefaultBinConfig(preset);
-  state.apple2.ioConfig = ioConfig;
-
   const supportsRunnerApi = supportsRunnerApiForRuntime(runtime);
   const supportsGenericMemoryApi = typeof runtime.sim?.memory_mode === 'function'
     && runtime.sim.memory_mode() != null;
   const wantsMemoryApi = ioConfig.enabled || !!ioConfig.rom?.path || defaultAssets.length > 0 || !!defaultDisk || !!defaultBin;
 
+  if (ioConfig.api === 'gameboy') {
+    // Keep the candidate private until the cartridge, boot ROM and pins are
+    // ready. Run and Step must never clock a partially initialized board.
+    const sim = runtime.sim;
+    runtime.sim = null;
+    try {
+      if (!supportsRunnerApi) throw new Error('Game Boy runner API unavailable');
+      if (!defaultBin?.path || !ioConfig.rom.path) throw new Error('Missing Game Boy boot or cartridge path');
+      const assets = await loadGameBoyAssets(
+        defaultBin.path, ioConfig.rom.path, preset.checkpointPaths?.[state.backend],
+        simJson, fetchImpl, log
+      );
+      if (!isCurrent() || runtime.sim) return false;
+      runtime.gameboy = new GameBoySession(sim, assets, log);
+      runtime.sim = sim;
+    } finally {
+      if (runtime.sim !== sim) sim?.destroy();
+    }
+  }
+
+  state.apple2.ioConfig = ioConfig;
   if (!wantsMemoryApi) {
     return;
   }
@@ -943,6 +967,8 @@ export async function initializeApple2Mode({
       }
     }
   }
+
+  if (ioConfig.api === 'gameboy') return;
 
   await loadRunnerRomAsset({
     runtime,

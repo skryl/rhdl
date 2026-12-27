@@ -6,7 +6,7 @@ require 'tmpdir'
 module RHDL
   module CLI
     module Tasks
-      # Shared build steps for the two Verilator web models.
+      # Shared build steps for the Verilator web models.
       module WebVerilatorBuild
         # Verilator can leave old translation units in --Mdir when a design
         # shrinks. Only compile sources generated for this build.
@@ -34,7 +34,7 @@ module RHDL
           )
         end
 
-        def compile_objects(obj_dir)
+        def compile_objects(obj_dir, optimization: '-O2')
           puts '  Compiling Verilator C++ to WASM objects...'
           generated_sources = Dir.glob(File.join(obj_dir, "#{self::VERILATOR_PREFIX}*.cpp")).sort
           raise "No generated Verilator C++ files found in #{obj_dir}" if generated_sources.empty?
@@ -43,12 +43,12 @@ module RHDL
           sources = [self::WRAPPER_SOURCE, self::COMPAT_SOURCE, verilated_cpp, verilated_threads_cpp] + generated_sources
           sources.map do |source|
             object = File.join(obj_dir, "#{File.basename(source, '.cpp')}.o")
-            compile_cpp_to_obj(source, object)
+            compile_cpp_to_obj(source, object, optimization: optimization)
             object
           end
         end
 
-        def compile_cpp_to_obj(source, object)
+        def compile_cpp_to_obj(source, object, optimization: '-O2')
           obj_dir = File.dirname(object)
           include_flags = [
             "-I#{obj_dir}",
@@ -61,7 +61,7 @@ module RHDL
             "-ffile-prefix-map=#{self::PROJECT_ROOT}=rhdl",
             "-ffile-prefix-map=#{obj_dir}=obj",
             "-ffile-prefix-map=#{resolved_verilator_root}=verilator",
-            '-O2',
+            optimization,
             '-frtti',
             '-DVL_IGNORE_UNKNOWN_ARCH',
             '-fno-stack-protector',
@@ -70,19 +70,46 @@ module RHDL
           )
         end
 
-        def link_wasm(objects)
+        def generate_compat_source
+          source = <<~CPP
+            #include <pthread.h>
+            #include <sched.h>
+            #include <stddef.h>
+
+            extern "C" int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize, cpu_set_t* cpuset) {
+              (void)thread;
+              (void)cpusetsize;
+              (void)cpuset;
+              return 0;
+            }
+
+            extern "C" int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t* cpuset) {
+              (void)thread;
+              (void)cpusetsize;
+              (void)cpuset;
+              return 0;
+            }
+
+            extern "C" int sched_getcpu(void) {
+              return 0;
+            }
+          CPP
+          File.write(self::COMPAT_SOURCE, source)
+        end
+
+        def link_wasm(objects, output: self::WASM_OUTPUT, optimization: '-O2')
           puts '  Linking WASM module...'
           export_flags = self::LINK_EXPORTS.flat_map { |name| ["-Wl,--export=#{name}"] }
           run_tool!(
             'em++',
-            '-O2',
+            optimization,
             '-Wl,--no-entry',
             '-Wl,--export-memory',
             "-Wl,--initial-memory=#{self::INITIAL_MEMORY}",
             '-sALLOW_MEMORY_GROWTH=1',
             '-sASSERTIONS=0',
             *export_flags,
-            '-o', self::WASM_OUTPUT,
+            '-o', output,
             *objects
           )
         end

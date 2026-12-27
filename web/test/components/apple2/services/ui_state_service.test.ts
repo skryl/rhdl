@@ -52,3 +52,73 @@ test('apple2 ui state service updates toggles and status fields', () => {
   service.refreshApple2UiState();
   assert.deepEqual(calls, ['screen', 'debug', 'memory', 'watch', 'status']);
 });
+
+test('Game Boy leaves RAM editing enabled and restores dump controls on runner change', () => {
+  const dumpActions = {
+    memoryDumpFile: { disabled: false }, memoryDumpAssetPath: { disabled: false },
+    memoryDumpOffset: { disabled: false }, memoryDumpLoadBtn: { disabled: false },
+    memoryDumpSaveBtn: { disabled: false }, memorySnapshotSaveBtn: { disabled: false },
+    memoryDumpLoadLastBtn: { disabled: false }, loadKaratekaBtn: { disabled: false },
+    memoryResetVector: { disabled: false }, memoryResetBtn: { disabled: false }
+  };
+  const dom = {
+    ...dumpActions, memoryDumpStatus: { textContent: '' }, memoryDumpAssetTree: { inert: false },
+    memoryRefreshBtn: { disabled: false }, memoryWriteBtn: { disabled: false }
+  };
+  const state = { apple2: { enabled: true, ioConfig: { api: 'apple2' } } };
+  const noop = () => {};
+  const service = createApple2UiStateService({
+    dom, state, runtime: { sim: {} }, parsePcLiteral: noop, hexWord: noop,
+    refreshApple2Screen: noop, refreshApple2Debug: noop, refreshMemoryView: noop,
+    refreshWatchTable: noop, refreshStatus: noop
+  });
+
+  dom.memoryDumpLoadBtn.disabled = true;
+  service.updateIoToggleUi();
+  assert.equal(dom.memoryDumpLoadBtn.disabled, true);
+  state.apple2.ioConfig.api = 'gameboy';
+  service.updateIoToggleUi();
+  for (const [name, control] of Object.entries(dumpActions)) assert.equal(control.disabled, true, name);
+  assert.equal(dom.memoryDumpAssetTree.inert, true);
+  assert.equal(dom.memoryWriteBtn.disabled, false);
+  assert.equal(dom.memoryRefreshBtn.disabled, false);
+  assert.match(dom.memoryDumpStatus.textContent, /Game Boy/);
+
+  state.apple2.ioConfig.api = 'apple2';
+  service.updateIoToggleUi();
+  for (const [name, control] of Object.entries(dumpActions)) {
+    assert.equal(control.disabled, name === 'memoryDumpLoadBtn', name);
+  }
+  assert.equal(dom.memoryDumpAssetTree.inert, false);
+  assert.equal(dom.memoryDumpStatus.textContent, '');
+});
+
+test('a running Game Boy refreshes the controls only when their values change', () => {
+  const writes: string[] = [];
+  const element = () => new Proxy({ checked: false, disabled: false, hidden: false }, {
+    set(target, key, value) {
+      writes.push(String(key));
+      return Reflect.set(target, key, value);
+    }
+  });
+  const dom = {
+    toggleHires: element(), toggleColor: element(), toggleSound: element(),
+    apple2TextScreen: element(), apple2HiresCanvas: element()
+  };
+  const state = { apple2: { enabled: true, ioConfig: { api: 'gameboy', display: { mode: 'gameboy' } } } };
+  const noop = () => {};
+  const service = createApple2UiStateService({
+    dom, state, runtime: { sim: {} }, parsePcLiteral: noop, hexWord: noop,
+    refreshApple2Screen: noop, refreshApple2Debug: noop, refreshMemoryView: noop,
+    refreshWatchTable: noop, refreshStatus: noop
+  });
+  service.updateIoToggleUi();
+  assert.equal(dom.apple2TextScreen.hidden, true);
+  writes.length = 0;
+  service.updateIoToggleUi();
+  assert.deepEqual(writes, []);
+  state.apple2.ioConfig.display.mode = 'text';
+  service.updateIoToggleUi();
+  assert.equal(dom.apple2TextScreen.hidden, false);
+  assert.deepEqual(writes, ['hidden']);
+});
