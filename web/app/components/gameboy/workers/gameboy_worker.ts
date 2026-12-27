@@ -1,16 +1,23 @@
+import type { Reply, Request } from '../../sim/runtime/worker_channel';
+import type { DebugCommand, DebugInit, DebugReply } from '../lib/debugger';
+import { debugGameBoy } from './debugger';
 import { installSimulationWorker } from '../../sim/workers/simulation_host';
 import { initializeGameBoy } from '../lib/board';
 import { captureState, restoreState } from '../lib/checkpoints';
-import type { ClockInit, ClockRequest, ClockTransfer } from '../lib/clock';
+import type { ClockRequest, ClockTransfer } from '../lib/clock';
 
-installSimulationWorker<ClockInit, ClockRequest, ClockTransfer[]>((sim, init) => {
+installSimulationWorker<DebugInit, ClockRequest | Request<DebugCommand>, ClockTransfer[] | Reply<DebugReply>>((sim, init) => {
   initializeGameBoy(sim, init.boot, init.cartridge);
   if (sim.backend.id === 'verilator' && !sim.runner_set_gameboy_schedule(init.scheduled)) {
     throw new Error('Selected Verilator schedule is unavailable');
   }
-  restoreState(sim, init.state);
+  if (init.state) restoreState(sim, init.state);
 
   return slices => {
+    if (!Array.isArray(slices)) {
+      const result = debugGameBoy(sim, slices.command);
+      return { output: { id: slices.id, result }, transfer: [result.state.buffer] };
+    }
     const output: ClockTransfer[] = [];
     const transfer: Transferable[] = [];
     for (const { dots, joystick, reuse } of slices) {

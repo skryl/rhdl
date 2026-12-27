@@ -56,7 +56,7 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   disassembly with asynchronous replies. **Green** Share the worker's
   accepted state with these consumers and order their writes. Exit when
   the affected unit and real-browser paths pass, including xv6 shell I/O.
-- [ ] 4. Complete Game Boy debugger coverage.
+- [x] 4. Complete Game Boy debugger coverage.
   **Red** Detect foreground clocks during steps and breakpoint runs.
   **Green** Advance the same hardware on the worker, preserve exact dot
   counts, tap timing, tracing and cancellation. Exit when debugger and
@@ -93,6 +93,17 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   and one step. The test now observes zero until the user opens Memory.
   Memory and disassembly share one read with address wrap. Late asset,
   file and memory responses are discarded on a machine switch.
+- The Game Boy Verilator path originally called the foreground clock
+  five times across startup, reset, a 513-dot step and a breakpoint.
+  All four engines now make zero such calls. A fresh Verilator model
+  needs one evaluation with its clock low to load the saved fields.
+  The browser test compares the entire debugger checkpoint with a
+  direct run on each engine, including an 8,357-dot step on each
+  compiled engine. The interpreter comparison covers seven dots.
+- A reset interrupts a delayed multi-part Game Boy step. If a worker
+  fails after 4,096 dots of a 5,601-dot step, only the 1,505 remaining
+  dots run locally. Failed and superseded requests cannot overwrite the
+  last published state.
 
 ## Acceptance criteria
 

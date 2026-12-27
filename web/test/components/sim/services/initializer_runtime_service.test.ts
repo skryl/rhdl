@@ -773,10 +773,10 @@ test('Game Boy initializes both ROMs with the DMG pin sequence and a cold fallba
   assert.equal(events.at(-1), 'joystick=239');
   const custom = new Uint8Array(0x8000);
   custom[0] = 42;
-  runtime.gameboy.insert('custom.gb', custom);
+  await runtime.gameboy.insert('custom.gb', custom);
   assert.equal(runtime.gameboy.name, 'custom.gb');
   assert.ok(events.includes('cart 42 255'));
-  assert.throws(() => runtime.gameboy.insert('invalid.gb', new Uint8Array(1)), /cartridge/i);
+  await assert.rejects(runtime.gameboy.insert('invalid.gb', new Uint8Array(1)), /cartridge/i);
   assert.equal(runtime.gameboy.name, 'custom.gb');
   runtime.gameboy.useDefault();
   assert.equal(runtime.gameboy.name, 'Prince of Persia');

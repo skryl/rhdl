@@ -27,6 +27,7 @@ async function loadGameBoy(page: Page, baseUrl: string, direct = false) {
 async function readJoystick(page: Page) {
   // Step once to sample the actual pin in Runner Debug without moving focus.
   await page.evaluate(() => document.querySelector<HTMLButtonElement>('#stepBtn')!.click());
+  await page.waitForSelector('#stepBtn:enabled');
   const row = page.locator('#apple2DebugBody tr').filter({ hasText: 'joystick' });
   return Number.parseInt(await row.locator('td').last().innerText(), 16);
 }
@@ -156,6 +157,23 @@ test('Game Boy automatically runs Prince of Persia and renders each restored har
 
 type Panel = HTMLElement & { board: GameBoySession };
 
+async function checkSteppedState(page: Page, panel: Locator, dots: number) {
+  await page.fill('#stepTicks', String(dots));
+  await page.click('#stepBtn');
+  await page.waitForSelector('#stepBtn:enabled');
+  return panel.evaluate((element, count) => {
+    const { board } = element as Panel;
+    const { sim } = board;
+    const snapshot = () => sim.runnerMemRead(11, 0, 262144);
+    const stepped = snapshot();
+    board.restart();
+    const result = sim.runner_run_cycles(count);
+    const direct = snapshot();
+    return result?.cycles_run === count && stepped.length > 23040 && stepped.length === direct.length &&
+      stepped.every((value, i) => direct[i] === value);
+  }, dots);
+}
+
 async function checkWorkerSession(panel: Locator) {
   return panel.evaluate(async element => {
     const { board, shadowRoot } = element as Panel;
@@ -224,6 +242,9 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
       await page.click('#resetBtn');
       await panel.getByRole('button', { name: 'Resume' }).waitFor();
       if (backend !== 'interpreter') assert.equal(await lcdHash(page), scenes.menu.lcd, backend);
+      // Exercise several transferred fragments on compiled engines.
+      assert.ok(await checkSteppedState(page, panel, backend === 'interpreter' ? 7 : 8357), backend);
+      await page.click('#resetBtn');
       assert.deepEqual(await checkWorkerSession(panel), {
         usedWorker: true, frozen: true, input: 0xfe, matchingState: true
       }, backend);

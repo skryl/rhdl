@@ -125,8 +125,8 @@ export function createSimStatusRuntimeService({
       (runtime.sim.features.sampledPins ? ' | pins sampled per batch' : '');
 
     const notes = [];
-    if (runtime.sim.advance) notes.push('worker');
-    else if (runtime.workerFallback) notes.push('main thread fallback');
+    if (runtime.workerFallback || runtime.gameboy?.usingFallback) notes.push('main thread fallback');
+    else if (runtime.sim.advance || runtime.gameboy?.canDebug) notes.push('worker');
     if (!runtime.sim.features.hasSignalIndex) {
       notes.push('name-mode');
     }

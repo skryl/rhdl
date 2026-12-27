@@ -256,3 +256,55 @@ test('all supported resident presets use their own backend in a worker', { timeo
     }
   }
 });
+
+test('Game Boy resets, steps and checks breakpoints in workers on every backend', { timeout: 240000 }, async t => {
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const page = await session.browser.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await observeClocks(page);
+  await page.goto(session.baseUrl + '/index.html?runner=gameboy', { waitUntil: 'domcontentloaded' });
+  const panel = page.locator('rhdl-gameboy');
+  for (const backend of ['verilator', 'compiler', 'arcilator', 'interpreter']) {
+    if (backend !== 'verilator') await page.selectOption('#backendSelect', backend);
+    await page.waitForSelector('#loadRunnerBtn:enabled');
+    await panel.getByRole('button', { name: 'Pause', exact: true }).waitFor();
+    await page.click('#resetBtn');
+    await panel.getByRole('button', { name: 'Resume' }).waitFor();
+    const base = await page.evaluate(() => {
+      const text = document.querySelector('#simStatus')!.textContent!;
+      return Number(text.match(/^Cycle (\d+)/)![1]);
+    });
+    const dots = backend === 'interpreter' ? 3 : 513;
+    await page.fill('#stepTicks', String(dots));
+    await page.click('#stepBtn');
+    await page.waitForFunction(n => document.querySelector('#simStatus')?.textContent?.startsWith('Cycle ' + n + ' |'), base + dots);
+    await page.click('[data-tab="vcdTab"]');
+    await page.fill('#bpSignal', 'joystick');
+    await page.fill('#bpValue', '255');
+    await page.click('#addBpBtn');
+    await page.click('#runBtn');
+    await page.waitForFunction(n => {
+      const text = document.querySelector('#simStatus')?.textContent || '';
+      return text.startsWith('Cycle ' + n + ' |') && text.includes('PAUSED');
+    }, base + dots + 1);
+    assert.match(await page.innerText('#eventLog'), /Breakpoint hit at cycle \d+: joystick=/);
+    const probe = await page.evaluate(() => window.clockProbe);
+    assert.equal(probe.pageClocks, 0, backend + ' ' + JSON.stringify(probe));
+    assert.ok(probe.modules.includes(backend));
+    assert.deepEqual(errors, [], backend);
+    await page.click('[data-tab="ioTab"]');
+    if (backend === 'verilator') {
+      await page.evaluate(() => { window.clockProbe.hold = true; });
+      await page.fill('#stepTicks', '125000');
+      await page.click('#stepBtn');
+      await page.waitForFunction(() => !!window.releaseClock);
+      await page.click('#resetBtn');
+      await page.evaluate(() => window.releaseClock!());
+      await page.waitForSelector('#stepBtn:enabled');
+      assert.ok((await page.innerText('#simStatus')).startsWith('Cycle ' + base + ' |'));
+      assert.equal(await page.evaluate(() => window.clockProbe.pageClocks), 0);
+    }
+  }
+});

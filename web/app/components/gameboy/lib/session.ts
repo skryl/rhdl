@@ -1,8 +1,10 @@
+import type { Advance } from '../../sim/runtime/machine_protocol';
+import { GameBoyDebugger } from './debugger';
 import type { WasmIrSimulator } from '../../sim/runtime/wasm_ir_simulator';
 import {
-  initializeGameBoy, restoreGameBoyCheckpoint, setGameBoyButtons, type GameBoyCheckpoint
+  initializeGameBoy, prepareGameBoyMirror, restoreGameBoyCheckpoint, setGameBoyButtons, type GameBoyCheckpoint
 } from './board';
-import { captureState } from './checkpoints';
+import { captureState, restoreState } from './checkpoints';
 import { GameBoyClock, type ClockSample } from './clock';
 import { GameBoyPad } from './controls';
 
@@ -58,14 +60,24 @@ export class GameBoySession {
   private clock?: GameBoyClock;
   private mediaRevision = 0;
   private workerBlocked = false;
-  private custom: { name: string; bytes: Uint8Array } | null = null;
+  private debugger?: GameBoyDebugger;
+  private powerOn?: Uint8Array;
+  private preparing?: GameBoyDebugger;
+  private custom: { name: string; bytes: Uint8Array; powerOn?: Uint8Array } | null = null;
   start: GameBoyStart = 'boot';
   startDots = 0;
   generation = 0;
   slice = 128;
   pendingSlice?: () => void;
 
-  constructor(
+  static async create(sim: WasmIrSimulator, assets: Assets, log: (message: string) => void) {
+    const board = new GameBoySession(sim, assets, log);
+    board.powerOn = await board.prepare(assets.cartridge);
+    board.useDefault();
+    return board;
+  }
+
+  private constructor(
     readonly sim: WasmIrSimulator,
     private readonly assets: Assets,
     private readonly log: (message: string) => void
@@ -76,15 +88,73 @@ export class GameBoySession {
       const previous = sim.revision;
       setGameBoyButtons(sim, pressed);
       this.clock?.input(previous);
+      this.debugger?.input(previous);
     });
-    this.useDefault();
+  }
+
+  // Generate the one-dot cold reset on the worker. Keep that checkpoint
+  // per cartridge so later restarts are immediate, including offline.
+  private async prepare(cartridge: Uint8Array) {
+    if (this.workerBlocked || typeof window === 'undefined') return;
+    this.preparing?.destroy();
+    let candidate: GameBoyDebugger | undefined;
+    try {
+      candidate = this.preparing = new GameBoyDebugger(this.sim, this.assets.ir, {
+        boot: this.assets.boot, cartridge, scheduled: this.scheduled
+      }, () => {}); // The outstanding powerOn request reports failures.
+      return await candidate.powerOn();
+    } catch (err) {
+      if (!candidate || candidate === this.preparing) {
+        this.workerFailed(err instanceof Error ? err : new Error(String(err)));
+      }
+    } finally {
+      candidate?.destroy();
+      if (candidate === this.preparing) this.preparing = undefined;
+    }
   }
 
   get workerActive() { return !!this.clock; }
+  get usingFallback() { return this.workerBlocked || this.sim.mediaRevision !== this.mediaRevision; }
+  get canDebug() { return !this.usingFallback && typeof Worker !== 'undefined' && typeof window !== 'undefined'; }
 
-  stopClock() {
+  stopPlayback() {
     this.clock?.destroy();
     this.clock = undefined;
+  }
+
+  private stopDebugger() {
+    this.debugger?.destroy();
+    this.debugger = undefined;
+  }
+
+  stopClock() {
+    this.stopPlayback();
+    this.stopDebugger();
+  }
+
+  dispose() {
+    this.generation++;
+    this.stopClock();
+    this.preparing?.destroy();
+    this.preparing = undefined;
+    this.pad.clear();
+  }
+
+  async advance({ count, breakpoints = [] }: Omit<Advance, 'type'>) {
+    this.stopPlayback();
+    if (this.debugger?.edited) this.stopDebugger();
+    let active: GameBoyDebugger | undefined;
+    try {
+      active = this.debugger ??= new GameBoyDebugger(this.sim, this.assets.ir, {
+        boot: this.assets.boot, cartridge: this.custom?.bytes ?? this.assets.cartridge,
+        state: captureState(this.sim), scheduled: this.scheduled
+      }, error => this.workerFailed(error));
+      return await active.advance(count, breakpoints);
+    } catch (err) {
+      if (!active || active === this.debugger) {
+        this.workerFailed(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   }
 
   private workerFailed(error: Error) {
@@ -94,6 +164,7 @@ export class GameBoySession {
   }
 
   runWorker(batch: number, now: number, publish: (sample: ClockSample) => void) {
+    if (this.debugger) this.stopDebugger();
     if (this.clock && (this.clock.batch !== batch || this.clock.edited)) this.stopClock();
     if (this.workerBlocked || this.sim.mediaRevision !== this.mediaRevision ||
         typeof Worker === 'undefined') return false;
@@ -129,10 +200,14 @@ export class GameBoySession {
   get canResume() { return this.isDefault && this.assets.checkpoints !== null; }
   get size() { return this.custom?.bytes.length ?? this.assets.cartridge.length; }
 
-  insert(name: string, bytes: Uint8Array) {
+  async insert(name: string, bytes: Uint8Array) {
     validateGameBoyCartridge(bytes);
-    this.custom = { name, bytes };
+    const generation = ++this.generation;
+    const powerOn = await this.prepare(bytes);
+    if (this.generation !== generation) return false;
+    this.custom = { name, bytes, powerOn };
     this.restart('boot');
+    return true;
   }
 
   useDefault() {
@@ -158,7 +233,12 @@ export class GameBoySession {
         this.log(`Game Boy checkpoint rejected, falling back to cold boot. ${error}`);
       }
     }
-    initializeGameBoy(this.sim, boot, this.custom?.bytes ?? cartridge);
+    const bytes = this.custom?.bytes ?? cartridge;
+    const powerOn = this.custom ? this.custom.powerOn : this.powerOn;
+    if (powerOn) {
+      prepareGameBoyMirror(this.sim, boot, bytes);
+      restoreState(this.sim, powerOn);
+    } else initializeGameBoy(this.sim, boot, bytes);
     this.mediaRevision = this.sim.mediaRevision;
     this.start = 'boot';
     this.startDots = 0;

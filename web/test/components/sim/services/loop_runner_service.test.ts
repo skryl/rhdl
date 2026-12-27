@@ -328,3 +328,25 @@ test('worker batches continue without presentation callbacks and stop exactly at
   assert.equal(calls.filter(call => call === 'refreshApple2Screen').length, 1);
   assert.ok(calls.some(call => call.startsWith('log:Breakpoint hit at cycle 23:')));
 });
+
+test('a failed Game Boy debugger finishes the remaining step once on the local state', async () => {
+  const { controller, dom, runtime, state, runCalls } = createHarness();
+  state.running = false;
+  dom.stepTicks.value = '5601';
+  let attempts = 0;
+  const debug = async () => {
+    attempts++;
+    if (attempts === 1) return { cycles_run: 4096, speaker_toggles: 0, joystick: 255 };
+    board.usingFallback = true;
+    board.canDebug = false;
+  };
+  const board = {
+    generation: 1, canDebug: true, usingFallback: false, advance: debug,
+    stopPlayback() {}, pad: { advance() {} }
+  };
+  Object.assign(runtime, { gameboy: board });
+  await controller.stepSimulation();
+  assert.equal(state.cycle, 5601);
+  assert.deepEqual(runCalls, [512, 512, 481]);
+  assert.equal(attempts, 2);
+});

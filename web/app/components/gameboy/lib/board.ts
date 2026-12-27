@@ -21,7 +21,7 @@ export function setGameBoyButtons(sim: GameBoyBoard, pressed: number): void {
   drive(sim, 'joystick', (~pressed) & 0xff);
 }
 
-export function initializeGameBoy(sim: GameBoyBoard, boot: Uint8Array, cartridge: Uint8Array): void {
+function loadGameBoyMedia(sim: GameBoyBoard, boot: Uint8Array, cartridge: Uint8Array): void {
   if (sim.runner_kind() !== 'gameboy') {
     throw new Error('A Game Boy simulator is required');
   }
@@ -40,7 +40,10 @@ export function initializeGameBoy(sim: GameBoyBoard, boot: Uint8Array, cartridge
   const image = new Uint8Array(cartridgeCapacity).fill(0xff);
   image.set(cartridge);
   if (!sim.runner_load_rom(image)) throw new Error('Cannot load the Game Boy cartridge');
+}
 
+export function initializeGameBoy(sim: GameBoyBoard, boot: Uint8Array, cartridge: Uint8Array): void {
+  loadGameBoyMedia(sim, boot, cartridge);
   drive(sim, 'clk_sys', 0);
   drive(sim, 'is_gbc', 0);
   drive(sim, 'is_sgb', 0);
@@ -55,12 +58,19 @@ export function initializeGameBoy(sim: GameBoyBoard, boot: Uint8Array, cartridge
   sim.runner_reset_lcd();
 }
 
+export function prepareGameBoyMirror(sim: WasmIrSimulator, boot: Uint8Array, cartridge: Uint8Array) {
+  loadGameBoyMedia(sim, boot, cartridge);
+  // A fresh Verilator instance must finish its initial combinational
+  // evaluation to restore an initialized model. Keep the clock low.
+  if (sim.backend.id === 'verilator') sim.evaluate();
+}
+
 export function restoreGameBoyCheckpoint(
   sim: WasmIrSimulator, boot: Uint8Array, cartridge: Uint8Array, irJson: string,
   bundle: Uint8Array, checkpoint: GameBoyCheckpoint = 'menu'
 ): number {
   const state = selectCheckpoint(irJson, boot, cartridge, bundle, checkpoint);
-  initializeGameBoy(sim, boot, cartridge);
+  prepareGameBoyMirror(sim, boot, cartridge);
   restoreState(sim, state);
   checkScene(sim, checkpoint);
   return scenes[checkpoint].dots;

@@ -37,13 +37,14 @@ export function bindSimBindings({
     sim.refreshStatus();
   }
 
-  function restartGameBoy(action: GameBoyAction, run: boolean) {
+  async function restartGameBoy(action: GameBoyAction, run: boolean) {
     const board = runtime.gameboy;
     if (!board) return;
     try {
       const traceEnabled = runtime.sim.trace_enabled();
-      if (action.kind === 'insert') board.insert(action.name, action.bytes);
-      else if (action.kind === 'default') board.useDefault();
+      if (action.kind === 'insert') {
+        if (!await board.insert(action.name, action.bytes) || runtime.gameboy !== board) return;
+      } else if (action.kind === 'default') board.useDefault();
       else board.restart(action.kind === 'start' ? action.start : undefined);
       if (!run) store.setRunningState(false);
       store.setCycleState(board.startDots);

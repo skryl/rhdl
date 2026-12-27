@@ -819,8 +819,11 @@ export function resetSimulatorSession({
   setMemoryDumpStatus,
   setMemoryResetVectorInput
 }: Unsafe = {}) {
-  runtime.gameboy?.stopClock?.();
-  runtime.gameboy?.pad.clear();
+  if (runtime.gameboy?.dispose) runtime.gameboy.dispose();
+  else {
+    runtime.gameboy?.stopClock?.();
+    runtime.gameboy?.pad.clear();
+  }
   runtime.gameboy = null;
   if (runtime.sim) {
     runtime.sim.destroy();
@@ -940,7 +943,12 @@ export async function initializeApple2Mode({
         simJson, fetchImpl, log
       );
       if (!isCurrent() || runtime.sim) return false;
-      runtime.gameboy = new GameBoySession(sim, assets, log);
+      const board = await GameBoySession.create(sim, assets, log);
+      if (!isCurrent() || runtime.sim) {
+        board.dispose();
+        return false;
+      }
+      runtime.gameboy = board;
       runtime.sim = sim;
     } finally {
       if (runtime.sim !== sim) sim?.destroy();

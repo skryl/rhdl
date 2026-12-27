@@ -1,4 +1,5 @@
 import { writeMappedKey } from './machine_io';
+import type { GameBoySession } from '../../gameboy/lib/session';
 import type { WorkerSimulator } from '../runtime/worker_simulator';
 import type { ClockSample } from '../../gameboy/lib/clock';
 import { gameBoySlice } from '../../gameboy/lib/controls';
@@ -277,32 +278,38 @@ export function createSimLoopRunnerService({
     return runtime.sim.trace_enabled() === true;
   }
 
+  type WorkerClock = WorkerSimulator | GameBoySession;
   let stepping = false;
-  let runningWorker: { sim: WorkerSimulator; pending: Promise<unknown> } | undefined;
-  let paintPending: WorkerSimulator | undefined;
+  let runningWorker: { clock: WorkerClock; pending: Promise<unknown> } | undefined;
+  let paintPending: WorkerClock | undefined;
 
-  async function advanceWorker(sim: WorkerSimulator, count: number, continuous: boolean) {
-    const generation = sim.generation;
+  function isCurrent(clock: WorkerClock) {
+    return clock === runtime.sim || clock === runtime.gameboy;
+  }
+
+  async function advanceWorker(clock: WorkerClock, count: number, continuous: boolean) {
+    const generation = clock.generation;
     const queue = state.apple2.keyQueue;
-    const result = await sim.advance({
+    const result = await clock.advance({
       count, clock: selectedClock(), key: queue[0], interactive: continuous,
       breakpoints: continuous ? state.breakpoints : undefined
     });
-    if (runtime.sim !== sim || sim.generation !== generation) return;
+    if (!isCurrent(clock) || clock.generation !== generation || !result) return;
     if (result.key_cleared && queue.length) queue.shift();
-    acceptRunnerResult(result, result.cycles_run, false, false);
+    const sampled = 'joystick' in result ? Number(result.joystick) ^ 255 : undefined;
+    acceptRunnerResult(result, result.cycles_run, false, false, sampled);
     return result;
   }
 
   // The worker clock is independent of the display refresh rate. A slow
   // paint can coalesce screen updates, never clock edges or trace data.
-  function requestWorkerPaint(sim: WorkerSimulator, uiEvery: number) {
-    if (paintPending === sim) return;
-    paintPending = sim;
+  function requestWorkerPaint(clock: WorkerClock, uiEvery: number) {
+    if (paintPending === clock) return;
+    paintPending = clock;
     requestFrame(() => {
-      if (paintPending !== sim) return;
+      if (paintPending !== clock) return;
       paintPending = undefined;
-      if (runtime.sim !== sim || !state.running) return;
+      if (!isCurrent(clock) || !state.running) return;
       if (finishBatch(null, 0, uiEvery, false, true)) {
         lastStatus = nowMs();
         refreshStatus();
@@ -310,18 +317,22 @@ export function createSimLoopRunnerService({
     });
   }
 
-  async function runWorkerFrame(sim: WorkerSimulator, batch: number, uiEvery: number) {
+  async function runWorkerFrame(clock: WorkerClock, batch: number, uiEvery: number) {
     // Pause followed immediately by Run must not create two clock loops.
-    if (runningWorker?.sim === sim) return;
+    if (runningWorker?.clock === clock) return;
     if (globalThis.document?.hidden) {
       scheduleRunFrame(runtime, requestFrame, runFrame);
       return;
     }
-    const pending = advanceWorker(sim, batch, true);
-    runningWorker = { sim, pending };
+    const pending = advanceWorker(clock, batch, true);
+    runningWorker = { clock, pending };
     try {
       const result = await pending;
-      if (!result || runtime.sim !== sim) return;
+      if (!isCurrent(clock)) return;
+      if (!result) {
+        if (state.running) scheduleRunFrame(runtime, requestFrame, runFrame);
+        return;
+      }
       const hit = result.hit;
       if (hit) {
         setRunningState(false);
@@ -332,16 +343,16 @@ export function createSimLoopRunnerService({
         return;
       }
       setUiCyclesPendingState(state.uiCyclesPending + result.cycles_run);
-      requestWorkerPaint(sim, uiEvery);
+      requestWorkerPaint(clock, uiEvery);
     } catch (err) {
-      if (runtime.sim !== sim) return;
+      if (!isCurrent(clock)) return;
       setRunningState(false);
       log('Run error: ' + (err instanceof Error ? err.message : String(err)));
       refreshStatus();
     } finally {
       if (runningWorker?.pending === pending) runningWorker = undefined;
     }
-    if (state.running && runtime.sim === sim) runFrame();
+    if (state.running && isCurrent(clock)) runFrame();
   }
 
   async function stepSimulation() {
@@ -353,7 +364,8 @@ export function createSimLoopRunnerService({
     const ticks = parseStepTickCount(dom.stepTicks?.value);
     const board = runtime.gameboy;
     const generation = board?.generation;
-    board?.stopClock?.();
+    if (board?.canDebug && !state.running) board.stopPlayback();
+    else board?.stopClock?.();
     if ((board || sim.advance) && state.running) {
       setRunningState(false);
       refreshStatus();
@@ -364,39 +376,49 @@ export function createSimLoopRunnerService({
     const controls = (board ? [dom.stepBtn] : [dom.stepBtn, dom.runBtn])
       .filter(control => control && !control.disabled);
     stepping = true;
+    let remaining = ticks;
     try {
-      if (sim.advance) {
+      const worker: WorkerClock | undefined = board?.canDebug ? board : (sim.advance ? sim : undefined);
+      if (worker) {
         for (const control of controls) control.disabled = true;
-        const epoch = sim.generation;
+        const epoch = worker.generation;
         // A batch queued before Pause may have consumed the pending key.
-        if (runningWorker && runningWorker.sim === sim) await runningWorker.pending;
-        if (sim !== runtime.sim || sim.generation !== epoch || state.running) return;
-        for (let remaining = ticks; remaining > 0;) {
-          const result = await advanceWorker(sim, Math.min(4096, remaining), false);
-          if (!result || runtime.sim !== sim || state.running) return;
+        if (runningWorker?.clock === worker) await runningWorker.pending;
+        if (!isCurrent(worker) || worker.generation !== epoch || state.running) return;
+        while (remaining > 0) {
+          const result = await advanceWorker(worker, Math.min(4096, remaining), false);
+          if (!isCurrent(worker) || worker.generation !== epoch || state.running) return;
+          if (!result) {
+            if (board?.usingFallback) break;
+            return;
+          }
           remaining -= result.cycles_run;
         }
-      } else if (isApple2UiEnabled()) {
-        const batch = runtime.gameboy ? 512 : 4096;
-        if (ticks > batch) {
+      }
+
+      // Supported workers normally consume the full request above. A
+      // Game Boy worker failure leaves a complete local checkpoint, so
+      // only the uncommitted dots need to run on the fallback path.
+      if (remaining > 0 && isApple2UiEnabled()) {
+        const batch = board ? 512 : 4096;
+        if (remaining > batch) {
           for (const control of controls) control.disabled = true;
         }
-        for (let remaining = ticks; remaining > 0; remaining -= batch) {
-          runApple2Cycles(Math.min(remaining, batch), remaining <= batch);
-          if (remaining <= batch) break;
+        while (remaining > 0) {
+          const count = Math.min(remaining, batch);
+          runApple2Cycles(count, remaining === count);
+          remaining -= count;
+          if (!remaining) break;
           const cycle = state.cycle;
           await new Promise<void>(resolve => setTimeout(resolve, 0));
           if (runtime.sim !== sim || state.cycle !== cycle) return;
           if (board && (runtime.gameboy !== board || board.generation !== generation || state.running)) return;
         }
-      } else {
+      } else if (remaining > 0) {
         const clk = selectedClock();
-        if (clk) {
-          runtime.sim.run_clock_ticks(clk, ticks);
-        } else {
-          runtime.sim.run_ticks(ticks);
-        }
-        setCycleState(state.cycle + ticks);
+        if (clk) sim.run_clock_ticks(clk, remaining);
+        else sim.run_ticks(remaining);
+        setCycleState(state.cycle + remaining);
       }
     } catch (err) {
       if (runtime.sim !== sim) return;
@@ -421,7 +443,7 @@ export function createSimLoopRunnerService({
 
   function runFrame(timestamp?: number) {
     if (!state.running || !runtime.sim) {
-      runtime.gameboy?.stopClock?.();
+      if (!stepping) runtime.gameboy?.stopClock?.();
       refreshStatus();
       return;
     }
@@ -430,8 +452,8 @@ export function createSimLoopRunnerService({
       runBatchRaw: dom.runBatch?.value,
       uiUpdateCyclesRaw: dom.uiUpdateCycles?.value
     });
-    if (runtime.sim.advance) {
-      void runWorkerFrame(runtime.sim, batch, uiEvery);
+    if (runtime.sim.advance || (runtime.gameboy?.canDebug && state.breakpoints?.length)) {
+      void runWorkerFrame(runtime.gameboy ?? runtime.sim, batch, uiEvery);
       return;
     }
     let hit = null;
