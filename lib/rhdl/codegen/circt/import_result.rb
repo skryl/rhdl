@@ -56,6 +56,11 @@ module RHDL
               TypedView.new(design.definitions, definition.name, local: true).build
             end
           end
+          # Import reports have always used string parameter keys. Keep the
+          # immutable design's native symbol table separate from the report.
+          modules = modules.map do |mod|
+            mod.parameters.empty? ? mod : mod.with(parameters: mod.parameters.transform_keys(&:to_s))
+          end
           new(modules: modules, module_spans: spans, op_census: counts)
         rescue TypedView::Unsupported => error
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: error.operation || 'raise.typed_view')

@@ -37,7 +37,7 @@ module RHDL
             @parameters = parameters
           end
 
-          def with(name: @name, instances: @instances)
+          def with(name: @name, instances: @instances, parameters: @parameters)
             self.class.new(name: name, ports: ports, nets: nets, regs: regs, assigns: assigns,
                            processes: processes, instances: instances, memories: memories,
                            write_ports: write_ports, sync_read_ports: sync_read_ports, parameters: parameters)
