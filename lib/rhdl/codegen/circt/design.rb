@@ -205,9 +205,25 @@ module RHDL
           end
         end
 
-        def typed_modules
+        # LLHD has event semantics. Only the zero-delay forms the host can
+        # prove equivalent are eligible for cycle-based simulation or raising.
+        # Preserve the original definitions and source positions for inspection.
+        def execution_hierarchy
           all = hierarchy
-          names = @hints ? debug_map.verified_names(@hints) : {}
+          @view_lock.synchronize do
+            @views[:execution] ||= if all.values.any? { |mod| mod.operations.any? { |op| op.name == 'llhd.sig' } }
+                                     source = Host.project(bytecode, all.keys)
+                                     normalized = Host.normalize_signals(source)
+                                     reachable(Host.read(Verifier.compile(normalized).bytecode), top_name)
+                                   else
+                                     all
+                                   end
+          end
+        end
+
+        def typed_modules
+          all = execution_hierarchy
+          names = @hints && all.equal?(hierarchy) ? debug_map.verified_names(@hints) : {}
           @view_lock.synchronize do
             @views[:modules] ||= begin
               require_relative 'typed_view'

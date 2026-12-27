@@ -114,14 +114,19 @@ class SignalResolver {
         // GHDL may guard the same write twice, the second time using
         // the inverted enable. Do not drop an independent mask.
         auto cond = operand(select, 0);
-        if (!mlirValueEqual(operand(select, 1), probe) || !is(cond, "comb.xor"))
+        if (mlirValueEqual(cond, enable) && mlirValueEqual(operand(select, 2), probe)) {
+          update = operand(select, 1);
+        } else if (mlirValueEqual(operand(select, 1), probe) && is(cond, "comb.xor")) {
+          auto inv = producer(cond);
+          if (mlirOperationGetNumOperands(inv) != 2 || !mlirValueEqual(operand(inv, 0), enable))
+            fail("independent write mask");
+          auto mask = operand(inv, 1);
+          if (!is(mask, "hw.constant") || !mlirIntegerAttrGetValueUInt(get(producer(mask), "value")))
+            fail("independent write mask");
+          update = operand(select, 2);
+        } else {
           fail("unsupported nested memory write selector");
-        auto inv = producer(cond);
-        auto mask = operand(inv, 1);
-        if (mlirOperationGetNumOperands(inv) != 2 || !mlirValueEqual(operand(inv, 0), enable) ||
-            !is(mask, "hw.constant") || !mlirIntegerAttrGetValueUInt(get(producer(mask), "value")))
-          fail("independent write mask");
-        update = operand(select, 2);
+        }
       }
       if (!is(update, "hw.array_inject") || !mlirValueEqual(operand(producer(update), 0), probe))
         fail("expected a shared array injection");
@@ -156,6 +161,48 @@ class SignalResolver {
     }
   }
 
+  // A firtool async-reset initializer lowers to a one-shot LLHD process
+  // which halts with the reset predicate (sometimes also its replication).
+  // It is redundant only for the same register, predicate and clear value.
+  bool redundantReset(MlirOperation drive) const {
+    auto enable = operand(drive, 3);
+    if (!is(enable, "llhd.process") || drivers.size() != 1 || !is(drivers.front(), "seq.firreg"))
+      return false;
+    auto reg = producer(drivers.front());
+    if (mlirOperationGetNumOperands(reg) != 4 ||
+        mlirAttributeIsNull(mlirOperationGetAttributeByName(reg, mlirStringRefCreateFromCString("isAsync"))))
+      return false;
+    auto process = producer(enable);
+    auto body = mlirRegionGetFirstBlock(mlirOperationGetRegion(process, 0));
+    if (mlirBlockIsNull(body) || !mlirBlockIsNull(mlirBlockGetNextInRegion(body)))
+      return false;
+    auto halt = mlirBlockGetTerminator(body);
+    if (mlirOperationIsNull(halt) || kind(halt) != "llhd.halt")
+      return false;
+    for (auto op = mlirBlockGetFirstOperation(body); !mlirOperationIsNull(op);
+         op = mlirOperationGetNextInBlock(op))
+      if (kind(op) != "comb.replicate" && kind(op) != "llhd.halt")
+        return false;
+    auto index = mlirOpResultGetResultNumber(enable);
+    auto reset = operand(reg, 2), clear = operand(reg, 3);
+    if (index >= mlirOperationGetNumOperands(halt) || !mlirValueEqual(operand(halt, index), reset) ||
+        !is(clear, "hw.constant"))
+      return false;
+    auto data = operand(drive, 1);
+    if (is(data, "hw.constant"))
+      return mlirAttributeEqual(get(producer(data), "value"), get(producer(clear), "value"));
+    if (!is(data, "llhd.process") || !mlirOperationEqual(producer(data), process))
+      return false;
+    index = mlirOpResultGetResultNumber(data);
+    if (index >= mlirOperationGetNumOperands(halt))
+      return false;
+    auto replicated = operand(halt, index);
+    auto type = mlirValueGetType(clear);
+    return is(replicated, "comb.replicate") &&
+           mlirValueEqual(operand(producer(replicated), 0), reset) && mlirTypeIsAInteger(type) &&
+           mlirAttributeEqual(get(producer(clear), "value"), mlirIntegerAttrGet(type, -1));
+  }
+
   MlirValue scalar(MlirType type, bool wired) {
     if (drivers.empty())
       return operand(anchor, 0);
@@ -186,13 +233,16 @@ public:
     auto name = mlirOperationGetAttributeByName(sig, mlirStringRefCreateFromCString("name"));
     label = module + "." + (mlirAttributeIsNull(name) ? "<unnamed>" : attribute(name));
     std::vector<MlirLocation> locations{loc};
+    std::vector<MlirOperation> conditional;
     for (auto op : users(result(sig))) {
       if (kind(op) == "llhd.prb") {
         probes.push_back(op);
         continue;
       }
-      if (kind(op) != "llhd.drv" || mlirOperationGetNumOperands(op) != 3)
-        fail("unsupported or conditional driver " + kind(op));
+      if (kind(op) != "llhd.drv" || (mlirOperationGetNumOperands(op) != 3 && mlirOperationGetNumOperands(op) != 4))
+        fail("unsupported driver " + kind(op));
+      if (mlirOperationGetNumOperands(op) == 4)
+        conditional.push_back(op);
       auto delay = operand(op, 2);
       if (!is(delay, "llhd.constant_time"))
         fail("dynamic driver delay");
@@ -207,11 +257,15 @@ public:
     // MLIR use lists are unordered. Preserve declaration order for writes.
     for (auto op = mlirBlockGetFirstOperation(mlirOperationGetBlock(sig));
          !mlirOperationIsNull(op); op = mlirOperationGetNextInBlock(op)) {
-      if (kind(op) == "llhd.drv" && mlirValueEqual(operand(op, 0), result(sig)))
+      if (kind(op) == "llhd.drv" && mlirOperationGetNumOperands(op) == 3 &&
+          mlirValueEqual(operand(op, 0), result(sig)))
         drivers.push_back(operand(op, 1));
     }
-    if (drivers.size() != drives.size())
+    if (drivers.size() + conditional.size() != drives.size())
       fail("unexpected nested driver");
+    for (auto op : conditional)
+      if (!redundantReset(op))
+        fail("unsupported conditional LLHD driver");
     for (auto op : drives)
       erase(op);
     auto type = mlirValueGetType(operand(sig, 0));
@@ -234,16 +288,33 @@ void resolveSignals(MlirOperation root, int count, char **names) {
     if (kind(mod) != "hw.module")
       continue;
     auto block = mlirRegionGetFirstBlock(mlirOperationGetRegion(mod, 0));
-    std::vector<MlirOperation> signals, times;
+    std::vector<MlirOperation> signals, times, initializers;
     for (auto op = mlirBlockGetFirstOperation(block); !mlirOperationIsNull(op);
          op = mlirOperationGetNextInBlock(op)) {
       if (kind(op) == "llhd.sig")
         signals.push_back(op);
+      if (kind(op) == "llhd.drv" && mlirOperationGetNumOperands(op) == 4) {
+        auto enable = mlirOperationGetOperand(op, 3);
+        if (mlirValueIsAOpResult(enable)) {
+          auto owner = mlirOpResultGetOwner(enable);
+          if (kind(owner) == "llhd.process" &&
+              std::none_of(initializers.begin(), initializers.end(),
+                           [owner](MlirOperation other) { return mlirOperationEqual(owner, other); }))
+            initializers.push_back(owner);
+        }
+      }
       if (kind(op) == "llhd.constant_time")
         times.push_back(op);
     }
     for (auto sig : signals)
       SignalResolver(sig, attribute(get(mod, "sym_name")), buses);
+    for (auto process : initializers) {
+      for (intptr_t i = 0; i < mlirOperationGetNumResults(process); ++i)
+        if (!mlirOpOperandIsNull(mlirValueGetFirstUse(mlirOperationGetResult(process, i))))
+          throw std::runtime_error("LLHD initializer also drives another use at " + location(process));
+      mlirOperationRemoveFromParent(process);
+      mlirOperationDestroy(process);
+    }
     for (auto time : times) {
       if (!mlirOpOperandIsNull(mlirValueGetFirstUse(mlirOperationGetResult(time, 0))))
         throw std::runtime_error("Unresolved LLHD timing at " + location(time));

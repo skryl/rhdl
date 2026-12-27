@@ -29,7 +29,7 @@ module RHDL
         end
 
         def self.lower(design, prefix: '')
-          new(design.hierarchy, design.top_name, prefix: prefix, probes: true).build
+          new(design.execution_hierarchy, design.top_name, prefix: prefix, probes: true).build
         end
 
         def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false)
@@ -76,10 +76,7 @@ module RHDL
             when 'hw.instance' then instance(op)
             when 'hw.output'
               @outputs.zip(op.operands).each { |signal, id| drive(signal.name, value(id)) }
-            when 'llhd.drv'
-              unsupported(op, 'conditional driver') unless op.operands.size == 3
-              drive(value(op.operands[0]).name, value(op.operands[1]))
-            when 'llhd.sig', 'llhd.constant_time', 'dbg.variable', 'dbg.scope' then next
+            when 'dbg.variable', 'dbg.scope' then next
             else
               unsupported(op) if op.results.empty?
               op.results.each { |result| value(result.id) }
@@ -184,9 +181,6 @@ module RHDL
                                      IR::Signal.new(name: "#{path}#{port.name}", width: port.width)
                                    end
             end
-          when 'llhd.sig'
-            signal = net(op.attributes['name'] || "sig_#{result.id}", value(op.operands.first).width)
-            @values[result.id] = signal
           end
         end
 
@@ -366,7 +360,7 @@ module RHDL
             wire = net(attrs['name'] || "wire_#{result.id}", width)
             drive(wire.name, args.first)
             wire
-          when 'seq.to_clock', 'seq.from_clock', 'llhd.prb' then args.first
+          when 'seq.to_clock', 'seq.from_clock' then args.first
           when 'seq.clock_inv'
             inverted = IR::UnaryOp.new(op: :'~', operand: args.first, width: 1)
             name = materialize(inverted, "inverted_clock_#{result.id}")

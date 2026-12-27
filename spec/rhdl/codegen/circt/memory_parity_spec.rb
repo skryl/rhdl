@@ -133,6 +133,9 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
         hw.output %q : i8
       }
     MLIR
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+    direct = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+    expect(snapshot_trace(direct, :interpreter)).to eq([15, 23, 73, 23, 73, 42])
     raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'shared', strict: true)
     expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
     fresh = raised.components.fetch('shared').to_circt_design(fresh: true)

@@ -1,3 +1,4 @@
+#include <algorithm>
 // Host-only bridge to the pinned MLIR and CIRCT C APIs. No MLIR pointer or
 // compiler library crosses into a simulator. The stream is a transient view
 // of the verified module, not the on-disk executable format.

@@ -148,6 +148,9 @@ RSpec.describe 'CIRCT register reset timing' do
       result = RHDL::Codegen.import_circt_mlir(conflict, strict: true)
       expect(result.success?).to be(false)
       expect(result.diagnostics.map(&:message)).to include(/Nonconstant LLHD initial drive enable/)
+      typed = RHDL::Codegen.raise_circt_components(conflict, top: 'capture', strict: true)
+      expect(typed).not_to be_success
+      expect(typed.diagnostics.map(&:message).join).to include('conditional LLHD driver')
     end
   end
 
