@@ -137,6 +137,16 @@ RSpec.describe RHDL::CLI::Tasks::BenchmarkTask do
       end
     end
 
+    it 'benchmarks the same binary plans that the web runners load' do
+      allow(File).to receive(:exist?).and_call_original
+      allow(File).to receive(:exist?).with(/\.(?:rhdp|json)\z/).and_return(true)
+      allow(File).to receive(:exist?).with(/ir_compiler.*\.wasm\z/).and_return(true)
+      expect(task.send(:prepare_web_wasm_backends, [:compiler]).first)
+        .to include(plan_path: end_with('/apple2/ir/apple2.rhdp'))
+      expect(task.send(:prepare_web_riscv_wasm_backends, [:compiler]).first)
+        .to include(plan_path: end_with('/riscv/ir/riscv.rhdp'))
+    end
+
     describe '#prepare_web_riscv_wasm_backends' do
       it 'includes verilator backend when riscv_verilator.wasm exists' do
         benchmark_task_path = described_class.instance_method(:prepare_web_riscv_wasm_backends).source_location.first

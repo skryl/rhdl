@@ -30,6 +30,15 @@ RSpec.describe 'Verified CIRCT module boundary' do
     end
   end
 
+  it 'derives every public module and flat view from the verified unit' do
+    unit = RHDL::HDL::Register.to_circt_design(parameters: { width: 12 }, fresh: true)
+    expect(unit.modules.equal?(unit.typed_modules)).to be(true)
+    expect(unit.top.equal?(unit.typed_modules.last)).to be(true)
+    expect(circt::Flatten).not_to receive(:to_flat_module)
+    expect(unit.flat.ports.map(&:width)).to eq(unit.interface.map(&:width))
+    expect(unit.modules).to eq(circt::Design.from_mlir(unit.bytecode).modules)
+  end
+
   it 'keeps an explicit conversion on a one-bit physical clock' do
     mlir = register.sub('!seq.clock', 'i1').sub('%r =', "%clk = seq.to_clock %clock\n  %r =").sub('%d, %clock', '%d, %clk')
     unit = circt::Design.from_mlir(mlir)

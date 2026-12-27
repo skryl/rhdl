@@ -175,6 +175,21 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     SV
   end
 
+  it 'unpacks signed and wide memory images at the exact element boundaries' do
+    [[4, 129, (3 << 128) | 1, [(1 << 128) | 1, 1, 0, 0]],
+     [3, 5, -2, [30, 31, 31]], [3, 5, 0x7ffe, [30, 31, 31]]].each do |depth, width, bits, expected|
+      mlir = <<~MLIR
+        hw.module @rom(in %addr: i2, out q: i#{width}) {
+          %packed = hw.constant #{bits} : i#{width * depth}
+          %rom = hw.bitcast %packed : (i#{width * depth}) -> !hw.array<#{depth}xi#{width}>
+          %word = hw.array_get %rom[%addr] : !hw.array<#{depth}xi#{width}>, i2
+          hw.output %word : i#{width}
+        }
+      MLIR
+      expect(RHDL::Codegen::CIRCT::Design.from_mlir(mlir).flat.memories.first.initial_data).to eq(expected)
+    end
+  end
+
   it 'imports an integer bitcast into an array without dropping high ROM words' do
     mlir = <<~MLIR
       hw.module @image(in %a: i4, out q: i11) {

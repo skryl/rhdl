@@ -2420,3 +2420,14 @@ fn memory_read_expr(memory: &str, addr: Value, width: usize) -> Value {
     out.insert("width".to_string(), Value::from(width as u64));
     Value::Object(out)
 }
+
+#[cfg(test)]
+mod input_tests {
+    use super::load_module;
+
+    #[test]
+    fn assembly_requires_the_pinned_host_compiler() {
+        let mlir = b"hw.module @pass(in %x: i8, out q: i8) {\n  hw.output %x : i8\n}";
+        assert!(matches!(load_module(mlir), Err(e) if e.contains("compile MLIR")));
+    }
+}

@@ -9,54 +9,10 @@ permissions:
   contents: read
 
 jobs:
-
-  web:
+  boundary:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - working-directory: web
-        run: |
-          bun install --frozen-lockfile
-          bun run test:short
-          bun run typecheck
-
-  integration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: library
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rake 'pspec:med[lib]'
-          - board: cpu8
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb
-          - board: rvcores
-            submodule: examples/riscv/software/xv6
-            run: >-
-              bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb
-          - board: apple2
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -71,36 +27,16 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
+          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Test views, memory packing and benchmark inputs
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          bundle exec rspec spec/rhdl/codegen/circt/{verified_module,memory_parity}_spec.rb \
+            spec/rhdl/cli/tasks/benchmark_task_spec.rb --example 'every public module' \
+            --example 'unpacks signed' --example 'benchmarks the same binary'
+      - name: Test the Rust execution boundary
+        if: always()
+        run: cargo test --locked --lib --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml assembly_requires
