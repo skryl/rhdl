@@ -9,81 +9,31 @@ permissions:
   contents: read
 
 jobs:
-  sparc:
+
+  integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/{raised_source,multicore}_spec.rb
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect the selected S1 hierarchy and regenerate it from Ruby
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
         run: |
           git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/sparc64/reference
-          bundle exec ruby -Ilib <<'RUBY'
-          require_relative 'examples/sparc64/utilities/integration/import_loader'
-          c = RHDL::Codegen::CIRCT
-          c::Host.singleton_class.prepend(Module.new do
-            def normalize_signals(text, **options)
-              File.write('residual.mlir', text)
-              super
-            end
-          end)
-          loader = RHDL::Examples::SPARC64::Integration::ImportLoader
-          begin
-            dir = loader.build_import_dir(fast_boot: true)
-          ensure
-            file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
-            if file && !$!
-              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
-              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-              issues = []
-              unit.definitions.each_key do |name|
-                begin
-                  c::TypedView.new(unit.definitions, name, local: true).build
-                rescue StandardError => error
-                  issues << error.message.lines.first[0..175]
-                end
-              end
-              p invalid: issues.size
-              puts issues.uniq.first(30)
-            end
-          end
-          top = loader.load_component_class(import_dir: dir)
-          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
-          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
-          RUBY
-      - name: Inspect any residual process operations
-        if: failure()
-        run: |
-          grep -r -n -E '(rst_tri_en_lat|rw_wdline)' examples/sparc64/reference --include='bw_r_tlb*.v' | head -40 || true
-          if [ -s residual.mlir ]; then
-            circt-opt residual.mlir -o residual.clean
-            python3 - <<'PY'
-          import collections, re
-          s=open('residual.clean').read()
-          print(collections.Counter(re.findall(r'(?:llhd|arith)\.\w+',s)))
-          for mod in re.split(r'(?=^  hw.module )', s, flags=re.M):
-              if 'llhd.' not in mod: continue
-              name=re.search(r'@([\w.$]+)',mod)
-              if not name: continue
-              print('\n'.join(l for l in mod.splitlines() if re.search(r'(%4 = |rst_tri_en_lat|rw_wdline|fetdata_f = |topdata_f = )',l))[:1100])
-              print(name.group(1),mod.count('llhd.process'),mod.count('llhd.combinational'),mod.count('llhd.drv'))
-              for p in re.finditer(r'^    %\w+(?::\d+)? = llhd.(process|combinational) .*?\n    }',mod,re.S|re.M):
-                  print(p.group(0)[:3600])
-              print('\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l)[:300])
-          PY
-          fi
-  boundary:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
+          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -98,28 +48,125 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Build interpreter for projection parity
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
-          sudo apt-get install -y iverilog
-          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Check zero-delay LLHD memory and reset drive recovery
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
-            --example 'shared conditional array updates' --example 'low element numbering' --example 'DSL reduction' --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
-      - name: Check preservation of named outputs during sharing
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
-      - name: Combine external frontend and backend
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
-      - name: Check the model cache against compiler dependency changes
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
-      - name: Import complete designs through the host
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api,tooling}_spec.rb
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        scope: [lib, sparc64, riscv, gameboy, ao486, mos6502, apple2, other]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi
