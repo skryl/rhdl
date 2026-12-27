@@ -1211,7 +1211,9 @@ module RHDL
             value = operand.call(drive[:value_token])
             value = simplify_expr(pack_array_value(value), assume_mux_condition_truth: false) if value.is_a?(ArrayValue)
             target = value_map[drive[:target_token]]
-            if (target.is_a?(IR::Signal) || target.is_a?(ArrayForwardRef)) && value.is_a?(IR::Literal)
+            conditional = enable && !literal_one?(enable)
+            valid_value = conditional ? value.is_a?(IR::Expr) : value.is_a?(IR::Literal)
+            if (target.is_a?(IR::Signal) || target.is_a?(ArrayForwardRef)) && valid_value
               initial_drives << InitialDrive.new(name: target.name.to_s, value: value, enable: enable, line: line_no)
             else
               diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
@@ -1239,9 +1241,15 @@ module RHDL
           end
           return false unless signal.is_a?(IR::Signal)
 
+          # For an all-ones reset CIRCT can drive a replicated enable.
+          # Only the value on the asserted branch reaches the flip-flop.
+          reset = { name: signal.name.to_s, active_low: active_low }
+          asserted = llhd_reset_literal(drive.value, reset, {}.compare_by_identity)
+          return false unless asserted
+
           processes.any? do |process|
-            process.reset_kind == :async && process.reset.to_s == signal.name.to_s &&
-              process.reset_active_low == active_low && process.reset_values[name] == drive.value.value
+            process.reset_kind == :async && process.reset.to_s == reset[:name] &&
+              process.reset_active_low == active_low && process.reset_values[name] == asserted.value
           end
         end
 
@@ -2632,6 +2640,9 @@ module RHDL
               if expr.name.to_s == reset[:name]
                 import_literal(value: reset[:active_low] ? 0 : 1, width: 1)
               end
+            when IR::Concat
+              parts = expr.parts.map { |part| llhd_reset_literal(part, reset, memo) }
+              fold_literal_concat(parts: parts, width: expr.width)
             when IR::Mux
               test = llhd_reset_literal(expr.condition, reset, memo)
               llhd_reset_literal(test.value.zero? ? expr.when_false : expr.when_true, reset, memo) if test

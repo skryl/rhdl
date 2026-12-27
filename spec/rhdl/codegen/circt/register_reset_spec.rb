@@ -76,16 +76,19 @@ RSpec.describe 'CIRCT register reset timing' do
     end
   end
 
-  it 'round-trips the firtool reset initializer through Verilog, raised Ruby and fresh MLIR', timeout: 60 do
-    component = Dir.mktmpdir do |dir|
+  def round_trip_verilog(klass)
+    Dir.mktmpdir do |dir|
       path = File.join(dir, 'capture.v')
       out = File.join(dir, 'capture.mlir')
-      File.write(path, RHDL::Codegen.verilog(RHDL::HDL::Counter.to_circt_design(top_name: 'capture')))
+      File.write(path, RHDL::Codegen.verilog(klass.to_circt_design(top_name: 'capture')))
       result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
       expect(result[:success]).to be(true), result[:stderr]
       raise_register(File.read(out))
     end
+  end
 
+  it 'round-trips the firtool reset initializer through Verilog, raised Ruby and fresh MLIR', timeout: 60 do
+    component = round_trip_verilog(RHDL::HDL::Counter)
     fresh = component.to_circt_design(fresh: true)
     expect(fresh.mlir).to include('reset async')
     sim = RHDL::Sim::Native::IR::Simulator.new(fresh, backend: :interpreter)
@@ -100,6 +103,21 @@ RSpec.describe 'CIRCT register reset timing' do
       %w[q tc zero].map { |name| sim.peek(name) }
     end
     expect(trace.last(4)).to eq([[254, 0, 0], [254, 0, 0], [255, 1, 0], [0, 0, 1]])
+  ensure
+    sim&.close
+  end
+
+  it 'preserves the all-ones stack reset when CIRCT replicates the initializer enable', timeout: 60 do
+    component = round_trip_verilog(RHDL::HDL::StackPointer)
+    sim = RHDL::Sim::Native::IR::Simulator.new(component.to_circt_design(fresh: true), backend: :interpreter)
+    sim.poke('push', 1)
+    values = [[0, 1], [0, 0], [1, 0], [0, 0], [0, 1]].map do |clk, rst|
+      sim.poke('rst', rst)
+      sim.poke('clk', clk)
+      sim.tick
+      [sim.peek('q'), sim.peek('empty')]
+    end
+    expect(values).to eq([[255, 1], [255, 1], [254, 0], [254, 0], [255, 1]])
   ensure
     sim&.close
   end
@@ -125,8 +143,8 @@ RSpec.describe 'CIRCT register reset timing' do
     register = RHDL::Codegen.import_circt_mlir(source, strict: true).modules.first.regs.fetch(0)
     expect(register.initial_value).to be_nil
     expect(ruby_trace(raise_register(source))).to eq([17, 17, 3, 3])
-    [source.sub('%clear after', '%different after'), source.sub('halt %rst', 'halt %other'),
-     source.sub('reset async', 'reset sync')].each do |conflict|
+    [source.sub('%clear after', '%different after'), source.sub('%clear after', '%data after'),
+     source.sub('halt %rst', 'halt %other'), source.sub('reset async', 'reset sync')].each do |conflict|
       result = RHDL::Codegen.import_circt_mlir(conflict, strict: true)
       expect(result.success?).to be(false)
       expect(result.diagnostics.map(&:message)).to include(/Nonconstant LLHD initial drive enable/)

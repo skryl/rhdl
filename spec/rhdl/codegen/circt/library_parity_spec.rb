@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'rhdl'
+require 'tmpdir'
 
 RSpec.describe 'CIRCT library parity', timeout: 90 do
   def with_sim(payload)
@@ -117,6 +118,66 @@ RSpec.describe 'CIRCT library parity', timeout: 90 do
           sim.tick
           sim.evaluate
           expect([sim.peek('q'), sim.peek('empty')]).to eq([mask, 1])
+        end
+      end
+    end
+  end
+
+  context 'Verilog round trip', slow: true do
+    def round_trip(design)
+      top = design.top.name.to_s
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, 'design.v')
+        output = File.join(dir, 'design.mlir')
+        File.write(path, RHDL::Codegen.verilog(design))
+        result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
+          verilog_path: path, out_path: output, extra_args: ["--top=#{top}"]
+        )
+        expect(result[:success]).to be(true), result[:stderr]
+        raised = RHDL::Codegen.raise_circt_components(File.read(output), namespace: Module.new, top: top, strict: true)
+        expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
+        raised.components.fetch(top).to_circt_design(fresh: true)
+      end
+    end
+
+    def compare_trace(original, rebuilt, inputs, outputs)
+      random = Random.new(123_444)
+      clocks = inputs.key?('clk') ? [0, 1] : [nil]
+      64.times do |step|
+        values = inputs.transform_values do |width|
+          case step
+          when 0 then 0
+          when 1 then (1 << width) - 1
+          else random.rand(1 << width)
+          end
+        end
+        values['rst'] = step.zero? ? 1 : 0 if inputs.key?('rst')
+        clocks.each do |clk|
+          values['clk'] = clk unless clk.nil?
+          actual = [original, rebuilt].map do |sim|
+            values.each { |name, value| sim.poke(name, value) }
+            sim.tick unless clk.nil?
+            sim.evaluate
+            outputs.to_h { |name| [name, sim.peek(name)] }
+          end
+          expect(actual.last).to eq(actual.first), "step #{step}, inputs #{values}, outputs #{actual}"
+        end
+      end
+    end
+
+    # Use the directly named library classes. The 8-bit example also
+    # defines nested RHDL::HDL classes with its own integration tests.
+    RHDL::Codegen.discover_components.select { |klass| klass.name.match?(/\ARHDL::HDL::[^:]+\z/) }
+                 .sort_by(&:name).each do |klass|
+      it "preserves every output of #{klass} after strict import and fresh Ruby elaboration" do
+        design = klass.to_circt_design
+        fresh = round_trip(design)
+        expect(fresh.source_map.values).to all(eq(:generated))
+        inputs, outputs = design.top.ports.partition { |port| port.direction.to_s == 'in' }
+        expect(outputs).not_to be_empty
+        widths = inputs.to_h { |port| [port.name.to_s, port.width] }
+        with_sim(design) do |original|
+          with_sim(fresh) { |rebuilt| compare_trace(original, rebuilt, widths, outputs.map { |port| port.name.to_s }) }
         end
       end
     end
