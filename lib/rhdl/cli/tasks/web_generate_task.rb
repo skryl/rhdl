@@ -2,6 +2,8 @@
 
 require 'json'
 require 'digest/sha2'
+require 'pathname'
+require_relative '../../codegen/circt/typed_view'
 require 'time'
 require 'base64'
 require 'etc'
@@ -20,11 +22,11 @@ module RHDL
         WEB_ROOT = File.join(PROJECT_ROOT, 'web')
         PKG_DIR = File.join(WEB_ROOT, 'assets/pkg')
         SIM_DIR = File.join(PROJECT_ROOT, 'lib/rhdl/sim/native/ir')
-        APPLE2_AOT_IR_PATH = File.join(SCRIPT_DIR, 'apple2', 'ir', 'apple2.json')
-        CPU8BIT_AOT_IR_PATH = File.join(SCRIPT_DIR, 'cpu', 'ir', 'cpu_lib_hdl.json')
-        MOS6502_AOT_IR_PATH = File.join(SCRIPT_DIR, 'mos6502', 'ir', 'mos6502.json')
-        GAMEBOY_AOT_IR_PATH = File.join(SCRIPT_DIR, 'gameboy', 'ir', 'gameboy.json')
-        RISCV_AOT_IR_PATH = File.join(SCRIPT_DIR, 'riscv', 'ir', 'riscv.json')
+        APPLE2_AOT_IR_PATH = File.join(SCRIPT_DIR, 'apple2', 'ir', 'apple2.rhdp')
+        CPU8BIT_AOT_IR_PATH = File.join(SCRIPT_DIR, 'cpu', 'ir', 'cpu_lib_hdl.rhdp')
+        MOS6502_AOT_IR_PATH = File.join(SCRIPT_DIR, 'mos6502', 'ir', 'mos6502.rhdp')
+        GAMEBOY_AOT_IR_PATH = File.join(SCRIPT_DIR, 'gameboy', 'ir', 'gameboy.rhdp')
+        RISCV_AOT_IR_PATH = File.join(SCRIPT_DIR, 'riscv', 'ir', 'riscv.rhdp')
         AOT_INPUTS = {
           'apple2' => [APPLE2_AOT_IR_PATH, 'ir_compiler.wasm'],
           'cpu' => [CPU8BIT_AOT_IR_PATH, 'ir_compiler_cpu.wasm'],
@@ -167,7 +169,7 @@ module RHDL
           inputs = paths.to_h { |path| [path, Digest::SHA256.file(File.join(SIM_DIR, path)).hexdigest] }
           AOT_INPUTS.each { |id, (path, _)| inputs["design/#{id}"] = Digest::SHA256.file(path).hexdigest }
           # Auxiliary simulators consume the hierarchy and their own wrapper
-          # sources. A change there need not change the flat runtime JSON.
+          # sources. A change there need not change the Rust plan.
           runner_exports.each do |runner|
             id = runner[:id]
             next unless AUXILIARY_TOPS.key?(id)
@@ -465,10 +467,10 @@ module RHDL
           exports = runner_exports.to_h { |runner| [runner[:id], runner] }
           AOT_INPUTS.each do |id, (path, _)|
             runner = exports.fetch(id)
-            raise "Inconsistent AOT fixture path for #{id}" unless path == runner.fetch(:sim_ir)
+            metadata = runner.fetch(:sim_ir)
+            raise "Inconsistent AOT fixture path for #{id}" unless path == plan_path(metadata)
 
-            ensure_dir(File.dirname(path))
-            write_ir_json(load_runner_top_class(runner).to_flat_circt_nodes, path)
+            write_model(load_runner_top_class(runner).to_circt_design, metadata)
           end
         end
 
@@ -640,8 +642,7 @@ module RHDL
           top_class = load_runner_top_class(runner)
 
           design = top_class.to_circt_design
-          flat_ir = design.flat
-          write_ir_json(flat_ir, runner[:sim_ir])
+          flat_ir = write_model(design, runner[:sim_ir])
 
           hier_ir_hash = RHDL::Codegen::Schematic.hierarchical_ir_hash(top_class: top_class, design: design)
           File.write(runner[:hier_ir], JSON.generate(hier_ir_hash, max_nesting: false))
@@ -705,11 +706,57 @@ module RHDL
           token.downcase
         end
 
-        def write_ir_json(ir_obj, output_path)
-          File.open(output_path, 'wb') do |io|
-            RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(ir_obj, io, compact_exprs: true)
+        def plan_path(metadata)
+          raise ArgumentError, "Expected JSON metadata path #{metadata}" unless metadata.end_with?('.json')
+
+          metadata.delete_suffix('.json') + '.rhdp'
+        end
+
+        # An AOT and the interpreter can consume the same host-built Rust
+        # plan. The explorer needs only named signals and the clock list.
+        def write_model(design, metadata)
+          path = plan_path(metadata)
+          ensure_dir(File.dirname(path))
+          model = RHDL::Sim::Native::IR.compiled_model(design, backend: :compiler, target: WebCompilerBuild::TARGET)
+          RHDL::Codegen::AtomicFile.write(path) do |io|
+            io.binmode
+            IO.copy_stream(model.path, io)
           end
-          puts "Wrote #{output_path}"
+          view = RHDL::Codegen::CIRCT::TypedView.lower(design)
+          relative = Pathname.new(path).relative_path_from(Pathname.new(WEB_ROOT))
+          descriptor = model.manifest.slice('model_id', 'abi', 'sha256', 'target', 'profile', 'mlir_sha256')
+          descriptor['path'] = "./#{relative}"
+          signal = ->(item) { { name: item.name.to_s, width: item.width } }
+          info = {
+            rhdl_model: descriptor, name: view.name,
+            ports: view.ports.map { |port| signal.call(port).merge(direction: port.direction.to_s) },
+            nets: view.nets.map(&signal), regs: view.regs.map(&signal),
+            processes: view.processes.map(&:clock).compact.uniq.map { |clock| { clocked: true, clock: clock } }
+          }
+          RHDL::Codegen::AtomicFile.write(metadata) { |io| io.write(JSON.generate(info)) }
+          puts "Wrote #{path} (#{model.model_id}) and #{metadata}"
+          view
+        end
+
+        def simulator_manifest(config)
+          id = config.fetch(:id)
+          model_name = id == 'riscv_linux' ? 'riscv' : id
+          preset = config.fetch(:preset)
+          path = web_asset_path_to_disk(preset.fetch('simIrPath'), config.fetch(:config_path), 'simIrPath')
+          plan = JSON.parse(File.read(path)).fetch('rhdl_model')
+          stamp = JSON.parse(File.read(WASM_BUILD_STAMP_PATH))
+          inputs = stamp.fetch('inputs')
+          unless inputs.fetch("design/#{model_name}") == plan.fetch('sha256')
+            raise "Stale Rust model for #{id}"
+          end
+          outputs = stamp.fetch('outputs')
+          files = { 'interpreter' => 'ir_interpreter.wasm', 'compiler' => AOT_INPUTS.fetch(model_name).last }
+          if AUXILIARY_TOPS.key?(model_name)
+            %w[arcilator verilator].each { |name| files[name] = "#{model_name}_#{name}.wasm" }
+          end
+          files.transform_values do |file|
+            { 'path' => "./assets/pkg/#{file}", 'sha256' => outputs.fetch(file), 'model_id' => plan.fetch('model_id') }
+          end
         end
 
         def constantize(name)
@@ -819,7 +866,9 @@ module RHDL
           ordered = configs.sort_by { |config| [config[:order], config[:id]] }
           presets = {}
           ordered.each do |config|
-            presets[config[:id]] = config[:preset]
+            preset = config.fetch(:preset).dup
+            preset['simulators'] = simulator_manifest(config) unless preset['usesManualIr']
+            presets[config[:id]] = preset
           end
 
           runner_order = ordered.map { |config| config[:id] }

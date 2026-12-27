@@ -38,6 +38,8 @@ jobs:
           bundle exec rspec spec/rhdl/codegen/circt/{verified_module,origins}_spec.rb \
             spec/rhdl/cli/tasks/deps_task_spec.rb
 
+      - name: Verify web plan and metadata separation
+        run: bundle exec rspec spec/rhdl/cli/tasks/web_generate_task_spec.rb
       - name: Verify the optional Synth backend on the Ruby lane simulator
         run: |
           bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb --example "executes CIRCT Synth"
