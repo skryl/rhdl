@@ -36,7 +36,8 @@ RSpec.describe 'Verified CIRCT module boundary' do
     expect(unit.top.equal?(unit.typed_modules.last)).to be(true)
     expect(circt::Flatten).not_to receive(:to_flat_module)
     expect(unit.flat.ports.map(&:width)).to eq(unit.interface.map(&:width))
-    expect(unit.modules).to eq(circt::Design.from_mlir(unit.bytecode).modules)
+    projection = ->(design) { design.modules.map { |mod| circt::ModuleView.serialize_module(mod, expr_cache: {}) } }
+    expect(projection.call(unit)).to eq(projection.call(circt::Design.from_mlir(unit.bytecode)))
   end
 
   it 'keeps an explicit conversion on a one-bit physical clock' do

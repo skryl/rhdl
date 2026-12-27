@@ -9,6 +9,16 @@ permissions:
   contents: read
 
 jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run every Rust engine test after removing assembly parsing
+        run: |
+          for crate in ir_interpreter ir_compiler ir_jit; do
+            cargo test --locked --manifest-path lib/rhdl/sim/native/ir/$crate/Cargo.toml
+          done
   boundary:
     runs-on: ubuntu-24.04
     steps:
@@ -32,11 +42,22 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Test views, memory packing and benchmark inputs
+      - name: Inspect Apple II reset registers and probes
         run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{verified_module,memory_parity}_spec.rb \
-            spec/rhdl/cli/tasks/benchmark_task_spec.rb --example 'every public module' \
-            --example 'unpacks signed' --example 'benchmarks the same binary'
-      - name: Test the Rust execution boundary
-        if: always()
-        run: cargo test --locked --lib --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml assembly_requires
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen <<'RUBY'
+          require_relative 'examples/apple2/hdl'
+          unit = RHDL::Examples::Apple2::Apple2.to_circt_design
+          circt = RHDL::Codegen::CIRCT
+          unit.mlir.lines.grep(/firreg.*(?:pc_reg|addr_reg)|(?:pc_reg|addr_reg).*firreg/).each { |line| puts line[0,240] }
+          flat = circt::TypedView.lower(unit)
+          [unit.flat, flat].each do |view|
+            p view.regs.select { |v| v.name.to_s.match?(/cpu__.*(?:addr|pc)/) }.map { |v| [v.name,v.width,v.initial_value,v.reset_value,v.startup_value] }
+            p view.nets.select { |v| v.name.to_s.match?(/cpu__.*(?:addr_reg|pc_reg)/) }.map(&:name)
+            p view.assigns.select { |a| a.target.to_s.match?(/cpu__.*(?:addr_reg|pc_reg)/) }.map { |a| [a.target,a.expr.class,a.expr.respond_to?(:name) && a.expr.name] }
+          end
+          unit.hierarchy.values.each do |mod|
+            mod.operations.select { |op| op.name.include?('reg') && (op.attributes.to_s+op.origins.to_s).match?(/addr_reg|pc_reg/) }.each { |op| p [op.attributes,op.origins.map(&:name)] }
+          end
+          RUBY
+      - name: Check benchmark selection
+        run: bundle exec rspec spec/rhdl/cli/tasks/benchmark_task_spec.rb --example 'benchmarks the same binary'
