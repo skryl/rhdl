@@ -38,6 +38,11 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
     headless.reset
     headless.run_steps(8)
     expect(headless.cycle_count).to eq(8)
+    expect(headless.debug_state).to include(
+      gb_core_boot_rom_enabled: 1, gb_core_cpu_pc: headless.cpu_state.fetch(:pc),
+      gb_core_cpu_di: headless.sim.peek('gb_core__cpu__data_in'),
+      video_v_cnt: 0, video_lcdc: 0
+    )
   ensure
     headless&.close
   end

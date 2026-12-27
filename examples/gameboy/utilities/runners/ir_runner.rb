@@ -68,6 +68,20 @@ module RHDL
         video_v_cnt: 'gb_core__video__v_cnt'
       ).freeze
 
+      # Match the signal names exposed by the Verilator and Arcilator
+      # runners even when the implementation is the handwritten SM83.
+      HANDWRITTEN_DEBUG_SIGNALS = {
+        gb_core_cpu_pc: 'gb_core__cpu__debug_pc', gb_core_cpu_ir: 'gb_core__cpu__debug_ir',
+        gb_core_cpu_tstate: 'gb_core__cpu__debug_t_state', gb_core_cpu_mcycle: 'gb_core__cpu__debug_m_cycle',
+        gb_core_cpu_addr: 'gb_core__cpu__addr_bus', gb_core_cpu_di: 'gb_core__cpu__data_in',
+        gb_core_cpu_do: 'gb_core__cpu__data_out', gb_core_cpu_m1_n: 'gb_core__cpu__m1_n',
+        gb_core_cpu_mreq_n: 'gb_core__cpu__mreq_n', gb_core_cpu_iorq_n: 'gb_core__cpu__iorq_n',
+        gb_core_cpu_rd_n: 'gb_core__cpu__rd_n', gb_core_cpu_wr_n: 'gb_core__cpu__wr_n',
+        video_lcdc: 'gb_core__video_unit__lcdc', video_scy: 'gb_core__video_unit__scy',
+        video_scx: 'gb_core__video_unit__scx', video_h_cnt: 'gb_core__video_unit__h_cnt',
+        video_v_cnt: 'gb_core__video_unit__v_cnt'
+      }.freeze
+
       # Screen dimensions
       SCREEN_WIDTH = 160
       SCREEN_HEIGHT = 144
@@ -508,7 +522,13 @@ module RHDL
       end
 
       def debug_state
-        @debug_signals ||= IMPORT_DEBUG_SIGNALS.select { |_, name| @sim.has_signal?(name) }
+        @debug_signals ||= begin
+          probes = IMPORT_DEBUG_SIGNALS.select { |_, name| signal_available?(name) }
+          HANDWRITTEN_DEBUG_SIGNALS.each do |key, name|
+            probes[key] ||= name if signal_available?(name)
+          end
+          probes
+        end
         @debug_signals.transform_values { |name| @sim.peek(name) }
       end
 
@@ -562,7 +582,7 @@ module RHDL
 
       def program_counter
         # The bus can be reading operands or I/O while the actual PC is zero.
-        [IMPORT_DEBUG_SIGNALS.fetch(:gb_core_cpu_pc), 'gb_core__cpu__debug_pc', 'debug_pc'].each do |name|
+        [IMPORT_DEBUG_SIGNALS[:gb_core_cpu_pc], HANDWRITTEN_DEBUG_SIGNALS[:gb_core_cpu_pc], 'debug_pc'].each do |name|
           return @sim.peek(name) if signal_available?(name)
         end
         return 0 unless signal_available?('ext_bus_addr')
