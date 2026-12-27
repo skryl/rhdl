@@ -31,6 +31,7 @@ const requiredDistPaths = [
   "assets/pkg/gameboy_arcilator.wasm",
   "assets/pkg/gameboy_verilator.wasm",
   "assets/pkg/gameboy_worker.js",
+  "assets/pkg/simulation_worker.js",
   "assets/pkg/ir_compiler_mos6502.wasm",
   "assets/pkg/ir_compiler_riscv.wasm",
   "assets/pkg/mrub*.{js,wasm}",

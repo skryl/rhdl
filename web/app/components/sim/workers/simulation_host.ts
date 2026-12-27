@@ -2,7 +2,12 @@ import { createWasmImportObject } from '../controllers/runtime_controller';
 import type { WorkerInit } from '../runtime/simulation_worker';
 import { WasmIrSimulator } from '../runtime/wasm_ir_simulator';
 
-type Handler<Command, Result> = (command: Command) => { output: Result; transfer?: Transferable[] };
+type Response<Result> = { output: Result; transfer?: Transferable[] };
+type Handler<Command, Result> = (command: Command) => Response<Result> | Promise<Response<Result>>;
+
+function publish<Result>({ output, transfer = [] }: Response<Result>) {
+  globalThis.postMessage(output, { transfer });
+}
 
 // Set up one independent instance of exactly the module loaded in this tab.
 // Commands are processed sequentially. An uncaught exception is delivered
@@ -18,8 +23,16 @@ export function installSimulationWorker<Init, Command, Result>(
       handle = initialize(sim, init);
       return;
     }
-    const { output, transfer = [] } = handle(data);
-    globalThis.postMessage(output, { transfer });
+    // Resident machines fetch assets during boot. Their channel waits for
+    // each reply before sending more commands. The Game Boy pipeline stays
+    // synchronous so several checkpoint requests can be posted in advance.
+    const response = handle(data);
+    if (response instanceof Promise) {
+      void response.then(publish).catch(error => {
+        // Surface async failures to the owner's Worker.onerror as well.
+        setTimeout(() => { throw error; });
+      });
+    } else publish(response);
   };
   globalThis.onmessageerror = () => { throw new Error('Invalid simulation worker input'); };
 }

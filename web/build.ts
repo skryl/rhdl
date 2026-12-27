@@ -144,6 +144,7 @@ const moduleWorkers = await Bun.build({
   entrypoints: [
     resolve(webRoot, "app/components/explorer/workers/schematic_render_worker.ts"),
     resolve(webRoot, "app/components/gameboy/workers/gameboy_worker.ts"),
+    resolve(webRoot, "app/components/sim/workers/simulation_worker.ts"),
   ],
   outdir: resolve(distDir, "assets/pkg"),
   target: "browser",
