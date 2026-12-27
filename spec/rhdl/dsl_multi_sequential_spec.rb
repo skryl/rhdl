@@ -126,7 +126,9 @@ RSpec.describe 'RHDL DSL multiple sequential blocks' do
 
   it 'preserves reset metadata when flattening child sequential processes' do
     ir = reset_parent_fixture.to_flat_circt_nodes
-    storage = ir.assigns.find { |a| a.target.to_s == 'child__q' }.expr.name.to_s
+    storage = 'child__q'
+    expect(ir.regs.count { |reg| reg.name.to_s == storage }).to eq(1)
+    expect(ir.assigns.map(&:target)).not_to include(storage)
     process = ir.processes.find { |entry| entry.statements.any? { |s| s.target.to_s == storage } }
 
     expect(process).not_to be_nil

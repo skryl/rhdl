@@ -167,7 +167,10 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     expect(imported.success?).to be(true), Array(imported.diagnostics).join("\n")
 
     imported_top = imported.modules.find { |mod| mod.name.to_s == 'top' }
-    expect(imported_top.nets.map { |net| net.name.to_s }).to include('y_1')
+    bridge = imported_top.instances.fetch(0).connections.find { |port| port.direction == :out }
+    expect(bridge.port_name).to eq('y')
+    expect(imported_top.nets.map(&:name)).to include(bridge.signal)
+    expect(imported_top.assigns.find { |a| a.target == 'y' }.expr.name).to eq(bridge.signal)
 
     sim = build_flat_jit_sim(imported.modules, top: 'top')
 
