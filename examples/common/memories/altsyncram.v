@@ -61,7 +61,7 @@ module altsyncram #(
     localparam BYTE_WIDTH_B = (width_byteena_b > 0) ? ((width_b + width_byteena_b - 1) / width_byteena_b) : width_b;
 
     reg [MEM_WIDTH-1:0] mem [0:MEM_DEPTH-1];
-    reg [width_a-1:0] q_a_word;
+    reg [MEM_WIDTH-1:0] q_a_word;
     reg [width_b-1:0] q_b_word;
     reg [widthad_b-1:0] address_b_reg_clock0;
     reg [widthad_b-1:0] address_b_reg_clock1;
@@ -136,11 +136,11 @@ module altsyncram #(
     end
 
     always @* begin
-        q_a_word = {width_a{1'b0}};
+        q_a_word = {MEM_WIDTH{1'b0}};
         if (clocken2 && !addressstall_a && rden_a) begin
-            q_a_word = mem[address_a][width_a-1:0];
+            q_a_word = mem[address_a];
             if (clocken0 && !addressstall_a && wren_a) begin
-                q_a_word = apply_byteena_a(mem[address_a], data_a, byteena_a)[width_a-1:0];
+                q_a_word = apply_byteena_a(mem[address_a], data_a, byteena_a);
             end
         end
     end
@@ -161,7 +161,7 @@ module altsyncram #(
         end
     end
 
-    assign q_a = q_a_word;
+    assign q_a = q_a_word[width_a-1:0];
     assign q_b = q_b_word;
     assign eccstatus = 1'b0;
 endmodule
