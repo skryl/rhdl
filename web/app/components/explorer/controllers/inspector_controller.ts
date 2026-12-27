@@ -159,12 +159,19 @@ export function createExplorerInspectorController({
     }
   }
 
+  // Layout completion updates the graph without changing its connections.
+  // Either a new model or a late schematic bundle can replace the rows.
+  let connections: { node: ComponentNode; entry: SchematicBundleEntry | null } | undefined;
+
   function renderComponentConnections(node: ComponentNode | null): void {
     if (!node) {
+      connections = undefined;
       clearComponentConnectionsView(dom, state.components.parseError || 'Select a component to inspect connections.');
       return;
     }
 
+    const entry = findComponentSchematicEntry(node);
+    if (connections?.node === node && connections.entry === entry) return;
     const rows = collectConnectionRowsModel(state, node);
     const maxRows = 420;
     renderComponentConnectionsView(
@@ -173,6 +180,7 @@ export function createExplorerInspectorController({
       rows.slice(0, maxRows),
       Math.max(0, rows.length - maxRows)
     );
+    connections = { node, entry };
   }
 
   function sampleInspectorSignals(node: ComponentNode | null) {

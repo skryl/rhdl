@@ -58,6 +58,11 @@ This work complements the separate simulator worker plan in
   calls after changing viewport size on Signals. **Green** Keep the last
   nonzero editor geometry while hidden. Exit when the same test sees no
   hidden Vim draws and the canvas is sized correctly on reopening.
+- [x] 8. Reuse the connection list when asynchronous layout finishes.
+  **Red** A slow Chromium run repeated one unchanged list render after
+  layout. **Green** Reuse the rendered list for the same node and schematic
+  entry. Exit when the live browser test and a deterministic test covering
+  both reuse and invalidation pass.
 
 ## Results
 
@@ -103,8 +108,12 @@ RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
 The focused Chromium regression pass also covered WebGL wires, zoom/pan,
 trace controls, editor execution, mirb, xv6 UART input, memory highlighting,
 and app navigation. The CI Chromium job requires the visibility test alongside
-the Game Boy input and display tests. With the worker integration, all 479
-unit tests and all six required Chromium cases passed locally.
+the Game Boy input and display tests. With the worker and pin tracer,
+all 487 unit tests and all seven required Chromium cases passed locally.
+A separate second run of the visibility test also passed. A unit test
+covers the late layout callback that used to re-render the connection list
+on a busy host. The list refreshes on a new node, updated schematic or
+restoring a previously cleared selection.
 
 ## Renderer cost
 
