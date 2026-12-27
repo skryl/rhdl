@@ -1,67 +1,9 @@
 // Eliminate the zero-delay signal forms still present after LLHD Deseq.
 // All matches use SSA values, including back edges and addresses. Reject
 // unsupported timing, ambiguous drivers and partial memory patterns.
-class SignalResolver {
-  MlirOperation anchor;
-  MlirContext ctx;
-  MlirLocation loc;
-  string label;
+class SignalResolver : private HostRewriter {
   std::vector<MlirOperation> drives, probes;
   std::vector<MlirValue> drivers;
-
-  [[noreturn]] void fail(const string &why) const {
-    throw std::runtime_error(label + " at " + location(anchor) + ": " + why);
-  }
-
-  static MlirValue operand(MlirOperation op, unsigned i) {
-    return mlirOperationGetOperand(op, i);
-  }
-
-  static MlirValue result(MlirOperation op) {
-    return mlirOperationGetResult(op, 0);
-  }
-
-  static MlirOperation producer(MlirValue value) {
-    return mlirValueIsAOpResult(value) ? mlirOpResultGetOwner(value) : MlirOperation{};
-  }
-
-  static bool is(MlirValue value, const string &name) {
-    auto op = producer(value);
-    return !mlirOperationIsNull(op) && kind(op) == name;
-  }
-
-  static std::vector<MlirOperation> users(MlirValue value) {
-    std::vector<MlirOperation> ops;
-    for (auto use = mlirValueGetFirstUse(value); !mlirOpOperandIsNull(use);
-         use = mlirOpOperandGetNextUse(use))
-      ops.push_back(mlirOpOperandGetOwner(use));
-    return ops;
-  }
-
-  static void erase(MlirOperation op) {
-    mlirOperationRemoveFromParent(op);
-    mlirOperationDestroy(op);
-  }
-
-  MlirNamedAttribute attr(const char *key, MlirAttribute value) const {
-    return mlirNamedAttributeGet(mlirIdentifierGet(ctx, mlirStringRefCreateFromCString(key)), value);
-  }
-
-  MlirOperation create(const char *name, MlirType type, const std::vector<MlirValue> &args,
-                       std::initializer_list<MlirNamedAttribute> attrs = {}) const {
-    auto state = mlirOperationStateGet(mlirStringRefCreateFromCString(name), loc);
-    if (!mlirTypeIsNull(type))
-      mlirOperationStateAddResults(&state, 1, &type);
-    if (!args.empty())
-      mlirOperationStateAddOperands(&state, args.size(), args.data());
-    if (attrs.size())
-      mlirOperationStateAddAttributes(&state, attrs.size(), attrs.begin());
-    auto op = mlirOperationCreate(&state);
-    if (mlirOperationIsNull(op))
-      fail(string("failed to construct ") + name);
-    mlirBlockInsertOwnedOperationBefore(mlirOperationGetBlock(anchor), anchor, op);
-    return op;
-  }
 
   static bool zeroImage(MlirValue value) {
     if (!is(value, "hw.aggregate_constant"))
@@ -269,7 +211,7 @@ public:
   }
 
   SignalResolver(MlirOperation sig, const string &module, const std::unordered_set<string> &buses)
-      : anchor(sig), ctx(mlirOperationGetContext(sig)), loc(mlirOperationGetLocation(sig)) {
+      : HostRewriter(sig) {
     auto name = mlirOperationGetAttributeByName(sig, mlirStringRefCreateFromCString("name"));
     label = module + "." + (mlirAttributeIsNull(name) ? "<unnamed>" : attribute(name));
     std::vector<MlirLocation> locations{loc};

@@ -335,6 +335,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOpPrintingFlagsDestroy(flags);
   mlirOperationDestroy(copy);
 }
+#include "rewrite.h"
 #include "resolve_signals.h"
 } // namespace
 
