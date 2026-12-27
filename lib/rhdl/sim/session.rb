@@ -83,8 +83,9 @@ module RHDL
 
         def lowering_digest
           files = %w[native/ir/plan_encoder.rb native/ir/plan.rb ../codegen/circt/typed_view.rb
-                     ../codegen/circt/typed_memory.rb ../codegen/circt/host.cpp ../codegen/circt/host.rb]
-          Digest::SHA256.hexdigest(files.map { |f| Digest::SHA256.file(File.expand_path(f, __dir__)).digest }.join)
+                     ../codegen/circt/typed_memory.rb ../codegen/circt/ir.rb ../codegen/circt/host.rb]
+          sources = files.map { |file| File.expand_path(file, __dir__) } + Codegen::CIRCT::Host::SOURCES
+          Digest::SHA256.hexdigest(sources.map { |file| Digest::SHA256.file(file).digest }.join)
         end
 
         def open(model)
