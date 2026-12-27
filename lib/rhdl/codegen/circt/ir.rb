@@ -280,6 +280,12 @@ module RHDL
           attr_reader :condition, :when_true, :when_false
 
           def initialize(condition:, when_true:, when_false:, width:)
+            # Ruby selects the true branch for any nonzero value. Both
+            # comb.mux and gate-level muxes require a single select bit.
+            if condition.width > 1
+              zero = Literal.new(value: 0, width: condition.width)
+              condition = BinaryOp.new(op: :!=, left: condition, right: zero, width: 1)
+            end
             @condition = condition
             @when_true = when_true
             @when_false = when_false

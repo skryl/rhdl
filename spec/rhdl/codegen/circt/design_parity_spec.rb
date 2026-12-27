@@ -3,6 +3,8 @@
 require 'spec_helper'
 require 'rhdl'
 require 'open3'
+require 'tmpdir'
+require_relative '../../../support/netlist_helper'
 
 module RHDL::SpecFixtures
   class DefaultEnable < RHDL::Sim::Component
@@ -22,6 +24,20 @@ module RHDL::SpecFixtures
     input :sig_fir
     output :res
     behavior { res <= sig ^ sig_fir }
+  end
+
+  class WideMux < RHDL::HDL::SequentialComponent
+    include RHDL::DSL::Behavior
+    include RHDL::DSL::Sequential
+
+    input :clk
+    input :sel, width: 2
+    input :data, width: 4
+    output :pick, width: 4
+    output :q, width: 4
+
+    behavior { pick <= mux(sel, data, 0) }
+    sequential(clock: :clk) { q <= mux(sel, data, q) }
   end
 end
 
@@ -58,6 +74,68 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     yield sim
   ensure
     sim&.close
+  end
+
+  describe 'multi-bit mux conditions' do
+    let(:component) { RHDL::SpecFixtures::WideMux }
+    let(:design) { component.to_circt_design(top_name: 'dut', fresh: true) }
+    let(:vectors) { [{ sel: 1, data: 1 }, { sel: 0, data: 7 }, { sel: 2, data: 9 }, { sel: 3, data: 4 }] }
+    let(:expected) { [[1, 1], [0, 1], [9, 9], [4, 4]] }
+
+    def rising_edges
+      vectors.map do |inputs|
+        yield inputs, 0
+        yield inputs, 1
+      end
+    end
+
+    it 'uses every condition bit for combinational selection and register enables in Ruby and native IR' do
+      dut = component.new('dut')
+      ruby = rising_edges do |inputs, clk|
+        inputs.each { |pin, value| dut.set_input(pin, value) }
+        dut.set_input(:clk, clk)
+        dut.propagate
+        [dut.get_output(:pick), dut.get_output(:q)]
+      end
+      expect(ruby).to eq(expected)
+
+      [design, design.runtime_json, design.mlir].each do |payload|
+        with_sim(:interpreter, payload) do |sim|
+          trace = rising_edges do |inputs, clk|
+            inputs.each { |pin, value| sim.poke(pin.to_s, value) }
+            sim.poke('clk', clk)
+            clk == 1 ? sim.tick : sim.evaluate
+            [sim.peek('pick'), sim.peek('q')]
+          end
+          expect(trace).to eq(ruby)
+        end
+      end
+    end
+
+    it 'selects the same combinational and registered values in the gate netlist' do
+      gates = RHDL::Sim.gate_level(design, lanes: 1)
+      trace = rising_edges do |inputs, clk|
+        inputs.each { |pin, value| gates.poke("dut.#{pin}", [value]) }
+        gates.poke('dut.clk', clk)
+        clk == 1 ? gates.tick : gates.evaluate
+        %w[pick q].map { |pin| gates.peek("dut.#{pin}").each_with_index.sum { |bit, i| bit << i } }
+      end
+      expect(trace).to eq(expected)
+    ensure
+      gates&.close
+    end
+
+    it 'executes the same truth table in firtool Verilog' do
+      Dir.mktmpdir do |dir|
+        run = NetlistHelper.run_behavior_simulation(
+          RHDL::Codegen.verilog(design), module_name: 'dut', base_dir: dir, has_clock: true,
+          inputs: { clk: 1, sel: 2, data: 4 }, outputs: { pick: 4, q: 4 },
+          test_vectors: vectors.map { |inputs| { inputs: inputs } }
+        )
+        expect(run[:success]).to be(true), run[:error]
+        expect(run[:results].map { |row| row.values_at(:pick, :q) }).to eq(expected)
+      end
+    end
   end
 
   describe 'using a compiled design directly' do

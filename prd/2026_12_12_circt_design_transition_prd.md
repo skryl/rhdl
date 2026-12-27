@@ -593,6 +593,18 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 
 ### Release checks from the documented entry points
 
+- [x] Compare combinational and clocked mux conditions on every export
+  path. With a two-bit selector of 2 and data of 9, Ruby and native
+  execution from the design and JSON produced 9. The MLIR runtime,
+  gate netlist and firtool Verilog simulated by Icarus instead produced
+  0 on the wire and retained 1 in the register. The typed mux now
+  compares a wider selector with zero before lowering. One-bit controls
+  remain unchanged, including the explicit memory write enable. All
+  130 design, assignment, memory and reset checks passed. A separate
+  comparison of 2-, 17-, 65- and 129-bit selectors agreed in Ruby and
+  all three native engines using the design, JSON and MLIR. All five
+  browser runtime payloads and three hardware hierarchies retained
+  their SHA-256 digests.
 - [x] Reproduce failure to round-trip the library counter. The pinned
   Verilog frontend returned a one-shot LLHD process whose only result
   enabled a constant drive. Strict import rejected the drive even though
