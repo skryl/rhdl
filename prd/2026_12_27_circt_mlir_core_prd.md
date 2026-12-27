@@ -156,6 +156,20 @@ at `ffcfd108` passed 53 host and origin checks plus the clean Ruby rebuild.
 The generated and edited Ruby sources ran in separate processes, with each
 model manifest matching the freshly emitted MLIR digest.
 
+[Run 52170425180](https://github.com/skryl/rhdl/actions/runs/52170425180)
+passed the 120 gate and lane examples, including the Apple II diagnostic.
+The native Game Boy model matched 17 LCD checkpoints. The earlier staged
+and handwritten runs also matched all 17. The first library regression
+found feedback and latch issues. [Run 52171529106](https://github.com/skryl/rhdl/actions/runs/52171529106)
+passed all 2,428 medium library examples, 24 CPU and Game Boy runner
+examples, TypeScript and 527 fast web tests.
+
+[Run 52169297410](https://github.com/skryl/rhdl/actions/runs/52169297410)
+passed 11 AO486 runtime checks including DOS keyboard input. After removing
+the Rust assembly parser, all three engine suites passed (16, 21 and 18).
+The ten Apple II simulator mode checks passed after binding private probes
+to storage, including the reset vector before combinational evaluation.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
