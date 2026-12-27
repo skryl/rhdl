@@ -182,9 +182,9 @@ module RHDL
           @source_map = {}
           @source_files = {}
           @provenance = {}.freeze
-          bodies = entries.map do |mod, text|
+          bodies = entries.map do |mod, text, _, _, source_root|
             @source_map[mod.name.to_s] = text ? :source : :generated
-            text || MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files)
+            text || MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files, source_root: source_root)
           end
           @top_mlir = bodies.last.freeze
           @mlir = bodies.one? ? @top_mlir : bodies.join("\n\n").freeze
@@ -427,7 +427,7 @@ module RHDL
               @modules[definition] = mod = bind_instances(mod, definition)
               behavior = component._behavior_block if component.respond_to?(:_behavior_block)
               external = behavior&.options&.fetch(:external_state, false)
-              [mod, text, component.name.to_s.dup.freeze, external]
+              [mod, text, component.name.to_s.dup.freeze, external, component.instance_variable_get(:@_rhdl_source_root)]
             end
           end
 

@@ -21,8 +21,8 @@ module RHDL
           end
         end
 
-        def generate_module(mod, module_lookup: nil, sources: nil)
-          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {}, sources: sources)
+        def generate_module(mod, module_lookup: nil, sources: nil, source_root: nil)
+          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {}, sources: sources, source_root: source_root)
           emitter.emit
         end
 
@@ -37,9 +37,10 @@ module RHDL
         class ModuleEmitter
           PROJECT_ROOT = File.expand_path('../../../..', __dir__).freeze
 
-          def initialize(mod, module_lookup: {}, sources: nil)
+          def initialize(mod, module_lookup: {}, sources: nil, source_root: nil)
             @mod = mod
             @sources = sources
+            @source_root = source_root
             @assign_origins = {}.compare_by_identity
             @state_origins = {}
             @module_lookup = module_lookup
@@ -139,7 +140,15 @@ module RHDL
             path, line = origin
             return if path.to_s.empty? || line.to_i < 1
 
-            file = path.start_with?("#{PROJECT_ROOT}/") ? path.delete_prefix("#{PROJECT_ROOT}/") : File.basename(path)
+            # Generated packages can move between the local build cache and
+            # a clean checkout. Hash the real file but embed its package path.
+            file = if @source_root && path.start_with?("#{@source_root}/")
+                     path.delete_prefix("#{@source_root}/")
+                   elsif path.start_with?("#{PROJECT_ROOT}/")
+                     path.delete_prefix("#{PROJECT_ROOT}/")
+                   else
+                     File.basename(path)
+                   end
             return if file.match?(/[[:cntrl:]]/)
 
             if @sources && !@sources.key?(file) && File.file?(path)
