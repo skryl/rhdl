@@ -1,6 +1,6 @@
 # Handwritten Game Boy in the web simulator
 
-Status — Implemented and verified locally on 2026-12-27
+Status — Completed 2026-12-27
 
 ## Context
 
@@ -191,6 +191,13 @@ The installer reproduced that error locally with the same platform ID.
 The test job now pins Ubuntu 24.04, whose install plan resolves the shell
 and system dependencies. The three required Chromium cases passed locally
 again after the workflow edit.
+
+[CI on `d00747d9`](https://github.com/skryl/rhdl/actions/runs/52089271430)
+subsequently passed all 15 required Chromium cases and 520 web unit
+tests. The job also checked the 12 distributed WASM files against
+fresh builds of the hardware designs. See the
+[native timing report](2026_12_27_gameboy_native_clock_prd.md) for the
+later Verilator clock, worker and live input replay measurements.
 
 ## Reproduction
 

@@ -627,15 +627,15 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   Ruby files, raw and normalized MLIR and runtime JSON. The separate
   Ruby-only export matched the normalized MLIR byte for byte.
 - [x] Repeat the import, runner, integration and new multicore tests.
-  The run logs cover all 628 distinct SPARC64 examples in the current
-  manifest, including 507 import, 84 runner and 37 integration tests.
+  The first pass covered 628 distinct SPARC64 examples, including 507
+  import, 84 runner and 37 integration tests.
   Eight tests exercise the opt-in dual-core path. The four variants
   of the ordinary 489-module W1 optimization matrix imported and raised
   the staged design, exported MLIR and compiled it with both backends.
   All four native compilations reported MLIR as the effective input.
-  This path allows imported operations to be reused. The separate
+  This first pass allowed imported operations to be reused. The separate
   490-module fast-boot tests above require Ruby-only elaboration.
-- [ ] Check the four matrix exports with operation reuse disabled.
+- [x] Check the four matrix exports with operation reuse disabled.
   Compare the generated hierarchy and optimized output, then verify
   the backend inputs if the stronger check changes any of them.
   A small imported design consulted its cached operations even when
@@ -645,6 +645,15 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   without a variant, a backend or an LLVM output. The matrix now
   rejects all three. Both profile tests also reject export exceptions
   while allowing an intentional sampling timeout.
+  The two profiles finished without a timeout. The matrix and the new
+  cache regression passed on December 27. All four runs matched the
+  independently recorded import, fresh export and optimized MLIR hashes.
+  Arcilator emitted four nonempty LLVM files and the expected eleven
+  top-level ports. The native compiler accepted MLIR in each case.
+  Starting all four native models with the same images gave identical
+  port samples and 638 full-width Wishbone writes in 2,048 cycles.
+  These checks cover ordinary reset and initialization. The separate
+  fast-boot tests above run the guest programs.
 - [x] Eliminate repeated signal setup across sequential blocks. The
   first flattened W1 top has 5,519 blocks and 15,146 ports and signals.
   It allocated 83,590,774 proxies before lowering the assignments.
@@ -661,6 +670,72 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   to the native compiler for the FreeDOS run.
 
 ### Release checks from the documented entry points
+
+- [x] Test a clean install with the packaged Cargo manifests. The
+  MOS6502 lockfile was in an old directory. A clean checkout failed
+  `cargo metadata --locked`, while the normal build silently created
+  a new lock. The gem now ships a matching lockfile beside each of the
+  seven manifests. Both native build entry points reject a missing lock.
+  All seven dependency graphs resolved offline. The 30 packaging and
+  native task tests passed after reproducing three failures. The rebuilt
+  MOS6502 library was byte-identical to the original.
+- [x] Check the public package versions against the GitHub Advisory
+  Database. The original Ruby lockfile matched high severity advisories
+  for ERB, JSON, MCP and Addressable. Update ERB within 6.0 and JSON
+  within 2.x. The RuboCop update removes the MCP dependency and its
+  Addressable dependency chain. Repeating the advisory check on
+  December 27 found no matches for the public RubyGems, Cargo and npm
+  versions in the candidate locks. Verify the actual loaded Ruby
+  libraries as well as the lock. A relocated local Ruby installation
+  previously loaded its standard library ahead of Bundler.
+- [x] Run a clocked circuit in the browser terminal. Loading RHDL
+  succeeded, but executing the first sequential declaration raised an
+  error in mruby. The embedded runtime evaluates keyword defaults
+  differently, omits regular expressions and integer bit length, and
+  calls `inherited` after a `Class.new` block. The DSL now resolves reset
+  polarity in the constructor and retains declarations from the block.
+  The browser shim supplies integer bit length on this runtime. The
+  rebuilt terminal and editor passed in Chromium. Both Ruby and mruby
+  returned 7, 42, 19, 66 and 7 on five edges with reset, priority and
+  case selection. All 945 focused examples passed in the isolated
+  checkout. All 12 browser design files matched the original bytes.
+  Fresh elaboration also reproduced the complete 76-module Game Boy
+  MLIR and the 55-module AO486 input used for the FreeDOS run.
+  All four ordinary SPARC64 variants matched the corresponding original
+  and optimized fresh MLIR files byte for byte.
+- [x] Exercise a combinational child inside a Ruby hierarchy in Chromium.
+  The browser previously failed on regular expressions in the child
+  module name, identity hashes and thread-local expression storage.
+  Derive module names without a regular expression in mruby and use
+  one pool in each single-threaded worker. All 335,923 short names in
+  the comparison matched the Ruby spelling. Inputs 199 and 3 passed
+  through a bundle, a wire and a child XOR gate and produced 200 and
+  12 in both Ruby implementations.
+- [x] Execute an edited program in Vim. A long command exceeded the
+  1,022-byte console limit. Sending the command and the source separately
+  exposed another problem. Saving the virtual file never sent its
+  contents back to the editor. The Execute button ran the startup
+  example even after the source had changed. Verify a long UTF-8 file,
+  an unsaved edit, Ruby interpolation and a failed export.
+  The new browser test ran a 10,627-byte buffer and then executed a
+  change made from the keyboard. It returned `"bits=8"` and 22. A separate
+  run with a single 10 KB line spent 8.1 seconds processing pending keys
+  in Vim's Ruby indentation mode. Allow up to 15 seconds for the write
+  and keep the separate 3.5-second limit on exporting the saved file.
+  The long line now passes too. A rejected export and a missing response
+  both reported errors without running stale code. The next edit worked.
+- [x] Make the Game Boy timing conditions visible in the benchmark.
+  It previously accepted a run with tracing enabled and no indication
+  of that setting. It now measures the trace counters outside the timed
+  interval. A deliberately traced run failed the new check with 3,243
+  changes. With tracing off the same 36 frames recorded no changes and
+  matched all 37 boundaries on all three replay paths. Use the separate
+  six-tab benchmark to measure the cost of enabling tracing.
+- [x] Record unavailable hardware. The pinned Arcilator build lacks
+  the optional ArcToGPU lowering flag, as confirmed by
+  `bundle exec rake deps:check_gpu`. The 8-bit CPU tests verified the
+  compiled store and the diagnostic for an unsupported GPU backend.
+  Actual GPU execution remains unverified on this machine.
 
 - [ ] Verify parallel runtime balancing. The installed `parallel_tests`
   rejects the `--record-runtime` option used by `pspec:prepare`.

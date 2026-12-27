@@ -97,7 +97,9 @@ in diagnostics embedded in the shipped binaries.
 
 For the optional Ruby terminal run `bundle exec rake web:mruby` before
 bundling. This builds mruby, mirb and the worker. Only Ruby source files
-are embedded. The terminal assets are local build products.
+are embedded. Rebuild after editing the DSL to pick up the new sources.
+The terminal assets are local build products. The terminal test clocks a
+Ruby register through reset and checks the sampled outputs in Chromium.
 
 ## Run Web UI
 
@@ -490,6 +492,34 @@ submitted LCD image, the PC, the frame counter and the game's joypad
 byte against direct replay, ordinary Verilator and Arcilator. The
 independent replays take longer than the timed UI run.
 
+The live benchmark checks that signal tracing starts and ends off and
+records no changes. `RHDL_GAMEBOY_IDLE_TRACE=1` logs missed display
+opportunities after playback. It leaves signal tracing off.
+
+### Measuring tracing and other views
+
+After the same production build, run the
+[tab benchmark](../web/bench/gameboy_tabs_bench.ts) in Chromium.
+
+```bash
+(cd web && bun run bench:gameboy:tabs)
+(cd web && bun run bench:gameboy:tabs 180 24 01101001 componentTab componentGraphTab)
+```
+
+The default visits I/O, Components, Signals, Schematic, Memory and Editor.
+Each trial restores Level 1 on the Verilator worker, warms up for 24
+hardware frames and measures the next 180. The arguments set the measured
+frames, warmup, tracing order and optional tab IDs. Use `01` for one pair,
+`0110` for the default off/on/on/off order, or `01101001` for eight runs.
+
+Compare `mainThreadMsPerFrame` for renderer CPU cost. Chromium reports
+the time spent on the page's main thread, excluding the GPU, compositor
+and workers. `workerClockMsPerFrame` measures elapsed time inside worker
+clock calls. The two can overlap. `fps` counts hardware frames, including
+when the LCD is hidden. Each trial checks the same clock count, program
+counter, sampled trace changes and active worker. Only I/O may read or
+paint the LCD. Run on an otherwise idle machine to compare timing.
+
 ## Notes
 
 - The selected dropdown sample is loaded automatically on startup (default: `assets/fixtures/apple2/ir/apple2.json`).
@@ -618,6 +648,12 @@ lets viewers display the samples in order. It does not represent elapsed
 board time. Set a smaller batch or use single steps to inspect a pulse
 that might start and end between samples. **Clear** discards the current
 recording. A stopped trace remains available to download.
+
+In the Editor tab, **Execute in mirb** runs your current Vim buffer.
+There is no need to save it first. A failed export reports an error in
+the editor terminal. A new execution reads the buffer again. Long programs
+and multiline Ruby strings travel to the interpreter as UTF-8 source.
+This feature requires the optional [mruby build](#refreshing-binaries).
 
 The editor and terminal drawer keep separate command sessions. Closing
 either view releases its Ghostty canvas and animation loop. Reopening it
