@@ -117,4 +117,28 @@ RSpec.describe 'Native binary plans' do
     expect { native::Simulator.new(source + source.gsub('Reg8', 'Second'), input_format: :mlir) }
       .to raise_error(ArgumentError, /top.*Reg8.*Second/)
   end
+  it 'samples a shared inverted clock only on the falling edge before and after raising' do
+    text = <<~MLIR
+      hw.module @NegativeEdge(in %clk: i1, in %d: i8, out q: i8, out delayed: i8) {
+        %clock = seq.to_clock %clk
+        %fall = seq.clock_inv %clock
+        %a = seq.compreg %d, %fall : i8
+        %b = seq.compreg %a, %fall : i8
+        hw.output %a, %b : i8, i8
+      }
+    MLIR
+    unit = circt::Design.from_mlir(text)
+    raised = circt::Raise.to_components(unit, strict: true)
+    expect(raised).to be_success
+    [unit, raised.components.fetch('NegativeEdge').to_circt_design(fresh: true)].each do |design|
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:clk, 1).poke(:d, 9).evaluate.commit
+        sim.expect(:q, 0)
+        sim.poke(:clk, 0).commit.expect(:q, 9).expect(:delayed, 0)
+        sim.poke(:clk, 1).poke(:d, 21).commit.expect(:q, 9)
+        sim.poke(:clk, 0).commit.expect(:q, 21).expect(:delayed, 9)
+      end
+    end
+  end
+
 end

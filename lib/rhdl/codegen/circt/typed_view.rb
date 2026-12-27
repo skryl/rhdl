@@ -177,7 +177,11 @@ module RHDL
             path = "#{@prefix}#{op.attributes.fetch('instanceName')}__"
             @children[op] = [child, path]
             child.ports.select { |p| p.direction == :out }.zip(op.results).each do |port, output|
-              @values[output.id] = IR::Signal.new(name: "#{path}#{port.name}", width: port.width)
+              @values[output.id] = if @local
+                                     net("#{op.attributes.fetch('instanceName')}.#{port.name}", port.width)
+                                   else
+                                     IR::Signal.new(name: "#{path}#{port.name}", width: port.width)
+                                   end
             end
           when 'llhd.sig'
             signal = net(op.attributes['name'] || "sig_#{result.id}", value(op.operands.first).width)
@@ -189,11 +193,12 @@ module RHDL
           child, path = @children.fetch(op)
           if @local
             inputs = op.operands.each
+            outputs = op.results.each
             connections = child.ports.map do |port|
               signal = if port.direction == :in
                          value(inputs.next)
                        else
-                         net("#{path}#{port.name}", port.width)
+                         @values.fetch(outputs.next.id).name
                        end
               IR::PortConnection.new(port_name: port.name, signal: signal, direction: port.direction, width: port.width)
             end
@@ -332,6 +337,10 @@ module RHDL
             drive(wire.name, args.first)
             wire
           when 'seq.to_clock', 'seq.from_clock', 'llhd.prb' then args.first
+          when 'seq.clock_inv'
+            inverted = IR::UnaryOp.new(op: :'~', operand: args.first, width: 1)
+            name = materialize(inverted, "inverted_clock_#{result.id}")
+            IR::Signal.new(name: name, width: 1)
           when 'comb.mux' then mux(*args)
           when 'comb.concat' then IR::Concat.new(parts: args, width: width)
           when 'comb.replicate'

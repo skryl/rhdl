@@ -126,10 +126,14 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     MLIR
     raised = RHDL::Codegen.raise_circt_components(mlir, top: 'top', strict: true)
     expect(raised.success?).to be(true), Array(raised.diagnostics).join("\n")
-    flat = raised.components.fetch('top').to_flat_circt_nodes(top_name: 'top')
+    design = raised.components.fetch('top').to_circt_design(top_name: 'top')
+    expect(design.mlir).not_to include('#<RHDL')
+    flat = design.flat
 
     assignments = flat.assigns.to_h { |assign| [assign.target.to_s, assign.expr] }
     expect(assignments.fetch('first__a')).to be_a(ir::BinaryOp)
+    expect(assignments.fetch('left').name).to eq('first.y')
+    expect(assignments.fetch('right').name).to eq('second.y')
     %w[first second].each do |instance|
       expect(assignments.fetch("#{instance}.y").name.to_s).to eq("#{instance}__y")
       expr = assignments.fetch("#{instance}__y")
