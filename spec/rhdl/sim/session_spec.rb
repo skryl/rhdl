@@ -73,4 +73,38 @@ RSpec.describe 'Backend-neutral simulation sessions' do
       expect { registry.build(design, backend: :interpreter, cache: root) }.to raise_error(ArgumentError, /digest/)
     end
   end
+  it 'keeps the model capabilities and source map available without compiler tools' do
+    Dir.mktmpdir do |root|
+      model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: root, debug: true)
+      dir = File.dirname(model.path)
+      original = ENV['PATH']
+      begin
+        ENV['PATH'] = ''
+        saved = RHDL::Sim::Model.load(dir)
+        expect(saved.manifest.fetch('circt')).to eq(RHDL::Codegen::CIRCT::Verifier::RELEASE)
+        expect(saved.manifest.fetch('capabilities')).to include('signals', 'internal_probes')
+        expect(saved.origins(:q).map { |location| location.fetch('file') }).to include('spec/fixtures/circt/accumulator.rb')
+        session.open(saved) do |sim|
+          expect { sim.expect(:q, 2) }.to raise_error(/interpreter.*accumulator.rb:\d+/)
+        end
+      ensure
+        ENV['PATH'] = original
+      end
+      File.binwrite(File.join(dir, 'sources.json'), '{}')
+      expect { RHDL::Sim::Model.load(dir) }.to raise_error(ArgumentError, /[Ss]ource map digest/)
+    end
+  end
+
+  it 'rejects changes to a saved model manifest before opening its binary' do
+    Dir.mktmpdir do |root|
+      model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: root)
+      dir = File.dirname(model.path)
+      manifest = File.join(dir, 'manifest.json')
+      info = JSON.parse(File.read(manifest))
+      info['ports'][0]['width'] += 1
+      File.write(manifest, JSON.generate(info))
+      expect { RHDL::Sim::Model.load(dir) }.to raise_error(ArgumentError, /[Mm]anifest digest/)
+    end
+  end
+
 end
