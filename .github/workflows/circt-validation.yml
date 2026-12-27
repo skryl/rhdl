@@ -9,43 +9,19 @@ permissions:
   contents: read
 
 jobs:
-  library:
+  frontend:
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check inspection of verified libraries
-        run: bundle exec rspec spec/rhdl/codegen/circt/api_spec.rb --example 'independent library roots'
-  source:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: ao486
-            spec: spec/examples/ao486/import/system_importer_spec.rb
-          - board: gameboy
-            spec: spec/examples/gameboy/import/roundtrip_spec.rb
-          - board: gameboy
-            spec: spec/examples/gameboy/import/unit/
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 145
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RHDL_GAMEBOY_ROUNDTRIP_TRACE: "1"
       RSPEC_QUIET_OUTPUT: "0"
     steps:
       - uses: actions/checkout@v4
       - run: |
           git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/${{ matrix.board }}/reference
+          git submodule update --init --recursive examples/gameboy/reference examples/ao486/reference
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -65,5 +41,18 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Check round-trip provenance and module behavior
-        run: bundle exec rspec --format documentation ${{ matrix.spec }}
+      - name: Build native interpreter
+        run: cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check scoped memory reads and library inspection
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/{api,design,raise,memory_parity}_spec.rb \
+            --example 'independent library roots' --example 'ROMs read only'
+      - name: Run per-module Game Boy checks with source reuse disabled
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/examples/gameboy/import/unit/
+      - name: Compare fresh Game Boy hierarchy with source
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/examples/gameboy/import/roundtrip_spec.rb
+      - name: Run AO486 import and package checks
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/examples/ao486/import/system_importer_spec.rb
