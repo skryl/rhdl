@@ -1,71 +1,14 @@
 # frozen_string_literal: true
+
+# Legacy syntax and reports for incomplete translation units. See ImportResult
+# for the verified, typed implementation used by public import and raising.
 require 'set'
 require 'timeout'
+require_relative 'import_result'
 
 module RHDL
   module Codegen
     module CIRCT
-      Diagnostic = Struct.new(:severity, :message, :line, :column, :op, keyword_init: true)
-
-      class ImportResult
-        attr_reader :modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
-
-        # All executable data comes from the verified operation graph. The
-        # human-readable report also records offsets in the original input.
-        def self.from_design(design)
-          counts = Hash.new(0)
-          design.definitions.each_value do |definition|
-            counts[definition.kind] += 1
-            definition.operations.each { |op| counts[op.name] += 1 }
-          end
-          spans = report_spans(design.mlir)
-          # A mixed HDL inventory can contain submodules that are not
-          # reachable from the simulation top. Raise each definition once.
-          selected = design.typed_modules.to_h { |mod| [mod.name.to_s, mod] }
-          modules = design.definitions.values.reject(&:external?).map do |definition|
-            selected.fetch(definition.name) do
-              TypedView.new(design.definitions, definition.name, local: true).build
-            end
-          end
-          new(modules: modules, module_spans: spans, op_census: counts)
-        rescue TypedView::Unsupported => error
-          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: error.operation || 'raise.typed_view')
-          new(modules: [], diagnostics: [diagnostic], module_spans: spans, op_census: counts)
-        end
-
-        # This optional decoration is used only by CLI reports. A different
-        # assembly layout, or absent positions, cannot change a hardware view.
-        def self.report_spans(source)
-          result = {}
-          active = nil
-          source.each_line.with_index(1) do |line, index|
-            if (match = line.match(/\A(\s*)hw\.module\s+(?:private\s+)?@([\w.$-]+)/))
-              active = match
-              result[match[2]] = { start_line: index, end_line: nil }
-            end
-            next unless active
-            next unless line.start_with?(active[1] + '}') || (active == match && line.include?('hw.output') && line.include?('}'))
-
-            result[active[2]][:end_line] = index
-            active = nil
-          end
-          result
-        end
-        private_class_method :report_spans
-
-        def initialize(modules:, diagnostics: [], module_spans: {}, op_census: {}, module_diagnostics: {})
-          @modules = modules
-          @diagnostics = diagnostics
-          @module_spans = module_spans
-          @op_census = op_census
-          @module_diagnostics = module_diagnostics
-        end
-
-        def success?
-          @diagnostics.none? { |d| d.severity.to_s == 'error' }
-        end
-      end
-
       module Import
         module_function
 
