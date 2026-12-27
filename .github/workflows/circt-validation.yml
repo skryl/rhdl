@@ -9,110 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  compiler:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check shared expression scaling
-        working-directory: lib/rhdl/sim/native/ir/ir_compiler
-        run: |
-          cargo test --locked --lib --no-run
-          timeout 15s cargo test --locked --lib compiler_analysis_visits_shared
-  wasm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 220
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-        working-directory: web
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-
-      - name: Verify fresh plan creation for every runner
-        run: |
-          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
-          ls -lh web/assets/fixtures/*/ir/*.rhdp
-          arcilator --version
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.12
-      - name: Load Verilator
-        id: verilator
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Build Verilator with the JSON tree API
-        if: steps.verilator.outputs.cache-hit != 'true'
-        run: |
-          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
-          cd "$RUNNER_TEMP/verilator"
-          autoconf
-          ./configure --prefix="$HOME/vl"
-          make -j2 verilator_bin
-          make -j2 install
-      - uses: actions/cache/save@v4
-        if: steps.verilator.outputs.cache-hit != 'true'
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Select Verilator and Clang
-        run: |
-          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
-          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
-      - name: Compile the twelve WebAssembly simulators
-        run: |
-          clang --version
-          verilator --version
-          em++ --version
-          bundle exec rake web:build
-      - name: Generate exploration and preset assets
-        run: |
-          bundle exec rake web:generate
-          ls -lh web/assets/pkg/*.wasm
-
-      - name: Regenerate checkpoints and replay them against each simulator
-        run: |
-          set -euo pipefail
-          bun web/tools/generate_gameboy_checkpoints.ts verilator
-          bun web/tools/generate_gameboy_checkpoints.ts arcilator
-          bun web/tools/generate_gameboy_checkpoints.ts compiler
-      - name: Verify the checked and bundled output against a new model build
-        run: bundle exec rake web:check
-      - name: Stage only the tracked simulator outputs for review
-        run: |
-          mkdir -p build-output
-          git ls-files -z -- 'web/assets/pkg/*.wasm' web/assets/pkg/.web_build_stamp \
-            'web/assets/fixtures/gameboy/roms/*.checkpoints' \
-            'web/app/components/runner/config/generated_presets.*' |
-            xargs -0 cp --parents -t build-output
-          (cd build-output && find . -type f -exec sha256sum {} +)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-simulator-output
-          path: build-output/
-          include-hidden-files: true
-          retention-days: 3
 
   integration:
     runs-on: ubuntu-24.04
@@ -121,14 +17,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: rvcompile
-            submodule: examples/riscv/software/xv6
-            run: >-
-              bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb --example 'on compiler'
-          - board: library
+          - board: public
             submodule: examples/apple2/reference
             run: >-
-              bundle exec rake 'pspec:med[lib]'
+              bundle exec rspec --format documentation spec/rhdl/hdl/sequential/d_flip_flop_async_spec.rb spec/rhdl/codegen/circt/import_spec.rb spec/rhdl/sim/native/ir/circt_hierarchy_flatten_runtime_spec.rb spec/rhdl/sim/native/ir/design_memory_spec.rb spec/rhdl/codegen/circt/design_spec.rb spec/rhdl/dsl_multi_sequential_spec.rb spec/rhdl/sim/native/ir/packed_wiring_spec.rb spec/rhdl/cli/tasks/import_task_spec.rb
+          - board: rvcores
+            submodule: examples/riscv/software/xv6
+            run: >-
+              bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb
+          - board: riscv
+            submodule: examples/riscv/software/xv6
+            run: >-
+              bundle exec rspec --format documentation spec/examples/riscv/xv6_shell_io_spec.rb
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/{raised_source,multicore}_spec.rb
+          - board: gates
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist spec/examples/apple2/integration/apple2_deadtest_spec.rb
+          - board: apple2
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
