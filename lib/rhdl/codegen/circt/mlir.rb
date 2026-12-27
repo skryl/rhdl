@@ -980,12 +980,49 @@ module RHDL
             @active_exprs.delete(expr_key) if expr_key
           end
 
+          # Word-level feedback can be a DAG at bit granularity. If a slice
+          # reaches a concatenation already being emitted, materialize only
+          # the requested bits. Reading the whole bus here would accidentally
+          # replace independent data with the cycle guard's zero.
+          def packed_backedge(source, low, width)
+            seen = Set.new
+            while source.is_a?(IR::Signal)
+              key = source.name.to_s
+              return unless seen.add?(key) && !@values.key?(key)
+
+              drivers = @assigns_by_target.fetch(key, [])
+              return unless drivers.one?
+
+              source = drivers.first
+            end
+            return unless source.is_a?(IR::Concat) && @active_exprs.include?(source.object_id)
+            return if low + width > source.width
+
+            cursor = source.width
+            parts = source.parts.filter_map do |part|
+              cursor -= part.width
+              first = [low - cursor, 0].max
+              last = [low + width - cursor, part.width].min
+              next unless first < last
+              next part if first.zero? && last == part.width
+
+              IR::Slice.new(base: part, width: last - first, range: first...last)
+            end
+            return unless parts.sum(&:width) == width
+
+            parts.one? ? parts.first : IR::Concat.new(parts: parts, width: width)
+          end
+
           def emit_slice(expr)
             range_end = expr.range.end.to_i
             range_end -= 1 if expr.range.exclude_end?
             low = [expr.range.begin.to_i, range_end].min
             target_width = [expr.width.to_i, 1].max
             source = expr.base
+            if source.is_a?(IR::Signal) && !@resolving.empty? &&
+               (part = packed_backedge(source, low, target_width))
+              return emit_expr(part)
+            end
 
             # A raised fixed-width operation may be expressed as the low
             # bits of a wider DSL sum or product. Emit it at operand width
