@@ -321,12 +321,17 @@ and package them with the ROMs.
 
 ## Desktop app (Electrobun)
 
-Desktop builds package the same `web/dist/` output into `web/desktop/src/simulator` via
-`web/desktop/scripts/prebuild.ts`.
+The [desktop prebuild](../web/desktop/scripts/prebuild.ts) copies
+`web/dist/` to `web/desktop/src/simulator`. It checks for both simulator
+workers and the schematic rendering worker, then verifies every simulator
+binary against the checked-in build stamp. If files are missing or stale,
+it rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
+binary mismatch. The desktop package includes the Ruby terminal.
 
 ```bash
 # From repository root
 bundle exec rake desktop:install   # Install Electrobun dependencies
+bundle exec rake web:mruby        # Build the local Ruby terminal assets
 bundle exec rake web:bundle       # Ensure web/dist is fresh (or run `bun run build` in web/)
 bundle exec rake desktop:dev      # Build and launch desktop app in dev mode
 bundle exec rake desktop:build    # Build dev package output

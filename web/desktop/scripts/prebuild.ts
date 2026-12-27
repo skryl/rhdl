@@ -11,31 +11,24 @@
  * Run automatically by Electrobun via the `scripts.preBuild` config hook.
  */
 
-import { existsSync, mkdirSync, cpSync, rmSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { hasBundledSimulators } from "./bundled_simulators";
 
-const desktopDir = dirname(dirname(new URL(import.meta.url).pathname));
+const desktopDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const webDir = resolve(desktopDir, "..");
 const distDir = resolve(webDir, "dist");
 const destDir = resolve(desktopDir, "src", "simulator");
+// Use the checked-in stamp. The copy in dist/ could itself be stale.
+const { outputs } = JSON.parse(readFileSync(resolve(webDir, "assets/pkg/.web_build_stamp"), "utf8"));
 
 const requiredDistPaths = [
   "index.html",
   "coi-serviceworker.js",
   "assets",
-  "assets/pkg/ir_interpreter.wasm",
-  "assets/pkg/ir_compiler.wasm",
-  "assets/pkg/ir_compiler_cpu.wasm",
-  "assets/pkg/ir_compiler_gameboy.wasm",
-  "assets/pkg/gameboy_arcilator.wasm",
-  "assets/pkg/gameboy_verilator.wasm",
-  "assets/pkg/gameboy_worker.js",
-  "assets/pkg/simulation_worker.js",
-  "assets/pkg/ir_compiler_mos6502.wasm",
-  "assets/pkg/ir_compiler_riscv.wasm",
   "assets/pkg/mrub*.{js,wasm}",
-  "assets/pkg/ir_interpreter.wasm",
   "assets/pkg/vimwasm.js",
   "assets/pkg/vim.js",
   "assets/pkg/vim.wasm",
@@ -81,11 +74,11 @@ const hasRequiredDist = (): boolean => {
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name);
   const hasBundle = bundleFiles.some((name) => /^main\.[\w-]+\.(js|mjs)$/.test(name));
-  return hasBundle;
+  return hasBundle && hasBundledSimulators(resolve(distDir, "assets/pkg"), outputs);
 };
 
 if (!existsSync(distDir) || !hasRequiredDist()) {
-  console.warn("[prebuild] web/dist/ not found. Running `bun run build` in web/ ...");
+  console.warn("[prebuild] web/dist/ is missing, incomplete or stale. Running `bun run build` in web/ ...");
   const bunBinary = process.argv[0] || "bun";
   const buildResult = spawnSync(bunBinary, ["run", "build"], {
     cwd: webDir,
@@ -93,8 +86,8 @@ if (!existsSync(distDir) || !hasRequiredDist()) {
   });
 
   if (buildResult.status !== 0 || !existsSync(distDir) || !hasRequiredDist()) {
-    console.error("[prebuild] ERROR: web/dist/ still missing after `bun run build`.");
-    console.error("[prebuild] Please run `bun run build` in web/ first and retry.");
+    console.error("[prebuild] ERROR: Incomplete or stale web/dist/ after `bun run build`.");
+    console.error("[prebuild] Verify the source assets with `bundle exec rake web:check`.");
     process.exit(1);
   }
 }

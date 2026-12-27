@@ -104,6 +104,16 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   fails after 4,096 dots of a 5,601-dot step, only the 1,505 remaining
   dots run locally. Failed and superseded requests cannot overwrite the
   last published state.
+- The memory inspector chose 0x00F0 for a read that needed 0x20F0
+  after a pending batch. It now waits for the same boundary as the
+  program counter and discards reads on reset or replacement. The runner
+  and backend selectors stay locked together during startup. Two tests
+  failed before this change and now cover success and failed startup.
+- A desktop prebuild accepted a bundle missing RISC-V Verilator.
+  It now verifies every simulator in the source stamp and requires the
+  schematic and both simulation workers. The incomplete copy failed
+  the new check and the restored copy passed. A unit test also checks
+  for a stale binary and missing workers.
 
 ## Acceptance criteria
 
