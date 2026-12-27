@@ -153,7 +153,10 @@ module RHDL
             prepare_output_dir!
             manifest = write_manifest(workspace: workspace, resolved: resolved)
             design = RHDL::Codegen::CIRCT::Compiler.new.compile(
-              manifest, frontend: :mixed, top: top, out_dir: output_dir
+              manifest, frontend: :mixed, top: top, out_dir: output_dir,
+              # The six stores drive mutually exclusive sprite data. The
+              # two-state frontend represents their inactive Z arms as zero.
+              wired_or: %w[spr_tile0 spr_tile1 spr_pal spr_prio spr_index spr_cgb_pal].map { |pin| "sprites_extra.#{pin}" }
             )
             core = File.join(output_dir, '.mixed_import', "#{top}.core.mlir")
             verilog = File.join(output_dir, '.mixed_import', "#{top}.normalized.v")

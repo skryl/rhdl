@@ -52,8 +52,8 @@ module RHDL
 
         private
 
-        def verilog(path, top:, tool_args: [], out_dir: nil)
-          return Dir.mktmpdir('rhdl-sv') { |dir| verilog(path, top: top, tool_args: tool_args, out_dir: dir) } unless out_dir
+        def verilog(path, top:, tool_args: [], out_dir: nil, wired_or: [])
+          return Dir.mktmpdir('rhdl-sv') { |dir| verilog(path, top: top, tool_args: tool_args, out_dir: dir, wired_or: wired_or) } unless out_dir
 
           FileUtils.mkdir_p(out_dir)
           mlir = File.join(out_dir, 'frontend.mlir')
@@ -72,20 +72,24 @@ module RHDL
             text, err, status = Open3.capture3(Verifier.require_tool!('circt-opt'), *passes,
                                                '--mlir-print-debuginfo', mlir)
             raise FrontendError, "CIRCT normalization failed\n#{err}" unless status.success?
+            if text.include?('llhd.')
+              text = Host.normalize_signals(text, wired_or: wired_or)
+              passes += ['resolve-signals']
+            end
           end
           Emission.new(mlir: text, top: top, files: [File.expand_path(path)],
-                       provenance: { command: result[:command], passes: passes })
+                       provenance: { command: result[:command], passes: passes, wired_or: wired_or })
         end
 
-        def mixed(path, top:, out_dir: nil, tool_args: [])
+        def mixed(path, top:, out_dir: nil, tool_args: [], wired_or: [])
           require_relative 'mixed_sources'
-          return Dir.mktmpdir('rhdl-mixed') { |dir| mixed(path, top: top, out_dir: dir, tool_args: tool_args) } unless out_dir
+          return Dir.mktmpdir('rhdl-mixed') { |dir| mixed(path, top: top, out_dir: dir, tool_args: tool_args, wired_or: wired_or) } unless out_dir
 
           manifest = MixedStaging::SUPPORTED_MIXED_MANIFEST_EXTENSIONS.include?(File.extname(path).downcase)
           source = manifest ? { manifest: path } : { input: path }
           stage = MixedSources.new(top: top, **source).stage(out_dir: out_dir)
           result = verilog(stage.fetch(:pure_verilog_entry_path), top: top || stage[:top_name],
-                           tool_args: [*tool_args, *stage[:tool_args]], out_dir: out_dir)
+                           tool_args: [*tool_args, *stage[:tool_args]], out_dir: out_dir, wired_or: wired_or)
           result.files = stage[:provenance].fetch(:source_files).map { |entry| entry.fetch(:path) }
           result.provenance = result.provenance.merge(stage.fetch(:provenance))
           result

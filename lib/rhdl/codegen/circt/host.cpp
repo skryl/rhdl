@@ -290,6 +290,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOpPrintingFlagsDestroy(flags);
   mlirOperationDestroy(copy);
 }
+#include "resolve_signals.h"
 } // namespace
 
 int main(int argc, char **argv) {
@@ -312,6 +313,8 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "resolve-signals")
+      resolveSignals(root, argc - 2, argv + 2);
     else if (string(argv[1]) == "synth-input")
       project(root, argc - 2, argv + 2, true);
     else if (string(argv[1]) == "project")

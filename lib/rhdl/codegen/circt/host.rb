@@ -12,7 +12,7 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         SOURCE = File.expand_path('host.cpp', __dir__)
-        DIVIDER = File.expand_path('divider.h', __dir__)
+        SOURCES = [SOURCE, *%w[divider.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
         DIALECTS = %w[HW Comb Seq SV LLHD Synth Debug Verif].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + %w[MLIRCAPIIR]).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
@@ -38,7 +38,7 @@ module RHDL
           end
 
           compiler = Shellwords.split(ENV.fetch('CXX', 'c++'))
-          key = Digest::SHA256.hexdigest([File.binread(SOURCE), File.binread(DIVIDER), Verifier::RELEASE, RUBY_PLATFORM, root, *compiler].join("\0"))
+          key = Digest::SHA256.hexdigest([*SOURCES.map { |file| File.binread(file) }, Verifier::RELEASE, RUBY_PLATFORM, root, *compiler].join("\0"))
           cache = File.join(ENV.fetch('XDG_CACHE_HOME') { File.expand_path('~/.cache') }, 'rhdl', 'circt')
           path = File.join(cache, key)
           return path if File.executable?(path)
@@ -66,6 +66,11 @@ module RHDL
           raise ArgumentError, "CIRCT #{command} failed (#{status})\n#{error}" unless status.success?
 
           out
+        end
+
+        def normalize_signals(text, wired_or: [])
+          input = Verifier.compile(text)
+          run('resolve-signals', input.bytecode, *wired_or).force_encoding(Encoding::UTF_8).freeze
         end
 
         def project(bytecode, names = [])
