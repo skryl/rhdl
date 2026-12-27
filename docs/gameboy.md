@@ -195,12 +195,15 @@ INCLUDE_SLOW_TESTS=1 RHDL_IMPORT_PARITY_PROGRESS=1 \
   bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb
 ```
 
-The test runs three Verilator builds and one native compilation. Append
-`-e raised`, `-e staged`, `-e handwritten` or `-e native` to run one
+The test runs four Verilator builds and one native compilation. Append
+`-e raised`, `-e staged`, `-e direct`, `-e handwritten` or `-e native` to run one
 path. The default suite excludes these slow tests. Allow several hours
-for all four. A selected gameplay test fails if its prerequisites are
+for all five. A selected gameplay test fails if its prerequisites are
 missing or the ROM digests differ.
 
+- **Direct** imports mixed HDL to a verified design with raising disabled.
+  It checks the MLIR digest against the import report and runs the normalized
+  Verilog exported from that design. The build produces no Ruby components.
 - **Raised** imports MiSTer into Ruby, then starts with only the generated
   Ruby files. Before boot, it checks that the MLIR passed to the Verilog
   exporter matches a separate `to_mlir_hierarchy(fresh: true)` elaboration.
@@ -210,7 +213,7 @@ missing or the ROM digests differ.
 - **Native** runs the handwritten board on the CLI's default IR compiler.
   This tests the batched CPU, cartridge and LCD paths without Verilator.
 
-All four start from reset with the same boot and cartridge ROMs. The
+All five start from reset with the same boot and cartridge ROMs. The
 script applies ten button holds through the joypad and checks 17 screens.
 The last check runs at 808,658,176 MiSTer system clocks, eight per DMG dot.
 The handwritten wrapper advances one dot per step, so its inputs and
@@ -226,7 +229,7 @@ screen reports its name, system clock, frame count, scanline, CPU program
 counter and digest. Use the same checkpoint on the other source to narrow
 down the discrepancy.
 
-All four paths matched the 17 expected screens. The expected picture for
+The five paths share the same 17 expected screens. The expected picture for
 the falling floor at clock 748,546,432 follows MiSTer at one pixel where
 the independent PyBoy run differed. The next full picture agrees with
 both. A separate comparison of 1,002 VBlanks found identical pixels on

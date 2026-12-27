@@ -9,7 +9,7 @@ simulators. See [Build pipeline](#build-pipeline) to work from a checkout.
 
 ## Features
 
-- Load RHDL-generated IR JSON
+- Load a saved `.rhdp` plan or a legacy runtime JSON file
 - Select a backend (Interpreter, Compiler (AOT), Arcilator or Verilator) for supported designs
 - Preconfigured runner presets (Generic, CPU, MOS 6502, Apple II, Game Boy, RISC-V xv6 and Linux)
 - One-click Apple II runner setup (IR + ROM load)
@@ -84,11 +84,13 @@ git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,gameboy_*,
 ```
 
 Commit the stamp and binaries with the inputs that changed. CI checks
-source hashes, regenerated runtime JSON, the three auxiliary HDL hierarchies and
-each binary. The Pages workflow also checks the packaged file hashes.
+source hashes, regenerated execution plans, the three auxiliary HDL
+hierarchies and each binary. Each preset's JSON descriptor identifies
+its model, port directory and compatible binaries. The worker validates
+the plan ID, ABI, length and hashes before creating the simulator. The Pages workflow also checks the packaged file hashes.
 
-The checked-in builds used Rust 1.100.1, CIRCT `firtool-1.143.0`, Verilator
-5.032, Clang and LLD 19.1.7, and Emscripten 7.0.5 on Linux. Toolchain
+The checked-in builds used Rust 1.101.0, CIRCT `firtool-1.143.0`, Verilator
+5.032, Clang 22.0.0git and Emscripten 4.0.12 on Linux. Toolchain
 upgrades can change binary hashes. To check repeatability with the same
 tools, save a copy of `.web_build_stamp`, run `web:build` a second time
 and compare the stamps. The builders remap local source paths and use
@@ -146,8 +148,8 @@ a click.
 | Game Boy | Verilator | Interpreter, Compiler, Arcilator |
 
 A compiled board includes a particular hardware design. The selector
-disables incompatible choices. Use **Generic IR** for a custom RHDL
-runtime JSON design. An explicit backend choice carries over to another
+disables incompatible choices. Use **Generic IR** for a saved `.rhdp`
+plan or a legacy JSON design. An explicit backend choice carries over to another
 runner when the selected runner supports it.
 
 ### Run, Pause and Step
@@ -543,7 +545,8 @@ paint the LCD. Run on an otherwise idle machine to compare timing.
 - `compiler` in the web UI is `ir_compiler` AOT (precompiled wasm), not runtime `rustc` compilation in-browser.
 - Terminal command help is available in-app via `help` and includes runner/backend/theme/sim/watch/breakpoint/memory actions.
 - Apple II / CPU runner assets are included under `assets/fixtures/`:
-  - `assets/fixtures/apple2/ir/apple2.json` (from `examples/apple2/hdl/apple2`)
+  - `assets/fixtures/apple2/ir/apple2.json` (metadata for the Apple II runner)
+  - `assets/fixtures/apple2/ir/apple2.rhdp` (binary plan for the worker)
   - `assets/fixtures/apple2/ir/apple2_sources.json` (`RHDL` + `Verilog` sources for Apple II components)
   - `assets/fixtures/apple2/ir/apple2_schematic.json` (precomputed schematic connectivity for Apple II)
   - `assets/fixtures/cpu/ir/cpu_sources.json` (`RHDL` + `Verilog` sources for CPU components)

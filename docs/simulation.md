@@ -22,8 +22,8 @@ a design for a native backend, netlist or RTL export.
 
 | Execution path | Input | Required at run time |
 |---|---|---|
-| Ruby reference | An instantiated Ruby component | Ruby and project gems |
-| Native IR | Compatible runtime JSON | Selected IR extension |
+| Ruby reference | An instantiated Ruby component | Ruby and RHDL's Ruby source |
+| Native IR | Saved model directory with a `.rhdp` plan | Selected IR extension |
 | Native netlist | Gate netlist | Selected netlist extension |
 | Verilator | Exported Verilog | Compiled Verilator model |
 | Arcilator | CIRCT MLIR | Compiled Arcilator model |
@@ -369,41 +369,38 @@ end
 The native IR backends operate on words. A bus value is an integer,
 whereas the netlist simulator represents each bit by a lane mask.
 
-### IR Structure
+### Building a model
 
-Compile the same adder for the IR interpreter, JIT or compiler. Save its
-versioned runtime payload separately from any gate-level JSON.
+Compile the adder for one backend. Use the same design for additional
+backends by changing the `backend:` argument at build time.
 
 ```ruby
 require 'rhdl'
+require 'rhdl/sim/session'
 
 design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'fa')
-File.write('fa.runtime.json', design.runtime_json)
+model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: 'build')
+File.write('fa.path', File.dirname(model.path))
 ```
 
 ### Running a saved design
 
-The following code needs only the selected native extension. Change the
-backend to `:jit` or `:compiler` to run the same payload on another engine.
+The model directory contains a manifest, the execution plan and optional
+debug information. The following code uses the native extension recorded
+in the manifest. It works without CIRCT.
 
 ```ruby
-require 'rhdl'
-require 'rhdl/sim/native/ir/simulator'
+require 'rhdl/sim/session'
 
-sim = RHDL::Sim::Native::IR::Simulator.new(File.read('fa.runtime.json'), backend: :interpreter)
-begin
-  sim.poke('a', 1)
-  sim.poke('b', 1)
-  sim.poke('cin', 0)
-  sim.evaluate
-  p [sim.peek('sum'), sim.peek('cout')]  # => [0, 1]
-ensure
-  sim.close
+model = RHDL::Sim::Model.load(File.read('fa.path'))
+RHDL::Sim::Session.open(model) do |sim|
+  sim.poke('a', 1).poke('b', 1).poke('cin', 0).evaluate
+  sim.expect('sum', 0).expect('cout', 1)
 end
 ```
 
-See [compile once and run](circt.md#compile-once-and-run) for the MLIR
-input API, saved payloads and design objects.
+See [compile once and run](circt.md#compile-once-and-run) for backend
+selection, edge timing, diagnostics and compatibility with saved JSON.
 
 ### ISA Simulator (Native MOS6502)
 
