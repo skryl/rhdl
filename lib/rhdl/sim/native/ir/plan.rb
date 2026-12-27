@@ -16,10 +16,10 @@ module RHDL
           attr_reader :bytes, :model_id
           private_class_method :new
 
-          def self.compile(design, backend:, target: RUBY_PLATFORM)
+          def self.compile(design, backend:, target: RUBY_PLATFORM, model_id: nil)
             require_relative 'plan_encoder'
             require_relative '../../../codegen/circt/typed_view'
-            id = design.model_key(backend, target: target, abi: VERSION)
+            id = model_id || design.model_key(backend, target: target, abi: VERSION)
             model = RHDL::Codegen::CIRCT::TypedView.lower(design.executable!)
             payload = PlanEncoder.new.encode(model)
             raise ArgumentError, 'Rust plan exceeds maximum size' if payload.bytesize > MAX_BYTES

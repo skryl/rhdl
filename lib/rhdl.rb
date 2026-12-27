@@ -20,6 +20,7 @@ end
 
 unless RHDL.minimal_runtime?
   require_relative "rhdl/codegen"
+  require_relative "rhdl/sim/session"
 end
 
 # Load DSL codegen mixins for Sim::Component / Sim::SequentialComponent. These

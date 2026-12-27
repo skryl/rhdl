@@ -44,6 +44,11 @@ jobs:
           cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
           bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Check standalone RTL adapters
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y verilator
+          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on arcilator" --example "on verilator"
 
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.

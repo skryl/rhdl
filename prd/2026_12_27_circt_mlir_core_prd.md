@@ -132,8 +132,10 @@ Check each exit only after collecting evidence.
 
 [Run 52165005138](https://github.com/skryl/rhdl/actions/runs/52165005138)
 at `bd7a318b` passed 49 host and installer examples plus four interpreter
-plan examples. The first Rust test filter matched no cases. The follow-up
-uses the module-qualified test names. Broader runner parity remains open.
+plan examples. [Run 52165335808](https://github.com/skryl/rhdl/actions/runs/52165335808)
+at `d826bfe9` then passed 50 host examples, both malformed-input Rust
+tests, four plan examples and the standalone Ruby oracle. Broader runner
+parity remains open.
 
 ### 1. Read one verified module
 
@@ -149,7 +151,7 @@ uses the module-qualified test names. Broader runner parity remains open.
   Teach [dependency installation](../lib/rhdl/cli/tasks/deps_task.rb) to check
   matching libraries and any required headers. It currently copies shared
   libraries and selected tools. Load compiler dependencies only on compilation.
-- [ ] **Exit.** Both formats expose the same typed ports and locations. Ambiguous
+- [x] **Exit.** Both formats expose the same typed ports and locations. Ambiguous
   roots fail consistently unless selected. Two selections cannot reuse each
   other's model. Compiling in either order leaves the original module unchanged.
 
