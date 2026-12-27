@@ -872,7 +872,7 @@ export function seedDefaultWatchSignals({
   }
 }
 
-async function loadDefaultSrcmapAsset({
+export async function loadDefaultSrcmapAsset({
   state,
   preset,
   fetchImpl,

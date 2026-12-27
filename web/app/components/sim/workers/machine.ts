@@ -1,3 +1,5 @@
+import { initializeTraceCapture } from '../services/trace_control';
+import { resetBoard } from '../services/reset_sequence';
 import { initializeApple2Mode } from '../services/initializer_runtime_service';
 import { resolveRunnerIoConfig } from '../../runner/lib/io_config';
 import type { WasmIrSimulator } from '../runtime/wasm_ir_simulator';
@@ -38,6 +40,7 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
       fetchImpl: (path: string, options?: RequestInit) => fetch(new URL(path, init.baseURL), options),
       log: (message: string) => log.push(message)
     });
+    initializeTraceCapture(sim, !!init.traceEnabled);
     return {
       backend: sim.backend.id, features: sim.features, runner: sim.runner_kind(),
       runnerMode: sim.runner_mode(), memoryMode: sim.memory_mode(),
@@ -94,6 +97,21 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
   return async (command: MachineCommand): Promise<MachineResult> => {
     switch (command.type) {
       case 'boot': return { metadata: await boot(), snapshot: snapshot() };
+      case 'vcd': return { vcd: sim.trace_to_vcd() };
+      case 'trace':
+        if (command.action === 'start') {
+          sim.trace_start();
+          sim.trace_capture();
+        } else if (command.action === 'stop') sim.trace_stop();
+        else sim.trace_clear();
+        return { snapshot: snapshot() };
+      case 'reset': {
+        const enabled = sim.trace_enabled();
+        if (command.releaseCycles == null) sim.reset();
+        else resetBoard(sim, command.releaseCycles);
+        initializeTraceCapture(sim, enabled);
+        return { snapshot: snapshot() };
+      }
       case 'advance': return { execution: advance(command), snapshot: snapshot() };
     }
   };

@@ -96,7 +96,7 @@ export function createSimStatusRuntimeService({
     const backendDef = getBackendDef(state.backend);
     if (!runtime.sim) {
       return {
-        simStatus: 'Simulator not initialized',
+        simStatus: runtime.workerError || 'Simulator not initialized',
         traceStatus: 'Trace disabled',
         backendStatus: `Backend: ${backendDef.id}`,
         runnerStatus: 'Runner not initialized',
@@ -125,6 +125,8 @@ export function createSimStatusRuntimeService({
       (runtime.sim.features.sampledPins ? ' | pins sampled per batch' : '');
 
     const notes = [];
+    if (runtime.sim.advance) notes.push('worker');
+    else if (runtime.workerFallback) notes.push('main thread fallback');
     if (!runtime.sim.features.hasSignalIndex) {
       notes.push('name-mode');
     }

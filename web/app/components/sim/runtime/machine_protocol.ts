@@ -9,6 +9,7 @@ export interface MachineInit {
   names: string[];
   clocks: string[];
   transferChunkBytes?: number;
+  traceEnabled?: boolean;
 }
 
 export interface MachineMetadata {
@@ -50,10 +51,16 @@ export interface Snapshot {
   trace: { enabled: boolean; changes: number; vcd: string };
 }
 
-export type MachineCommand = { type: 'boot' } | Advance;
+export type MachineCommand =
+  | { type: 'boot' }
+  | { type: 'reset'; releaseCycles?: number }
+  | { type: 'trace'; action: 'start' | 'stop' | 'clear' }
+  | { type: 'vcd' }
+  | Advance;
 
 export interface MachineResult {
   metadata?: MachineMetadata;
+  vcd?: string;
   snapshot?: Snapshot;
   execution?: Execution;
 }

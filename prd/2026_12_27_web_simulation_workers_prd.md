@@ -43,7 +43,7 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   and signal metadata, and release all resources on cancellation. Exit
   when the protocol and machine tests pass and both browser and desktop
   bundles include the worker entry.
-- [ ] 2. Connect the application lifecycle and running clock.
+- [x] 2. Connect the application lifecycle and running clock.
   **Red** Check the active thread during initialization, run, pause, step,
   reset and rapid switching. **Green** Use the worker client for all
   remaining presets and manual designs, stop after the last requested

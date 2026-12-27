@@ -68,7 +68,7 @@ export function bindSimBindings({
     }
   });
 
-  listeners.on(dom.resetBtn, 'click', () => {
+  listeners.on(dom.resetBtn, 'click', async () => {
     if (!runtime.sim) {
       return;
     }
@@ -79,16 +79,25 @@ export function bindSimBindings({
     const traceEnabled = typeof runtime.sim.trace_enabled === 'function'
       ? runtime.sim.trace_enabled() === true
       : false;
-    if (apple2.isUiEnabled()) {
-      apple2.performResetSequence();
-    } else {
-      store.setRunningState(false);
-      store.setCycleState(0);
-      store.setUiCyclesPendingState(0);
-      runtime.sim.reset();
+    const target = runtime.sim;
+    try {
+      if (apple2.isUiEnabled()) {
+        const reset = apple2.performResetSequence();
+        if (target.advance) await reset;
+      } else {
+        store.setRunningState(false);
+        const reset = target.reset();
+        if (target.advance) await reset;
+        if (runtime.sim !== target) return;
+        store.setCycleState(0);
+        store.setUiCyclesPendingState(0);
+      }
+      if (runtime.sim !== target) return;
+      finishReset(traceEnabled);
+      log('Simulator reset');
+    } catch (error) {
+      if (runtime.sim === target) log('Reset failed: ' + error);
     }
-    finishReset(traceEnabled);
-    log('Simulator reset');
   });
 
   listeners.on(dom.stepBtn, 'click', () => {
@@ -131,40 +140,45 @@ export function bindSimBindings({
     sim.refreshStatus();
   }
 
-  listeners.on(dom.traceStartBtn, 'click', () => {
-    if (!runtime.sim) {
-      return;
-    }
-    runtime.sim.trace_start();
-    runtime.sim.trace_capture();
-    sim.drainTrace();
-    refreshTraceMode();
-  });
+  async function changeTrace(action: 'start' | 'stop' | 'clear') {
+    const target = runtime.sim;
+    if (!target) return;
+    try {
+      if (target.setTrace) {
+        await target.setTrace(action);
+        if (runtime.sim !== target) return;
+      } else if (action === 'start') {
+        target.trace_start();
+        target.trace_capture();
+      } else if (action === 'stop') target.trace_stop();
+      else target.trace_clear();
 
-  listeners.on(dom.traceStopBtn, 'click', () => {
-    if (!runtime.sim) {
-      return;
+      if (action === 'clear') {
+        runtime.parser.reset();
+        invalidateWaveforms(runtime);
+        log('Trace cleared');
+      } else if (action === 'start' || target.setTrace) sim.drainTrace();
+      refreshTraceMode();
+    } catch (error) {
+      if (runtime.sim === target) log('Trace failed: ' + error);
     }
-    runtime.sim.trace_stop();
-    refreshTraceMode();
-  });
+  }
 
-  listeners.on(dom.traceClearBtn, 'click', () => {
-    if (!runtime.sim) {
-      return;
-    }
-    runtime.sim.trace_clear();
-    runtime.parser.reset();
-    invalidateWaveforms(runtime);
-    sim.refreshStatus();
-    log('Trace cleared');
-  });
+  listeners.on(dom.traceStartBtn, 'click', () => changeTrace('start'));
+  listeners.on(dom.traceStopBtn, 'click', () => changeTrace('stop'));
+  listeners.on(dom.traceClearBtn, 'click', () => changeTrace('clear'));
 
-  listeners.on(dom.downloadVcdBtn, 'click', () => {
-    if (!runtime.sim) {
+  listeners.on(dom.downloadVcdBtn, 'click', async () => {
+    const target = runtime.sim;
+    if (!target) return;
+    let vcd;
+    try {
+      vcd = await target.trace_to_vcd();
+    } catch (error) {
+      if (runtime.sim === target) log('Trace export failed: ' + error);
       return;
     }
-    const vcd = runtime.sim.trace_to_vcd();
+    if (runtime.sim !== target) return;
     const blob = new Blob([vcd], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

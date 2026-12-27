@@ -1,3 +1,4 @@
+import { initializeTraceCapture } from '../services/trace_control';
 import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
 import { registerSimulationModule } from '../runtime/simulation_worker';
 
@@ -216,17 +217,8 @@ export function createSimRuntimeController({
     }
     const enabled = options?.enabled === true;
 
-    runtime.sim.trace_clear();
-    runtime.sim.trace_clear_signals();
-    runtime.sim.trace_all_signals();
-    runtime.sim.trace_set_timescale('1ns');
-    runtime.sim.trace_set_module_name('rhdl_top');
-    if (enabled) {
-      runtime.sim.trace_start();
-      runtime.sim.trace_capture();
-    } else {
-      runtime.sim.trace_stop();
-    }
+    // A resident session initializes its own trace at boot and reset.
+    if (!runtime.sim.setTrace) initializeTraceCapture(runtime.sim, enabled);
     if (runtime.parser && typeof runtime.parser.reset === 'function') {
       runtime.parser.reset();
       invalidateWaveforms(runtime);

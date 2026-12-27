@@ -1,3 +1,4 @@
+import type { WorkerSimulator } from '../runtime/worker_simulator';
 import type { ClockSample } from '../../gameboy/lib/clock';
 import { gameBoySlice } from '../../gameboy/lib/controls';
 import {
@@ -282,6 +283,47 @@ export function createSimLoopRunnerService({
   }
 
   let stepping = false;
+  let runningWorker: WorkerSimulator | undefined;
+
+  async function advanceWorker(sim: WorkerSimulator, count: number, continuous: boolean) {
+    const generation = sim.generation;
+    const queue = state.apple2.keyQueue;
+    const result = await sim.advance({
+      count, clock: selectedClock(), key: queue[0],
+      breakpoints: continuous ? state.breakpoints : undefined
+    });
+    if (runtime.sim !== sim || sim.generation !== generation) return;
+    if (result.key_cleared && queue.length) queue.shift();
+    acceptRunnerResult(result, result.cycles_run, false, false);
+    return result;
+  }
+
+  async function runWorkerFrame(sim: WorkerSimulator, batch: number, uiEvery: number) {
+    // Pause followed immediately by Run must not create two clock loops.
+    if (runningWorker === sim) return;
+    if (globalThis.document?.hidden) {
+      scheduleRunFrame(runtime, requestFrame, runFrame);
+      return;
+    }
+    runningWorker = sim;
+    try {
+      const result = await advanceWorker(sim, batch, true);
+      if (!result || runtime.sim !== sim) return;
+      const hit = result.hit;
+      if (hit) {
+        setRunningState(false);
+        log(`Breakpoint hit at cycle ${state.cycle}: ${hit.signal}=${formatValue(hit.value, 64)}`);
+      }
+      finishBatch(hit, result.cycles_run, uiEvery, false, false);
+    } catch (err) {
+      if (runtime.sim !== sim) return;
+      setRunningState(false);
+      log('Run error: ' + (err instanceof Error ? err.message : String(err)));
+      refreshStatus();
+    } finally {
+      if (runningWorker === sim) runningWorker = undefined;
+    }
+  }
 
   async function stepSimulation() {
     const sim = runtime.sim;
@@ -293,7 +335,7 @@ export function createSimLoopRunnerService({
     const board = runtime.gameboy;
     const generation = board?.generation;
     board?.stopClock?.();
-    if (board && state.running) {
+    if ((board || sim.advance) && state.running) {
       setRunningState(false);
       refreshStatus();
     }
@@ -304,7 +346,14 @@ export function createSimLoopRunnerService({
       .filter(control => control && !control.disabled);
     stepping = true;
     try {
-      if (isApple2UiEnabled()) {
+      if (sim.advance) {
+        if (ticks > 4096) for (const control of controls) control.disabled = true;
+        for (let remaining = ticks; remaining > 0;) {
+          const result = await advanceWorker(sim, Math.min(4096, remaining), false);
+          if (!result || runtime.sim !== sim || state.running) return;
+          remaining -= result.cycles_run;
+        }
+      } else if (isApple2UiEnabled()) {
         const batch = runtime.gameboy ? 512 : 4096;
         if (ticks > batch) {
           for (const control of controls) control.disabled = true;
@@ -327,6 +376,7 @@ export function createSimLoopRunnerService({
         setCycleState(state.cycle + ticks);
       }
     } catch (err) {
+      if (runtime.sim !== sim) return;
       log(`Step error: ${err instanceof Error ? err.message : String(err)}`);
       setRunningState(false);
     } finally {
@@ -357,6 +407,10 @@ export function createSimLoopRunnerService({
       runBatchRaw: dom.runBatch?.value,
       uiUpdateCyclesRaw: dom.uiUpdateCycles?.value
     });
+    if (runtime.sim.advance) {
+      void runWorkerFrame(runtime.sim, batch, uiEvery);
+      return;
+    }
     let hit = null;
     let cyclesRan = 0;
     let present = false;
@@ -431,7 +485,7 @@ export function createSimLoopRunnerService({
     finishBatch(hit, cyclesRan, uiEvery, present, false);
   }
 
-  function finishBatch(hit: Unsafe, cyclesRan: number, uiEvery: number, present: boolean, worker: boolean) {
+  function finishBatch(hit: Unsafe, cyclesRan: number, uiEvery: number, present: boolean, deferStatus: boolean) {
     setUiCyclesPendingState(Math.max(0, state.uiCyclesPending + cyclesRan));
     const traceFollowEnabled = isTraceFollowEnabled();
     const shouldRefreshUi = shouldRefreshUiAfterRun({
@@ -442,7 +496,7 @@ export function createSimLoopRunnerService({
       traceFollowEnabled
     });
 
-    const updateDebug = shouldRefreshUi || (runtime.gameboy && state.uiCyclesPending >= uiEvery);
+    const updateDebug = shouldRefreshUi || ((runtime.gameboy || runtime.sim?.advance) && state.uiCyclesPending >= uiEvery);
     if (updateDebug) {
       drainTrace();
       refreshWatchTable();
@@ -463,7 +517,7 @@ export function createSimLoopRunnerService({
       lastStatus = now;
       refreshStatus();
     }
-    if (worker) {
+    if (deferStatus) {
       return present || updateDebug || now - lastStatus >= 100;
     } else if (present && state.running) {
       scheduleRunFrame(runtime, requestFrame, runFrame, undefined, updateStatus);
