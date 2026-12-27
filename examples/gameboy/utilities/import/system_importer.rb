@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'fileutils'
 require 'tmpdir'
 require 'yaml'
@@ -140,6 +141,33 @@ module RHDL
             @prepared_reference_root = nil
             @prepared_qip_path = nil
             @prepared_top_file = nil
+          end
+
+          # Build the mixed design and its board support files without loading
+          # the Ruby raiser. Preserve the compiler provenance used by the
+          # Verilator harness to locate the synthesized speed controller.
+          def compile
+            require 'rhdl/codegen'
+            workspace = workspace_dir || Dir.mktmpdir('rhdl_gameboy_direct')
+            resolved = resolve_sources(workspace: workspace)
+            prepare_output_dir!
+            manifest = write_manifest(workspace: workspace, resolved: resolved)
+            design = RHDL::Codegen::CIRCT::Compiler.new.compile(
+              manifest, frontend: :mixed, top: top, out_dir: output_dir
+            )
+            core = File.join(output_dir, '.mixed_import', "#{top}.core.mlir")
+            verilog = File.join(output_dir, '.mixed_import', "#{top}.normalized.v")
+            File.binwrite(core, design.mlir)
+            File.binwrite(verilog, RHDL::Codegen.verilog_from_mlir(design.mlir))
+            artifacts = {
+              core_mlir_path: core, normalized_verilog_path: verilog,
+              mlir_sha256: Digest::SHA256.hexdigest(design.mlir)
+            }
+            report = { top: top, artifacts: artifacts, mixed_import: design.provenance.merge(artifacts) }
+            File.write(File.join(output_dir, 'import_report.json'), JSON.pretty_generate(report))
+            design
+          ensure
+            FileUtils.rm_rf(workspace) if workspace && !workspace_dir && !keep_workspace
           end
 
           def run
