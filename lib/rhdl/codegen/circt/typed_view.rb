@@ -129,6 +129,7 @@ module RHDL
         # identity so that a muxed, sliced or inverted output stays a wire.
         def state_output?(port, id)
           return false unless @probes && !@prefix.empty? && port.direction == :out
+          return false if @values.key?(id) # A second output aliases the same register.
 
           op = @producers[id]
           return false unless op && REGISTERS.include?(op.name) && op.results.first.depth.zero?
