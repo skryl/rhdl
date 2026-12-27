@@ -631,6 +631,32 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 
 ### Release checks from the documented entry points
 
+- [x] Verify the updated web worker and Game Boy builds with the compiler
+  changes. [CI on `106e086b`](https://github.com/skryl/rhdl/actions/runs/52077223417)
+  passed 6,084 Ruby examples across four shards, all 55 Rust tests, 501 Bun
+  tests and 12 Chromium cases. It also verified all 12 simulator binaries
+  against the freshly generated designs. A local file-by-file run and
+  focused additions covered all 6,084 names and occurrence counts in
+  the updated default suite at `77fd5088`. None were pending or missing.
+- [x] Build the gem from `314b4db0` and compare the unpacked content with
+  all 647 tracked release paths, including 13 symlinks and 25 guides.
+  A newly built interpreter read the 257-bit ROM from MLIR. The saved
+  runtime payload and the Ruby ALU worked with an empty tool path.
+  Compiling a new design reported the missing CIRCT tools. Restoring
+  the tools also verified Verilog export and execution in Icarus.
+- [x] Restore the full Game Boy firmware and frame checks. The test
+  originally counted nominal clock periods during LCD shutdown. At
+  7,022,400 dots the engines reported 96 displayed frames. At 70,224,000
+  dots the compiler and Verilator reported 984. Preserving the original
+  sample points and continuing through the requested display counts gave
+  matching results through 100 and 1,000 frames. The four previously
+  failing checks passed under their original example names. See the
+  [Game Boy replay report](2026_12_26_gameboy_import_gameplay_prd.md).
+- [x] Verify the AO486 Arcilator flags after importing the unpatched CPU.
+  The standalone test invoked Arcilator without the runner's reset mode.
+  The test now confirms the asynchronous reset in the imported design,
+  compiles with the runner's flags and checks the generated LLVM and
+  clock and reset ports. Both BIOS reset tests also passed.
 - [x] Verify the complete default suite on a clean CI runner. The first
   run found that the locked Playwright version lacked a Chromium shell
   on Ubuntu 26.04. Ubuntu 24.04 provided a supported browser and exposed

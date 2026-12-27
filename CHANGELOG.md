@@ -47,7 +47,8 @@ These changes target the next major release. The current gem version remains unc
 
 - The [Apple II CLI](docs/cli.md#examples-apple-ii-command) now accepts the runner's Ruby, IR and CIRCT mode names. Existing `--mode hdl` commands select Ruby or the requested native IR backend.
 - Updated RISC-V docs to include xv6 compatibility coverage and direct commands for `xv6_readiness_spec` and `xv6_shell_io_spec`.
-- Updated web simulator docs to document current runner preset/default behavior, startup backend defaults, and integration test suite coverage.
+- All [web simulator presets](docs/web_simulator.md#simulation-workers) now run the hardware clock in a worker on supported browsers. The schematic uses separate workers for layout and drawing. Hidden panels stop rendering while requested traces continue to record.
+- The [signal viewer](docs/web_simulator.md#panel-visibility-and-tracing) can now export sampled board pins from Arcilator and Verilator alongside the existing Rust tracing support.
 - Updated top-level README documentation links/descriptions to include RISC-V + xv6 workflow guidance.
 - Clarified `.gitignore` intent for local `examples/riscv/software/bin/` xv6 build outputs.
 
