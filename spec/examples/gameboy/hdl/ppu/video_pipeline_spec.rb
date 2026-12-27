@@ -52,18 +52,21 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
     end
   end
 
-  def scanline(divided: false)
+  # The first line after an LCD restart has no OAM search and lasts
+  # 453 dots. Subsequent visible lines each run for 456 dots.
+  def scanline(startup: false, divided: false)
     @modes = []
     @dots = []
     @pixels = []
     @colors = []
-    456.times do |dot|
+    (startup ? 453 : 456).times do |dot|
       if divided
         # VRAM still clocks on all seven intervening system edges.
         @video.tick(7, ce: 0, vram_data: @banks[0][@bus], vram1_data: @banks[1][@bus])
         @bus = @video[:vram_addr]
       end
       @video.drive(ce: 1, vram_data: @banks[0][@bus], vram1_data: @banks[1][@bus])
+      yield dot if block_given?
       @bus = @video[:vram_addr]
       @modes << @video[:mode]
       if @video[:lcd_clkena] == 1
@@ -82,10 +85,29 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @banks[0][0x1801] = 1
       @banks[0][16, 2] = [0xff, 0x33]
       write_reg(0x40, 0x91)
-      scanline
+      scanline(startup: true)
       expect(@dots).to eq((92...252).to_a)
       expect(@pixels).to eq([2, 3] * 4 + [1, 1, 3, 3] * 2 + [2, 3] * 72)
-      expect(@modes).to eq([2] * 80 + [3] * 172 + [0] * 204)
+      expect(@modes).to eq([0] * 78 + [3] * 172 + [0] * 203)
+    end
+  end
+
+  it 'samples FF47 one dot before each LCD pixel, including the last two in HBlank', timeout: 90 do
+    with_lcd(ruby: false, regs: { 0x47 => 0 }) do
+      # Writes at dots 156 and 170 reach the LCD at 158 and 172 in
+      # video.v. A pulse at 249 affects only the last pixel (dot 251).
+      writes = { 156 => 0xff, 170 => 0, 249 => 0xff, 250 => 0 }
+      write_reg(0x40, 0x91)
+      scanline(startup: true) do |dot|
+        if writes.key?(dot)
+          @video.drive(cpu_wr: 1, cpu_sel_reg: 1, cpu_addr: 0x47, cpu_di: writes.fetch(dot))
+        elsif writes.key?(dot - 1)
+          @video.drive(cpu_wr: 0, cpu_sel_reg: 0)
+        end
+      end
+      expect(@dots).to eq((92...252).to_a)
+      expect(@modes[249, 3]).to eq([3, 0, 0])
+      expect(@pixels).to eq([0] * 66 + [3] * 14 + [0] * 79 + [3])
     end
   end
 
@@ -97,7 +119,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @banks[0][0x1801] = 1
       @banks[0][16, 2] = [0xe0, 0xc0]
       write_reg(0x40, 0x91)
-      scanline
+      scanline(startup: true)
       expect(@pixels.length).to eq(160)
       expect(@dots).to eq((99...259).to_a)
       expect(@pixels.first(9)).to eq([1, 3, 3, 1, 0, 0, 0, 0, 0])
@@ -112,7 +134,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @banks[0][0x1c00, 32] = [1] * 32
         @banks[0][16, 2] = [0xe0, 0xcc]
         write_reg(0x40, 0xf1)
-        scanline
+        scanline(startup: true)
         expect(@pixels).to eq([3, 3, 1, 0, 2, 2, 0, 0].rotate(offset) * 20)
         expect(@dots).to eq((start...(start + 160)).to_a)
       end
@@ -126,7 +148,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @banks[0][0x808, 2] = [0xff, 0]
       @banks[0][0x1008, 2] = [0, 0xff]
       write_reg(0x40, 0x81)
-      scanline
+      scanline(startup: true)
       expect(@pixels).to eq([1] * 8 + [2] * 152)
     end
   end
@@ -136,7 +158,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @banks[0][0x1c00] = 1
       @banks[0][16, 4] = [0xff, 0, 0, 0xff]
       write_reg(0x40, 0xf1)
-      scanline
+      scanline(startup: true)
       expect(@pixels).to eq([0] * 160)
       scanline
       expect(@pixels).to eq([0] * 8 + [1] * 8 + [0] * 144)
@@ -155,11 +177,11 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @banks[0][0x1c00] = 1
       @banks[0][16, 2] = [0xff, 0]
       write_reg(0x40, 0xf1)
-      scanline
+      scanline(startup: true)
       expect(@pixels).to eq([0] * 160)
       scanline
       expect(@pixels).to eq([1] * 8 + [0] * 152)
-      expect(@dots).to eq((92...252).to_a)
+      expect(@dots).to eq((94...254).to_a)
     end
   end
 
@@ -184,7 +206,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       write_reg(0x69, 0x52)
       write_reg(0x68, 0x85)
       write_reg(0x40, 0x91)
-      @video.tick(80, ce: 1)
+      @video.tick(78, ce: 1)
       @video.drive(ce: 0)
       write_reg(0x69, 0x73)
       expect(read_reg(0x68)).to eq(0xc6)
@@ -205,7 +227,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       set_palette(3 * 4, 0x4321)
       set_palette(0, 0x1234)
       write_reg(0x40, 0x91)
-      scanline
+      scanline(startup: true)
       expect(@pixels).to eq([1] + [0] * 159)
       expect(@colors).to eq([0x3456] + [0x4321] * 7 + [0x1234] * 152)
     end
@@ -224,22 +246,51 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
     end
   end
 
+  # In video.v the OAM and HBlank STAT sources come from different
+  # latches than the mode bits. Measure each edge from LCD enable.
+  def stat_edges(sources)
+    with_lcd(ruby: false, regs: { 0x41 => sources }) do
+      write_reg(0x40, 0x91)
+      @video.drive(ce: 1)
+      (0...912).select do
+        rising = @video[:irq] == 1
+        @video.tick
+        rising
+      end
+    end
+  end
+
+  it 'requests OAM STAT two dots before each normal search', timeout: 60 do
+    expect(stat_edges(0x20)).to eq([451, 907])
+  end
+
+  it 'requests HBlank STAT one dot after drawing ends', timeout: 60 do
+    expect(stat_edges(0x08)).to eq([251, 706])
+  end
+
+  it 'blocks a second STAT request when the OAM source overlaps HBlank', timeout: 60 do
+    expect(stat_edges(0x28)).to eq([251, 706])
+  end
+
   it 'pulses STAT once for overlapping LY, OAM and HBlank conditions', timeout: 180 do
     with_lcd(regs: { 0x41 => 0x68 }) do
       write_reg(0x40, 0x91)
       expect(@video[:irq]).to eq(1)
       @video.tick(1, ce: 1)
       expect(@video[:irq]).to eq(0)
-      @video.tick(79)
+      @video.tick(77)
       expect(@video[:mode]).to eq(3)
       expect(@video[:irq]).to eq(0)
       @video.tick(172)
       expect(@video[:mode]).to eq(0)
       expect(@video[:irq]).to eq(0) # LYC still holds the shared line high
-      @video.tick(204)
+      @video.tick(203)
       expect(@video[:mode]).to eq(2)
-      expect(@video[:irq]).to eq(0) # Mode 2 replaced mode 0 on the same dot
+      expect(@video[:irq]).to eq(0) # The HBlank and OAM sources overlapped
       @video.tick(252)
+      expect(@video[:mode]).to eq(0)
+      expect(@video[:irq]).to eq(0)
+      @video.tick
       expect(@video[:irq]).to eq(1) # The second line has no LY match
       @video.tick
       expect(@video[:irq]).to eq(0)
@@ -265,11 +316,13 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
       @video.drive(ce: 1)
       144.times do |line|
         expect(read_reg(0x44)).to eq(line)
-        expect(@video[:mode]).to eq(2)
-        @video.tick(78)
+        expect(@video[:mode]).to eq(line.zero? ? 0 : 2)
+        expect(@video[:oam_cpu_allow]).to eq(line.zero? ? 1 : 0)
+        @video.tick(line.zero? ? 76 : 78)
         expect(@video[:vram_cpu_allow]).to eq(1)
         @video.tick
         expect(@video[:vram_cpu_allow]).to eq(0)
+        expect(@video[:oam_cpu_allow]).to eq(0)
         @video.tick
         expect(@video[:mode]).to eq(3)
         @video.tick(172)
@@ -279,16 +332,23 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @video.tick
         expect(@video[:vram_cpu_allow]).to eq(1)
         expect(@video[:oam_cpu_allow]).to eq(1)
-        @video.tick(199)
+        @video.tick(line.zero? ? 198 : 199)
         expect(read_reg(0x44)).to eq(line)
         @video.tick
         expect(read_reg(0x44)).to eq(line + 1)
-        @video.tick(2)
+        expect(@video[:irq]).to eq(0)
+        @video.tick
+        # At the end of line 143 the OAM source also rises. VBlank
+        # replaces it two dots later without a second STAT edge.
+        expect(@video[:irq]).to eq(1)
+        @video.tick
+        expect(@video[:irq]).to eq(0)
         expect(@video[:oam_cpu_allow]).to eq(line == 143 ? 1 : 0)
         expect(@video[:vblank_irq]).to eq(0)
         @video.tick
       end
       (144..151).each do |line|
+        expect(@video[:irq]).to eq(0)
         expect(@video[:vblank_irq]).to eq(line == 144 ? 1 : 0)
         expect(@video[:mode]).to eq(1)
         expect(@video[:vram_cpu_allow]).to eq(1)
@@ -325,7 +385,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
   end
 
   describe 'object pipeline' do
-    it 'shares OAM reads, writes and state transfers while locking out CPU access during mode 2' do
+    it 'shares OAM with state transfers and locks out CPU access during mode 2', timeout: 120 do
       with_lcd do
         put_sprite(39, x: 19, y: 16, tile: 6, flags: 0x60)
         expect((156..160).map { |a| read_oam(a) }).to eq([16, 19, 6, 0x60, 0xff])
@@ -335,6 +395,10 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @video.drive(savestate_oamram_wren: 0)
         expect(read_oam(159)).to eq(0x80)
         write_reg(0x40, 0x93)
+        expect(read_oam(159)).to eq(0x80) # No OAM search on startup
+        @video.tick(453, ce: 1)
+        @video.drive(ce: 0)
+        expect(@video[:mode]).to eq(2)
         expect(read_oam(159)).to eq(0xff)
         put_sprite(39, x: 35)
         write_reg(0x40, 0)
@@ -364,7 +428,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
     # Test objects therefore start at Y=17 by default.
     def object_line(lcdc = 0x93)
       write_reg(0x40, lcdc)
-      @video.tick(456, ce: 1)
+      @video.tick(453, ce: 1)
       scanline
     end
 
@@ -373,11 +437,11 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @banks[0][16, 4] = [0xff] * 4
         put_sprite(0, x: 8, y: 16)
         write_reg(0x40, 0x93)
-        scanline
+        scanline(startup: true)
         expect(@dots).to eq((92...252).to_a)
         expect(@pixels).to eq([0] * 160)
         scanline
-        expect(@dots).to eq((103...263).to_a)
+        expect(@dots).to eq((105...265).to_a)
         expect(@pixels).to eq([3] * 8 + [0] * 152)
       end
     end
@@ -408,7 +472,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @banks[0][17] = 0xff
         put_sprite(0, x: 8)
         write_reg(0x40, 0x93)
-        @video.tick(456, ce: 1)
+        @video.tick(453, ce: 1)
         scanline(divided: true)
         expect(@pixels).to eq([2] * 8 + [0] * 152)
       end

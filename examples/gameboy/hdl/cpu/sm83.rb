@@ -127,7 +127,8 @@ module RHDL
     wire :ir, width: 8          # Instruction register
     wire :wz, width: 16         # Temporary address register (WZ/TmpAddr)
     wire :incdec_result, width: 8
-    wire :di_reg, width: 8      # Data input latch
+    wire :di_reg, width: 8
+    wire :di_hold, width: 8
 
     # State machine
     wire :m_cycle, width: 3     # Current machine cycle (1-7)
@@ -262,6 +263,10 @@ module RHDL
       debug_save_alu <= save_alu
       debug_t_state <= t_state
       debug_m_cycle <= m_cycle
+      # GBse samples operands at T3. An I/O register such as LY can
+      # change between T2 and T3. Use the live byte on that edge and
+      # retain it for instructions that consume it in a later cycle.
+      di_reg <= mux(t_state == lit(3, width: 3), data_in, di_hold)
       debug_alu_flags <= alu_flags
       debug_clken <= clken
       debug_alu_op <= alu_op
@@ -886,7 +891,8 @@ module RHDL
       cb_memory_write = is_cb_rw_hl & (m_cycle == lit(4, width: 3))
       set_addr_to <= mux(cb_memory_read | cb_memory_write, lit(ADDR_HL, width: 3), set_addr_to)
       write_sig <= write_sig | cb_memory_write
-      no_read <= no_read | halt_ff | locked
+      # An IME-clear wake fetches the next opcode on the same M1.
+      no_read <= no_read | (halt_ff & (int_n | int_e_ff1)) | locked
 
       # PC increment during M1 (when not halted) or during operand reads
       # Also increment during operand reads when reading from instruction stream
@@ -1266,7 +1272,7 @@ module RHDL
       m1_n: 1, mreq_n: 1, rd_n: 1, wr_n: 1,
       incdec_result: 0x00,
       cb_memory_data: 0x00,
-      di_reg: 0x00
+      di_hold: 0x00
     } do
 
       # T-state counter (1-4 on Game Boy)
@@ -1319,12 +1325,8 @@ module RHDL
                       lit(1, width: 1)),
                   wr_n)
 
-      # Latch data input at T2 (data will be available for use at T3/T4)
-      # Note: In synchronous simulation, we latch when t_state=2 because at the clock edge
-      # t_state will advance to 3 but we use pre-edge values for the condition
-      di_reg <= mux(clken & (t_state == lit(2, width: 3)),
-                    data_in,
-                    di_reg)
+      # Preserve the operand sampled on T3 across the next fetch.
+      di_hold <= mux(clken & (t_state == lit(3, width: 3)), data_in, di_hold)
 
       # -----------------------------------------------------------------------
       # Instruction Register and PC Update
@@ -1763,7 +1765,7 @@ module RHDL
       # Interrupt occurs when:
       # 1. IME (int_e_ff1) is enabled
       # 2. An interrupt is pending (int_n == 0)
-      # 3. Current instruction is completing (m_cycle == m_cycles, t_state == 4)
+      # 3. An instruction retires or the next M1 fetch starts
       #
       # Interrupt cycle takes 5 M-cycles:
       # M1: Internal - no memory access
@@ -1779,15 +1781,23 @@ module RHDL
       retire = boundary & ~int_cycle
       enable = (int_e_ff1 | int_e_ff2 | reti_op) & ~set_di
       enter_interrupt = retire & enable & ~int_n & ~locked & ~illegal
-      int_cycle <= mux(boundary, enter_interrupt, int_cycle)
-      int_e_ff1 <= mux(retire, enable & ~enter_interrupt, int_e_ff1)
-      int_e_ff2 <= mux(retire, set_ei & ~enter_interrupt, int_e_ff2)
+
+      # IF may become visible on the retirement edge itself. T80
+      # discards that first M1 fetch and saves the unchanged PC.
+      at_fetch = clken & (t_state == lit(1, width: 3)) & (m_cycle == lit(1, width: 3))
+      late_request = at_fetch & int_e_ff1 & ~int_n & ~locked & ~int_cycle
+      int_cycle <= late_request | mux(boundary, enter_interrupt, int_cycle)
+      int_e_ff1 <= ~late_request & mux(retire, enable & ~enter_interrupt, int_e_ff1)
+      int_e_ff2 <= ~late_request & mux(retire, set_ei & ~enter_interrupt, int_e_ff2)
 
       # A request that arrives while halted wakes the CPU without
       # executing an extra instruction. A pending request at HALT with
       # IME clear instead suppresses just the next opcode PC increment.
-      halt_ff <= mux(retire, (halt | halt_ff) & int_n, halt_ff)
-      halt_bug <= mux(retire, halt & ~int_n & ~enable, halt_bug)
+      # On the first fetch after HALT the opcode is still in IR.
+      # Following idle cycles have already replaced it with NOP.
+      wake = at_fetch & ~int_n & halt_ff
+      halt_ff <= ~wake & mux(retire, (halt | halt_ff) & int_n, halt_ff)
+      halt_bug <= (wake & halt & ~int_e_ff1) | mux(retire, halt & ~int_n & ~enable, halt_bug)
       locked <= locked | (retire & illegal)
 
       # -----------------------------------------------------------------------

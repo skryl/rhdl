@@ -1254,91 +1254,70 @@ RSpec.describe 'SM83 CPU Instructions' do
       expect(state[:a]).to eq(0x88)
     end
 
-    # Allow the multi-frame checks to execute their entire guest cycle
-    # budget on shared hosts. Most instructions need only 1,000 cycles.
-    it 'LDH A,(n) reads video registers correctly (LY at FF44)', timeout: 60 do
-      # Read LY register many times and track min/max
-      # LY cycles 0-153 (154 lines), so we need to run long enough to see all values
-      # Use nested loops: outer loop (E) * inner loop (D) = total iterations
-      # 256 * 256 = 65536 iterations, each ~12 cycles = ~786K cycles
-      # This covers multiple complete frames (70K cycles/frame)
-      code = [
-        0x06, 0xFF,        # LD B, 0xFF - min = 255
-        0x0E, 0x00,        # LD C, 0x00 - max = 0
-        0x1E, 0x10,        # LD E, 0x10 - outer count (16 iterations * 256 inner = 4096 total)
-        # outer_loop:
-        0x16, 0x00,        # LD D, 0x00 - inner count (256 iterations)
-        # inner_loop:
-        0xF0, 0x44,        # LDH A, (0x44) - read LY
-        0xB8,              # CP B - compare with min
-        0x30, 0x01,        # JR NC, +1 - skip if A >= B
-        0x47,              # LD B, A - new min
-        0xB9,              # CP C - compare with max
-        0x38, 0x01,        # JR C, +1 - skip if A < C
-        0x4F,              # LD C, A - new max
-        0x15,              # DEC D
-        0x20, 0xF3,        # JR NZ, inner_loop (-13, target=0x108 from 0x115)
-        0x1D,              # DEC E
-        0x20, 0xEE,        # JR NZ, outer_loop (-18, target=0x106 from 0x118)
-        # Store results in ZPRAM for verification
-        0x78,              # LD A, B - min
-        0xE0, 0x80,        # LDH (0x80), A
-        0x79,              # LD A, C - max
-        0xE0, 0x81,        # LDH (0x81), A
-        0x76               # HALT
+    # Each pass saves three LY reads around a line boundary. DMG exposes
+    # 153 for only six dots, so a free-running polling loop can miss it.
+    def check_ly_reads(read, clocks:, hl:, late: false)
+      setup = [
+        0x31, 0x00, 0xd0, # LD SP,$D000. Push samples into work RAM.
+        0x21, hl & 0xff, hl >> 8, # LD HL,nn
+        0x06, 0xff,       # LD B,$FF (minimum)
+        0x0e, 0x00,       # LD C,$00 (maximum)
+        0x16, 155         # LD D,155 (full frame and first line again)
       ]
-      # Run longer to ensure we see full LY range (0-153)
-      # Test runs 4096 iterations * ~14 cycles = ~57K cycles (about 1 frame)
-      # This should see most of the LY range
-      # Need more cycles to complete the loop
-      state = run_test_code(code, cycles: 500_000)
 
-      # The min should be 0 and max should be 153 (or close to it)
-      # Note: we check the ZPRAM values, not registers (which might have changed)
-      # ZPRAM address is 7 bits: addr - 0xFF80, so 0xFF80 -> 0, 0xFF81 -> 1
-      min_ly = @runner.sim.read_zpram(0)  # 0xFF80
-      max_ly = @runner.sim.read_zpram(1)  # 0xFF81
+      # RESET_PROGRAM hands over 38 dots after LCD enable. Finish
+      # the second read one dot past the first 453-dot line so the
+      # CPU samples FF44 just before mode 2 in each following line.
+      # Setup takes 48 clocks and PUSH AF takes 16.
+      lead = 454 - 38 - 48 - 2 * clocks - 16
+      setup.concat(Array.new(lead / 4, 0x00))
+      # One extra NOP moves T3 past the six-dot LY 153 pulse. Sampling
+      # one clock too soon would still see 153 instead of zero.
+      setup << 0x00 if late
 
-      expect(min_ly).to eq(0), "Expected LY min to be 0, got #{min_ly}"
-      expect(max_ly).to eq(153), "Expected LY max to be 153, got #{max_ly}"
+      sample = [*read, 0xf5] # PUSH AF preserves the sample in its high byte.
+      loop_code = [
+        *sample, *sample,
+        0xb8, 0x30, 1, 0x47, # CP B / JR NC,+1 / LD B,A
+        0xb9, 0x38, 1, 0x4f, # CP C / JR C,+1 / LD C,A
+        *sample
+      ]
+      # Each compare takes 16 clocks on either path. DEC D and the
+      # taken JR NZ take another 16. Pad to exactly one 456-dot line.
+      pad = 456 - 3 * (clocks + 16) - 32 - 16
+      loop_code.concat(Array.new(pad / 4, 0x00))
+      loop_code.concat([0x15, 0x20, (-(loop_code.size + 3)) & 0xff])
+      store = [0x78, 0xe0, 0x80, 0x79, 0xe0, 0x81, 0x76] # B,C to HRAM and HALT
+      state = run_test_code(setup + loop_code + store, cycles: 72_000)
+      expect(state[:halted]).to be(true)
+      expect(state[:sp]).to eq(0xd000 - 155 * 3 * 2)
+      expect(@runner.sim.read_zpram(0)).to eq(0)
+      expect(@runner.sim.read_zpram(1)).to eq(late ? 152 : 153)
+
+      samples = Array.new(155 * 3) { |i| @runner.read(0xcfff - 2 * i) }
+      expected = (1..152).map { |ly| [ly - 1, ly, ly] }
+      # LY falls to zero early on the last VBlank line and stays
+      # there for all of line zero. The following line advances to 1.
+      expected << [152, late ? 0 : 153, 0]
+      expected << [0, 0, 0] << [0, 1, 1]
+      expect(samples.each_slice(3).to_a).to eq(expected)
+    end
+
+    it 'LDH A,(n) reads video registers correctly (LY at FF44)', timeout: 60 do
+      # Point HL at LYC so using HL in place of the immediate offset fails.
+      check_ly_reads([0xf0, 0x44], clocks: 12, hl: 0xff45)
     end
 
     it 'reads LY via (HL) indirect addressing correctly', timeout: 60 do
-      # Similar to Prince of Persia which uses CP (HL) to check LY
-      # This test uses LD A,(HL) with HL=0xFF44 to read LY
-      code = [
-        0x21, 0x44, 0xFF,  # LD HL, 0xFF44 (LY register address)
-        0x06, 0xFF,        # LD B, 0xFF - min = 255
-        0x0E, 0x00,        # LD C, 0x00 - max = 0
-        0x1E, 0x10,        # LD E, 0x10 - outer count (16 iterations * 256 inner = 4096 total)
-        # outer_loop (0x10A):
-        0x16, 0x00,        # LD D, 0x00 - inner count (256 iterations)
-        # inner_loop (0x10C):
-        0x7E,              # LD A, (HL) - read LY via indirect
-        0xB8,              # CP B - compare with min
-        0x30, 0x01,        # JR NC, +1 - skip if A >= B
-        0x47,              # LD B, A - new min
-        0xB9,              # CP C - compare with max
-        0x38, 0x01,        # JR C, +1 - skip if A < C
-        0x4F,              # LD C, A - new max
-        0x15,              # DEC D
-        0x20, 0xF4,        # JR NZ, inner_loop (-12, target=0x10C from 0x118)
-        0x1D,              # DEC E
-        0x20, 0xEF,        # JR NZ, outer_loop (-17, target=0x10A from 0x11B)
-        # Store results in ZPRAM
-        0x78,              # LD A, B - min
-        0xE0, 0x80,        # LDH (0x80), A
-        0x79,              # LD A, C - max
-        0xE0, 0x81,        # LDH (0x81), A
-        0x76               # HALT
-      ]
-      state = run_test_code(code, cycles: 500_000)
+      check_ly_reads([0x7e], clocks: 8, hl: 0xff44)
+    end
 
-      min_ly = @runner.sim.read_zpram(0)  # 0xFF80
-      max_ly = @runner.sim.read_zpram(1)  # 0xFF81
+    it 'LDH A,(n) samples zero one NOP after the LY 153 read', timeout: 60 do
+      check_ly_reads([0xf0, 0x44], clocks: 12, hl: 0xff45, late: true)
+    end
 
-      expect(min_ly).to eq(0), "Expected LY min to be 0, got #{min_ly}"
-      expect(max_ly).to eq(153), "Expected LY max to be 153, got #{max_ly}"
+    it 'LD A,(HL) samples zero one NOP after the LY 153 read', timeout: 60 do
+      check_ly_reads([0x7e], clocks: 8, hl: 0xff44, late: true)
     end
   end
 

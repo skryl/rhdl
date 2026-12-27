@@ -178,6 +178,14 @@ module RHDL
     wire :fifo_attr, width: 8
     wire :pixel_color, width: 2
     wire :palette_color, width: 2
+    wire :pixel_pop
+    # Bit 7 enables the DMG shade, bit 6 selects OBJ and bits 5..3
+    # select the CGB palette. Bit 2 selects OBP1 and bits 1..0 are color.
+    wire :palette_index, width: 8
+    wire :palette_valid
+    wire :lcd_valid
+    wire :lcd_shade, width: 2
+    wire :lcd_rgb, width: 15
 
     # OAM search, DMA and OBJ tile fetch. Each queue entry carries
     # the rank, BG priority, CGB palette, DMG palette and color (4+1+3+1+2).
@@ -254,12 +262,15 @@ module RHDL
       # LCD on output
       lcd_on <= lcdc_on
 
-      # Each scanline is 456 dots. Mode 2 lasts 80 dots. Mode 3 ends
+      # Restarting the LCD skips OAM search and begins at dot 3.
+      # Drawing starts 78 clocks later, at dot 81. The next lines
+      # each have 456 dots including 80 for OAM search. Mode 3 ends
       # after 160 pixels regardless of scroll, window and object stalls.
       dot <= cat(h_cnt, h_div_cnt)
       line_end <= ce & (dot == lit(455, width: 9))
       vblank <= lcdc_on & (v_cnt >= lit(144, width: 8))
-      oam_eval <= lcdc_on & ~vblank & (h_cnt < lit(20, width: 7))
+      first_line = ~obj_scan_ready
+      oam_eval <= lcdc_on & ~vblank & (dot < mux(first_line, lit(81, width: 9), lit(80, width: 9)))
       mode3 <= lcdc_on & ~vblank & ~oam_eval & (pcnt < lit(160, width: 8))
       fetch_active <= mode3 & (draw_dot >= lit(86, width: 9))
 
@@ -299,7 +310,8 @@ module RHDL
       obj_delay <= mux(wait_bg, lit(5, width: 3) - position[2..0], lit(0, width: 3))
       obj_phase <= mux(obj_elapsed < obj_delay, lit(0, width: 3), (obj_elapsed - obj_delay)[2..0])
       obj_done <= ce & obj_active & (obj_phase == lit(5, width: 3))
-      lcd_clkena <= ce & mode3 & visible & ~window_start & ~obj_active
+      pixel_pop <= ce & mode3 & visible & ~window_start & ~obj_active
+      lcd_clkena <= ce & lcdc_on & lcd_valid
 
       # Synchronous VRAM needs one address cycle and one data cycle.
       # Fetch the next tile in parallel with draining the current row.
@@ -335,18 +347,19 @@ module RHDL
 
       # The DMG resolves transparency and priority before looking up
       # the shade in BGP, OBP0 or OBP1.
-      palette = mux(obj_visible, mux(fifo_obj_0[2], obp1, obp0), bgp)
-      palette_color <= mux(pixel_color == lit(0, width: 2), palette[1..0],
-                       mux(pixel_color == lit(1, width: 2), palette[3..2],
-                       mux(pixel_color == lit(2, width: 2), palette[5..4], palette[7..6])))
-      lcd_data_gb <= mux(lcd_clkena & (lcdc_bg_ena | obj_visible), palette_color, lit(0, width: 2))
+      palette = mux(palette_index[6], mux(palette_index[2], obp1, obp0), bgp)
+      shade = palette_index[1..0]
+      palette_color <= mux(shade == lit(0, width: 2), palette[1..0],
+                       mux(shade == lit(1, width: 2), palette[3..2],
+                       mux(shade == lit(2, width: 2), palette[5..4], palette[7..6])))
+      lcd_data_gb <= mux(lcd_clkena, lcd_shade, lit(0, width: 2))
 
       palette_addr <= cat(cpu_addr[1], mux(cpu_addr[1], obpi, bgpi))
       palette_reg = (cpu_addr == lit(0x69, width: 8)) | (cpu_addr == lit(0x6b, width: 8))
       palette_wr <= is_gbc & isGBC_mode & ce_cpu & cpu_sel_reg & cpu_wr & palette_reg & ~mode3
       palette_data <= mem_read_expr(:palettes, palette_addr)
 
-      color = cat(obj_visible, mux(obj_visible, fifo_obj_0[5..3], fifo_attr[2..0]), pixel_color)
+      color = cat(palette_index[6..3], palette_index[1..0])
       color_lo <= mem_read_expr(:palettes, cat(color, lit(0, width: 1)))
       color_hi <= mem_read_expr(:palettes, cat(color, lit(1, width: 1)))
       grayscale = case_select(lcd_data_gb, {
@@ -354,7 +367,7 @@ module RHDL
         1 => lit(0x5294, width: 15),
         2 => lit(0x294a, width: 15)
       }, default: lit(0, width: 15))
-      lcd_data <= mux(lcd_clkena, mux(is_gbc & isGBC_mode, cat(color_hi[6..0], color_lo), grayscale),
+      lcd_data <= mux(lcd_clkena, mux(is_gbc & isGBC_mode, lcd_rgb, grayscale),
                       lit(0, width: 15))
 
       # VSync signal - high during first line of VBlank
@@ -366,7 +379,7 @@ module RHDL
       dmg_gap = ~is_gbc & (v_cnt == lit(153, width: 8)) & (dot == lit(455, width: 9))
       mode_wire <= mux(vblank & ~dmg_gap,
                        lit(1, width: 2),  # Mode 1: VBlank
-                       mux(oam_eval,
+                       mux(oam_eval & obj_scan_ready,
                            lit(2, width: 2),  # Mode 2: OAM search
                            mux(mode3,
                                lit(3, width: 2),  # Mode 3: Drawing
@@ -379,9 +392,9 @@ module RHDL
       last_line = v_cnt == lit(153, width: 8)
       next_visible = (v_cnt < lit(143, width: 8)) | last_line
       before_search = next_visible & (dot == lit(455, width: 9))
-      before_draw = ~vblank & (dot == lit(79, width: 9))
+      before_draw = ~vblank & (dot == mux(first_line, lit(80, width: 9), lit(79, width: 9)))
       video_bus = lcdc_on & (before_draw | mode3 | drawing_last_dot)
-      oam_cpu_allow <= ~(oam_eval | (lcdc_on & before_search) | video_bus | dma_active)
+      oam_cpu_allow <= ~((oam_eval & obj_scan_ready) | (lcdc_on & before_search) | video_bus | dma_active)
       vram_cpu_allow <= ~video_bus
 
       # VRAM read always active during mode 3
@@ -414,8 +427,12 @@ module RHDL
       # sources without dropping the line does not request a second IRQ.
       stat_write = ce_cpu & cpu_sel_reg & cpu_wr & (cpu_addr == lit(0x41, width: 8))
       sources = mux(stat_write & ~is_gbc, lit(0xff, width: 8), stat)
-      hblank = ~vblank & ~oam_eval & ~mode3
-      stat_level <= lcdc_on & ((sources[6] & lyc_match) | (sources[5] & oam_eval) |
+      # The OAM source spans the last two dots of a visible line and
+      # the first two of the next search. The HBlank request starts
+      # one dot after mode 3 ends and overlaps OAM for one dot.
+      oam_source = ~vblank & ((dot >= lit(454, width: 9)) | (obj_scan_ready & (dot < lit(2, width: 9))))
+      hblank = ~vblank & ~oam_eval & ~mode3 & ~drawing_last_dot & ~before_search
+      stat_level <= lcdc_on & ((sources[6] & lyc_match) | (sources[5] & oam_source) |
                                (sources[4] & vblank) | (sources[3] & hblank))
       irq <= stat_level & ~stat_last
 
@@ -487,18 +504,37 @@ module RHDL
       fifo_attr: 0,
       draw_dot: 80,
       drawing_last_dot: 0,
+      palette_index: 0,
+      palette_valid: 0,
+      lcd_valid: 0,
+      lcd_shade: 0,
+      lcd_rgb: 0,
       obj_scan_ready: 1,
       obj_elapsed: 0,
       last_obj_tile: 31,
       obj_lo: 0
     }.merge(8.times.to_h { |lane| [:"fifo_obj_#{lane}", 0] }) do
-      # Stop and clear the scan position with LCDC.7 low.
-      h_div_cnt <= mux(~lcdc_on, lit(0, width: 2), mux(ce, h_div_cnt + lit(1, width: 2), h_div_cnt))
+      # Hold while LCDC.7 is low. On a rising LCD enable, preload the
+      # divider so the first line lasts 453 dots.
+      enable_lcd = ce_cpu & cpu_sel_reg & cpu_wr & (cpu_addr == lit(0x40, width: 8)) & cpu_di[7]
+      h_div_cnt <= mux(~lcdc_on, mux(enable_lcd, lit(3, width: 2), lit(0, width: 2)),
+                       mux(ce, h_div_cnt + lit(1, width: 2), h_div_cnt))
       h_cnt <= mux(~lcdc_on | line_end, lit(0, width: 7),
                    mux(ce & (h_div_cnt == lit(3, width: 2)), h_cnt + lit(1, width: 7), h_cnt))
       v_cnt <= mux(~lcdc_on, lit(0, width: 8),
                mux(line_end, mux(v_cnt == lit(153, width: 8), lit(0, width: 8), v_cnt + lit(1, width: 8)), v_cnt))
-      pcnt <= mux(~lcdc_on | line_end, lit(0, width: 8), mux(lcd_clkena, pcnt + lit(1, width: 8), pcnt))
+      pcnt <= mux(~lcdc_on | line_end, lit(0, width: 8), mux(pixel_pop, pcnt + lit(1, width: 8), pcnt))
+
+      # The FIFO advances in mode 3. Look up its palette on the next
+      # dot, then put the registered data and validity on the LCD pins.
+      # The final two pixels can appear after the mode has changed.
+      cgb_palette = mux(obj_visible, fifo_obj_0[5..3], fifo_attr[2..0])
+      index = cat(lcdc_bg_ena | obj_visible, obj_visible, cgb_palette, fifo_obj_0[2], pixel_color)
+      palette_index <= mux(pixel_pop, index, palette_index)
+      palette_valid <= lcdc_on & mux(ce, pixel_pop, palette_valid)
+      lcd_valid <= lcdc_on & mux(ce, palette_valid, lcd_valid)
+      lcd_shade <= mux(ce & palette_valid, mux(palette_index[7], palette_color, lit(0, width: 2)), lcd_shade)
+      lcd_rgb <= mux(ce & palette_valid, cat(color_hi[6..0], color_lo), lcd_rgb)
 
       draw_dot <= mux(~mode3, lit(80, width: 9), mux(ce & ~obj_active, draw_dot + lit(1, width: 9), draw_dot))
       drawing_last_dot <= lcdc_on & mux(ce, mode3, drawing_last_dot)
@@ -549,7 +585,7 @@ module RHDL
         take = (entry[1..0] == lit(0, width: 2)) | (rank_order & (obj_index < entry[10..7]))
         insert = obj_done & (obj_x != lit(0, width: 8)) & (pixel != lit(0, width: 2)) & take
         data = cat(obj_index, obj_attr[7], obj_attr[2..0], obj_attr[4], pixel)
-        entry <= mux(~mode3, lit(0, width: 11), mux(insert, data, mux(lcd_clkena, shifted, entry)))
+        entry <= mux(~mode3, lit(0, width: 11), mux(insert, data, mux(pixel_pop, shifted, entry)))
       end
 
       # IF samples requests only on a CPU enable. Hold the edge until

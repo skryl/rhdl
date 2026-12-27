@@ -285,6 +285,40 @@ RSpec.describe 'GameBoy GB Top-Level Module' do
         expect(@runner.cpu_state).to include(a: 0xE4, sp: 0xFFFC)
       end
 
+      it 'sees the mode 3 and HBlank transitions after the shorter first LCD line' do
+        # Start STAT reads at dots 565 and 737 from reset. These loops
+        # cross the same boundaries as the cartridge tile copy routine.
+        [[32, 2, 3], [43, 1, 0]].each do |count, padding, expected|
+          load_program(
+            0x31, 0xFE, 0xFF,       # LD SP,$FFFE
+            0x3E, 0x91, 0xE0, 0x40, # Enable LCD
+            0x06, count, 0x05, 0x20, 0xFD, # LD B,count / DEC B / JR NZ
+            *Array.new(padding, 0), 0xF0, 0x41 # NOPs then LDH A,[STAT]
+          )
+          @runner.run_steps(800)
+          expect(@runner.cpu_state.fetch(:a) & 3).to eq(expected)
+        end
+      end
+
+      it 'enters the LCD interrupt on the LY compare edge and resumes the polling loop' do
+        # LYC=1 matches at dot 559. IF is visible at 560 as the
+        # next fetch starts. MiSTer discards the JR at $001A.
+        program = [
+          0x31, 0xFE, 0xFF,                         # LD SP,$FFFE
+          0x3E, 0x02, 0xE0, 0xFF,                  # IE = LCD
+          0x3E, 0x40, 0xE0, 0x41,                  # STAT = coincidence
+          0x3E, 0x01, 0xE0, 0x45, 0xAF, 0xE0, 0x0F, # LYC = 1, IF = 0
+          0x3E, 0x91, 0xE0, 0x40, 0xFB, 0x00,      # Enable LCD, EI, NOP
+          0xF0, 0x44, 0x18, 0xFC                   # Read LY and loop
+        ]
+        program.fill(0, program.size...0x48)
+        load_program(*program, 0xF0, 0x44, 0xE0, 0x47, 0xD9) # Read LY, set BGP, RETI
+        @runner.run_steps(580)
+        expect(@runner.cpu_state).to include(pc: 0x0048, sp: 0xFFFC)
+        @runner.run_steps(40)
+        expect(@runner.cpu_state).to include(pc: 0x001A, sp: 0xFFFE, a: 1)
+      end
+
       it 'accesses independent VRAM banks using VBK in CGB mode' do
         load_program(
           0x21, 0x00, 0x80, 0x36, 0x42, # Bank 0, write $42 at $8000

@@ -216,14 +216,39 @@ RSpec.describe RHDL::Examples::GameBoy::SM83 do
 
   it 'disables interrupts immediately on DI and cancels an outstanding EI', timeout: 60 do
     with_cpu(ruby: false) do
-      [[], [0x00]].each do |gap|
-        load_program(0xfb, *gap, 0xf3, 0x3c, 0x3c)
-        (1 + gap.length).times { instruction }
-        @cpu.drive(int_n: 0)
-        3.times { instruction }
-        expect(@cpu[:debug_pc]).to eq(4 + gap.length)
-        expect(@cpu[:debug_acc]).to eq(2)
-      end
+      load_program(0xfb, 0xf3, 0x3c, 0x3c)
+      instruction
+      @cpu.drive(int_n: 0)
+      3.times { instruction }
+      expect(@cpu[:debug_pc]).to eq(4)
+      expect(@cpu[:debug_acc]).to eq(2)
+
+      # After EI and NOP, DI wins if IF arrives after its fetch starts.
+      load_program(0xfb, 0x00, 0xf3, 0x3c)
+      2.times { instruction }
+      @cpu.tick(int_n: 1)
+      @cpu.tick(3, int_n: 0, data_in: 0xf3)
+      expect(instruction).to eq([[:read, 3]])
+      expect(@cpu[:debug_acc]).to eq(1)
+    end
+  end
+
+  it 'discards the opcode if an enabled interrupt arrives on the first fetch clock', timeout: 60 do
+    with_cpu do
+      # The pending request is visible before DI can execute. After RETI
+      # the CPU must retry DI, then reach INC A.
+      load_program(0x31, 0, 0xc1, 0xfb, 0x00, 0xf3, 0x3c)
+      @memory[@vector] = 0xd9
+      3.times { instruction }
+      @cpu.drive(int_n: 0)
+      expect(instruction).to eq([[:read, 5], [:write, 0xc0ff, 0], [:write, 0xc0fe, 5], :ack, :ack])
+      expect(@cpu[:debug_pc]).to eq(@vector)
+      @cpu.drive(int_n: 1)
+      instruction
+      expect(@cpu[:debug_pc]).to eq(5)
+      expect(instruction).to eq([[:read, 5]])
+      expect(instruction).to eq([[:read, 6]])
+      expect(@cpu[:debug_acc]).to eq(1)
     end
   end
 
@@ -235,9 +260,8 @@ RSpec.describe RHDL::Examples::GameBoy::SM83 do
       expect(@cpu[:debug_pc]).to eq(6)
       expect(instruction).to eq([:idle])
       @cpu.drive(int_n: 0)
-      expect(instruction).to eq([:idle])
-      expect(@cpu[:halt_n]).to eq(1)
       expect_interrupt(6)
+      expect(@cpu[:halt_n]).to eq(1)
       expect(@cpu[:debug_acc]).to eq(0)
     end
   end
@@ -262,11 +286,37 @@ RSpec.describe RHDL::Examples::GameBoy::SM83 do
       load_program(0x76, 0x3c)
       instruction
       expect(@cpu[:halt_n]).to eq(0)
-      @cpu.drive(int_n: 0)
       expect(instruction).to eq([:idle])
+      @cpu.drive(int_n: 0)
       expect(instruction).to eq([[:read, 1]])
       expect(@cpu[:debug_acc]).to eq(1)
       expect(@cpu[:debug_pc]).to eq(2)
+    end
+  end
+
+  it 'preserves the HALT bug if IF arrives exactly as HALT retires', timeout: 60 do
+    with_cpu do
+      load_program(0x76, 0x3e, 0x3c)
+      instruction
+      @cpu.drive(int_n: 0)
+      expect(instruction).to eq([[:read, 1], [:read, 1]])
+      expect(@cpu[:debug_acc]).to eq(0x3e)
+      expect(@cpu[:debug_pc]).to eq(2)
+    end
+  end
+
+  it 'samples the final data byte on T3 of a memory read', timeout: 60 do
+    with_cpu do
+      load_program(0x21, 0x44, 0xff, 0x7e)
+      instruction
+      @cpu.tick(4, data_in: 0x7e)
+      @cpu.tick(2, data_in: 152)
+      expect(@cpu[:debug_t_state]).to eq(3)
+      expect(@cpu[:addr_bus]).to eq(0xff44)
+      expect(@cpu[:rd_n]).to eq(0)
+      @cpu.tick(data_in: 153)
+      @cpu.tick(data_in: 0xff)
+      expect(@cpu[:debug_acc]).to eq(153)
     end
   end
 
