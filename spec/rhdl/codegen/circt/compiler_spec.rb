@@ -95,6 +95,27 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
+  it 'unrolls narrow unsigned counters against wider Verilog bounds without truncating data tests' do
+    design = compile_rtl(<<~SV)
+      module events(input clk, input [3:0] data, output reg [3:0] comb_q, seq_q);
+        reg [2:0] i, j;
+        always @* begin
+          for (i = 0; i < 4; i = i + 1)
+            comb_q[i] = data[i] && i < 8;
+        end
+        always @(posedge clk) begin
+          for (j = 0; j < 4; j = j + 1)
+            if (data[j]) seq_q[j] <= 1'b1;
+        end
+      endmodule
+    SV
+    expect(design.mlir).not_to include('llhd.')
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.poke(:data, 10).step(:clk).expect(:comb_q, 10).expect(:seq_q, 10)
+      sim.poke(:data, 5).step(:clk).expect(:comb_q, 5).expect(:seq_q, 15)
+    end
+  end
+
   it 'samples a direct input on both edges of a single event signal' do
     design = compile_rtl(<<~SV)
       module events(input clk, d, output reg q);

@@ -341,6 +341,7 @@ class ProcessLowering : private HostRewriter {
 public:
   ProcessLowering(MlirOperation process, const string &module) : HostRewriter(process) {
     label = module + " LLHD process";
+    const bool region = kind(process) == "llhd.combinational";
     entry = mlirRegionGetFirstBlock(mlirOperationGetRegion(anchor, 0));
     first = mlirBlockGetTerminator(entry);
     if (kind(first) == "llhd.halt")
@@ -351,6 +352,8 @@ public:
         auto k = kind(op);
         if (k == "comb.icmp")
           narrowLoopBound(op);
+        if (region)
+          continue;
         if (k == "llhd.wait" || k == "llhd.halt") {
           if (!mlirOperationIsNull(wait) || !mlirOperationIsNull(halt))
             fail("multiple waits or exits");
@@ -361,6 +364,8 @@ public:
         }
       }
     }
+    if (region)
+      return;
     std::vector<MlirOperation> drives;
     std::unordered_set<const void *> seen;
     yields = mlirOperationGetNumResults(anchor);
@@ -425,7 +430,7 @@ void lowerProcesses(MlirOperation root) {
     std::vector<MlirOperation> processes;
     for (auto op = mlirBlockGetFirstOperation(block); !mlirOperationIsNull(op);
          op = mlirOperationGetNextInBlock(op))
-      if (kind(op) == "llhd.process")
+      if (kind(op) == "llhd.process" || kind(op) == "llhd.combinational")
         processes.push_back(op);
     for (auto process : processes)
       ProcessLowering(process, symbol);

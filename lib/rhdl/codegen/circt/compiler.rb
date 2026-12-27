@@ -60,7 +60,7 @@ module RHDL
           extra = %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
           passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + extra
           text = Tooling.lower_core_control_flow(path, passes: passes)
-          if text.include?('llhd.process')
+          if text.include?('llhd.process') || text.include?('llhd.combinational')
             # Resolve control flow before generic CFG folding can introduce
             # arith.select. Simplifying a wait can expose another process.
             sweep = %w[--llhd-lower-processes --llhd-unroll-loops --llhd-remove-control-flow

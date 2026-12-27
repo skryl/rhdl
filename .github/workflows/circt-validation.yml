@@ -9,59 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  ao486:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Verify tree import with no stub fallback
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/ao486/reference
-          mkdir -p tmp/ao-tree
-          bundle exec ruby -Ilib <<'RUBY'
-          require_relative 'examples/ao486/utilities/import/system_importer'
-          c = RHDL::Codegen::CIRCT
-          c::Host.singleton_class.prepend(Module.new do
-            def lower_processes(text)
-              File.write('ao-process.mlir', text)
-              super
-            end
-            def normalize_signals(text, **options)
-              File.write('ao-signals.mlir', text)
-              super
-            end
-          end)
-          result = RHDL::Examples::AO486::Import::SystemImporter.new(output_dir: 'tmp/ao-ruby', workspace_dir: 'tmp/ao-tree',
-                        import_strategy: :tree, fallback_to_stubbed: false, keep_workspace: true).run
-          raise (result.diagnostics + result.raise_diagnostics.map(&:message)).last(5).inspect unless result.success?
-          puts "#{result.files_written.length} definitions raised"
-          RUBY
-      - name: Inspect unrolled regions
-        if: failure()
-        run: |
-          ls -l tmp/ao-tree/*.mlir
-          circt-opt --help-hidden | grep -A6 -e llhd-unroll -e llhd-remove || true
-          python3 - <<'PY'
-          import re,glob
-          for m in re.split(r'(?=^  hw.module )',open(glob.glob('tmp/ao-tree/*normalized.core.mlir')[0]).read(),flags=re.M):
-              name=re.search(r'@([\w.$]+)',m)
-              if not name or 'llhd.' not in m: continue
-              print(name.group(1),m.count('llhd.combinational'),m.count('llhd.'))
-              for body in re.findall(r'llhd.combinational[^\n]*\n(.+?)(?=^    })',m,re.M|re.S)[:2]:
-                  controls=[l.strip()[:240] for l in body.splitlines() if re.search(r'cf\.|icmp sl|icmp ul|^    \^bb|llhd\.',l)]
-                  print(len(controls),'lines control')
-                  print('\n'.join(l.strip().split('loc(')[0][:140] for l in body.splitlines()[:54]))
-                  print('\n'.join(controls[:24]),'...','\n'.join(controls[24:][-15:]))
-          PY
   boundary:
     runs-on: ubuntu-24.04
     steps:
@@ -91,3 +38,47 @@ jobs:
           cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
       - name: Check masked RAM reset after importing Verilog and fresh Ruby rebuilds
         run: bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb --example 'high-address masked writes' --example 'forwards masked writes'
+      - name: Test bounded counters and process lowering
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb -e 'narrow unsigned counters' -e 'falling edges' -e 'both edges' -e 'incomplete sensitivity'
+  source:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: ao486
+            spec: spec/examples/ao486/import/system_importer_spec.rb spec/examples/ao486/import/shared_memory_primitives_spec.rb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive examples/${{ matrix.board }}/reference
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build the interpreter
+        run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check round-trip provenance and module behavior
+        run: bundle exec rspec --format documentation ${{ matrix.spec }}
