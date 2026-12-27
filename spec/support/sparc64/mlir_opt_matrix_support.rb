@@ -47,6 +47,12 @@ module Sparc64MlirOptMatrixSupport
 
   module_function
 
+  def export_raised_mlir(component_class, top_name:)
+    # Omitting the source file still permits reuse of imported operations.
+    # Exercise Ruby elaboration in both the matrix and the StackProf runs.
+    component_class.to_mlir_hierarchy(top_name: top_name, fresh: true)
+  end
+
   def build_report!(report_path:, top: nil)
     report_path = File.expand_path(report_path)
     work_dir = File.join(File.dirname(report_path), 'artifacts')
@@ -214,7 +220,7 @@ module Sparc64MlirOptMatrixSupport
       begin
         StackProf.start(mode: :wall, raw: true, interval: 1_000)
         Timeout.timeout(sample_seconds) do
-          exported_mlir = component_class.to_mlir_hierarchy(top_name: top_name)
+          exported_mlir = export_raised_mlir(component_class, top_name: top_name)
           File.write(exported_mlir_path, exported_mlir)
           exported_mlir_bytes = exported_mlir.bytesize
           completed = true
@@ -328,7 +334,7 @@ module Sparc64MlirOptMatrixSupport
       begin
         StackProf.start(mode: :wall, raw: true, interval: 1_000)
         Timeout.timeout(sample_seconds) do
-          input_mlir = component_class.to_mlir_hierarchy(top_name: top_name)
+          input_mlir = export_raised_mlir(component_class, top_name: top_name)
           File.write(input_mlir_path, input_mlir)
           input_mlir_bytes = input_mlir.bytesize
           completed = true
@@ -521,7 +527,7 @@ module Sparc64MlirOptMatrixSupport
     top_name = component_class.verilog_module_name.to_s
     exported_mlir = nil
     to_mlir_hierarchy_seconds = measure_seconds do
-      exported_mlir = component_class.to_mlir_hierarchy(top_name: top_name)
+      exported_mlir = export_raised_mlir(component_class, top_name: top_name)
     end
     exported_mlir_path = File.join(work_dir, format('%02d.%s.exported.mlir', index, variant_id))
     File.write(exported_mlir_path, exported_mlir)

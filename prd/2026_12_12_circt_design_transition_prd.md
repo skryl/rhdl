@@ -638,8 +638,26 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 - [ ] Check the four matrix exports with operation reuse disabled.
   Compare the generated hierarchy and optimized output, then verify
   the backend inputs if the stronger check changes any of them.
+  A small imported design consulted its cached operations even when
+  the exporter had no source file. The matrix and both StackProf runs
+  now force fresh elaboration. The regression test checks the actual
+  cache access. Deliberately incomplete reports originally passed
+  without a variant, a backend or an LLVM output. The matrix now
+  rejects all three. Both profile tests also reject export exceptions
+  while allowing an intentional sampling timeout.
+- [ ] Eliminate repeated signal setup across sequential blocks. The
+  first flattened W1 top has 5,519 blocks and 15,146 ports and signals.
+  It allocated 83,590,774 proxies before lowering the assignments.
+  Reproduce the cost on a small circuit. Resolve definitions once per
+  elaboration, preserve per-block writes, locals and parameter widths,
+  and check all four real exports before and after CIRCT optimization.
 
 ### Release checks from the documented entry points
+
+- [ ] Verify parallel runtime balancing. The installed `parallel_tests`
+  rejects the `--record-runtime` option used by `pspec:prepare`.
+  Exercise both preparation and balanced execution on a small suite,
+  then repeat the full opt-in run with per-file timings.
 
 - [x] Check runner startup and the complete browser suite. After the
   terminal test caught an enabled button with no handler, the startup

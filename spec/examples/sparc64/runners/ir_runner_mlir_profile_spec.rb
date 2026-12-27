@@ -20,7 +20,8 @@ RSpec.describe 'SPARC64 to_mlir_hierarchy profiling', slow: true do
     expect(report.fetch('import_circt_mlir_seconds')).to be >= 0.0
     expect(report.fetch('raise_circt_components_seconds')).to be >= 0.0
     expect(report.fetch('to_mlir_profiled_seconds')).to be >= 0.0
-    expect(report.fetch('completed') || report.fetch('timed_out') || !report['export_error'].nil?).to be(true)
+    expect(report.fetch('export_error')).to be_nil
+    expect(report.fetch('completed') || report.fetch('timed_out')).to be(true)
     expect(File.file?(report.fetch('stackprof_dump_path'))).to be(true)
     expect(report.fetch('top_frames')).not_to be_empty
     if report['stackprof_text_path']
@@ -44,7 +45,8 @@ RSpec.describe 'SPARC64 to_mlir_hierarchy profiling', slow: true do
     expect(report.fetch('to_mlir_profiled_seconds')).to be >= 0.0
     expect(report.fetch('variant')).to include('id' => 'hw_flatten_modules_canonicalize_cse')
     expect(File.file?(report.fetch('variant').fetch('optimized_mlir_path'))).to be(true)
-    expect(report.fetch('completed') || report.fetch('timed_out') || !report['export_error'].nil?).to be(true)
+    expect(report.fetch('export_error')).to be_nil
+    expect(report.fetch('completed') || report.fetch('timed_out')).to be(true)
     expect(File.file?(report.fetch('stackprof_dump_path'))).to be(true)
     expect(report.fetch('top_frames')).not_to be_empty
     if report['stackprof_text_path']
