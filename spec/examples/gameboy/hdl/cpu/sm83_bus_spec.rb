@@ -252,6 +252,29 @@ RSpec.describe RHDL::Examples::GameBoy::SM83 do
     end
   end
 
+  it 'finishes the CB opcode before a five-cycle interrupt when IF arrives between bytes', timeout: 60 do
+    with_cpu do
+      # SWAP A and RLC A with A=$91. EI and NOP have already enabled IME.
+      [[0x37, 0x19, 0x00], [0x07, 0x23, 0x10]].each do |opcode, result, flags|
+        load_program(0x31, 0, 0xc1, 0x3e, 0x91, 0xfb, 0x00, 0xcb, opcode, 0x3c)
+        @vector = 0x48
+        @memory[@vector] = 0xd9 # RETI
+        4.times { instruction }
+        @cpu.tick(4, data_in: 0xcb)
+        @cpu.tick(int_n: 0, data_in: opcode)
+        expect([@cpu[:debug_m_cycle], @cpu[:rd_n], @cpu[:addr_bus]]).to eq([2, 0, 8])
+        @cpu.tick(3, data_in: opcode)
+        expect_interrupt(9)
+        expect([@cpu[:debug_acc], @cpu[:debug_f]]).to eq([result, flags])
+        @cpu.drive(int_n: 1)
+        expect(instruction.length).to eq(4)
+        expect([@cpu[:debug_pc], @cpu[:debug_sp]]).to eq([9, 0xc100])
+        expect(instruction).to eq([[:read, 9]])
+        expect(@cpu[:debug_acc]).to eq(result + 1)
+      end
+    end
+  end
+
   it 'services a request during HALT before executing the following opcode', timeout: 60 do
     with_cpu do
       load_program(0x31, 0, 0xc1, 0xfb, 0x00, 0x76, 0x3c)
