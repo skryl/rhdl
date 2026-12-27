@@ -6,10 +6,6 @@ import type { ConsoleMessage, Page, Route } from 'playwright';
 
 import { resolveWebRoot, startBrowserTest } from './browser_test_harness';
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 // Minimal source map covering a few instructions at 0x80000000.
 const MOCK_SRCMAP = {
   format: 'rhdl.riscv.srcmap.v1',
@@ -37,9 +33,6 @@ function setupTestPage(page: Page) {
 
   page.on('pageerror', (err: Error) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
 

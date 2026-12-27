@@ -7,15 +7,8 @@ import { startBrowserTest } from './browser_test_harness';
 function setupTestPage(page: Page) {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
-  const benignPageErrors = [
-    'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-  ];
-
   page.on('pageerror', (err: Error) => {
     const message = String(err?.message || err);
-    if (benignPageErrors.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
 

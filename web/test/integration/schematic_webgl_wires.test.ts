@@ -5,10 +5,6 @@ import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
 const WEBGL_LAUNCH_ARGS = ['--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 type WireProbe = {
   wrappedContexts: number;
   lineDrawCalls: number;
@@ -113,9 +109,6 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {

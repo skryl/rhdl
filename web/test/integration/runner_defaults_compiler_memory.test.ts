@@ -3,10 +3,6 @@ import assert from 'node:assert/strict';
 
 import { startBrowserTest } from './browser_test_harness';
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 const EXPECTED_RUNNERS = ['cpu', 'mos6502', 'apple2', 'gameboy', 'riscv', 'riscv_linux'];
 const DEFAULT_BACKEND = 'compiler';
 const DEFAULT_MEMORY_LENGTH = 768;
@@ -44,9 +40,6 @@ test('all runner presets default to compiler backend, 768 memory length, and tra
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {

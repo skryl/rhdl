@@ -4,10 +4,6 @@ import type { Page } from 'playwright';
 
 import { startBrowserTest } from './browser_test_harness';
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 async function loadCpuRunner(page: Page) {
   await page.waitForFunction(() => {
     const select = document.querySelector('#runnerSelect');
@@ -36,9 +32,6 @@ test('memory dump asset tree selection populates path and loads selected asset',
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {

@@ -3,10 +3,6 @@ import assert from 'node:assert/strict';
 
 import { startBrowserTest } from './browser_test_harness';
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 test('memory follow-pc auto-scrolls and changed bytes are temporarily highlighted', { timeout: 180000 }, async (t) => {
   const session = await startBrowserTest(t);
   if (!session) return;
@@ -18,9 +14,6 @@ test('memory follow-pc auto-scrolls and changed bytes are temporarily highlighte
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {

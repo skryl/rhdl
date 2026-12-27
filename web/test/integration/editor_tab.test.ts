@@ -4,10 +4,6 @@ import type { Page } from 'playwright';
 
 import { startBrowserTest } from './browser_test_harness';
 
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
-
 type TerminalTextElement = Element & {
   dataset?: DOMStringMap;
   value?: string;
@@ -57,9 +53,6 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {
@@ -81,6 +74,9 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
     return text.includes('Cycle 0');
   }, null, { timeout: 120000 });
 
+  // The editor should not initialize Vim on a zero-sized hidden surface.
+  assert.equal(await page.locator('#editorVimCanvas').isVisible(), false);
+  assert.doesNotMatch(await page.innerText('#editorStatus'), /vim\.wasm ready/);
   await page.click('[data-tab="editorTab"]');
   await page.waitForFunction(() => {
     const editorTab = document.querySelector('#editorTab');
@@ -89,6 +85,11 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
   await page.waitForSelector('#editorTerminalOutput', { state: 'attached', timeout: 20000 });
   await page.waitForSelector('#editorExecuteBtn', { state: 'attached', timeout: 20000 });
 
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('#editorVimCanvas');
+    return canvas && canvas.width > 0 && canvas.height > 0
+      && document.querySelector('#editorStatus')?.textContent === 'vim.wasm ready';
+  }, null, { timeout: 60000 });
   await runEditorTerminalCommand(page, '6 * 7', '=> 42');
 
   await page.waitForFunction(() => {
@@ -96,6 +97,11 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
     return /Tracing \d+ IO signals/.test(text);
   }, null, { timeout: 60000 });
 
+  await page.click('[data-tab="ioTab"]');
+  await page.setViewportSize({ width: 1000, height: 690 });
+  await page.click('[data-tab="vcdTab"]');
+  await page.click('[data-tab="editorTab"]');
+  await page.locator('#editorVimCanvas').waitFor({ state: 'visible' });
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join(' | ')}`);
 });

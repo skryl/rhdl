@@ -70,10 +70,6 @@ test('terminal mirb supports one-shot and session flows', { timeout: 300000 }, a
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (message.includes("Failed to execute 'drawImage' on 'CanvasRenderingContext2D'")
-      && message.includes('canvas element with a width or height of 0')) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {

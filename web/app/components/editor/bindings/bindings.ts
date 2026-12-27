@@ -483,12 +483,24 @@ export function bindEditorBindings({
     });
   });
 
-  (async () => {
+  // Vim measures its canvas and scrolls it during startup. A hidden tab has
+  // zero area, so creating the worker there makes its first drawImage fail.
+  let vimLoading = false;
+  const visible = () => dom.editorVimCanvas?.clientWidth > 0 && dom.editorVimCanvas?.clientHeight > 0;
+  const observer = windowRef?.ResizeObserver && dom.editorVimCanvas
+    ? new windowRef.ResizeObserver(() => { void startVim(); })
+    : null;
+
+  async function startVim() {
+    if (disposed || vimLoading || !visible()) return;
+    vimLoading = true;
     try {
       const mod = await loadVimWasmModule({ documentRef, globalRef: windowRef });
-      if (disposed) {
+      if (disposed || !visible()) {
+        vimLoading = false;
         return;
       }
+      observer?.disconnect();
       const compatibilityError = typeof mod.checkBrowserCompatibility === 'function'
         ? mod.checkBrowserCompatibility()
         : null;
@@ -521,7 +533,7 @@ export function bindEditorBindings({
       vim.start({
         dirs: ['/workspace'],
         files: {
-          [EDITOR_FILE_PATH]: vimState.sourceCache
+          [EDITOR_FILE_PATH]: dom.editorFallback?.value ?? vimState.sourceCache
         },
         cmdArgs: [EDITOR_FILE_PATH]
       });
@@ -540,8 +552,14 @@ export function bindEditorBindings({
       setEditorStatus(dom, `vim.wasm unavailable: ${err?.message || err}`, 'warn');
       log(`Editor vim.wasm init failed: ${err?.message || err}`);
     }
-  })();
+  }
 
+  if (observer) {
+    observer.observe(dom.editorVimCanvas);
+  } else {
+    listeners.on(windowRef, 'resize', () => { void startVim(); });
+    void startVim();
+  }
   setEditorTraceMeta(dom, 'Initialize simulator to trace IO signals');
   requestFrame(() => {
     focusEditorTerminal();
@@ -549,6 +567,7 @@ export function bindEditorBindings({
 
   return () => {
     disposed = true;
+    observer?.disconnect();
     listeners.dispose();
     if (terminalSession && typeof terminalSession.dispose === 'function') {
       terminalSession.dispose();
