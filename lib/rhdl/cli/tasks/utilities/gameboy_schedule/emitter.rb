@@ -55,12 +55,16 @@ module RHDL
             end
           end
 
-          def memory_writes
+          def memory_writes(known = {})
             @design.writes.filter_map do |name, write|
-              next if write.enable.constant == 0
+              values = { enable: write.enable, index: write.index, data: write.data }
+              values = @design.logic.bind(values, known) unless known.empty?
+              next if values[:enable].constant == 0
 
-              target = memory(name, write.index, write.packed)
-              "if (#{emit(write.enable)}) #{target} = #{emit(write.data)};"
+              target = memory(name, values[:index], write.packed)
+              test = emit(values[:enable])
+              data = emit(values[:data])
+              block_given? ? yield(test, target, data) : "if (#{test}) #{target} = #{data};"
             end
           end
 

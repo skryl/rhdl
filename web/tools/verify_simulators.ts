@@ -110,6 +110,66 @@ function verifyVerilatorBus(sim: WasmIrSimulator) {
     }
     return snapshots;
   });
+
+  // Enable audio and the LCD so the scheduled clocks can handle the
+  // extended decoder and both the read and write edges of RLC (HL).
+  boot.fill(0);
+  boot.set([
+    0x3e, 0x80, 0xe0, 0x26, // NR52
+    0x3e, 0x91, 0xe0, 0x40, // LCDC
+    0x21, 0x00, 0xc0,       // HL = C000
+    0x36, 0x81, 0xcb, 0x06, // (HL) = 81, RLC (HL)
+    0x7e, 0xe0, 0x87,       // A = (HL), FF87 = A
+    0xcb, 0x37,             // SWAP A
+    0xea, 0x01, 0xc0,       // C001 = A
+    0x18, 0xfe
+  ]);
+  initializeGameBoy(sim, boot, cartridge);
+  compareVerilatorClocks(sim, () => {
+    const states = [];
+    for (const n of [11, 43, 7, 2, 3, 9, 13, 31, 53, 113]) {
+      assert.equal(sim.runner_run_cycles(n)?.cycles_run, n);
+      states.push(captureState(sim));
+    }
+    assert.equal(sim.runner_read_wram(0), 0x03);
+    assert.equal(sim.runner_read_wram(1), 0x30);
+    assert.equal(sim.runner_read_zpram(7), 0x03);
+    return states;
+  });
+
+  // Exercise all 256 CB opcodes, including the (HL) forms, and a store
+  // in every address page. The last store proves the whole program ran.
+  boot.fill(0);
+  boot.set([
+    0xf3, 0x3e, 0x80, 0xe0, 0x26, // DI, enable sound
+    0x3e, 0x91, 0xe0, 0x40,       // enable LCD
+    0xc3, 0x00, 0x02               // JP $0200
+  ]);
+  cartridge.fill(0);
+  let pc = 0x200;
+  for (let op = 0; op < 256; op++) {
+    const code = [
+      0x01, op, op ^ 0xaa, 0x11, op ^ 0x55, op, // BC, DE
+      0x21, op, 0xc0, 0x36, op ^ 0xa5,          // HL, (HL)
+      0x3e, op, 0xc6, 0x61, 0xcb, op,           // ADD, CB
+      0xea, 0x80, op                            // store A
+    ];
+    cartridge.set(code, pc);
+    pc += code.length;
+  }
+  cartridge.set([0x3e, 0xa5, 0xea, 0xe0, 0xdf, 0x18, 0xfe], pc);
+  initializeGameBoy(sim, boot, cartridge);
+  compareVerilatorClocks(sim, () => {
+    const states = [];
+    for (let i = 0; i < 96; i++) {
+      const n = 257 + ((i * 79) & 511);
+      assert.equal(sim.runner_run_cycles(n)?.cycles_run, n);
+      states.push(captureState(sim));
+    }
+    assert.equal(sim.runner_read_wram(0x1fe0), 0xa5);
+    assert(sim.peek('debug_pc') >= pc + 5 && sim.peek('debug_pc') <= pc + 7);
+    return states;
+  });
 }
 
 function exerciseGameBoyCheckpoints(

@@ -36,7 +36,7 @@ extern "C" {
     fn free(ptr: *mut c_void);
     fn model_create() -> *mut c_void;
     fn model_destroy(model: *mut c_void);
-    fn model_eval(model: *mut c_void, pins: *mut u32, phase: u32);
+    fn model_eval(model: *mut c_void, pins: *mut u32, phase: u32) -> bool;
     fn model_observe(model: *mut c_void, pins: *mut u32);
     fn model_ram(model: *mut c_void, bank: u32) -> *mut u8;
     fn model_save(model: *mut c_void, out: *mut u8, capacity: usize) -> usize;
@@ -48,12 +48,13 @@ struct Circuit {
     pins: [u32; SIGNALS.len()],
     scheduled: bool,
     in_batch: bool,
+    guards_held: bool,
 }
 
 impl Circuit {
     #[inline]
     fn eval(&mut self, phase: u32) {
-        unsafe { model_eval(self.model, self.pins.as_mut_ptr(), phase) }
+        self.guards_held = unsafe { model_eval(self.model, self.pins.as_mut_ptr(), phase) };
     }
 }
 
@@ -77,7 +78,9 @@ impl GbModel for Circuit {
         } else if self.pins[CLOCK] != 0 {
             // This board's generated schedule only accepts positive edges.
             // The bus still observes every low phase and cartridge response.
-            self.eval(1);
+            // Only a preceding scheduled dot within this same batch can
+            // establish that some entry guards are still true.
+            self.eval(if self.guards_held { 3 } else { 1 });
         }
     }
 }

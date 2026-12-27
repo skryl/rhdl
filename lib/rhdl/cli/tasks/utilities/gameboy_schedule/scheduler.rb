@@ -45,7 +45,7 @@ module RHDL
         end
 
         # A guarded schedule for one physical DMG dot. The complete transition
-        # graph remains available for writes, DMA, interrupt entry, sprite
+        # graph remains available for I/O writes, DMA, interrupts, sprite
         # fetches and any other cycle outside the frequent idle bus case.
         class Scheduler
           ROOT = 'game_boy_gameboy.gb_core.'
@@ -61,6 +61,7 @@ module RHDL
             @bus = OUTPUTS.to_h { |name| [name, design.signal(name)] }
             @cart_data = design.signal('cart_di')
             @dma = signal('video_unit.dma_active_q')
+            @write_n = signal('cpu.wr_n_q')
             @ir = signal('cpu.ir_q')
             @dispatch = Dispatch.new(@logic, @ir)
             @read_data = design.enabled_source(ROOT + 'cpu.di_hold_q', 8)
@@ -147,8 +148,8 @@ module RHDL
           end
 
           def idle_conditions
-            conditions = { signal('cpu.wr_n_q') => 1, signal('audio_unit.powered_q') => 1 }
-            %w[cpu.int_cycle_q cpu.locked_q cpu.cb_prefix_q stopped_q video_unit.dma_active_q
+            conditions = { signal('audio_unit.powered_q') => 1 }
+            %w[cpu.int_cycle_q cpu.locked_q stopped_q video_unit.dma_active_q
                video_unit.obj_elapsed_q link_unit.transfer_active_q audio_unit.frame_tick_q
                audio_unit.frame_pending_q].each { |key| conditions[signal(key)] = 0 }
             (1..4).each do |channel|
@@ -217,21 +218,48 @@ module RHDL
 
           def cpu_transition(pre, cpu, known)
             phase = signal('cpu.t_state_q')
-            cases = (1..4).map do |t|
-              active = changed(cpu, known.merge(phase => t))
-              body = switch(active, pre) { |emitter, assignments| emitter.capture(assignments) }
-              ["case #{t}: {", body, 'break; }']
+            prefix = signal('cpu.cb_prefix_q')
+            # For a CB instruction the hardware decodes a separate extended
+            # opcode. Emit that logic directly and group only the base opcodes.
+            paths = [1, 0].map do |cb|
+              cases = (1..4).map do |t|
+                active = changed(cpu, known.merge(phase => t, prefix => cb))
+                if cb == 1
+                  extended = pre.branch('cb')
+                  writes = extended.capture(active)
+                  body = [extended.lines, writes]
+                else
+                  body = switch(active, pre) { |emitter, assignments| emitter.capture(assignments) }
+                end
+                ["case #{t}: {", body, 'break; }']
+              end
+              ["switch (#{pre.emit(phase)}) {", cases, 'default: fallback_dot(r); return false; }']
             end
-            ["switch (#{pre.emit(phase)}) {", cases, 'default: fallback_dot(r); return; }']
+            ["if (#{pre.emit(prefix)}) {", paths.first, '} else {', paths.last, '}']
           end
 
-          def guard(pre)
-            tests = @assumptions.map { |node, bit| "(#{pre.emit(node)} ^ #{bit}U)" }
-            pre.lines << "if ((#{tests.join(' | ')}) != 0) { fallback_dot(r); return; }"
+          # A register proven unchanged by both the normal transition
+          # and all asynchronous reset actions can only change on entry
+          # or after a complete fallback edge. Recheck all other signals.
+          def guard(pre, idle)
+            reset = @reset.values.flat_map(&:keys)
+            stable, active = @assumptions.partition do |node, bit|
+              update = idle.fetch(node.value, node)
+              node.op == :signal && idle.key?(node.value) && !reset.include?(node.value) &&
+                (update == node || update.constant == bit)
+            end
+
+            tests = lambda do |items|
+              next '0U' if items.empty?
+
+              items.map { |node, bit| "(#{pre.emit(node)} ^ #{bit}U)" }.join(' | ')
+            end
+            check = "(#{tests.call(active)}) || (!held && (#{tests.call(stable)}))"
+            pre.lines << "if (#{check}) { fallback_dot(r); return false; }"
             { @match => pre.emit(@scan), @fetch => "#{pre.emit(@draw)} && #{pre.emit(@found)}" }.each do |node, enable|
               check = pre.branch('check')
               active = check.emit(node)
-              pre.lines.push("if (#{enable}) {", *check.lines, "if (#{active}) { fallback_dot(r); return; }", '}')
+              pre.lines.push("if (#{enable}) {", *check.lines, "if (#{active}) { fallback_dot(r); return false; }", '}')
             end
           end
 
@@ -275,16 +303,61 @@ module RHDL
             ["if (#{gate}) {", on.lines, writes, '} else {', off.lines, idle, '}']
           end
 
+          # Find the write enables in the register logic. Advance through
+          # shared AND terms (e.g. a bus request) to the individual selects.
+          # Prove that deasserting those selects yields exactly the no-write
+          # graph. A change to the hardware cannot silently hide a side effect.
+          def register_write_gates(known, idle)
+            live = @logic.bind(@updates, known)
+            users = Hash.new { |h, key| h[key] = [] }
+            cone(live.values).each { |node| node.args.each { |arg| users[arg] << node } }
+            active = @logic.apply(:not, 1, @write_n)
+            gates = users.fetch(active).flat_map do |gate|
+              uses = users[gate]
+              if !live.value?(gate) && !uses.empty? && uses.all? { |node| node.op == :and && node.width == 1 }
+                uses
+              else
+                gate
+              end
+            end.uniq
+            disabled = gates.to_h { |gate| [gate, 0] }
+            unless gates.all? { |gate| gate.width == 1 } && @logic.bind(live, disabled) == idle
+              raise 'Unsupported DMG register write path'
+            end
+
+            gates
+          end
+
+          # Capture the old address and data before any clocked store. A
+          # register side effect or multiple simultaneous memory writes
+          # require the complete transition. Commit a lone byte only after
+          # all CPU and device reads, preserving read-before-write behavior.
+          def pending_write(pre, known, idle)
+            stage = pre.branch('store')
+            gates = register_write_gates(known, idle)
+            tests = gates.map { |node| stage.emit(bind(node, @write_n => 0)) }
+            stage.lines << "if (#{tests.join(' | ')}) { fallback_dot(r); return false; }"
+            writes = stage.memory_writes(known.merge(@write_n => 0)) do |test, target, data|
+              ["if (#{test}) {", 'if (target) { fallback_dot(r); return false; }',
+               "target = &(#{target});", "value = #{data};", '}']
+            end
+            ['uint8_t* target = nullptr;', 'uint32_t value = 0;',
+             "if (!#{pre.emit(@write_n)}) {", stage.lines, writes, '}']
+          end
+
           def fast_transition
             pre = Emitter.new(@design)
-            guard(pre)
-            pre.lines << 'const uint32_t cpu_addr = r.ext_bus_addr | (uint32_t(r.ext_bus_a15) << 15);'
             known = @assumptions.merge(@match => 0, @fetch => 0, @address => @logic.local('cpu_addr', 16),
                                        @read_data => @logic.local('read_cpu(r, cpu_addr)', 8))
+            dry = known.merge(@write_n => 1)
             @design.writes.each_value do |write|
-              raise 'Unguarded DMG memory write' unless bind(write.enable, known).constant == 0
+              raise 'Unguarded DMG memory write' unless bind(write.enable, dry).constant == 0
             end
-            state = @updates.group_by { |name, _| name.delete_prefix(ROOT).split('.').first }
+            idle = @logic.bind(@updates, dry)
+            guard(pre, idle)
+            pre.lines << 'const uint32_t cpu_addr = r.ext_bus_addr | (uint32_t(r.ext_bus_a15) << 15);'
+            pre.lines << pending_write(pre, known, idle)
+            state = idle.group_by { |name, _| name.delete_prefix(ROOT).split('.').first }
             cpu = state.delete('cpu').to_h
             sound = state.delete('audio_unit').to_h
             audio = peripheral(pre, sound, known, audio_ticks, cpu)
@@ -293,8 +366,8 @@ module RHDL
             raise 'DMG bus can change owners' if rest.key?(@dma.value)
 
             stores = pre.capture(rest)
-            ["inline void fast_dot(#{MODEL}& r) {", pre.lines, cpu_transition(pre, cpu, known),
-             audio, video, stores, asynchronous_resets, bus_outputs, '}']
+            ["inline bool fast_dot(#{MODEL}& r, bool held) {", pre.lines, cpu_transition(pre, cpu, known),
+             audio, video, stores, 'if (target) *target = value;', asynchronous_resets, bus_outputs, 'return true;', '}']
           end
 
           def bus_outputs

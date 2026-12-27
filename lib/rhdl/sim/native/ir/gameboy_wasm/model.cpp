@@ -11,18 +11,19 @@ extern "C" {
 Model* model_create() { return new Model(); }
 void model_destroy(Model* model) { delete model; }
 
-void model_eval(Model* model, uint32_t* pins, uint32_t phase) {
+bool model_eval(Model* model, uint32_t* pins, uint32_t phase) {
     drive_inputs(*model, pins);
 #ifndef RHDL_ARC
-    if (phase == 1) {
-        fast_dot(*model->rootp);
+    if (phase == 1 || phase == 3) {
+        bool held = fast_dot(*model->rootp, phase == 3);
         sample_bus(*model, pins);
-        return;
+        return held;
     }
     if (phase == 2) synchronize_verilator(*model->rootp);
 #endif
     model->eval();
     sample_bus(*model, pins);
+    return false;
 }
 
 void model_observe(Model* model, uint32_t* pins) {
