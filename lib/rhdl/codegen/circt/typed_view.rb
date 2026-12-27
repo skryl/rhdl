@@ -25,7 +25,7 @@ module RHDL
           new(design.hierarchy, design.top_name).build
         end
 
-        def initialize(hierarchy, name, prefix: '', model: nil, local: false)
+        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {})
           @local = local
           @hierarchy = hierarchy
           @mod = hierarchy.fetch(name)
@@ -39,7 +39,9 @@ module RHDL
           @names = {}
           @children = {}
           @read_latencies = {}
-          @mod.operations.each do |op|
+          @hints = {}.compare_by_identity
+          @mod.operations.each_with_index do |op, i|
+            @hints[op] = hints["#{name}/#{i}"] unless hints.empty?
             op.results.each { |result| @producers[result.id] = op }
           end
         end
@@ -222,7 +224,13 @@ module RHDL
           unsupported(op, 'combinational cycle') if @active[id]
 
           @active[id] = true
-          @values[id] = expression(op)
+          expr = expression(op)
+          if (hint = @hints[op]) && !@names.key?(hint)
+            wire = net(hint, expr.width)
+            drive(wire.name, expr)
+            expr = wire
+          end
+          @values[id] = expr
           @active.delete(id)
           @values.fetch(id)
         end

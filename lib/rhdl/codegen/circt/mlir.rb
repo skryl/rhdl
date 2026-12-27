@@ -21,8 +21,8 @@ module RHDL
           end
         end
 
-        def generate_module(mod, module_lookup: nil)
-          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {})
+        def generate_module(mod, module_lookup: nil, sources: nil)
+          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {}, sources: sources)
           emitter.emit
         end
 
@@ -35,8 +35,13 @@ module RHDL
         end
 
         class ModuleEmitter
-          def initialize(mod, module_lookup: {})
+          PROJECT_ROOT = File.expand_path('../../../..', __dir__).freeze
+
+          def initialize(mod, module_lookup: {}, sources: nil)
             @mod = mod
+            @sources = sources
+            @assign_origins = {}.compare_by_identity
+            @state_origins = {}
             @module_lookup = module_lookup
             @lines = []
             @temp_idx = 0
@@ -108,7 +113,35 @@ module RHDL
             @mod.assigns.each do |assign|
               target = assign.target.to_s
               @assigns_by_target[target] << assign.expr
+              @assign_origins[assign.expr] = [target, assign.origin] if assign.origin
             end
+          end
+
+          def record_state_origins(statements)
+            statements.each do |stmt|
+              if stmt.is_a?(IR::If)
+                record_state_origins(stmt.then_statements)
+                record_state_origins(stmt.else_statements)
+              elsif stmt.respond_to?(:origin) && stmt.origin
+                @state_origins[stmt.target.to_s] = stmt.origin
+              end
+            end
+          end
+
+          def locate(target, origin)
+            return unless origin
+
+            path, line = origin
+            return if path.to_s.empty? || line.to_i < 1
+
+            file = path.start_with?("#{PROJECT_ROOT}/") ? path.delete_prefix("#{PROJECT_ROOT}/") : File.basename(path)
+            return if file.match?(/[[:cntrl:]]/)
+
+            if @sources && !@sources.key?(file) && File.file?(path)
+              @sources[file] = Digest::SHA256.file(path).hexdigest
+            end
+            label = mlir_string("rhdl.#{sanitize(target)}")
+            @lines[-1] = "#{@lines.last} loc(#{label}(#{mlir_string(file)}:#{line}:1))"
           end
 
           def build_memory_map
@@ -412,6 +445,7 @@ module RHDL
           def emit_seq_statements(process, clock_value, shared_reg_tokens)
             reset = process.reset
             reset_values = process.reset_values
+            record_state_origins(process.statements)
             seq_state = {}
             target_order = []
             lower_seq_statements(
@@ -462,6 +496,7 @@ module RHDL
                 # constant-folded by arcilator, breaking async reset behavior.
                 @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value}#{preset} : #{iwidth(width)}"
               end
+              locate(target, @state_origins[target.to_s])
               @values[target.to_s] = reg
             end
           end
@@ -884,7 +919,7 @@ module RHDL
             end
 
             @active_exprs << expr_key
-
+            start = @lines.size
             case expr
             when IR::Literal
               emitted = emit_const(expr.value, expr.width)
@@ -931,6 +966,10 @@ module RHDL
               emitted = emit_zero(expr.respond_to?(:width) ? expr.width : 1)
             end
 
+            origin = @assign_origins[expr]
+            if origin && @lines.size > start && @lines.last.lstrip.start_with?("#{emitted} =")
+              locate(*origin)
+            end
             @expr_values[expr_key] = emitted
             emitted
           ensure

@@ -60,4 +60,17 @@ RSpec.describe 'Backend-neutral simulation sessions' do
     end.to raise_error(RHDL::Sim::Unsupported, /trace/)
     expect { session.open(design, backend: :missing, registry: registry) }.to raise_error(ArgumentError, /missing/)
   end
+  it 'rejects swapped files and mismatched identity when reopening a cached model' do
+    Dir.mktmpdir do |root|
+      registry = RHDL::Sim::Backends.default
+      model = registry.build(design, backend: :interpreter, cache: root)
+      dir = File.dirname(model.path)
+      expect { RHDL::Sim::Model.load(dir, model_id: 'stale') }.to raise_error(ArgumentError, /identity/)
+      expect { RHDL::Sim::Model.load(dir, backend: :jit) }.to raise_error(ArgumentError, /backend/)
+      session.open(RHDL::Sim::Model.load(dir)) { |sim| sim.expect(:q, 0) }
+      File.binwrite(model.path, 'other')
+      expect { session.open(model) }.to raise_error(ArgumentError, /digest/)
+      expect { registry.build(design, backend: :interpreter, cache: root) }.to raise_error(ArgumentError, /digest/)
+    end
+  end
 end

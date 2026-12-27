@@ -78,4 +78,38 @@ RSpec.describe 'CIRCT frontend contract' do
     expect(unit.operations.map(&:name)).to include('comb.reverse')
     expect(RHDL::Codegen.verilog_from_mlir(unit.mlir)).to include('module Shift')
   end
+  it 'recompiles only generated Ruby in a clean process and binds the exact new MLIR to the model', timeout: 60 do
+    source = <<~MLIR
+      hw.module @Editable(in %a: i8, out y: i8) {
+        %k = hw.constant 3 : i8
+        %out = comb.xor %a, %k : i8
+        hw.output %out : i8
+      }
+    MLIR
+    raised = circt::Raise.to_sources(compiler.compile(source, frontend: :mlir), strict: true)
+    expect(raised).to be_success
+    ruby = raised.sources.fetch('Editable')
+    Dir.mktmpdir do |dir|
+      runner = <<~'RUBY'
+        require 'rhdl'
+        load ARGV.fetch(0)
+        unit = Editable.to_circt_design(fresh: true)
+        abort 'reused original source' unless unit.source_map.values == [:generated]
+        RHDL::Sim::Session.open(unit, backend: :interpreter, cache: ARGV.fetch(1)) do |sim|
+          digest = Digest::SHA256.hexdigest(unit.mlir)
+          abort 'wrong lowering' unless sim.model.manifest.fetch('mlir_sha256') == digest
+          puts "#{digest} #{sim.poke(:a, 1).evaluate.peek(:y)}"
+        end
+      RUBY
+      samples = [ruby, ruby.gsub(/\b3\b/, '5')].map do |body|
+        path = File.join(dir, 'editable.rb')
+        File.write(path, body)
+        log, status = Open3.capture2e(RbConfig.ruby, '-Ilib', '-e', runner, path, dir)
+        expect(status).to be_success, log
+        log.lines.last.split
+      end
+      expect(samples.map(&:last)).to eq(%w[2 4])
+      expect(samples.first.first).not_to eq(samples.last.first)
+    end
+  end
 end

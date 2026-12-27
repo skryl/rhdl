@@ -152,7 +152,7 @@ module RHDL
 
       # These internal values are also loaded by the browser's minimal mruby
       # runtime, which has positional Struct constructors.
-      SequentialAssign = Struct.new(:target, :expr)
+      SequentialAssign = Struct.new(:target, :expr, :origin)
       SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low, :reset_kind)
 
       # All clocked blocks share one set of signal names and resolved widths
@@ -251,7 +251,7 @@ module RHDL
           ir_cache = {}
 
           assignments = @assignments.map do |a|
-            SequentialAssign.new(a.target.name, a.expr.to_ir(ir_cache))
+            SequentialAssign.new(a.target.name, a.expr.to_ir(ir_cache), a.origin)
           end
           SequentialIR.new(@clock, @reset, @reset_values, assignments, @reset_active_low, @reset_kind)
         end

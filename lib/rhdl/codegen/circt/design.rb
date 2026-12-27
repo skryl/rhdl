@@ -2,6 +2,7 @@
 
 require 'json'
 require_relative 'host'
+require_relative 'source_map'
 
 module RHDL
   module Codegen
@@ -25,7 +26,7 @@ module RHDL
         PROFILE = 'hw-comb-seq-1'
         private_class_method :new
 
-        attr_reader :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
+        attr_reader :mlir, :top_mlir, :fingerprint, :source_map, :component_names, :provenance,
                     :external_state_modules, :bytecode, :top_name
 
         # Public native consumers also accept typed nodes produced by imports
@@ -104,10 +105,10 @@ module RHDL
         # A caller may build a wrapper around the frozen imported design.
         # Keep the root of the original design as the source of the port
         # types, even if a separately raised class is available.
-        def self.from_mlir(text, top: nil, emission: nil, &wrapper)
+        def self.from_mlir(text, top: nil, emission: nil, hints: nil, &wrapper)
           unless wrapper
             design = allocate
-            design.send(:initialize_verified, text, top, emission)
+            design.send(:initialize_verified, text, top, emission, hints)
             return design
           end
 
@@ -183,9 +184,11 @@ module RHDL
             mod.name.to_s if external
           end.freeze
           @source_map = {}
+          @source_files = {}
+          @provenance = {}.freeze
           bodies = entries.map do |mod, text|
             @source_map[mod.name.to_s] = text ? :source : :generated
-            text || MLIR.generate_module(mod, module_lookup: lookup)
+            text || MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files)
           end
           @top_mlir = bodies.last.freeze
           @mlir = if block_given?
@@ -202,6 +205,7 @@ module RHDL
           @views = {}
           @view_lock = Mutex.new
           @runtime_mlir = spans ? project_runtime_mlir(lines, spans, lookup) : @mlir
+          freeze_graph(@source_files)
           @source_map.freeze
           freeze_graph(@modules)
           @flat = {}
@@ -223,12 +227,20 @@ module RHDL
           @modules || typed_modules
         end
 
+        def debug_map
+          all = hierarchy
+          @view_lock.synchronize do
+            @views[:debug_map] ||= SourceMap.new(all, top_name, fingerprint, @source_files)
+          end
+        end
+
         def typed_modules
           all = hierarchy
+          names = @hints ? debug_map.verified_names(@hints) : {}
           @view_lock.synchronize do
             @views[:modules] ||= begin
               require_relative 'typed_view'
-              result = all.keys.map { |name| TypedView.new(all, name, local: true).build }
+              result = all.keys.map { |name| TypedView.new(all, name, local: true, hints: names).build }
               freeze_graph(result)
               result
             end
@@ -288,14 +300,20 @@ module RHDL
 
         private
 
-        def initialize_verified(source, selected, emission)
+        def initialize_verified(source, selected, emission, hints)
           verified = Verifier.compile(source)
           @bytecode = verified.bytecode
           @fingerprint = verified.fingerprint
           @mlir = source.b.start_with?("ML\xefR".b) ? Host.project(bytecode) : source.dup.freeze
           @views = {}
           @view_lock = Mutex.new
-          @emission = emission
+          @source_files = Array(emission&.files).to_h { |file| [file.to_s, Digest::SHA256.file(file).hexdigest] }
+          freeze_graph(@source_files)
+          @provenance = emission&.provenance ? JSON.parse(JSON.generate(emission.provenance)) : {}
+          freeze_graph(@provenance)
+          provided = hints || emission&.hints
+          @hints = JSON.parse(JSON.generate(provided)) if provided
+          freeze_graph(@hints) if @hints
           all = definitions
           if selected.to_s.empty?
             roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)

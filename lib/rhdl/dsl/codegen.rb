@@ -372,7 +372,8 @@ module RHDL
           normal_statements = seq_ir.assignments.map do |assign|
             RHDL::Codegen::CIRCT::IR::SeqAssign.new(
               target: assign.target,
-              expr: assign.expr
+              expr: assign.expr,
+              origin: assign.origin
             )
           end
 

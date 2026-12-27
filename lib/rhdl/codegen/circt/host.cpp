@@ -71,6 +71,49 @@ string location(MlirOperation op) {
   return result;
 }
 
+struct Span {
+  string file, name;
+  int line, column, endLine, endColumn;
+};
+
+// A fused location represents several valid origins. Preserve both sides of
+// call sites and the enclosing NameLoc without parsing printed assembly.
+void origins(MlirLocation loc, std::vector<Span> &out, string name = {}) {
+  if (mlirLocationIsAFileLineColRange(loc)) {
+    out.push_back({
+        str(mlirIdentifierStr(mlirLocationFileLineColRangeGetFilename(loc))), name,
+        mlirLocationFileLineColRangeGetStartLine(loc),
+        mlirLocationFileLineColRangeGetStartColumn(loc),
+        mlirLocationFileLineColRangeGetEndLine(loc),
+        mlirLocationFileLineColRangeGetEndColumn(loc)});
+  } else if (mlirLocationIsAName(loc)) {
+    origins(mlirLocationNameGetChildLoc(loc), out,
+            str(mlirIdentifierStr(mlirLocationNameGetName(loc))));
+  } else if (mlirLocationIsACallSite(loc)) {
+    origins(mlirLocationCallSiteGetCallee(loc), out, name);
+    origins(mlirLocationCallSiteGetCaller(loc), out, name);
+  } else if (mlirLocationIsAFused(loc)) {
+    std::vector<MlirLocation> children(mlirLocationFusedGetNumLocations(loc));
+    mlirLocationFusedGetLocations(loc, children.data());
+    for (auto child : children)
+      origins(child, out, name);
+  }
+}
+
+void spans(MlirOperation op) {
+  std::vector<Span> values;
+  origins(mlirOperationGetLocation(op), values);
+  number(values.size());
+  for (const auto &span : values) {
+    field(span.file);
+    field(span.name);
+    number(span.line);
+    number(span.column);
+    number(span.endLine);
+    number(span.endColumn);
+  }
+}
+
 void type(MlirType t) {
   string spelling;
   mlirTypePrint(t, append, &spelling);
@@ -121,6 +164,7 @@ class ModuleView {
   void operation(MlirOperation op) {
     field(kind(op));
     field(location(op));
+    spans(op);
     attrs(op);
     auto inputs = mlirOperationGetNumOperands(op);
     number(inputs);
@@ -203,7 +247,7 @@ std::vector<MlirOperation> modules(MlirOperation root) {
 
 void inspect(MlirOperation root) {
   auto list = modules(root);
-  field("RHDL-CAPI-2");
+  field("RHDL-CAPI-3");
   number(list.size());
   for (auto op : list)
     ModuleView().write(op);

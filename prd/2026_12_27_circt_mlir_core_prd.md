@@ -143,6 +143,10 @@ compiler, Arcilator and Verilator. Rust passed 18, 20 and 23 unit tests.
 The first broader native run found 66 failures across 233 examples, chiefly
 missing array and memory handling. These are rerun after the memory migration.
 
+[Run 52166516289](https://github.com/skryl/rhdl/actions/runs/52166516289)
+at `45861d8b` passed all five frontend checks, including the 9-bit adder
+on the interpreter and Verilator, independent inspection and raising failure.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
@@ -208,7 +212,7 @@ missing array and memory handling. These are rerun after the memory migration.
   frontend passes. Carry input locations through every pass. Keep [import reports](../lib/rhdl/cli/tasks/import_task.rb),
   staged sources, patch provenance and diagnostics. Distinguish invalid MLIR,
   unsupported frontend constructs, backend limitations and raising errors.
-- [ ] **Exit.** Generate the same 8-bit adder from Ruby and JS, then check the
+- [x] **Exit.** Generate the same 8-bit adder from Ruby and JS, then check the
   9-bit sums 0, 301 and 510 for (0, 0), (200, 101) and (255, 255) on at
   least two real backends. Direct import needs no generated Ruby files. A
   raising failure leaves a usable verified design intact and installs no

@@ -77,7 +77,8 @@ module RHDL
 
         Port = Struct.new(:name, :direction, :type, :width)
         Result = Struct.new(:id, :type, :width, :depth, :element_width, :mask_width)
-        Operation = Struct.new(:name, :location, :attributes, :operands, :results, :regions)
+        Span = Struct.new(:file, :name, :line, :column, :end_line, :end_column)
+        Operation = Struct.new(:name, :location, :origins, :attributes, :operands, :results, :regions)
         Definition = Struct.new(:kind, :location, :attributes, :ports, :operations) do
           def name
             attributes.fetch('sym_name')
@@ -103,7 +104,7 @@ module RHDL
           end
 
           def read
-            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-2'
+            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-3'
 
             definitions = list { definition }
             raise ArgumentError, 'Trailing CIRCT data' unless @offset == @data.bytesize
@@ -151,7 +152,9 @@ module RHDL
           end
 
           def operation
-            Operation.new(string, string, attributes, list { uint },
+            name, location = string, string
+            origins = list { Span.new(string, string, uint, uint, uint, uint).freeze }
+            Operation.new(name, location, origins, attributes, list { uint },
                           list { Result.new(uint, string, uint, uint, uint, uint).freeze }, uint).freeze
           end
 

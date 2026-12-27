@@ -506,7 +506,8 @@ module RHDL
       class BehaviorLocal < BehaviorExpr
         attr_reader :name, :expr
 
-        def initialize(name, expr, width:)
+        def initialize(name, expr, width:, origin: nil)
+          @origin = origin
           @name = name
           @expr = expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr, width: width)
           super(width: width)
@@ -522,7 +523,7 @@ module RHDL
         def wire_assign_ir(cache = nil)
           RHDL::Codegen::CIRCT::IR::Assign.new(
             target: @name,
-            expr: @expr.to_ir(cache)
+            expr: @expr.to_ir(cache), origin: @origin
           )
         end
 
@@ -752,9 +753,10 @@ module RHDL
 
       # Assignment collector for behavior blocks
       class BehaviorAssignment
-        attr_reader :target, :expr
+        attr_reader :target, :expr, :origin
 
-        def initialize(target, expr)
+        def initialize(target, expr, origin = nil)
+          @origin = origin
           @target = target
           @expr = expr
         end
@@ -772,7 +774,8 @@ module RHDL
 
         # The <= operator for assignments
         def <=(expr)
-          assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr))
+          origin = @context.source_origin if @context&.synthesis?
+          assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr), origin)
           @context&.record_assignment(assignment)
           assignment
         end
@@ -816,6 +819,14 @@ module RHDL
 
         def synthesis?
           @mode == SYNTH_MODE
+        end
+
+        # Keep source capture out of simulation and the minimal interpreter.
+        def source_origin
+          return unless respond_to?(:caller_locations, true)
+
+          site = caller_locations(2, 1)&.first
+          [site.absolute_path || site.path, site.lineno] if site
         end
 
         def record_assignment(assignment)
@@ -889,7 +900,8 @@ module RHDL
             output_assigns: @assignments.map do |assignment|
               RHDL::Codegen::CIRCT::IR::Assign.new(
                 target: assignment.target.name,
-                expr: resize_to_target(assignment.expr.to_ir(ir_cache), assignment.target.width)
+                expr: resize_to_target(assignment.expr.to_ir(ir_cache), assignment.target.width),
+                origin: assignment.origin
               )
             end
           }
@@ -1127,7 +1139,8 @@ module RHDL
         def local(name, expr, width: nil)
           wrapped = expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr)
           w = width || wrapped.width
-          local_var = BehaviorLocal.new(name, wrapped, width: w)
+          origin = @context.source_origin if @context.synthesis?
+          local_var = BehaviorLocal.new(name, wrapped, width: w, origin: origin)
           @locals[name] = local_var
 
           # Make it available as a method
