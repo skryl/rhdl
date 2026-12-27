@@ -244,9 +244,13 @@ module RHDL
           case e
           when Symbol
             width = widths.fetch(e, 1)
-            RHDL::Codegen::CIRCT::IR::Signal.new(name: e, width: width)
+            signal = RHDL::Codegen::CIRCT::IR::Signal.new(name: e, width: width)
+            # Each memory port samples bit zero, even for a wider input.
+            return signal if width == 1
+
+            RHDL::Codegen::CIRCT::IR::Slice.new(base: signal, range: 0..0, width: 1)
           when Integer
-            RHDL::Codegen::CIRCT::IR::Literal.new(value: e, width: 1)
+            RHDL::Codegen::CIRCT::IR::Literal.new(value: e & 1, width: 1)
           when Array
             if e.length == 3
               left = expr_to_ir(e[0], widths)

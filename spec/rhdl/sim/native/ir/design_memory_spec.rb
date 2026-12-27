@@ -20,6 +20,60 @@ RSpec.describe 'Native CIRCT payload validation and design memory' do
     component.to_circt_design
   end
 
+  def memory_with_enable(enable)
+    component = stub_const('EnabledRam', Class.new(RHDL::Sim::Component))
+    component.include RHDL::DSL::Memory
+    component.input :clk
+    component.input :sel, width: 2
+    component.input :addr, width: 2
+    component.input :inhibit
+    component.input :d, width: 4
+    %i[comb sample word].each { |name| component.output name, width: 4 }
+    component.memory :mem, depth: 4, width: 4, initial: [1, 7, 9, 4]
+    component.sync_write :mem, clock: :clk, addr: :addr, enable: enable, data: :d
+    component.sync_read :sample, from: :mem, clock: :clk, addr: :addr, enable: enable
+    component.async_read :comb, from: :mem, addr: :addr, enable: enable
+    component.async_read :word, from: :mem, addr: :addr
+    component
+  end
+
+  { 'a wide signal' => :sel, 'a nested expression' => [:sel, :&, [:inhibit, :^, 1]] }.each do |kind, enable|
+    it "uses bit zero of #{kind} for asynchronous reads, synchronous reads and writes" do
+      component = memory_with_enable(enable)
+      ruby = component.new('memory')
+      design = component.to_circt_design(fresh: true)
+      outputs = %i[comb sample word]
+      # A disabled read drives zero or holds the previous sample. The
+      # unguarded word also exposes any spurious write on the same edge.
+      vectors = [
+        [1, 0, 0, [10, 1, 10]],
+        [0, 1, 0, [0, 1, 7]],
+        [2, 2, 0, [0, 1, 9]],
+        [3, 3, 0, [13, 4, 13]]
+      ]
+      vectors << [1, 1, 1, [0, 4, 7]] if enable.is_a?(Array)
+
+      sims = []
+      [design, design.runtime_json, design.mlir].each do |payload|
+        sims << simulator.new(payload, backend: :interpreter)
+      end
+      vectors.each do |sel, addr, inhibit, expected|
+        [0, 1, 0].each do |clk|
+          { sel: sel, addr: addr, inhibit: inhibit, d: addr + 10, clk: clk }.each do |port, value|
+            ruby.set_input(port, value)
+            sims.each { |sim| sim.poke(port.to_s, value) }
+          end
+          ruby.propagate
+          sims.each { |sim| clk == 1 ? sim.tick : sim.evaluate }
+        end
+        expect(outputs.map { |port| ruby.get_output(port) }).to eq(expected)
+        sims.each { |sim| expect(outputs.map { |port| sim.peek(port.to_s) }).to eq(expected) }
+      end
+    ensure
+      sims&.each(&:close)
+    end
+  end
+
   %i[interpreter jit compiler].each do |backend|
     %i[mlir runtime_json].each do |format|
       it "preserves wide memory images through writes and reset on #{backend} from #{format}" do

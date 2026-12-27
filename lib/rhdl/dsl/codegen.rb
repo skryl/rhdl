@@ -318,7 +318,8 @@ module RHDL
           write_ports = []
           sync_read_ports = []
           if respond_to?(:_memories) && !_memories.empty?
-            memory_ir = memory_dsl_to_circt(memory_data, resolved_params)
+            signal_widths = (nets + regs + ports).to_h { |signal| [signal.name.to_sym, signal.width] }
+            memory_ir = memory_dsl_to_circt(memory_data, resolved_params, signal_widths: signal_widths)
             memories = memory_ir[:memories]
             write_ports = memory_ir[:write_ports]
             sync_read_ports = Array(memory_ir[:sync_read_ports])
@@ -559,7 +560,7 @@ module RHDL
         end
 
         # Generate CIRCT IR from Memory DSL definitions
-        def memory_dsl_to_circt(memory_data = {}, parameters = {})
+        def memory_dsl_to_circt(memory_data = {}, parameters = {}, signal_widths: {})
           memories = []
           assigns = []
           write_ports = []
@@ -600,7 +601,7 @@ module RHDL
               # Wrap in mux if enable is specified
               if read_def.enable
                 read_expr = RHDL::Codegen::CIRCT::IR::Mux.new(
-                  condition: RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.enable, width: 1),
+                  condition: read_def.enable_to_ir(signal_widths),
                   when_true: read_expr,
                   when_false: RHDL::Codegen::CIRCT::IR::Literal.new(value: 0, width: data_width),
                   width: data_width
@@ -618,19 +619,12 @@ module RHDL
               addr_width = mem_def&.addr_width || 8
               data_width = mem_def&.width || 8
 
-              # Handle enable as expression or simple signal
-              enable_ir = if write_def.enable_is_expression?
-                           write_def.enable_to_ir({})
-                         else
-                           RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.enable, width: 1)
-                         end
-
               write_ports << RHDL::Codegen::CIRCT::IR::MemoryWritePort.new(
                 memory: write_def.memory,
                 clock: write_def.clock,
                 addr: RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.addr, width: addr_width),
                 data: RHDL::Codegen::CIRCT::IR::Signal.new(name: write_def.data, width: data_width),
-                enable: enable_ir
+                enable: write_def.enable_to_ir(signal_widths)
               )
             end
           end
@@ -642,21 +636,12 @@ module RHDL
               mem_def = mem_defs[read_def.memory]
               addr_width = mem_def&.addr_width || 8
 
-              # Handle enable as expression or simple signal
-              enable_ir = if read_def.enable_is_expression?
-                           read_def.enable_to_ir({})
-                         elsif read_def.enable
-                           RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.enable, width: 1)
-                         else
-                           nil
-                         end
-
               sync_read_ports << RHDL::Codegen::CIRCT::IR::MemorySyncReadPort.new(
                 memory: read_def.memory,
                 clock: read_def.clock,
                 addr: RHDL::Codegen::CIRCT::IR::Signal.new(name: read_def.addr, width: addr_width),
                 data: read_def.output.to_s,
-                enable: enable_ir
+                enable: read_def.enable_to_ir(signal_widths)
               )
             end
           end

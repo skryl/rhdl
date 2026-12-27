@@ -586,8 +586,18 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   47,643,028-byte payload comes from the original CIRCT import. An
   isolated Ruby rebuild produced a different 84,633,940-byte payload.
   The two paths therefore need separate simulation coverage.
-- [ ] Compare the independently raised native run against staged
-  Verilog on the dual-core guest and check a subsequent single-core run.
+- [x] Compare the independently raised native run against staged
+  Verilog on the dual-core guest and check subsequent single-core runs.
+  On December 27, the native compiler rebuilt the CPU from the 490
+  raised Ruby modules alone. It matched staged W1 Verilator on all
+  11,620 acknowledged Wishbone transfers, including cycle, operation,
+  address, byte enables and data. The two cores returned 1,027 for
+  the sum of squares after 3,663 cycles. The next three programs
+  parked the second core and returned 160 for the prime sieve,
+  65,520 for Mandelbrot and 2 for Game of Life. All four programs
+  finished without a fault or timeout. Three imports produced identical
+  Ruby files, raw and normalized MLIR and runtime JSON. The separate
+  Ruby-only export matched the normalized MLIR byte for byte.
 - [ ] Repeat the import, runner, integration and new multicore tests.
   Track single-core behavior independently of the new multicore mode.
 
@@ -605,6 +615,19 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   all three native engines using the design, JSON and MLIR. All five
   browser runtime payloads and three hardware hierarchies retained
   their SHA-256 digests.
+- [x] Preserve explicit one-bit memory enables. A read with a two-bit
+  enable of 2 returned 9 from both native read ports. Ruby and firtool
+  instead returned 0 on the asynchronous port and held 1 on the
+  synchronous port. An asynchronous port also treated a nested enable
+  expression as a signal name. Both regressions failed before the fix.
+  All memory ports now lower the same expression, extracting bit zero
+  from wider operands. The 293 focused checks passed. The interpreter,
+  JIT and compiler agreed with Ruby for the design, JSON and MLIR in
+  both cases. Rebuilding the five web inputs and three web hierarchies
+  preserved their hashes. The 55-module AO486 compiler input and
+  490-module SPARC64 MLIR and Verilog were byte-identical. Elaborating
+  just the 76 Game Boy Ruby files also reproduced the 6,954,161-byte
+  MLIR and every byte of Verilog used by the gameplay replay.
 - [x] Reproduce failure to round-trip the library counter. The pinned
   Verilog frontend returned a one-shot LLHD process whose only result
   enabled a constant drive. Strict import rejected the drive even though
