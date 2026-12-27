@@ -12,6 +12,7 @@
 #include <circt-c/Dialect/Synth.h>
 #include <mlir-c/BuiltinAttributes.h>
 #include <mlir-c/BuiltinTypes.h>
+#include <mlir-c/Dialect/ControlFlow.h>
 #include <mlir-c/IR.h>
 
 #include <cstdint>
@@ -345,7 +346,8 @@ int main(int argc, char **argv) {
   for (auto d : {mlirGetDialectHandle__hw__(), mlirGetDialectHandle__comb__(),
                  mlirGetDialectHandle__seq__(), mlirGetDialectHandle__sv__(),
                  mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__(),
-                 mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__()})
+                 mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__(),
+                 mlirGetDialectHandle__cf__()})
     mlirDialectHandleLoadDialect(d, ctx);
 
   string source(std::istreambuf_iterator<char>(std::cin), {});
