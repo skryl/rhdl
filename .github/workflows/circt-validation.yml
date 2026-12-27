@@ -9,14 +9,54 @@ permissions:
   contents: read
 
 jobs:
-  wasm:
+
+  web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 220
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-        working-directory: web
+      - working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run test:short
+          bun run typecheck
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: library
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rake 'pspec:med[lib]'
+          - board: cpu8
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb
+          - board: rvcores
+            submodule: examples/riscv/software/xv6
+            run: >-
+              bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb
+          - board: apple2
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -31,61 +71,36 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
 
-      - name: Verify fresh plan creation for every runner
+      - name: Build native extensions
         run: |
-          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
-          ls -lh web/assets/fixtures/*/ir/*.rhdp
-          arcilator --version
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.12
-      - name: Load Verilator
-        id: verilator
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Build Verilator with the JSON tree API
-        if: steps.verilator.outputs.cache-hit != 'true'
-        run: |
-          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
-          cd "$RUNNER_TEMP/verilator"
-          autoconf
-          ./configure --prefix="$HOME/vl"
-          make -j2 verilator_bin
-          make -j2 install
-      - uses: actions/cache/save@v4
-        if: steps.verilator.outputs.cache-hit != 'true'
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Select Verilator and Clang
-        run: |
-          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
-          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
-      - name: Compile the twelve WebAssembly simulators
-        run: |
-          clang --version
-          verilator --version
-          em++ --version
-          bundle exec rake web:build
-          bundle exec rake web:generate
-          ls -lh web/assets/pkg/*.wasm
+          set -euo pipefail
+          bundle exec rake native:build native:check
 
-  web:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - working-directory: web
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
-          bun install --frozen-lockfile
-          bun run test:short
-          bun run typecheck
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
