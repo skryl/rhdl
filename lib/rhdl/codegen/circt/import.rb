@@ -40,6 +40,7 @@ module RHDL
             length.to_i * element_width.to_i
           end
         end
+        InitialDrive = Struct.new(:name, :value, :enable, :line, keyword_init: true)
         ArrayMeta = Struct.new(:token, :name, :length, :element_width, keyword_init: true)
         ArrayElementRef = Struct.new(:array_token, :array_name, :length, :element_width, :index_expr, keyword_init: true)
         ArrayForwardRef = Struct.new(:token, :name, :length, :element_width, :valid_words, :read_latency, keyword_init: true) do
@@ -151,7 +152,7 @@ module RHDL
             Thread.current[:rhdl_circt_import_forward_refs_seen] = false
             process_results = {}
             signal_seeds = {}
-            initial_drives = {}
+            initial_drives = []
             forward_refs = {}
             Thread.current[:rhdl_circt_unresolved] = forward_refs
             while idx < lines.length && body_depth.positive?
@@ -470,7 +471,9 @@ module RHDL
               end
             end
 
-            apply_llhd_initial_drives!(initial_drives, regs, memories, assigns) unless initial_drives.empty?
+            unless initial_drives.empty?
+              apply_llhd_initial_drives!(initial_drives, regs, memories, assigns, processes, diagnostics)
+            end
             modules << IR::ModuleOp.new(
               name: mod_name,
               ports: input_ports + output_ports,
@@ -947,12 +950,6 @@ module RHDL
           drive_lines = Array(drive_lines)
           return false if drive_lines.empty?
 
-          result_drive_lines, passthrough_drive_lines = drive_lines.partition do |line|
-            parsed = parse_llhd_drive(line)
-            parsed && parsed[:process_token] == process_token
-          end
-          return false if result_drive_lines.empty?
-
           blocks, entry_target = parse_llhd_blocks(process_lines)
           return false if blocks.empty? || entry_target.nil?
 
@@ -961,6 +958,14 @@ module RHDL
           seeded_entry_map = seed_llhd_entry_block_args(value_map: value_map.dup, entry_block: wait_block)
 
           wait_term = parse_llhd_wait(wait_block[:terminator])
+          result_drive_lines, passthrough_drive_lines = drive_lines.partition do |line|
+            drive = parse_llhd_drive(line)
+            # A one-shot process can return just the enable of a constant drive.
+            drive[:process_token] == process_token ||
+              (!wait_term && drive[:enable_token]&.partition('#')&.first == process_token)
+          end
+          return false if result_drive_lines.empty?
+
           unless wait_term
             return false if blocks.any? { |_, block| parse_llhd_wait(block[:terminator]) }
             return false unless blocks.any? { |_, block| parse_llhd_halt(block[:terminator]) }
@@ -1189,23 +1194,25 @@ module RHDL
             value_map: inputs, array_meta: array_meta, array_element_refs: array_element_refs,
             diagnostics: diagnostics, line_no: line_no, strict: strict, stack: []
           )
+          operand = lambda do |token|
+            base, _, index = token.partition('#')
+            base == process_token ? results[index.to_i] : inputs[token]
+          end
           drive_lines.each do |line|
             drive = parse_llhd_drive(line)
-            enable = drive[:enable_token]
-            if enable
-              enabled = enable.start_with?("#{process_token}#") ? results[enable.split('#').last.to_i] : inputs[enable]
-              next if literal_zero?(enabled)
-              unless literal_one?(enabled)
-                diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
-                                              message: 'Nonconstant LLHD initial drive enable')
-                next
-              end
+            enable = drive[:enable_token] && operand.call(drive[:enable_token])
+            next if literal_zero?(enable)
+
+            if drive[:enable_token] && enable.nil?
+              diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
+                                            message: 'Unresolved LLHD initial drive enable')
+              next
             end
-            value = results[drive[:value_token].split('#').last.to_i]
+            value = operand.call(drive[:value_token])
             value = simplify_expr(pack_array_value(value), assume_mux_condition_truth: false) if value.is_a?(ArrayValue)
             target = value_map[drive[:target_token]]
             if (target.is_a?(IR::Signal) || target.is_a?(ArrayForwardRef)) && value.is_a?(IR::Literal)
-              initial_drives[target.name.to_s] = value
+              initial_drives << InitialDrive.new(name: target.name.to_s, value: value, enable: enable, line: line_no)
             else
               diagnostics << Diagnostic.new(severity: :error, line: line_no, column: 1, op: 'llhd.process',
                                             message: "Nonconstant LLHD initial drive for #{drive[:target_token]}")
@@ -1220,16 +1227,43 @@ module RHDL
           Array.new(depth) { |i| (packed >> (i * width)) & mask }
         end
 
-        def apply_llhd_initial_drives!(initial_drives, regs, memories, assigns)
-          # LLHD names the sampled wire. A later seq.firreg can drive
-          # it under a different SSA name. Initialize the actual storage.
+        # firtool emits "initial if (rst) q = clear" alongside a flip-flop
+        # with the same asynchronous reset. That drive is already modeled by
+        # the register. Treating it as an unconditional preset changes power-on.
+        def redundant_async_reset_drive?(drive, name, processes)
+          signal = drive.enable
+          active_low = false
+          if signal.is_a?(IR::BinaryOp)
+            signal = signal.inverted_bit_signal
+            active_low = true
+          end
+          return false unless signal.is_a?(IR::Signal)
+
+          processes.any? do |process|
+            process.reset_kind == :async && process.reset.to_s == signal.name.to_s &&
+              process.reset_active_low == active_low && process.reset_values[name] == drive.value.value
+          end
+        end
+
+        def apply_llhd_initial_drives!(drives, regs, memories, assigns, processes, diagnostics)
+          # An LLHD wire and its storage can have different SSA names.
+          # Wait for all drivers, including later seq.firreg operations.
           names = (regs + memories).map { |reg| reg.name.to_s }.to_set
+          storage = {}
           assigns.each do |assign|
-            target = assign.target.to_s
-            next unless initial_drives.key?(target) && !names.include?(target)
             next unless assign.expr.is_a?(IR::Signal) && names.include?(assign.expr.name.to_s)
 
-            initial_drives[assign.expr.name.to_s] = initial_drives.delete(target)
+            storage[assign.target.to_s] = assign.expr.name.to_s
+          end
+          initial_drives = {}
+          drives.each do |drive|
+            name = names.include?(drive.name) ? drive.name : storage.fetch(drive.name, drive.name)
+            if drive.enable.nil? || literal_one?(drive.enable)
+              initial_drives[name] = drive.value
+            elsif !redundant_async_reset_drive?(drive, name, processes)
+              diagnostics << Diagnostic.new(severity: :error, line: drive.line, column: 1, op: 'llhd.process',
+                                            message: "Nonconstant LLHD initial drive enable for #{drive.name}")
+            end
           end
           regs.map! do |reg|
             initial = initial_drives.delete(reg.name.to_s)

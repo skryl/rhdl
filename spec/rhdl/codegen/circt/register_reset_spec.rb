@@ -76,6 +76,90 @@ RSpec.describe 'CIRCT register reset timing' do
     end
   end
 
+  it 'round-trips the firtool reset initializer through Verilog, raised Ruby and fresh MLIR', timeout: 60 do
+    component = Dir.mktmpdir do |dir|
+      path = File.join(dir, 'capture.v')
+      out = File.join(dir, 'capture.mlir')
+      File.write(path, RHDL::Codegen.verilog(RHDL::HDL::Counter.to_circt_design(top_name: 'capture')))
+      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
+      expect(result[:success]).to be(true), result[:stderr]
+      raise_register(File.read(out))
+    end
+
+    fresh = component.to_circt_design(fresh: true)
+    expect(fresh.mlir).to include('reset async')
+    sim = RHDL::Sim::Native::IR::Simulator.new(fresh, backend: :interpreter)
+    sim.poke('d', 254)
+    sim.poke('en', 1)
+    sim.poke('up', 1)
+    trace = [[0, 0, 1], [1, 0, 1], [0, 0, 0], [1, 0, 0], [0, 1, 0]].map do |clk, rst, load|
+      sim.poke('load', load)
+      sim.poke('rst', rst)
+      sim.poke('clk', clk)
+      sim.tick
+      %w[q tc zero].map { |name| sim.peek(name) }
+    end
+    expect(trace.last(4)).to eq([[254, 0, 0], [254, 0, 0], [255, 1, 0], [0, 0, 1]])
+  ensure
+    sim&.close
+  end
+
+  it 'rejects a conditional LLHD initializer unrelated to the asynchronous reset' do
+    source = <<~MLIR
+      hw.module @capture(in %clk: i1, in %rst: i1, in %other: i1, in %data: i8, out q: i8) {
+        %time = llhd.constant_time <0ns, 0d, 1e>
+        %clear = hw.constant 3 : i8
+        %different = hw.constant 4 : i8
+        %wire = llhd.sig %clear : i8
+        %value = llhd.prb %wire : i8
+        %clock = seq.to_clock %clk
+        %state = seq.firreg %data clock %clock reset async %rst, %clear : i8
+        llhd.drv %wire, %state after %time : i8
+        %init = llhd.process -> i1 {
+          llhd.halt %rst : i1
+        }
+        llhd.drv %wire, %clear after %time if %init : i8
+        hw.output %value : i8
+      }
+    MLIR
+    register = RHDL::Codegen.import_circt_mlir(source, strict: true).modules.first.regs.fetch(0)
+    expect(register.initial_value).to be_nil
+    expect(ruby_trace(raise_register(source))).to eq([17, 17, 3, 3])
+    [source.sub('%clear after', '%different after'), source.sub('halt %rst', 'halt %other'),
+     source.sub('reset async', 'reset sync')].each do |conflict|
+      result = RHDL::Codegen.import_circt_mlir(conflict, strict: true)
+      expect(result.success?).to be(false)
+      expect(result.diagnostics.map(&:message)).to include(/Nonconstant LLHD initial drive enable/)
+    end
+  end
+
+  it 'distinguishes a one-shot enable from the value driven into a later register' do
+    source = <<~MLIR
+      hw.module @capture(in %clk: i1, in %data: i8, out q: i8) {
+        %time = llhd.constant_time <0ns, 0d, 1e>
+        %zero = hw.constant 0 : i8
+        %seed = hw.constant 42 : i8
+        %yes = hw.constant true
+        %wire = llhd.sig %zero : i8
+        %value = llhd.prb %wire : i8
+        %init = llhd.process -> i1 {
+          llhd.halt %yes : i1
+        }
+        llhd.drv %wire, %seed after %time if %init : i8
+        %clock = seq.to_clock %clk
+        %state = seq.firreg %data clock %clock : i8
+        llhd.drv %wire, %state after %time : i8
+        hw.output %value : i8
+      }
+    MLIR
+    [true, false].each do |enabled|
+      text = source.sub('constant true', "constant #{enabled}")
+      result = RHDL::Codegen.import_circt_mlir(text, strict: true)
+      expect(result.success?).to be(true), result.diagnostics.map(&:message).join("\n")
+      expect(result.modules.first.regs.fetch(0).initial_value).to eq(enabled ? 42 : nil)
+    end
+  end
+
   it 'preserves a computed synchronous clear and its runtime value' do
     source = <<~MLIR
       hw.module @capture(in %clk: i1, in %rst: i1, in %en: i1, in %data: i8, in %clear: i8, out q: i8) {
