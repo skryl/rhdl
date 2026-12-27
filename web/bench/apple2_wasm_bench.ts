@@ -111,7 +111,7 @@ async function instantiateWasm(wasmBytes) {
 const [wasmPath, romPath, ramPath, cyclesStr, planPath] = process.argv.slice(2);
 if (!wasmPath || !romPath || !ramPath || !cyclesStr) {
   process.stderr.write(
-    'Usage: bun run apple2_wasm_bench.ts <wasm> <rom> <ram> <cycles> [ir_json]\n'
+    'Usage: bun run apple2_wasm_bench.ts <wasm> <rom> <ram> <cycles> [plan_path]\n'
   );
   process.exit(1);
 }

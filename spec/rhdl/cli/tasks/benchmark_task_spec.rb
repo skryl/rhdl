@@ -161,7 +161,7 @@ RSpec.describe RHDL::CLI::Tasks::BenchmarkTask do
           include(
             name: 'Verilator',
             wasm_path: verilator_wasm,
-            ir_json_path: nil
+            plan_path: nil
           )
         )
       end

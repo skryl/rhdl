@@ -987,11 +987,11 @@ module RHDL
           print_benchmark_summary(results, cycles)
         end
 
-        # Benchmark Apple II web WASM backends (Rust AOT compiler + Arcilator + Verilator) via Node.js
+        # Benchmark Apple II web WASM backends (Rust AOT compiler + Arcilator + Verilator) via Bun
         def benchmark_web_apple2
           rom_path = File.expand_path('../../../../examples/apple2/software/roms/appleiigo.rom', __dir__)
           karateka_path = File.expand_path('../../../../examples/apple2/software/disks/karateka_mem.bin', __dir__)
-          bench_script = File.expand_path('../../../../web/bench/apple2_wasm_bench.mjs', __dir__)
+          bench_script = File.expand_path('../../../../web/bench/apple2_wasm_bench.ts', __dir__)
 
           unless File.exist?(rom_path) && File.exist?(karateka_path)
             puts "Error: ROM or Karateka memory dump not found"
@@ -1000,8 +1000,8 @@ module RHDL
             return
           end
 
-          unless command_available?('node')
-            puts "Error: Node.js not found in PATH (required for WASM benchmarks)"
+          unless command_available?('bun')
+            puts "Error: Bun not found in PATH (required for WASM benchmarks)"
             return
           end
 
@@ -1035,8 +1035,8 @@ module RHDL
               print "running #{cycles} cycles... "
               $stdout.flush
 
-              cmd = ['node', bench_script, backend[:wasm_path], rom_path, karateka_path, cycles.to_s]
-              cmd << backend[:ir_json_path] if backend[:ir_json_path]
+              cmd = ['bun', bench_script, backend[:wasm_path], rom_path, karateka_path, cycles.to_s]
+              cmd << backend[:plan_path] if backend[:plan_path]
 
               output = `#{cmd.shelljoin} 2>&1`
               unless $?.success?
@@ -1074,11 +1074,11 @@ module RHDL
           print_benchmark_summary(results, cycles)
         end
 
-        # Benchmark RISC-V web WASM backends (Rust AOT compiler + Arcilator + Verilator) via Node.js
+        # Benchmark RISC-V web WASM backends (Rust AOT compiler + Arcilator + Verilator) via Bun
         def benchmark_web_riscv
           kernel_path = File.expand_path('../../../../examples/riscv/software/bin/xv6_kernel.bin', __dir__)
           fs_path = File.expand_path('../../../../examples/riscv/software/bin/xv6_fs.img', __dir__)
-          bench_script = File.expand_path('../../../../web/bench/riscv_wasm_bench.mjs', __dir__)
+          bench_script = File.expand_path('../../../../web/bench/riscv_wasm_bench.ts', __dir__)
 
           unless File.exist?(kernel_path) && File.exist?(fs_path)
             puts "Error: xv6 kernel or xv6_fs.img not found"
@@ -1087,8 +1087,8 @@ module RHDL
             return
           end
 
-          unless command_available?('node')
-            puts "Error: Node.js not found in PATH (required for WASM benchmarks)"
+          unless command_available?('bun')
+            puts "Error: Bun not found in PATH (required for WASM benchmarks)"
             return
           end
 
@@ -1120,8 +1120,8 @@ module RHDL
               print "running #{cycles} cycles... "
               $stdout.flush
 
-              cmd = ['node', bench_script, backend[:wasm_path], kernel_path, fs_path, cycles.to_s]
-              cmd << backend[:ir_json_path] if backend[:ir_json_path]
+              cmd = ['bun', bench_script, backend[:wasm_path], kernel_path, fs_path, cycles.to_s]
+              cmd << backend[:plan_path] if backend[:plan_path]
 
               output = `#{cmd.shelljoin} 2>&1`
               unless $?.success?
@@ -1219,7 +1219,7 @@ module RHDL
         end
 
         # Build/locate WASM backends for the web Apple II benchmark.
-        # Returns an array of { name:, wasm_path:, ir_json_path: } hashes.
+        # Returns an array of { name:, wasm_path:, plan_path: } hashes.
         def prepare_web_wasm_backends(runner_filter)
           require 'shellwords'
 
@@ -1231,21 +1231,21 @@ module RHDL
           # 1) Rust AOT Compiler WASM
           if runner_filter.empty? || runner_filter.include?(:compiler)
             compiler_wasm = File.join(pkg_dir, 'ir_compiler.wasm')
-            ir_json = File.join(project_root, 'web', 'assets', 'fixtures', 'apple2', 'ir', 'apple2.json')
+            plan_path = File.join(project_root, 'web', 'assets', 'fixtures', 'apple2', 'ir', 'apple2.rhdp')
 
-            unless File.exist?(compiler_wasm) && File.exist?(ir_json)
+            unless File.exist?(compiler_wasm) && File.exist?(plan_path)
               print "Building Rust AOT compiler WASM... "
               $stdout.flush
               begin
-                build_compiler_wasm_for_bench(project_root, pkg_dir, ir_json)
+                build_compiler_wasm_for_bench('apple2')
                 puts "done"
               rescue => e
                 puts "FAILED (#{e.message})"
               end
             end
 
-            if File.exist?(compiler_wasm) && File.exist?(ir_json)
-              backends << { name: 'Compiler', wasm_path: compiler_wasm, ir_json_path: ir_json }
+            if File.exist?(compiler_wasm) && File.exist?(plan_path)
+              backends << { name: 'Compiler', wasm_path: compiler_wasm, plan_path: plan_path }
             else
               puts "Compiler WASM: SKIPPED (not available)"
             end
@@ -1268,7 +1268,7 @@ module RHDL
             end
 
             if File.exist?(arc_wasm)
-              backends << { name: 'Arcilator', wasm_path: arc_wasm, ir_json_path: nil }
+              backends << { name: 'Arcilator', wasm_path: arc_wasm, plan_path: nil }
             else
               puts "Arcilator WASM: SKIPPED (not available)"
             end
@@ -1291,7 +1291,7 @@ module RHDL
             end
 
             if File.exist?(ver_wasm)
-              backends << { name: 'Verilator', wasm_path: ver_wasm, ir_json_path: nil }
+              backends << { name: 'Verilator', wasm_path: ver_wasm, plan_path: nil }
             else
               puts "Verilator WASM: SKIPPED (not available)"
             end
@@ -1301,7 +1301,7 @@ module RHDL
         end
 
         # Build/locate WASM backends for the web RISC-V benchmark.
-        # Returns an array of { name:, wasm_path:, ir_json_path: } hashes.
+        # Returns an array of { name:, wasm_path:, plan_path: } hashes.
         def prepare_web_riscv_wasm_backends(runner_filter)
           require 'shellwords'
 
@@ -1312,21 +1312,21 @@ module RHDL
           # 1) Rust AOT Compiler WASM (RISC-V IR)
           if runner_filter.empty? || runner_filter.include?(:compiler)
             compiler_wasm = File.join(pkg_dir, 'ir_compiler_riscv.wasm')
-            ir_json = File.join(project_root, 'web', 'assets', 'fixtures', 'riscv', 'ir', 'riscv.json')
+            plan_path = File.join(project_root, 'web', 'assets', 'fixtures', 'riscv', 'ir', 'riscv.rhdp')
 
-            unless File.exist?(compiler_wasm) && File.exist?(ir_json)
+            unless File.exist?(compiler_wasm) && File.exist?(plan_path)
               print "Building Rust AOT compiler WASM... "
               $stdout.flush
               begin
-                build_riscv_compiler_wasm_for_bench(project_root, pkg_dir, ir_json)
+                build_compiler_wasm_for_bench('riscv')
                 puts "done"
               rescue => e
                 puts "FAILED (#{e.message})"
               end
             end
 
-            if File.exist?(compiler_wasm) && File.exist?(ir_json)
-              backends << { name: 'Compiler', wasm_path: compiler_wasm, ir_json_path: ir_json }
+            if File.exist?(compiler_wasm) && File.exist?(plan_path)
+              backends << { name: 'Compiler', wasm_path: compiler_wasm, plan_path: plan_path }
             else
               puts "Compiler WASM: SKIPPED (not available)"
             end
@@ -1349,7 +1349,7 @@ module RHDL
             end
 
             if File.exist?(arc_wasm)
-              backends << { name: 'Arcilator', wasm_path: arc_wasm, ir_json_path: nil }
+              backends << { name: 'Arcilator', wasm_path: arc_wasm, plan_path: nil }
             else
               puts "Arcilator WASM: SKIPPED (not available)"
             end
@@ -1372,7 +1372,7 @@ module RHDL
             end
 
             if File.exist?(ver_wasm)
-              backends << { name: 'Verilator', wasm_path: ver_wasm, ir_json_path: nil }
+              backends << { name: 'Verilator', wasm_path: ver_wasm, plan_path: nil }
             else
               puts "Verilator WASM: SKIPPED (not available)"
             end
@@ -1381,44 +1381,9 @@ module RHDL
           backends
         end
 
-        # Build the Rust AOT compiler WASM and generate the Apple II IR JSON.
-        def build_compiler_wasm_for_bench(project_root, pkg_dir, ir_json_path)
-          # Generate Apple II IR JSON if missing
-          unless File.exist?(ir_json_path)
-            require 'rhdl'
-            require 'rhdl/codegen'
-
-            require File.join(project_root, 'examples/apple2/hdl')
-            ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
-            ir_data = RHDL::Sim::Native::IR.sim_json(ir, backend: :compiler)
-
-            FileUtils.mkdir_p(File.dirname(ir_json_path))
-            File.write(ir_json_path, ir_data)
-          end
-
-          # AOT codegen + cargo build
-          require_relative 'utilities/web_compiler_build'
-          WebCompilerBuild.build(compiler_dir: File.join(project_root, 'lib/rhdl/sim/native/ir/ir_compiler'),
-                                 ir_path: ir_json_path, destination: File.join(pkg_dir, 'ir_compiler.wasm'))
-        end
-
-        # Build the Rust AOT compiler WASM and generate the RISC-V IR JSON.
-        def build_riscv_compiler_wasm_for_bench(project_root, pkg_dir, ir_json_path)
-          unless File.exist?(ir_json_path)
-            require 'rhdl'
-            require 'rhdl/codegen'
-            require File.join(project_root, 'examples/riscv/hdl/cpu')
-
-            ir = RHDL::Examples::RISCV::CPU.to_flat_circt_nodes(top_name: 'riscv_cpu')
-            ir_data = RHDL::Sim::Native::IR.sim_json(ir, backend: :compiler)
-
-            FileUtils.mkdir_p(File.dirname(ir_json_path))
-            File.write(ir_json_path, ir_data)
-          end
-
-          require_relative 'utilities/web_compiler_build'
-          WebCompilerBuild.build(compiler_dir: File.join(project_root, 'lib/rhdl/sim/native/ir/ir_compiler'),
-                                 ir_path: ir_json_path, destination: File.join(pkg_dir, 'ir_compiler_riscv.wasm'))
+        def build_compiler_wasm_for_bench(id)
+          require_relative 'web_generate_task'
+          WebGenerateTask.new.build_runner_compiler(id)
         end
       end
     end

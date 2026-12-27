@@ -123,6 +123,14 @@ module RHDL
           raise 'CIRCT WASM verification failed' unless run_command('bun', script, *args)
         end
 
+        # A benchmark can build a single backend without rebuilding the
+        # other boards. It cannot certify the full distribution stamp.
+        def build_runner_compiler(id)
+          path, artifact = AOT_INPUTS.fetch(id)
+          prepare_runner_plan(id, path)
+          build_compiler_aot_wasm(ir_path: path, artifact: artifact)
+        end
+
         def run_build(regenerate: true)
           ensure_aot_ir_inputs if regenerate
           inputs = wasm_inputs
@@ -464,14 +472,17 @@ module RHDL
         end
 
         def ensure_aot_ir_inputs
-          exports = runner_exports.to_h { |runner| [runner[:id], runner] }
-          AOT_INPUTS.each do |id, (path, _)|
-            runner = exports.fetch(id)
-            metadata = runner.fetch(:sim_ir)
-            raise "Inconsistent AOT fixture path for #{id}" unless path == plan_path(metadata)
+          AOT_INPUTS.each { |id, (path, _)| prepare_runner_plan(id, path) }
+        end
 
-            write_model(load_runner_top_class(runner).to_circt_design, metadata)
-          end
+        def prepare_runner_plan(id, path)
+          runner = runner_exports.find { |item| item.fetch(:id) == id }
+          raise ArgumentError, "No fixture for #{id}" unless runner
+
+          metadata = runner.fetch(:sim_ir)
+          raise "Inconsistent AOT fixture path for #{id}" unless path == plan_path(metadata)
+
+          write_model(load_runner_top_class(runner).to_circt_design, metadata)
         end
 
         def command_available?(command)

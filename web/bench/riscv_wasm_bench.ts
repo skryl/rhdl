@@ -287,7 +287,7 @@ async function runArcilatorBackend(e, kernelData, fsData, cycles) {
 const [wasmPath, kernelPath, fsPath, cyclesStr, planPath] = process.argv.slice(2);
 if (!wasmPath || !kernelPath || !fsPath || !cyclesStr) {
   process.stderr.write(
-    'Usage: bun run riscv_wasm_bench.ts <wasm> <kernel> <fs> <cycles> [ir_json]\n'
+    'Usage: bun run riscv_wasm_bench.ts <wasm> <kernel> <fs> <cycles> [plan_path]\n'
   );
   process.exit(1);
 }
@@ -308,7 +308,7 @@ const instance = await instantiateWasm(wasmBytes);
 const loadMs = performance.now() - tLoad;
 const e = instance.exports;
 
-const result = (planPath && typeof e.sim_get_caps === 'function')
+const result = (typeof e.sim_get_caps === 'function')
   ? await runCompilerBackend(e, kernelData, fsData, cycles, model)
   : await runArcilatorBackend(e, kernelData, fsData, cycles);
 
