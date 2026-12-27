@@ -107,5 +107,19 @@ jobs:
         run: |
           sudo apt-get install -y iverilog
           cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Verify event timing on each transition
-        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example "both edges"
+      - name: Check zero-delay LLHD memory and reset drive recovery
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
+            --example 'shared conditional array updates' --example 'low element numbering' --example 'DSL reduction' --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
+      - name: Check preservation of named outputs during sharing
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+      - name: Combine external frontend and backend
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
+      - name: Check the model cache against compiler dependency changes
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
+      - name: Import complete designs through the host
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api,tooling}_spec.rb

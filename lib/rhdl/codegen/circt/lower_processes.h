@@ -214,6 +214,62 @@ class ProcessLowering : private HostRewriter {
     combinational(wait);
   }
 
+  // A single sensitivity bit with an unconditional direct input sample
+  // models a dual-edge flip-flop. A wire would also change between events.
+  bool dualEdge(const std::vector<MlirOperation> &drives) const {
+    if (drives.size() != 1 || mlirOperationGetNumOperands(wait) != yields + 1)
+      return false;
+    auto branch = mlirBlockGetTerminator(resume);
+    if (kind(branch) != "cf.br" || !mlirBlockEqual(mlirOperationGetSuccessor(branch, 0), mlirOperationGetBlock(wait)))
+      return false;
+    auto drive = drives.front();
+    auto now = operand(wait, yields), data = from(branch, 0, operand(drive, 1));
+    auto type = mlirValueGetType(now);
+    if (!mlirTypeIsAInteger(type) || mlirIntegerTypeGetWidth(type) != 1 ||
+        !mlirValueIsABlockArgument(data) || !mlirBlockEqual(mlirBlockArgumentGetOwner(data), mlirOperationGetBlock(anchor)) ||
+        mlirValueEqual(data, now) || !bit(from(branch, 0, operand(drive, 3)), true))
+      return false;
+    auto clk = result(create("seq.to_clock", seqClockTypeGet(ctx), {now}));
+    auto inv = result(create("seq.clock_inv", seqClockTypeGet(ctx), {clk}));
+    auto unnamed = attr("name", mlirStringAttrGet(ctx, stringRef("")));
+    auto t = mlirValueGetType(data);
+    auto rise = result(create("seq.firreg", t, {data, clk}, {unnamed}));
+    auto fall = result(create("seq.firreg", t, {data, inv}, {unnamed}));
+    auto sample = result(create("comb.mux", t, {now, rise, fall}));
+    MlirValue args[] = {operand(drive, 0), sample, operand(drive, 2)};
+    mlirOperationSetOperands(drive, 3, args);
+    erase(anchor);
+    return true;
+  }
+
+  // A procedural slice assignment reads the untouched bits from the bus
+  // it is building. Include those self-probes in the dependency check.
+  // Other unobserved inputs still require diagnostics from LowerProcesses.
+  void observePartialWrites(const std::vector<MlirOperation> &drives) const {
+    std::vector<MlirValue> values;
+    for (intptr_t i = 0; i < mlirOperationGetNumOperands(wait); ++i)
+      values.push_back(operand(wait, i));
+    for (auto drive : drives) {
+      for (auto use : users(operand(drive, 0))) {
+        if (kind(use) != "llhd.prb")
+          continue;
+        auto probe = result(use);
+        auto uses = users(probe);
+        if (std::none_of(uses.begin(), uses.end(), [&](MlirOperation op) {
+              return mlirOperationEqual(mlirOperationGetParentOperation(op), anchor);
+            }))
+          continue;
+        if (std::none_of(values.begin() + yields, values.end(), [&](MlirValue v) { return mlirValueEqual(v, probe); }))
+          values.push_back(probe);
+      }
+    }
+    if (values.size() == static_cast<size_t>(mlirOperationGetNumOperands(wait)))
+      return;
+    int32_t sizes[] = {static_cast<int32_t>(yields), 0, static_cast<int32_t>(values.size() - yields), 0};
+    mlirOperationSetOperands(wait, values.size(), values.data());
+    mlirOperationSetAttributeByName(wait, stringRef("operandSegmentSizes"), mlirDenseI32ArrayGet(ctx, 4, sizes));
+  }
+
   // A multi-block initial region may read back its own signal during a
   // bit-by-bit initialization. It runs exactly once against the initial
   // image. Never substitute the live register or sample an external input.
@@ -309,6 +365,9 @@ public:
     resume = mlirOperationGetSuccessor(wait, 0);
     auto count = mlirBlockGetNumArguments(resume);
     if (!count) {
+      if (dualEdge(drives))
+        return;
+      observePartialWrites(drives);
       // Begin at the first observed event. LLHD LowerProcesses will
       // independently reject an incomplete sensitivity list.
       redirect(resume, {});

@@ -61,9 +61,11 @@ module RHDL
           passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + extra
           text = Tooling.lower_core_control_flow(path, passes: passes)
           if text.include?('llhd.process')
-            flow = %w[--llhd-lower-processes --llhd-unroll-loops --llhd-remove-control-flow
-                      --canonicalize --cse --llhd-sig2reg --canonicalize --llhd-lower-processes
-                      --llhd-unroll-loops --llhd-remove-control-flow --canonicalize --llhd-sig2reg --canonicalize]
+            # Resolve control flow before generic CFG folding can introduce
+            # arith.select. Simplifying a wait can expose another process.
+            sweep = %w[--llhd-lower-processes --llhd-unroll-loops --llhd-remove-control-flow
+                       --canonicalize --cse --llhd-sig2reg --canonicalize]
+            flow = sweep * 2 + %w[--map-arith-to-comb --canonicalize]
             text = Dir.mktmpdir('rhdl-process') do |dir|
               input = File.join(dir, 'specialized.mlir')
               File.write(input, Host.lower_processes(text))
