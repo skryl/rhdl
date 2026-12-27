@@ -258,6 +258,16 @@ class SignalResolver {
   }
 
 public:
+  // Lower a forwarded probe only after its source has resolved. An
+  // initializer on the forwarding signal must agree with the underlying
+  // register preset, even when its declaration precedes the register.
+  static bool forwardsProbe(MlirOperation sig) {
+    for (auto use : users(result(sig)))
+      if (kind(use) == "llhd.drv" && is(operand(use, 1), "llhd.prb"))
+        return true;
+    return false;
+  }
+
   SignalResolver(MlirOperation sig, const string &module, const std::unordered_set<string> &buses)
       : anchor(sig), ctx(mlirOperationGetContext(sig)), loc(mlirOperationGetLocation(sig)) {
     auto name = mlirOperationGetAttributeByName(sig, mlirStringRefCreateFromCString("name"));
@@ -336,8 +346,19 @@ void resolveSignals(MlirOperation root, int count, char **names) {
       if (kind(op) == "llhd.constant_time")
         times.push_back(op);
     }
-    for (auto sig : signals)
-      SignalResolver(sig, attribute(get(mod, "sym_name")), buses);
+    const auto symbol = attribute(get(mod, "sym_name"));
+    while (!signals.empty()) {
+      std::vector<MlirOperation> pending;
+      for (auto sig : signals) {
+        if (SignalResolver::forwardsProbe(sig))
+          pending.push_back(sig);
+        else
+          SignalResolver(sig, symbol, buses);
+      }
+      if (pending.size() == signals.size())
+        throw std::runtime_error(symbol + ": unresolved LLHD probe cycle at " + location(pending.front()));
+      signals.swap(pending);
+    }
     for (auto process : initializers) {
       for (intptr_t i = 0; i < mlirOperationGetNumResults(process); ++i)
         if (!mlirOpOperandIsNull(mlirValueGetFirstUse(mlirOperationGetResult(process, i))))
