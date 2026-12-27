@@ -23,7 +23,8 @@ module RHDL
           new(design.hierarchy, design.top_name).build
         end
 
-        def initialize(hierarchy, name, prefix: '', model: nil)
+        def initialize(hierarchy, name, prefix: '', model: nil, local: false)
+          @local = local
           @hierarchy = hierarchy
           @mod = hierarchy.fetch(name)
           @prefix = prefix
@@ -119,6 +120,20 @@ module RHDL
 
         def instance(op)
           child, path = @children.fetch(op)
+          if @local
+            inputs = op.operands.each
+            connections = child.ports.map do |port|
+              signal = if port.direction == :in
+                         value(inputs.next)
+                       else
+                         net("#{path}#{port.name}", port.width)
+                       end
+              IR::PortConnection.new(port_name: port.name, signal: signal, direction: port.direction, width: port.width)
+            end
+            @model.instances << IR::Instance.new(name: op.attributes.fetch('instanceName'),
+                                                 module_name: child.name, connections: connections)
+            return
+          end
           self.class.new(@hierarchy, child.name, prefix: path, model: @model).build
           child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
             drive("#{path}#{port.name}", value(id))

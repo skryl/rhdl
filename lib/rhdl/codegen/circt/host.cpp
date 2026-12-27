@@ -2,6 +2,8 @@
 // compiler library crosses into a simulator. The stream is a transient view
 // of the verified module, not the on-disk executable format.
 #include <circt-c/Dialect/Comb.h>
+#include <circt-c/Dialect/Debug.h>
+#include <circt-c/Dialect/Verif.h>
 #include <circt-c/Dialect/HW.h>
 #include <circt-c/Dialect/LLHD.h>
 #include <circt-c/Dialect/SV.h>
@@ -205,7 +207,8 @@ int main(int argc, char **argv) {
   mlirContextEnableMultithreading(ctx, false);
   for (auto d : {mlirGetDialectHandle__hw__(), mlirGetDialectHandle__comb__(),
                  mlirGetDialectHandle__seq__(), mlirGetDialectHandle__sv__(),
-                 mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__()})
+                 mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__(),
+                 mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__()})
     mlirDialectHandleLoadDialect(d, ctx);
 
   string source(std::istreambuf_iterator<char>(std::cin), {});

@@ -12,7 +12,7 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         SOURCE = File.expand_path('host.cpp', __dir__)
-        DIALECTS = %w[HW Comb Seq SV LLHD Synth].freeze
+        DIALECTS = %w[HW Comb Seq SV LLHD Synth Debug Verif].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + %w[MLIRCAPIIR]).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
                    %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h]).freeze

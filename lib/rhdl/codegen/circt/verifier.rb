@@ -6,6 +6,8 @@ require 'open3'
 module RHDL
   module Codegen
     module CIRCT
+      class InvalidModule < ArgumentError; end
+
       # Retain bounded, immutable verification results. The executable identity
       # is checked even on a cache hit and failed compilations are never cached.
       module Verifier
@@ -51,7 +53,7 @@ module RHDL
 
           bytecode, error, status = Open3.capture3(path, *FLAGS, stdin_data: mlir, binmode: true)
           unless status.success? && bytecode.start_with?("ML\xefR".b)
-            raise ArgumentError, "CIRCT verification failed (#{RELEASE})\n#{error}"
+            raise InvalidModule, "CIRCT verification failed (#{RELEASE})\n#{error}"
           end
 
           # Preserve SSA names and provenance in the key even where CIRCT can

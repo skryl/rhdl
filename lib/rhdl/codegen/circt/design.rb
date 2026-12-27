@@ -25,7 +25,7 @@ module RHDL
         PROFILE = 'hw-comb-seq-1'
         private_class_method :new
 
-        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
+        attr_reader :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
                     :external_state_modules, :bytecode, :top_name
 
         # Public native consumers also accept typed nodes produced by imports
@@ -104,10 +104,10 @@ module RHDL
         # A caller may build a wrapper around the frozen imported design.
         # Keep the root of the original design as the source of the port
         # types, even if a separately raised class is available.
-        def self.from_mlir(text, top: nil, &wrapper)
+        def self.from_mlir(text, top: nil, emission: nil, &wrapper)
           unless wrapper
             design = allocate
-            design.send(:initialize_verified, text, top)
+            design.send(:initialize_verified, text, top, emission)
             return design
           end
 
@@ -215,6 +215,26 @@ module RHDL
           @view_lock.synchronize { @views[:definitions] ||= Host.read(bytecode) }
         end
 
+        def top
+          @top || modules.last
+        end
+
+        def modules
+          @modules || typed_modules
+        end
+
+        def typed_modules
+          all = hierarchy
+          @view_lock.synchronize do
+            @views[:modules] ||= begin
+              require_relative 'typed_view'
+              result = all.keys.map { |name| TypedView.new(all, name, local: true).build }
+              freeze_graph(result)
+              result
+            end
+          end
+        end
+
         def interface
           definitions.fetch(top_name).ports
         end
@@ -268,13 +288,14 @@ module RHDL
 
         private
 
-        def initialize_verified(source, selected)
+        def initialize_verified(source, selected, emission)
           verified = Verifier.compile(source)
           @bytecode = verified.bytecode
           @fingerprint = verified.fingerprint
           @mlir = source.b.start_with?("ML\xefR".b) ? Host.project(bytecode) : source.dup.freeze
           @views = {}
           @view_lock = Mutex.new
+          @emission = emission
           all = definitions
           if selected.to_s.empty?
             roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
@@ -284,8 +305,7 @@ module RHDL
             selected = roots.first
           end
           @top_name = selected.to_s.dup.freeze
-          @top = all.fetch(@top_name) { raise ArgumentError, "Unknown CIRCT top #{@top_name}" }
-          @modules = hierarchy.values.freeze
+          raise ArgumentError, "Unknown CIRCT top #{@top_name}" unless all.key?(@top_name)
           @top_mlir = @mlir
           @source_map = hierarchy.keys.to_h { |name| [name, :source] }.freeze
           @component_names = {}.freeze
@@ -349,7 +369,7 @@ module RHDL
         end
 
         def project_flat(prefix)
-          mod = if top.is_a?(Host::Definition) && prefix.empty?
+          mod = if @modules.nil? && prefix.empty?
                   require_relative 'typed_view'
                   TypedView.lower(self)
                 elsif prefix.empty? && top.instances.empty?

@@ -117,6 +117,10 @@ module RHDL
             return ComponentResult.new(components: {}, namespace: namespace, diagnostics: diagnostics)
           end
 
+          # Only publish completed components to the caller. A failed strict
+          # conversion must not delete or replace existing constants.
+          destination = namespace
+          namespace = Module.new if strict
           components = {}
           module_by_name = source_result.modules.each_with_object({}) { |mod, memo| memo[mod.name.to_s] = mod }
 
@@ -211,7 +215,18 @@ module RHDL
             component.instance_variable_set(:@_circt_import_signature, component.circt_declaration_signature)
           end
 
-          ComponentResult.new(components: components, namespace: namespace, diagnostics: diagnostics)
+          if strict
+            if diagnostics.any? { |d| d.severity.to_s == 'error' }
+              components.clear
+            else
+              components.each do |name, klass|
+                constant = camelize(name)
+                destination.send(:remove_const, constant) if destination.const_defined?(constant, false)
+                destination.const_set(constant, klass)
+              end
+            end
+          end
+          ComponentResult.new(components: components, namespace: destination, diagnostics: diagnostics)
         end
 
         def attach_imported_circt_module!(component_class, mod, module_text: nil)
@@ -243,7 +258,14 @@ module RHDL
           case input
           when ImportResult
             [input.modules, input.diagnostics.dup]
-          when Design, IR::Package
+          when Design
+            begin
+              [input.typed_modules, []]
+            rescue TypedView::Unsupported => e
+              [[], [Diagnostic.new(severity: :error, message: e.message, line: nil,
+                                   column: nil, op: 'raise.typed_view')]]
+            end
+          when IR::Package
             [input.modules, []]
           when IR::ModuleOp
             [[input], []]

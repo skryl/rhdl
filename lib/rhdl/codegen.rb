@@ -17,6 +17,7 @@ require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
 require_relative "codegen/circt/design"
+require_relative "codegen/circt/compiler"
 
 # Netlist codegen (gate-level synthesis)
 require_relative "codegen/netlist/ir"
