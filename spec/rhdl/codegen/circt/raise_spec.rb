@@ -818,6 +818,15 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       end
     end
 
+    it 'does not silently reinterpret broken modern assembly as a legacy source' do
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      malformed = "hw.module @broken(out y: i8) { hw.output %undeclared : i8 }"
+      result = described_class.to_components(malformed, strict: true)
+      expect(result).not_to be_success
+      expect(result.components).to be_empty
+      expect(result.diagnostics.first.op).to eq('raise.verify')
+    end
+
     it 'keeps pre-profile arrow signatures available to existing Ruby source generators' do
       result = described_class.to_sources(simple_mlir, strict: true)
       expect(result).to be_success

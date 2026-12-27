@@ -19,7 +19,14 @@ module RHDL
         }.freeze
         PREDICATES = %i[== != slt sle sgt sge < <= > >= == !=].freeze
         REGISTERS = %w[seq.compreg seq.compreg.ce seq.firreg].freeze
-        class Unsupported < ArgumentError; end
+        class Unsupported < ArgumentError
+          attr_reader :operation
+
+          def initialize(message, operation: nil)
+            @operation = operation
+            super(message)
+          end
+        end
 
         def self.lower(design, prefix: '')
           new(design.hierarchy, design.top_name, prefix: prefix, probes: true).build
@@ -112,7 +119,7 @@ module RHDL
         end
 
         def unsupported(op, reason = 'unsupported operation')
-          raise Unsupported, "#{@mod.name} #{op.name} at #{op.location} (#{reason})"
+          raise Unsupported.new("#{@mod.name} #{op.name} at #{op.location} (#{reason})", operation: op.name)
         end
 
         def declare_ports

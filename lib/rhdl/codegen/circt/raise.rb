@@ -67,7 +67,7 @@ module RHDL
         # Raise CIRCT nodes/MLIR into in-memory Ruby DSL source strings.
         # Returns {module_name => ruby_source}.
         def to_sources(nodes_or_mlir, top: nil, strict: false)
-          modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, strict: strict)
+          modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, top: top, strict: strict)
           sources = {}
 
           modules.each do |mod|
@@ -108,7 +108,8 @@ module RHDL
         # Raise CIRCT nodes/MLIR into loaded Ruby DSL component classes.
         # Returns {module_name => component_class}.
         def to_components(nodes_or_mlir, namespace: Module.new, top: nil, strict: false)
-          source_module_texts = nodes_or_mlir.is_a?(String) ? module_texts_by_name(nodes_or_mlir) : {}
+          assembly = nodes_or_mlir.is_a?(String) && !nodes_or_mlir.b.start_with?("ML\xefR".b)
+          source_module_texts = assembly ? module_texts_by_name(nodes_or_mlir) : {}
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)
           diagnostics = source_result.diagnostics.dup
           # Diagnostics can describe a partial source projection. Never load
@@ -253,8 +254,23 @@ module RHDL
           end
         end
 
-        def resolve_modules_and_diagnostics(input, strict: false)
-          input = Import.from_mlir(input, strict: strict) if input.is_a?(String)
+        # Historical arrow signatures predate the pinned HW dialect. Only a
+        # source-generation request for that syntax can use the compatibility
+        # reader. A verified module or bytecode is always projected by the host.
+        def import_for_raising(input, top:, strict:)
+          ImportResult.from_design(Design.from_mlir(input, top: top))
+        rescue ArgumentError => error
+          if error.is_a?(InvalidModule) && !input.b.start_with?("ML\xefR".b) &&
+             input.match?(/^\s*hw\.module\s+@[^\n(]+\([^)]*\)\s*->\s*\(/)
+            return Import.from_mlir(input, top: top, strict: strict)
+          end
+
+          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.verify')
+          ImportResult.new(modules: [], diagnostics: [diagnostic])
+        end
+
+        def resolve_modules_and_diagnostics(input, top: nil, strict: false)
+          input = import_for_raising(input, top: top, strict: strict) if input.is_a?(String)
           case input
           when ImportResult
             [input.modules, input.diagnostics.dup]
@@ -263,7 +279,7 @@ module RHDL
               [input.typed_modules, []]
             rescue TypedView::Unsupported => e
               [[], [Diagnostic.new(severity: :error, message: e.message, line: nil,
-                                   column: nil, op: 'raise.typed_view')]]
+                                   column: nil, op: e.operation || 'raise.typed_view')]]
             end
           when IR::Package
             [input.modules, []]

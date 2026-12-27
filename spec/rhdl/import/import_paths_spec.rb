@@ -42,7 +42,8 @@ RSpec.describe 'RHDL import path coverage' do
       }
 
       hw.module @import_seq(in %d: i8, in %clk: i1, out q: i8) {
-        %q = seq.compreg %d, %clk : i8
+        %clock = seq.to_clock %clk
+        %q = seq.compreg %d, %clock : i8
         hw.output %q : i8
       }
     MLIR

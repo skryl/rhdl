@@ -29,7 +29,7 @@ module RHDL
           end
           new(modules: modules, module_spans: spans, op_census: counts)
         rescue TypedView::Unsupported => error
-          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.typed_view')
+          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: error.operation || 'raise.typed_view')
           new(modules: [], diagnostics: [diagnostic], module_spans: spans, op_census: counts)
         end
 
