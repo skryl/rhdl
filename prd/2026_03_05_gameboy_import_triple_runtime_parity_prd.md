@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress, 2026-12-26
+Completed 2026-12-27
 
 ## Context
 
@@ -161,6 +161,12 @@ LCD examples passed again on a separate import. This covered staged,
 normalized and freshly raised Verilator, both Arcilator sources, and
 the native compiler running the raised Ruby hierarchy.
 
+The full opt-in run and the two corrected LCD reruns covered all
+83 examples under `spec/examples/gameboy/import` by file and full
+description. The four [gameplay checks](2026_12_26_gameboy_import_gameplay_prd.md)
+were included. They compare input responses, frame contents and CPU
+state from boot to the lower chamber in Level 1.
+
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
 - [x] Phase 2 Verilator normalization + trace harness implemented.
@@ -169,4 +175,4 @@ the native compiler running the raised Ruby hierarchy.
 - [x] Phase 3 Arcilator trace path implemented.
 - [x] Phase 3 runtime parity enforced across all five runners.
 - [x] Phase 3 explicit tool checks and failure diagnostics.
-- [ ] Phase 4 targeted and import-suite validation run.
+- [x] Phase 4 targeted and import-suite validation run.

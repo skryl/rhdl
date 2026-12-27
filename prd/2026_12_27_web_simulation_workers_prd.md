@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress
+Completed 2026-12-27
 
 ## Context
 
@@ -61,7 +61,7 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   **Green** Advance the same hardware on the worker, preserve exact dot
   counts, tap timing, tracing and cancellation. Exit when debugger and
   continuous play tests pass on the supported board engines.
-- [ ] 5. Verify the matrix and publish instructions.
+- [x] 5. Verify the matrix and publish instructions.
   **Red** Make fallback, missing bundles, dropped state and inactive
   controls fail browser checks. **Green** Run targeted and full web tests,
   type checking, production builds, checked-in simulator verification and
@@ -152,6 +152,12 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
 - The shipped binary check now compares snapshot slots to reads by name.
   It passed on all 12 simulators. TypeScript, 519 unit tests and 15
   focused Chromium cases passed with the shared buffer implementation.
+- The full run passed all 519 unit tests and all 30 Chromium cases
+  across 21 integration files with `RHDL_REQUIRE_CHROMIUM=1`. The
+  desktop prebuild copied the web UI, simulation and Game Boy workers,
+  schematic drawing and layout workers, and all 12 simulator binaries
+  byte for byte. The [web guide](../docs/web_simulator.md) covers
+  worker ownership, browser checks and recovery from startup failure.
 
 ## Acceptance criteria
 

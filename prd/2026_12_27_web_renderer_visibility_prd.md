@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress
+Completed 2026-12-27
 
 ## Context
 
@@ -98,7 +98,7 @@ This work complements the separate simulator worker plan in
   zooms. **Green** Retain each new layout in the drawing worker and send
   changed visual state separately. Verify every activity flag, selection
   clearing, the replacement layout and the normal and fallback paths.
-- [ ] 15. Fetch only the screen that will be drawn.
+- [x] 15. Fetch only the screen that will be drawn.
   **Red** Count worker transfers while inspecting components, signals,
   Apple II text and graphics. Hold a screen read through a tab change,
   reset or replacement of the machine. **Green** Request the visible
@@ -309,6 +309,12 @@ characters via Memory, opened I/O and read them back while the cycle
 counter remained paused. Unit tests also held a read through a mode
 change, tab change, reset and machine replacement. TypeScript, 160
 focused unit tests and ten Chromium cases passed.
+
+The combined suite passed all 519 web unit tests and 30 browser
+integration cases with Chromium required. It covered hidden renderers,
+live and paused views, worker startup and fallback, diagram layout,
+WebGL wire drawing, editor and terminal interaction, and tab changes
+while a simulation was running.
 
 ## Acceptance criteria
 
