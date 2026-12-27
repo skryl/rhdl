@@ -95,6 +95,19 @@ RSpec.describe 'Backend-neutral simulation sessions' do
     end
   end
 
+  it 'invalidates a cached Rust plan when a host lowering header changes' do
+    builder = RHDL::Sim::Backends.default.fetch(:interpreter).builder
+    host = RHDL::Codegen::CIRCT::Host
+    Dir.mktmpdir do |root|
+      file = File.join(root, 'lowering.h')
+      File.write(file, 'before')
+      stub_const('RHDL::Codegen::CIRCT::Host::SOURCES', host::SOURCES + [file])
+      first = builder.lowering_digest
+      File.write(file, 'after')
+      expect(builder.lowering_digest).not_to eq(first)
+    end
+  end
+
   it 'rejects changes to a saved model manifest before opening its binary' do
     Dir.mktmpdir do |root|
       model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: root)
