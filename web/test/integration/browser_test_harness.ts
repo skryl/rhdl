@@ -100,12 +100,14 @@ export function resolveWebRoot(metaUrl: string): string {
   return path.resolve(path.dirname(fileURLToPath(metaUrl)), '..', '..');
 }
 
-const optionalAssets = {
+export const optionalAssets = {
   mirb: {
+    tests: ['editor_tab.test.ts', 'terminal_mirb.test.ts'],
     files: ['pkg/mirb.js', 'pkg/mirb.wasm'],
     task: 'web:mruby'
   },
   xv6: {
+    tests: ['riscv_ghostty_uart_shell.test.ts', 'riscv_wasm_shell_boot.test.ts'],
     files: ['fixtures/riscv/software/bin/xv6_kernel.bin', 'fixtures/riscv/software/bin/xv6_fs.img'],
     task: 'web:generate'
   }

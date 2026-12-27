@@ -13,6 +13,9 @@
     "typecheck": "tsc --noEmit",
     "screenshots": "bun run tools/take_screenshots.ts",
     "test": "bun test test/core/ test/components/",
+    "test:short": "bun run test",
+    "test:med": "bun run test/scripts/test_levels.ts med",
+    "test:full": "bun run test/scripts/test_levels.ts full",
     "test:all": "bun test test/",
     "test:integration": "bun test test/integration/"
   },
