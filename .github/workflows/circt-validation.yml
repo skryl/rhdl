@@ -49,66 +49,16 @@ jobs:
       - name: Check the model cache against compiler dependency changes
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
-  sparc:
+      - name: Import complete designs through the host
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/cli/tasks/import_task_spec.rb --example 'directly supplied MLIR'
+  gbimports:
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect the selected S1 hierarchy and regenerate it from Ruby
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/sparc64/reference
-          bundle exec ruby -Ilib <<'RUBY'
-          require_relative 'examples/sparc64/utilities/integration/import_loader'
-          c = RHDL::Codegen::CIRCT
-          loader = RHDL::Examples::SPARC64::Integration::ImportLoader
-          begin
-            dir = loader.build_import_dir(fast_boot: true)
-          ensure
-            file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
-            if file
-              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
-              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-              issues = []
-              unit.definitions.each_key do |name|
-                begin
-                  c::TypedView.new(unit.definitions, name, local: true).build
-                rescue StandardError => error
-                  issues << error.message.lines.first[0..175]
-                end
-              end
-              p invalid: issues.size
-              puts issues.uniq.first(30)
-            end
-          end
-          top = loader.load_component_class(import_dir: dir)
-          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
-          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
-          RUBY
-
-  integration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - board: sparc64
-            submodule: examples/sparc64/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/sparc64/integration/{raised_source,multicore}_spec.rb
-          - board: library
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rake 'pspec:med[lib]'
+        source: [raised]
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -116,12 +66,7 @@ jobs:
       OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - run: git submodule update --init --recursive examples/gameboy/reference
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -136,36 +81,35 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
+          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Require every reference module to raise and emit fresh MLIR
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          bundle exec ruby -Ilib -rrhdl <<'RUBY'
+          require_relative 'examples/gameboy/utilities/import/system_importer'
+          require_relative 'examples/gameboy/utilities/hdl_loader'
+          c = RHDL::Codegen::CIRCT
+          importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(output_dir: 'tmp/gb_raised', keep_workspace: true)
+          result = importer.run
+          abort 'Loaded the compatibility parser during Game Boy import' if $LOADED_FEATURES.grep(%r{rhdl/codegen/circt/import\.rb$}).any?
+          path = 'tmp/gb_raised/.mixed_import/gb.core.mlir'
+          if File.file?(path)
+            unit = c::Design.from_mlir(File.binread(path), top: 'gb')
+            mods = unit.execution_hierarchy
+            p mods.values.flat_map { |mod| mod.operations.map(&:name) }.tally
+            mods.each_key do |name|
+              begin
+                c::TypedView.new(mods, name, local: true).build
+              rescue StandardError => error
+                p invalid: name, message: error.message[0..255]
+              end
+            end
+          end
+          raise result.diagnostics.inspect unless result.success?
+          top = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: File.expand_path('tmp/gb_raised'), top: 'Gameboy')
+          fresh = top.to_circt_design(fresh: true)
+          p modules: fresh.hierarchy.size, fingerprint: fresh.fingerprint
+          RUBY

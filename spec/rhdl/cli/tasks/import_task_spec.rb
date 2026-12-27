@@ -317,6 +317,15 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
     expect(File.exist?(File.join(tmp_dir, 'simple.rb'))).to be(false)
   end
 
+  it 'verifies directly supplied MLIR without raising or installing partial files' do
+    path = File.join(tmp_dir, 'invalid.mlir')
+    File.write(path, "hw.module @invalid(in %x: i1, out y: i1) { hw.output %absent : i1 }\n")
+    task = described_class.new(mode: :circt, input: path, out: tmp_dir, raise_to_dsl: false)
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+    expect { task.run }.to raise_error(RHDL::Codegen::CIRCT::InvalidModule, /absent/)
+    expect(Dir.glob(File.join(tmp_dir, '*.rb'))).to be_empty
+  end
+
   it 'writes an import report JSON for circt mode raise flow' do
     mlir_file = File.join(tmp_dir, 'simple.mlir')
     report_file = File.join(tmp_dir, 'report.json')
@@ -713,6 +722,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
   end
 
   it 'chooses the hierarchy root and leaves directly supplied MLIR intact' do
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
     path = File.join(tmp_dir, 'original.mlir')
     source = <<~MLIR
       hw.module @leaf(in %a : i1, out y : i1) {

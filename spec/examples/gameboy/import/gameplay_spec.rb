@@ -44,6 +44,7 @@ RSpec.describe 'Game Boy Prince of Persia gameplay', slow: true, timeout: 8 * 36
 
     return build_direct_board if source == :direct
 
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir) if source == :raised
     out_dir = import_runtime_sources!("gameboy_gameplay_#{source}", emit_runtime_json: false).fetch(source)
     return build_raised_board(out_dir) if source == :raised
 
