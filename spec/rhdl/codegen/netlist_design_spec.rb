@@ -52,6 +52,33 @@ RSpec.describe 'Verified CIRCT netlist lowering' do
     Array(sim.peek("dut.#{signal}")).each_with_index.sum { |bit, i| (bit & 1) << i }
   end
 
+  it 'executes CIRCT Synth on a copy and imports complemented edges by value identity' do
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @adder(in %clk: !seq.clock, in %a: i4, in %b: i4, out sum: i4) {
+        %d = comb.add %a, %b : i4
+        %q = seq.compreg %d, %clk : i4
+        hw.output %q : i4
+      }
+    MLIR
+    original = design.bytecode.dup
+    expect(RHDL::Codegen::Netlist::Synthesis).to receive(:lower).with(design).and_call_original
+    expect_any_instance_of(RHDL::Codegen::CIRCT::Design).not_to receive(:flat)
+    ir = RHDL::Codegen::Netlist::Lower.from_components(design)
+    expect(design.bytecode).to eq(original)
+    expect(design.operations.map(&:name)).to include('comb.add')
+    expect(ir.gates.map(&:type).uniq - %i[not and buf const]).to be_empty
+    expect(ir.gates.map(&:type)).to include(:and, :not)
+    expect(ir.dffs.size).to eq(4)
+    saved = RHDL::Codegen::Netlist::IR.from_json(ir.to_json)
+    sim = RHDL::Sim::Native::Netlist::RubySimulator.new(saved, lanes: 1)
+    (0..15).to_a.product((0..15).to_a).each do |a, b|
+      sim.poke('adder.a', [a])
+      sim.poke('adder.b', [b])
+      sim.tick
+      expect(Array(sim.peek('adder.sum')).each_with_index.sum { |bit, i| (bit & 1) << i }).to eq((a + b) & 15)
+    end
+  end
+
   it 'uses actual operations even for subclasses of a built-in gate' do
     sim = simulator(RHDL::SpecFixtures::ModifiedAndGate.new('dut'))
     sim.poke('dut.a0', 1)
