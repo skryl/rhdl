@@ -31,9 +31,11 @@ RSpec.describe RHDL::HDL::CPU::CPU do
       ir = RHDL::HDL::CPU::CPU.to_flat_circt_nodes
       expect(ir).to be_a(RHDL::Codegen::CIRCT::IR::ModuleOp)
 
-      # Check ports exist (port names are symbols)
-      port_names = ir.ports.map(&:name)
-      expect(port_names).to include(:clk, :rst, :mem_data_in, :mem_addr, :halted)
+      ports = ir.ports.to_h { |port| [port.name, [port.direction, port.width]] }
+      expect(ports).to include(
+        'clk' => [:in, 1], 'rst' => [:in, 1], 'mem_data_in' => [:in, 8],
+        'mem_addr' => [:out, 16], 'halted' => [:out, 1]
+      )
     end
 
     it 'generates valid Verilog' do

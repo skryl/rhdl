@@ -8,7 +8,7 @@ RSpec.describe 'SPARC64 LSU qctl1 request wiring', timeout: 480 do
   let(:component) { imported_component('lsu_qctl1') }
   let(:instances) { component._instance_defs.to_h { |inst| [inst[:name], inst] } }
   let(:nodes) { component.to_circt_nodes }
-  let(:inputs) { typed_instance_inputs(nodes) }
+  let(:bindings) { typed_instance_ports(nodes) }
   let(:drivers) { nodes.assigns.to_h { |assign| [assign.target.to_sym, assign.expr] } }
 
   def buffer_pins(name)
@@ -27,7 +27,7 @@ RSpec.describe 'SPARC64 LSU qctl1 request wiring', timeout: 480 do
     expect(atom.fetch(:a)).to eq(instances.fetch(:ff_spc_pcx_atom_pq)[:connections].fetch(:q))
     expect(drivers.fetch(:spc_pcx_atom_pq).name.to_sym).to eq(atom.fetch(:z))
 
-    request = instances.fetch(:rq_stgpq)[:connections].fetch(:q)
+    request = bindings.fetch(:rq_stgpq).fetch(:q).to_sym
     bits = drivers.fetch(:spc_pcx_req_pq).parts.reverse
     expect(bits.size).to eq(5)
     bits.each_with_index do |bit, index|
@@ -36,7 +36,7 @@ RSpec.describe 'SPARC64 LSU qctl1 request wiring', timeout: 480 do
       expect(bit.name.to_sym).to eq(buffer_pins(output).fetch(:z))
       buffer_pins(internal)
       [output, internal].each do |name|
-        slice = inputs.fetch(name).fetch(:a)
+        slice = bindings.fetch(name).fetch(:a)
         expect(slice.base.name.to_sym).to eq(request)
         expect(slice.range).to eq(index..index)
       end

@@ -365,10 +365,9 @@ module Sparc64UnitSupport
 
     # MLIR can inline the assignments to Ruby bridge wires. Inspect the
     # verified hw.instance operands, which also cover unnamed expressions.
-    def typed_instance_inputs(mod)
+    def typed_instance_ports(mod)
       mod.instances.to_h do |instance|
-        inputs = instance.connections.select { |connection| connection.direction == :in }
-        [instance.name.to_sym, inputs.to_h { |connection| [connection.port_name.to_sym, connection.signal] }]
+        [instance.name.to_sym, instance.connections.to_h { |connection| [connection.port_name.to_sym, connection.signal] }]
       end
     end
 
