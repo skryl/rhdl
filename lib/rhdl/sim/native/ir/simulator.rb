@@ -329,14 +329,14 @@ module RHDL
           end
         end
 
-        # @param ir_json [String] JSON representation of the IR
+        # @param ir_json [Object] Verified design, MLIR, saved plan or legacy JSON.
         # @param backend [Symbol] :interpreter, :jit, :compiler, or :auto
-        # @param input_format [Symbol, nil] :circt (nil => backend default/env)
+        # @param input_format [Symbol, nil] :plan, :mlir, :circt (legacy JSON) or :auto.
         # @param sub_cycles [Integer] Number of sub-cycles per CPU cycle (default: 14)
         # @param skip_signal_widths [Boolean] Compatibility keyword. Widths are now
         #   queried lazily from the native design, without parsing the input again.
-        # @param retain_ir_json [Boolean] Keep the full input JSON string available via
-        #   `ir_json` after native simulator creation. Disable for large one-shot inputs.
+        # @param retain_ir_json [Boolean] Keep the source or plan bytes after
+        #   opening the runtime. Disable for large one-shot inputs.
         # @param trim_batched_gameboy_state [Boolean] Drop compiler-side runtime/IR
         #   bookkeeping that the Game Boy batched runner does not use. Only applies
         #   to compiler-backed Game Boy simulators.

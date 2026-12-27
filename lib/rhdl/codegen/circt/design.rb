@@ -51,9 +51,8 @@ module RHDL
           end
         end
 
-        # Public native consumers also accept typed nodes produced by imports
-        # and by hand. Verify these once as a complete translation unit before
-        # deriving the single module that the native ABI executes.
+        # The explicit JSON exporter still accepts hand-built node packages.
+        # Select and project them through the same verified module as a design.
         def self.runtime_module(input)
           return input.flat if input.is_a?(self)
           return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
@@ -69,8 +68,7 @@ module RHDL
           root = root_module(modules)
           raise ArgumentError, 'Expected a single top module in CIRCT package' unless root
 
-          Verifier.verify!(MLIR.generate(modules))
-          root.instances.empty? ? root : Flatten.to_flat_module(modules, top: root.name)
+          from_mlir(MLIR.generate(modules), top: root.name).flat
         end
 
         def self.root_module(modules)

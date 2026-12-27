@@ -9,7 +9,80 @@ permissions:
   contents: read
 
 jobs:
-  projection:
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: projection
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{flatten,design,verified_module,runtime_json,memory_parity}_spec.rb spec/rhdl/sim/native/ir/{ir_simulator_input_format,circt_hierarchy_flatten_runtime,plan}_spec.rb
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
+
+  cache-signals:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,5 +95,25 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Verify legacy package projection against the typed hierarchy
-        run: bundle exec rspec spec/rhdl/codegen/circt/{flatten,design,verified_module,runtime_json}_spec.rb --format documentation
+      - name: Inspect the verified cache ports and probes
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive examples/ao486/reference
+          cat > "$RUNNER_TEMP/signals_spec.rb" <<'RUBY'
+          require 'spec_helper'
+          require_relative File.join(Dir.pwd, 'spec/support/ao486/runtime_import_session')
+          RSpec.describe 'Cache probe checks', timeout: 480 do
+            it 'describes the exported probe names' do
+              session = AO486UnitSupport::RuntimeImportSession.current
+              klass = session.module_record('l1_icache').component_class
+              [false, true].each do |fresh|
+                design = klass.to_circt_design(top_name: 'l1_icache', fresh: fresh)
+                flat = design.flat
+                puts "AO#{fresh} regs=#{flat.regs.map(&:name).inspect[0,1400]}"
+                puts "AO#{fresh} writes=#{flat.processes.flat_map(&:statements).map{|s| s.target if s.respond_to?(:target)}.inspect[0,1300]}"
+                p flat.assigns.filter_map { |a| [a.target, a.expr.respond_to?(:name) ? a.expr.name : a.expr.class.name] if /empty|state|burstleft|hold|addr_q/.match?(a.target.to_s) }.take(45)
+              end
+            end
+          end
+          RUBY
+          INCLUDE_SLOW_TESTS=1 bundle exec rspec "$RUNNER_TEMP/signals_spec.rb" --format documentation
