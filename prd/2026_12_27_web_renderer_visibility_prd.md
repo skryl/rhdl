@@ -47,6 +47,17 @@ This work complements the separate simulator worker plan in
   frames. **Green** Draw on new watch samples, VCD input, theme or size
   changes and first visibility. Exit when a paused waveform stays idle but
   displays the next sample or trace reset, even if the tab has been hidden.
+- [x] 6. Avoid filtering the full dashboard on signal updates.
+  **Red** Measure 18 live browser frames with the same simulation and the
+  panel backdrop blur alternately enabled and disabled. Check the computed
+  panel style in Chromium. **Green** Remove the repeated filter while keeping
+  the themed backgrounds. Exit when the other panels avoid the same full
+  dashboard effect as Game Boy I/O and navigation and interaction still pass.
+- [x] 7. Recheck asynchronous editor resizes after the faster panel change.
+  **Red** Reproduce a hidden Vim canvas reset and the resulting 49 draw
+  calls after changing viewport size on Signals. **Green** Keep the last
+  nonzero editor geometry while hidden. Exit when the same test sees no
+  hidden Vim draws and the canvas is sized correctly on reopening.
 
 ## Results
 
@@ -54,7 +65,7 @@ The new browser probe caught 1,035 hidden waveform canvas operations in
 15 animation frames with tracing off. With tracing on the hidden watch table
 also rendered 15 times. After switching through all tabs, both runs recorded
 zero hidden canvas operations and table renders. The schematic, component
-inspector, memory, and Vim views already stopped drawing while hidden.
+inspector and memory views already stopped drawing while hidden.
 The Ghostty views and p5 loops needed explicit visibility handling.
 
 With the schematic tab open on Game Boy and capture off, a second profile
@@ -72,8 +83,13 @@ in 15 animation frames. The same interval now produces zero. Each of a
 theme change, viewport resize, clear and manual step repainted the paused
 waveform. The Chromium check waits for Vim to finish its first asynchronous
 paint before measuring the hidden editor. A separate Game Boy run found
-one late Vim startup paint after navigation and no recurring hidden editor
-draws across 540 further animation frames.
+one late Vim paint after navigation and no recurring hidden editor
+draws across 540 further animation frames. Removing the shell backdrop
+filter exposed a delayed resize behind that single paint. With the
+old handler, resizing the page could set the hidden canvas to 0 × 0.
+The editor now observes the canvas dimensions and resizes its buffer
+only when visible. Chromium checks that the buffer survives a resize
+on Signals, then matches the displayed dimensions on reopening.
 
 Run these checks in `web/` after generating fixtures and installing Chromium.
 
@@ -112,6 +128,29 @@ also varied between runs. In a separate instrumented check of 84 frames plus
 warm-up, the hidden text draw count fell from 24,073 to zero. The visible
 Game Boy canvas continued updating. For performance of the later full-frame
 worker, see [Game Boy timing](2026_12_27_gameboy_native_clock_prd.md).
+
+### Visible panel cost
+
+The I/O view of the Game Boy already suppressed the shell's backdrop
+blur. Chromium still filtered the controls and main panel on other tabs.
+A separate profile on Verilator with tracing disabled, a 1620 × 1260
+viewport and software rendering measured the mean time between animation
+callbacks. Each tab ran with blur on, off, off, then on. Each run measured
+18 intervals after five warm-up callbacks. Only the CSS backdrop filter
+changed within each comparison.
+
+| Active tab | With blur (ms) | Without blur (ms) |
+| --- | ---: | ---: |
+| Components | 97.9 | 20.9 |
+| VCD + Signals | 96.4 | 17.3 |
+| Schematic | 101.0 | 17.4 |
+| Memory | 122.0 | 19.4 |
+| Editor | 168.8 | 19.2 |
+
+These are UI callback intervals on a shared host. Simulated clock speed
+and the number of completed game frames varied independently. The
+regression check verifies the computed dashboard styles and live signals
+in Chromium to avoid imposing a host-dependent speed threshold in CI.
 
 ## Acceptance criteria
 

@@ -138,6 +138,13 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await expectRepaint(() => page.click('#stepBtn'));
   await page.click('#runBtn');
   const inspector = await samplePanel(page, 'componentTab');
+  // Blurring both full-size panel backdrops on each signal update can
+  // dominate the visible component renderer on software compositors.
+  const filters = await page.locator('.app-shell > .panel').evaluateAll(
+    panels => panels.map(panel => getComputedStyle(panel).backdropFilter)
+  );
+  assert.ok(filters.length > 0);
+  assert.ok(filters.every(value => value === 'none'), 'dashboard backdrop filters: ' + filters);
   const graph = await samplePanel(page, 'componentGraphTab');
   await page.click('#traceStopBtn');
   assert.ok(inspector['componentTab:render:componentSignalBody'] > 0, 'live inspector values');
@@ -150,6 +157,9 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   assert.ok(tracing['ioTab:render:apple2DebugBody'] > 0);
   assert.equal(signals.ioTab || 0, 0, 'hidden I/O canvas painted');
   assert.equal(signals['ioTab:render:apple2DebugBody'] || 0, 0, 'hidden I/O debug table rendered');
+  const vimSize = await page.locator('#editorVimCanvas').evaluate((canvas: HTMLCanvasElement) =>
+    [canvas.width, canvas.height]);
+  assert.ok(vimSize.every(size => size > 0), 'hidden Vim canvas was resized to zero');
   for (const sample of [signals, paused, inspector, graph]) {
     assert.equal(sample.editorTab || 0, 0, 'hidden editor canvas painted');
   }
@@ -170,5 +180,12 @@ test('hidden panels stop rendering during live simulation and resume on demand',
     await page.click('[data-tab="' + tab + '"]');
     await page.waitForFunction(id => window.rendererCounts[id] > 0, tab);
   }
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('#editorVimCanvas')!;
+    const bounds = canvas.getBoundingClientRect();
+    return bounds.width > 0 && bounds.height > 0
+      && Math.abs(bounds.width * devicePixelRatio - canvas.width) < 1
+      && Math.abs(bounds.height * devicePixelRatio - canvas.height) < 1;
+  });
   assert.deepEqual(errors, []);
 });

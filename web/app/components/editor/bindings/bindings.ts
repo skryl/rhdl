@@ -486,9 +486,13 @@ export function bindEditorBindings({
   // Vim measures its canvas and scrolls it during startup. A hidden tab has
   // zero area, so creating the worker there makes its first drawImage fail.
   let vimLoading = false;
+  let resizeVim: (() => void) | undefined;
   const visible = () => dom.editorVimCanvas?.clientWidth > 0 && dom.editorVimCanvas?.clientHeight > 0;
   const observer = windowRef?.ResizeObserver && dom.editorVimCanvas
-    ? new windowRef.ResizeObserver(() => { void startVim(); })
+    ? new windowRef.ResizeObserver(() => {
+      if (resizeVim) resizeVim();
+      else void startVim();
+    })
     : null;
 
   async function startVim() {
@@ -528,6 +532,25 @@ export function bindEditorBindings({
         resolveVimExport(fullpath, contents);
       };
       vim.onVimInit = () => {
+        // The packaged Vim resizer waits 500 ms after a window resize.
+        // By then a tab change can shrink its canvas to 0 × 0. Use the
+        // element's actual size and keep the last buffer while hidden.
+        const resizer = vim.screen?.resizer;
+        if (observer && resizer?.onVimExit && resizer.doResize) {
+          resizer.onVimExit(); // Unregister only the window resize listener.
+          if (disposed) return;
+          const canvas = dom.editorVimCanvas;
+          resizeVim = () => {
+            const { width, height } = canvas.getBoundingClientRect();
+            if (!width || !height) return;
+            const scale = windowRef.devicePixelRatio || 1;
+            if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
+              resizer.doResize();
+            }
+          };
+          observer.observe(canvas);
+          listeners.on(windowRef, 'resize', resizeVim);
+        }
         setEditorStatus(dom, 'vim.wasm ready', 'ok');
       };
       vim.start({

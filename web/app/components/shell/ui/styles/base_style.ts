@@ -246,20 +246,15 @@ export const SHELL_BASE_STYLE = String.raw`
     display: none;
   }
 
+  /* Keep this gradient independent of the backdrop. Filtering both full
+     panels on every signal update stalls software rendering on all tabs. */
   .panel {
     background: linear-gradient(180deg, rgba(13, 27, 45, 0.95), rgba(7, 14, 23, 0.98));
     border: 1px solid var(--line);
     border-radius: 14px;
-    backdrop-filter: blur(3px);
   }
 
-  /* The LCD updates independently of the static backdrop. Re-filtering
-     both full-size panels on every dot batch dominates software rendering. */
-  .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) > .panel {
-    backdrop-filter: none;
-    contain: layout paint;
-  }
-
+  .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) > .panel,
   #ioTab.active > #gameboyPanel:not([hidden]),
   #ioTab.active > #gameboyPanel:not([hidden]) + .io-layout {
     contain: layout paint;
