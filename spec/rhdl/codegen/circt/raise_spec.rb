@@ -796,6 +796,34 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
   end
 
   describe '.to_components' do
+    it 'raises text and bytecode from typed operations with the legacy assembly reader disabled' do
+      text = <<~MLIR
+        hw.module @increment(in %x: i8, out y: i8) {
+          %one = hw.constant 1 : i8
+          %sum = comb.add %x, %one : i8
+          hw.output %sum : i8
+        }
+      MLIR
+      bytecode = RHDL::Codegen::CIRCT::Design.from_mlir(text).bytecode
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      [text, bytecode].each do |input|
+        result = RHDL::Codegen.raise_circt_components(input, top: 'increment', strict: true)
+        expect(result).to be_success
+        component = result.components.fetch('increment')
+        expect(component.to_circt_design(fresh: true).operations.map(&:name)).to include('comb.add')
+        dut = component.new('dut')
+        dut.set_input(:x, 255)
+        dut.propagate
+        expect(dut.get_output(:y)).to eq(0)
+      end
+    end
+
+    it 'keeps pre-profile arrow signatures available to existing Ruby source generators' do
+      result = described_class.to_sources(simple_mlir, strict: true)
+      expect(result).to be_success
+      expect(result.sources.keys).to eq(['simple'])
+    end
+
     it 'raises a verified design or import result instead of returning an empty success' do
       text = <<~MLIR
         hw.module @increment(in %x: i8, out y: i8) {
