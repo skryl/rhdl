@@ -8,7 +8,7 @@ The SPARC64 IR compiler path is no longer blocked on silent runtime-only fallbac
 
 Fresh measurements on March 19, 2026 from the current local SPARC64 artifacts:
 
-1. The importer-produced runtime JSON at [tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json](/Users/skryl/Dev/rhdl/codex-circt/tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json) is `273,916,660` bytes.
+1. The importer-produced runtime JSON at `tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json` is `273,916,660` bytes.
 2. That payload contains `56,898` nets, `6,581` regs, `1,786,483` pooled exprs, and `56,904` assigns.
 3. `56,552 / 56,904` assigns are direct-like forwards (`signal`, `signal_index`, or `expr_ref`), which means alias transport dominates the assign table.
 4. Expr kind concentration is heavily skewed toward repeated structural forms:
@@ -16,7 +16,7 @@ Fresh measurements on March 19, 2026 from the current local SPARC64 artifacts:
    - `321,784` concat
    - `94,710` slice
    - `64,726` mux
-5. The current generated Rust compiler unit at [rhdl_ir_b68101d1d02924c7.90415_1773934661788810000.rs](/var/folders/fx/2jqq5cks33g297zlybsqw6c40000gn/T/rhdl_cache/rhdl_ir_b68101d1d02924c7.90415_1773934661788810000.rs) is `87,018,125` bytes and `544,408` lines.
+5. The current generated Rust compiler unit at `rhdl_ir_b68101d1d02924c7.90415_1773934661788810000.rs` is `87,018,125` bytes and `544,408` lines.
 6. That Rust file still contains `36,237` direct copy stores and `5,452` repeated `wide_slice_u128(wide_load_signal(...))` patterns.
 
 These measurements show two distinct cost centers:
@@ -134,7 +134,7 @@ These measurements show two distinct cost centers:
    - `bundle exec rspec spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb --example 'uses a compact helper for repeated 256-bit concat patterns on the compiler backend'`
    - result: `1 example, 1 failure`
    - failure: generated code had `0` `wide_repeat_pattern(...)` hits
-3. Green change landed in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/sim/native/ir/ir_compiler/src/core.rs):
+3. Green change landed in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs):
    - generated Rust support code now includes `wide_repeat_pattern(...)`
    - repeated wide concat roots now lower through that helper instead of always emitting inline shift/or ladders
 4. Focused validation is green:
@@ -147,7 +147,7 @@ These measurements show two distinct cost centers:
    - Red signals captured first:
      - `bundle exec rspec spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb --example 'collapses non-hierarchical alias chains during compact dump export'`
      - `bundle exec rspec spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb --example 'pools repeated concat parts through expr_ref in compact dump export'`
-   - Green changes landed in [lib/rhdl/codegen/circt/runtime_json.rb](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/codegen/circt/runtime_json.rb):
+   - Green changes landed in [lib/rhdl/codegen/circt/runtime_json.rb](../lib/rhdl/codegen/circt/runtime_json.rb):
      - compact runtime export now collapses safe non-hierarchical signal alias chains during normalization
      - repeated concat roots can now pool a single repeated part through compact `expr_ref` reuse
    - Focused validation is green in the requested native-IR test area:
@@ -155,21 +155,21 @@ These measurements show two distinct cost centers:
      - result: `28 examples, 0 failures`
    - One follow-up regression surfaced during the move:
      - streamed compact export in `dump_to_io` was missing the new repeat-key cache
-     - fixed in [lib/rhdl/codegen/circt/runtime_json.rb](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/codegen/circt/runtime_json.rb), covered by `streams the same repeated-concat compact payload through dump_to_io` in [spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb](/Users/skryl/Dev/rhdl/codex-circt/spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb)
+     - fixed in [lib/rhdl/codegen/circt/runtime_json.rb](../lib/rhdl/codegen/circt/runtime_json.rb), covered by `streams the same repeated-concat compact payload through dump_to_io` in [spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb](../spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb)
 7. Phase 4 is green on March 19, 2026.
    - Focused SPARC64 compile-path validation is green:
      - `bundle exec rspec spec/examples/sparc64/runners/ir_runner_spec.rb spec/examples/sparc64/runners/headless_runner_spec.rb --order defined`
      - result: `28 examples, 0 failures`
    - Real compiler artifact measurement on the cached SPARC64 runtime JSON:
      - `cargo run --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release --bin aot_codegen -- tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json tmp/phase4/s1_top.from_baseline_runtime.rs`
-     - result: [tmp/phase4/s1_top.from_baseline_runtime.rs](/Users/skryl/Dev/rhdl/codex-circt/tmp/phase4/s1_top.from_baseline_runtime.rs) is `53,910,178` bytes and `145,152` lines
+     - result: `tmp/phase4/s1_top.from_baseline_runtime.rs` is `53,910,178` bytes and `145,152` lines
    - Export-side replay measurement on the same real SPARC64 runtime artifact:
      - `ruby tmp/phase4/optimize_runtime_json_proxy.rb`
      - baseline JSON: `273,916,660` bytes, `1,786,483` exprs, `1,801` repeated-concat-ref roots
      - optimized proxy JSON: `273,612,461` bytes, `1,786,929` exprs, `2,341` repeated-concat-ref roots
    - Real compiler artifact measurement on the optimized proxy JSON:
      - `cargo run --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release --bin aot_codegen -- tmp/phase4/s1_top.optimized_proxy.runtime.json tmp/phase4/s1_top.from_optimized_proxy.rs`
-     - result: [tmp/phase4/s1_top.from_optimized_proxy.rs](/Users/skryl/Dev/rhdl/codex-circt/tmp/phase4/s1_top.from_optimized_proxy.rs) is `53,917,571` bytes and `145,720` lines
+     - result: `tmp/phase4/s1_top.from_optimized_proxy.rs` is `53,917,571` bytes and `145,720` lines
    - Net outcome:
      - the compiler-side repeated-concat work reduced the real SPARC64 generated Rust artifact from the original `87,018,125` byte baseline in this PRD down to `53,910,178` bytes
      - the export-side repeated-concat pooling reduced the real SPARC64 JSON payload by `304,199` bytes on the cached artifact replay path

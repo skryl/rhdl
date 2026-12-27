@@ -8,8 +8,8 @@ The first SPARC64 source-size optimization pass reduced the generated Rust artif
 
 Fresh local measurements on March 19, 2026 from the current real SPARC64 artifact set:
 
-1. The cached runtime JSON at [tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json](/Users/skryl/Dev/rhdl/codex-circt/tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json) is `273,916,660` bytes.
-2. The generated Rust artifact from that JSON at [tmp/phase4/s1_top.from_baseline_runtime.rs](/Users/skryl/Dev/rhdl/codex-circt/tmp/phase4/s1_top.from_baseline_runtime.rs) is `53,910,178` bytes and `145,152` lines.
+1. The cached runtime JSON at `tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json` is `273,916,660` bytes.
+2. The generated Rust artifact from that JSON at `tmp/phase4/s1_top.from_baseline_runtime.rs` is `53,910,178` bytes and `145,152` lines.
 3. That Rust file still contains `14,592` `wide_load_signal(` calls and `14,122` `wide_slice_u128(wide_load_signal(...))` patterns.
 4. The runtime JSON still contains `56,552 / 56,904` direct-like assigns (`signal`, `signal_index`, or `expr_ref`), so alias/copy transport still dominates the assign table.
 5. Enabling compact export hoisting on the real SPARC64 tree was experimentally impractical: the probe process reached roughly `9.5 GB` RSS after `1:47` with no output file written.
@@ -40,7 +40,7 @@ These measurements show the next useful work is compiler-side reuse of repeated 
 
 #### Green
 
-1. Add chunk-local temp reuse for repeated wide signal loads and repeated wide-signal slice extraction in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
+1. Add chunk-local temp reuse for repeated wide signal loads and repeated wide-signal slice extraction in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
 2. Reuse only for resolved `Signal` / `SignalIndex` wide bases and only within the current emitted evaluate chunk/function.
 3. Keep all existing overwide compiler probes green.
 
@@ -58,7 +58,7 @@ These measurements show the next useful work is compiler-side reuse of repeated 
 
 #### Green
 
-1. Materialize reused wide `expr_ref` trees into temps using the existing `expr_ref_use_counts` / `expr_ref_complexities` infrastructure in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
+1. Materialize reused wide `expr_ref` trees into temps using the existing `expr_ref_use_counts` / `expr_ref_complexities` infrastructure in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
 2. Apply this only to wide expressions (`>128` bits), keeping narrow behavior unchanged.
 3. Keep all existing overwide compiler probes green.
 
@@ -76,7 +76,7 @@ These measurements show the next useful work is compiler-side reuse of repeated 
 
 #### Green
 
-1. Extend compact runtime JSON serialization in [lib/rhdl/codegen/circt/runtime_json.rb](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/codegen/circt/runtime_json.rb) to structurally pool identical `Slice`, `Resize`, `BinaryOp`, and `Mux` subtrees without introducing hoisting, new nets, or schema changes.
+1. Extend compact runtime JSON serialization in [lib/rhdl/codegen/circt/runtime_json.rb](../lib/rhdl/codegen/circt/runtime_json.rb) to structurally pool identical `Slice`, `Resize`, `BinaryOp`, and `Mux` subtrees without introducing hoisting, new nets, or schema changes.
 2. Keep `dump` / `dump_to_io` parity intact.
 3. Land this phase only if it reduces real SPARC64 JSON size and does not regress generated Rust size on the cached SPARC64 artifact.
 
@@ -125,14 +125,14 @@ These measurements show the next useful work is compiler-side reuse of repeated 
 
 Red:
 
-1. Added `reuses a single wide signal load across repeated 256-bit slices on the compiler backend` to [spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb](/Users/skryl/Dev/rhdl/codex-circt/spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb).
+1. Added `reuses a single wide signal load across repeated 256-bit slices on the compiler backend` to [spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb](../spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb).
 2. Initial red after rebuilding the native crate:
    - `bundle exec rspec spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb --example 'reuses a single wide signal load across repeated 256-bit slices on the compiler backend' --format documentation`
    - failure: `wide_load_signal` count `4`, `wide_slice_u128(wide_load_signal(...))` count `4`
 
 Green:
 
-1. Added chunk-local wide signal load and wide slice temp reuse in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
+1. Added chunk-local wide signal load and wide slice temp reuse in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
 2. Verified:
    - `cargo build --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release`
    - `bundle exec rspec spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb --order defined`
@@ -143,7 +143,7 @@ Real SPARC64 artifact measurement:
 1. Command:
    - `cargo run --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release --bin aot_codegen -- tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json tmp/phase_follow_on/phase1_s1_top.rs`
 2. Result:
-   - [tmp/phase_follow_on/phase1_s1_top.rs](/Users/skryl/Dev/rhdl/codex-circt/tmp/phase_follow_on/phase1_s1_top.rs) is `53,632,235` bytes and `149,814` lines
+   - `tmp/phase_follow_on/phase1_s1_top.rs` is `53,632,235` bytes and `149,814` lines
    - `wide_load_signal(` count: `376`
    - `wide_slice_u128(wide_load_signal(...))` count: `0`
 
@@ -151,14 +151,14 @@ Real SPARC64 artifact measurement:
 
 Red:
 
-1. Added `materializes reused wide expr_ref trees once on the compiler backend` to [spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb](/Users/skryl/Dev/rhdl/codex-circt/spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb).
+1. Added `materializes reused wide expr_ref trees once on the compiler backend` to [spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb](../spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb).
 2. Red command:
    - `bundle exec rspec spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb --example 'materializes reused wide expr_ref trees once on the compiler backend' --format documentation`
    - failure: `wide_repeat_pattern(` count `5` instead of `2`
 
 Green:
 
-1. Fixed wide `ExprRef` dispatch and added wide expr-ref temp materialization in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
+1. Fixed wide `ExprRef` dispatch and added wide expr-ref temp materialization in [lib/rhdl/sim/native/ir/ir_compiler/src/core.rs](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs).
 2. Verified:
    - `cargo build --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release`
    - `bundle exec rspec spec/rhdl/sim/native/ir/ir_compiler_overwide_runtime_only_spec.rb --order defined`
@@ -169,7 +169,7 @@ Real SPARC64 artifact measurement:
 1. Command:
    - `cargo run --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml --release --bin aot_codegen -- tmp/sparc64_import_trees/e98520f9592d987ce1f35db1a4a78d003041d0a343d12d7dd157069f264418db/s1_top.runtime.json tmp/phase_follow_on/phase2_s1_top.rs`
 2. Result:
-   - [tmp/phase_follow_on/phase2_s1_top.rs](/Users/skryl/Dev/rhdl/codex-circt/tmp/phase_follow_on/phase2_s1_top.rs) is `53,000,371` bytes and `143,825` lines
+   - `tmp/phase_follow_on/phase2_s1_top.rs` is `53,000,371` bytes and `143,825` lines
    - `wide_load_signal(` count: `376`
    - `wide_slice_u128(wide_load_signal(...))` count: `0`
 
@@ -177,14 +177,14 @@ Real SPARC64 artifact measurement:
 
 Red:
 
-1. Added `pools repeated slice, binary, mux, and resize trees through shared expr_ref ids in compact dump export` to [spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb](/Users/skryl/Dev/rhdl/codex-circt/spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb).
+1. Added `pools repeated slice, binary, mux, and resize trees through shared expr_ref ids in compact dump export` to [spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb](../spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb).
 2. Red command:
    - `bundle exec rspec spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb --example 'pools repeated slice, binary, mux, and resize trees through shared expr_ref ids in compact dump export' --format documentation`
    - failure: all repeated pairs serialized to different `expr_ref` ids
 
 Green:
 
-1. Added hoist-free structural pooling for `Slice`, `Resize`, `BinaryOp`, and `Mux` in compact serialization in [lib/rhdl/codegen/circt/runtime_json.rb](/Users/skryl/Dev/rhdl/codex-circt/lib/rhdl/codegen/circt/runtime_json.rb).
+1. Added hoist-free structural pooling for `Slice`, `Resize`, `BinaryOp`, and `Mux` in compact serialization in [lib/rhdl/codegen/circt/runtime_json.rb](../lib/rhdl/codegen/circt/runtime_json.rb).
 2. Verified:
    - `bundle exec rspec spec/rhdl/sim/native/ir/runtime_json_compaction_spec.rb --example 'pools repeated slice, binary, mux, and resize trees through shared expr_ref ids in compact dump export' --format documentation`
    - result: `1 example, 0 failures`
