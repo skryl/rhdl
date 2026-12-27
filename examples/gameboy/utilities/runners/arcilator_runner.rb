@@ -1028,9 +1028,9 @@ module RHDL
         def build_wrapped_core_mlir!(mlir_path:)
           source = File.read(core_mlir_path)
           design = RHDL::Codegen::CIRCT::Design.from_mlir(source, top: imported_core_top_name) do |imported|
-            children = { gb_core: imported.top }
+            children = { gb_core: imported.definitions.fetch(imported.top_name) }
             if import_wrapper_info['uses_imported_speedcontrol']
-              children[:speed_ctrl] = imported.modules.find { |mod| mod.name.to_s == 'speedcontrol' }
+              children[:speed_ctrl] = imported.definitions['speedcontrol']
               raise ArgumentError, 'Missing speedcontrol in saved Game Boy core' unless children[:speed_ctrl]
             end
             rhdl_component_class.build_circt_module(top_name: wrapper_module_name, children: children)

@@ -307,6 +307,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           hw.module @gb(in %ce: i1, out active: i1) {
             hw.output %ce : i1
           }
+          hw.module @unrelated() { hw.output }
           hw.module @speedcontrol(in %clk: i1, out ce: i1) {
             hw.output %clk : i1
           }
@@ -341,7 +342,10 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         ).and_call_original
 
         path = runner.send(:build_wrapped_core_mlir!, mlir_path: File.join(dir, 'wrapped.mlir'))
-        expect(File.read(path)).to include('hw.instance "speed_ctrl" @speedcontrol', 'hw.instance "gb_core" @gb')
+        linked = RHDL::Codegen::CIRCT::Design.from_mlir(File.read(path), top: 'gameboy')
+        expect(linked.mlir).to include('hw.instance "speed_ctrl" @speedcontrol', 'hw.instance "gb_core" @gb')
+        expect(linked.hierarchy.keys).to contain_exactly('gb', 'speedcontrol', 'gameboy')
+        expect(linked.runtime_mlir).not_to include('@unrelated')
       end
     end
   end

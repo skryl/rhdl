@@ -112,10 +112,19 @@ module RHDL
             raise ArgumentError, "Wrapper must instantiate imported top #{top_name}"
           end
 
-          lookup = MLIR.build_module_lookup(modules)
-          stubs = wrapper.instances.map { |inst| inst.module_name.to_s }.uniq.map do |name|
-            MLIR::ModuleEmitter.new(lookup.fetch(name)).declaration
+          # A board can also bind a sibling definition in the translation
+          # unit. Build its stub from the verified interface without lowering
+          # the implementation or pulling unrelated roots into the model.
+          declarations = wrapper.instances.map { |inst| inst.module_name.to_s }.uniq.map do |name|
+            child = definitions.fetch(name) { raise ArgumentError, "Unknown wrapper dependency #{name}" }
+            ports = child.ports.map do |port|
+              IR::Port.new(name: port.name, direction: port.direction, width: port.width)
+            end
+            IR::ModuleOp.new(name: name, ports: ports, nets: [], regs: [], assigns: [], processes: [],
+                             parameters: child.attributes.fetch('parameters', {}))
           end
+          lookup = MLIR.build_module_lookup(declarations)
+          stubs = declarations.map { |mod| MLIR::ModuleEmitter.new(mod).declaration }
           sources = @source_files.dup
           body = MLIR.generate_module(wrapper, module_lookup: lookup, sources: sources)
           linked = Host.link_wrapper(bytecode, (stubs << body).join("\n"))
