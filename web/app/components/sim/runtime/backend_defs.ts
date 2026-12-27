@@ -31,6 +31,7 @@ export const BACKEND_DEFS = {
   },
   arcilator: {
     id: 'arcilator',
+    sampledPins: true,
     label: 'Arcilator (CIRCT)',
     wasmPath: './assets/pkg/apple2_arcilator.wasm',
     corePrefix: 'sim',
@@ -41,6 +42,7 @@ export const BACKEND_DEFS = {
   },
   verilator: {
     id: 'verilator',
+    sampledPins: true,
     label: 'Verilator',
     wasmPath: './assets/pkg/apple2_verilator.wasm',
     corePrefix: 'sim',

@@ -1,4 +1,5 @@
 import { getBackendDef } from './backend_defs';
+import { SampledPinTrace } from './sampled_pin_trace';
 
 const SIM_CAP_SIGNAL_INDEX = 1 << 0;
 const SIM_CAP_FORCED_CLOCK = 1 << 1;
@@ -104,6 +105,7 @@ export class WasmIrSimulator {
   // after an intervening debugger write, reset, explicit step or ROM load.
   revision = 0;
   mediaRevision = 0;
+  private readonly pinTrace?: SampledPinTrace;
 
   [key: string]: Unsafe;
 
@@ -150,6 +152,11 @@ export class WasmIrSimulator {
       }
 
       this.features = this.readCoreFeatures();
+      if (this.backend.sampledPins) {
+        this.pinTrace = new SampledPinTrace(this, irJson);
+        this.features.sampledPins = true;
+        this.features.hasLiveTrace = true;
+      }
 
       if (this.features.requiresCompile) {
         const compileErrOut = this.alloc(4);
@@ -487,10 +494,12 @@ export class WasmIrSimulator {
   }
 
   trace_enabled() {
+    if (this.pinTrace) return this.pinTrace.enabled;
     return this.simTrace(SIM_TRACE_ENABLED).value !== 0;
   }
 
   trace_capture() {
+    if (this.pinTrace) return this.pinTrace.capture();
     this.simTrace(SIM_TRACE_CAPTURE);
   }
 
@@ -623,35 +632,43 @@ export class WasmIrSimulator {
   }
 
   trace_start() {
+    if (this.pinTrace) return this.pinTrace.start();
     this.traceSnapshot = '';
     return this.simTrace(SIM_TRACE_START).ok;
   }
 
   trace_start_streaming(path: Unsafe) {
+    if (this.pinTrace) return false;
     return this.simTrace(SIM_TRACE_START_STREAMING, path).ok;
   }
 
   trace_stop() {
+    if (this.pinTrace) return this.pinTrace.stop();
     this.simTrace(SIM_TRACE_STOP);
   }
 
   trace_add_signal(name: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.add(name);
     return this.simTrace(SIM_TRACE_ADD_SIGNAL, name).ok;
   }
 
   trace_add_signals_matching(pattern: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.addMatching(pattern);
     return this.simTrace(SIM_TRACE_ADD_SIGNALS_MATCHING, pattern).value | 0;
   }
 
   trace_all_signals() {
+    if (this.pinTrace) return this.pinTrace.addMatching('');
     this.simTrace(SIM_TRACE_ALL_SIGNALS);
   }
 
   trace_clear_signals() {
+    if (this.pinTrace) return this.pinTrace.clearSignals();
     this.simTrace(SIM_TRACE_CLEAR_SIGNALS);
   }
 
   trace_take_live_vcd() {
+    if (this.pinTrace) return this.pinTrace.takeLive();
     const chunk = this.simBlob(SIM_BLOB_TRACE_TAKE_LIVE_VCD);
     if (chunk) {
       return chunk;
@@ -671,27 +688,33 @@ export class WasmIrSimulator {
   }
 
   trace_to_vcd() {
+    if (this.pinTrace) return this.pinTrace.toVcd();
     return this.simBlob(SIM_BLOB_TRACE_TO_VCD);
   }
 
   trace_clear() {
+    if (this.pinTrace) return this.pinTrace.clear();
     this.simTrace(SIM_TRACE_CLEAR);
     this.traceSnapshot = '';
   }
 
   trace_change_count() {
+    if (this.pinTrace) return this.pinTrace.changes;
     return this.simTrace(SIM_TRACE_CHANGE_COUNT).value >>> 0;
   }
 
   trace_signal_count() {
+    if (this.pinTrace) return this.pinTrace.count;
     return this.simTrace(SIM_TRACE_SIGNAL_COUNT).value >>> 0;
   }
 
   trace_set_timescale(timescale: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.setTimescale(timescale);
     return this.simTrace(SIM_TRACE_SET_TIMESCALE, timescale).ok;
   }
 
   trace_set_module_name(name: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.setModuleName(name);
     return this.simTrace(SIM_TRACE_SET_MODULE_NAME, name).ok;
   }
 
