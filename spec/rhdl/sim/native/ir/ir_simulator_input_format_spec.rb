@@ -416,6 +416,18 @@ RSpec.describe 'IR simulator input formats' do
       end
     end
 
+    it 'keeps an unlocated private register addressable after verified package projection' do
+      circt = RHDL::Codegen::CIRCT
+      package = nested_clocked_if_ir
+      design = circt::Design.from_mlir(circt::MLIR.generate(package))
+      expect(design.flat.regs.map(&:name)).to include('q')
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:en, 1).poke(:rst, 1).step(:clk).expect(:q, 0)
+        sim.poke(:rst, 0).step(:clk).expect(:q, 1).expect(:y, 1)
+        sim.poke(:en, 0).step(:clk).expect(:q, 1)
+      end
+    end
+
     it 'preserves nested clocked if priority with CIRCT input format per backend' do
       ir = nested_clocked_if_ir
       sequence = [

@@ -213,6 +213,7 @@ module RHDL
 
           def seed_known_widths
             @signal_widths = {}
+            @register_names = @mod.regs.map { |reg| reg.name.to_s }.to_set
             @port_directions = @mod.ports.to_h { |port| [port.name.to_s, port.direction.to_s] }
             [@mod.ports, @mod.regs, @mod.nets].each do |signals|
               signals.each do |signal|
@@ -240,6 +241,7 @@ module RHDL
             @processes.each do |process|
               next unless process.clocked
 
+              record_state_origins(process.statements)
               collect_seq_targets(Array(process.statements)).each do |target|
                 next if reg_tokens.key?(target)
 
@@ -484,7 +486,6 @@ module RHDL
           def emit_seq_statements(process, clock_value, shared_reg_tokens)
             reset = process.reset
             reset_values = process.reset_values
-            record_state_origins(process.statements)
             seq_state = {}
             target_order = []
             lower_seq_statements(
@@ -1525,6 +1526,14 @@ module RHDL
           # Register names survive firtool and arcilator lowering. Give the
           # state its own SSA identity even when it drives an eponymous port.
           def register_token(target, width)
+            # A hand-built register has no source location to restore its
+            # probe name from. seed_known_widths already reserved its name.
+            key = target.to_s
+            if @register_names.include?(key) && !@port_directions.key?(key) &&
+               !@state_origins.key?(key) && sanitize(key) == key
+              return "%#{key}"
+            end
+
             named_token("#{sanitize(target)}_q", width)
           end
 
