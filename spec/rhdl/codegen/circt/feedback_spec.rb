@@ -90,6 +90,27 @@ RSpec.describe 'CIRCT combinational feedback', timeout: 30 do
     expect(simulate(mlir, [[0, 1], [1, 0], [0, 1], [0, 0]])).to eq([2, 1, 3, 1])
   end
 
+  it 'retains reset priority after one-bit latch muxes fold to AND and OR' do
+    mlir = <<~MLIR
+      hw.module @latch(in %a: i1, in %b: i1, out out: i1) {
+        %on = hw.constant true
+        %allow = comb.xor %b, %on : i1
+        %set = comb.or %a, %held : i1
+        %held = comb.and %allow, %set : i1
+        hw.output %held : i1
+      }
+    MLIR
+    vectors = [[1, 0], [0, 0], [1, 1], [0, 0], [1, 0], [0, 1]]
+    expect(simulate(mlir, vectors)).to eq([1, 1, 0, 0, 1, 0])
+    raised = RHDL::Codegen.raise_circt_components(mlir, strict: true)
+    expect(raised).to be_success
+    rebuilt = raised.components.fetch('latch').to_circt_design(fresh: true)
+    expect(trace_feedback(rebuilt, vectors)).to eq([1, 1, 0, 0, 1, 0])
+    unstable = mlir.sub('comb.or %a, %held', 'comb.xor %a, %held')
+    expect { RHDL::Codegen::CIRCT::Design.from_mlir(unstable).flat }
+      .to raise_error(RHDL::Codegen::CIRCT::TypedView::Unsupported, /combinational cycle/)
+  end
+
   it 'retains a real hold path through nested muxes when importing an internal wire' do
     mlir = <<~MLIR
       hw.module @latch(in %a: i1, in %b: i1, out out: i1) {
