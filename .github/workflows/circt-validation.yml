@@ -9,6 +9,37 @@ permissions:
   contents: read
 
 jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Compare original and round-trip values at the changed assignments
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive examples/ao486/reference
+          cat > "$RUNNER_TEMP/compare" <<'RUBY'
+                  mismatched.each do |name|
+                    source_sigs[name].each do |field, expected|
+                      actual = roundtrip_sigs[name].fetch(field)
+                      next if actual == expected
+                      a, b = [expected, actual].map(&:to_a)
+                      puts "SIGN #{name} #{field} #{a.size} / #{b.size} #{(a-b).first.inspect[0,450]} / #{(b-a).first.inspect[0,450]}"
+                    end
+                  end
+          RUBY
+          path=spec/examples/ao486/import
+          sed -i "/mismatched = common.reject/r $RUNNER_TEMP/compare" "$path/roundtrip_spec.rb"
+          RSPEC_QUIET_OUTPUT=0 INCLUDE_SLOW_TESTS=1 bundle exec rspec "$path/roundtrip_spec.rb" -fd
+
 
   integration:
     runs-on: ubuntu-24.04
@@ -20,7 +51,7 @@ jobs:
           - board: ao486
             submodule: examples/ao486/reference
             run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/import/unit/runtime_inventory_spec.rb spec/examples/ao486/import/cpu_arcilator_import_spec.rb
+              bundle exec rspec --format documentation spec/examples/ao486/import spec/examples/ao486/utilities
     env:
       RUN_SLOW_TESTS: '1'
       INCLUDE_SLOW_TESTS: "1"
