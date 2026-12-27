@@ -43,3 +43,187 @@ jobs:
       - name: Check preservation of named outputs during sharing
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+      - name: Open portable models and check source integrity
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "model capabilities" --example "saved model manifest" --example "cached model"
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          path: baseline
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build both checkouts with identical locked dependencies
+        run: |
+          set -euo pipefail
+          ruby -v
+          rustc --version
+          firtool --version
+          (cd baseline && bundle config set --local path "$GITHUB_WORKSPACE/vendor/bundle" && bundle check)
+          for crate in ir_compiler ir_interpreter ir_jit; do
+            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
+            diff -q "baseline/$file" "$file"
+          done
+          (cd baseline && bundle exec rake native:build native:check)
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+      - name: Reproduce the original 28 examples
+        working-directory: baseline
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
+      - name: Compare twelve alternating pairs per design
+        run: |
+          set -euo pipefail
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU $cpu"
+          for pair in {1..12}; do
+            for design in counter cpu8 mos6502; do
+              if (( pair % 2 == 1 )); then order="baseline ."; else order=". baseline"; fi
+              for root in $order; do
+                tmp=$(mktemp -d)
+                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/script/benchmark_circt.rb" "$design")
+                rm -rf "$tmp"
+              done
+            done
+          done
+  gameboy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [raised]
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --recursive examples/gameboy/reference
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Run the complete LCD and input comparison
+        run: |
+          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
+            --example "boots the ${{ matrix.source }} design"
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: library
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rake 'pspec:med[lib]'
+          - board: native
+            submodule: examples/gameboy/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/gameboy/import/gameplay_spec.rb --example 'boots the native design'
+          - board: ao486
+            submodule: examples/ao486/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
