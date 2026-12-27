@@ -633,8 +633,10 @@ positions and routes the wires. Selecting another diagram cancels a pending
 layout. Zooming, panning and tracing reuse the existing geometry. When worker
 startup is blocked, the page loads the same layout engine locally.
 
-**Rendering** uses a dedicated drawing worker where OffscreenCanvas is
-available. WebGL 2 draws all routed wire segments in one instanced pass
+**Rendering** uses a separate drawing worker where OffscreenCanvas is
+available. The worker keeps the geometry until the layout changes.
+Live updates send the viewport, palette and one byte of activity flags
+per net, pin and wire. WebGL 2 draws all routed wire segments in one instanced pass
 and the symbols, nets and pins in another. The Canvas 2D fallback uses
 the same `RenderList` and theme palette. If the browser blocks the drawing
 worker, the page draws the schematic itself. If the worker loses a canvas

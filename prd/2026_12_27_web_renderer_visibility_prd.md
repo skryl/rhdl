@@ -93,6 +93,11 @@ This work complements the separate simulator worker plan in
   engine only for diagrams, cancel superseded work and keep a fallback
   for blocked workers. Check the desktop copy, interaction, visibility,
   real layout output and the cost of opening both diagrams.
+- [x] 14. Avoid copying the entire layout for activity and viewport changes.
+  **Red** Count full geometry copies during traced updates and repeated
+  zooms. **Green** Retain each new layout in the drawing worker and send
+  changed visual state separately. Verify every activity flag, selection
+  clearing, the replacement layout and the normal and fallback paths.
 
 ## Results
 
@@ -247,6 +252,25 @@ worker startup. All coordinates and sizes of symbols, pins and nets and
 all bend points matched byte for byte, covering 252 Apple II wires and
 256 Game Boy wires. The desktop prebuild copied all four worker modules,
 the main bundle and every WASM file unchanged.
+
+### Live updates after layout
+
+The Chromium visibility test caught eleven complete diagrams being
+sent in eleven traced updates. It now requires live activity with no
+geometry copies after layout. The worker replaces its geometry when
+the diagram changes or routing completes. Unit tests cover selection,
+toggling and active state for nets, pins and wires, including clearing
+all three flags and updating the lookup map.
+
+In a 40-step zoom probe, the number of complete diagram copies fell
+from 40 to zero on each board. For Apple II the 40 calls to
+`postMessage` took 38.41 ms before and 0.16 ms after. Game Boy took
+42.24 and 0.42 ms. The activity arrays were 638 and 669 bytes,
+respectively, in addition to the viewport and palette. Timings cover
+only the call on the page. A separate Chromium replay compared the
+workers on two themes, four zoom levels and a changed route. All pixels
+of ten successive 660 × 450 frames matched for each of WebGL and
+Canvas 2D.
 
 ## Acceptance criteria
 

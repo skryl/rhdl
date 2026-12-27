@@ -541,6 +541,7 @@ export function createExplorerGraphRuntimeService({
       try {
         await runElkLayout(renderList, layout.signal);
         if (layout.signal.aborted || state.components.graph !== graphHandle) return;
+        workerRenderer?.invalidateLayout();
         state.components.graphLayoutEngine = 'elk';
         state.components.graphElkAvailable = true;
       } catch {

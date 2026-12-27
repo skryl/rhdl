@@ -21,8 +21,11 @@ async function installProbe(page: Page) {
     // Include both the offscreen schematic worker and its main-thread fallback.
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function(message: unknown, ...args: unknown[]) {
-      const packet = message as { type?: string; renderList?: unknown };
-      if (packet?.type === 'render' && packet.renderList) count('componentGraphTab');
+      const packet = message as { type?: string; renderList?: unknown; activity?: Uint8Array };
+      if (packet?.type === 'render' && (packet.renderList || packet.activity)) {
+        count('componentGraphTab');
+        count(packet.renderList ? 'componentGraphTab:geometry' : 'componentGraphTab:activity');
+      }
       Reflect.apply(post, this, [message, ...args]);
     };
     function hook(proto: object, name: string) {
@@ -101,6 +104,7 @@ test('hidden panels stop rendering during live simulation and resume on demand',
     await page.click('[data-tab="' + tab + '"]');
     if (tab === 'componentGraphTab') {
       await page.waitForSelector('#componentVisual canvas', { timeout: 90000 });
+      await page.waitForFunction(() => document.querySelector('#componentGraphMeta')?.textContent?.includes('layout=elk'));
       await page.click('#componentGraphZoomInBtn');
     }
     if (tab === 'editorTab') {
@@ -161,6 +165,8 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   assert.equal(inspector['componentTab:dom'] || 0, 0, 'rewrote static component details');
   assert.ok(graph['componentGraphTab:render:componentLiveSignals'] > 0, 'live graph values');
   assert.ok(graph.componentGraphTab > 0, 'traced wires');
+  assert.equal(graph['componentGraphTab:geometry'] || 0, 0, 'copied the full schematic for live signal updates');
+  assert.ok(graph['componentGraphTab:activity'] > 0, 'the rendering worker must receive live wire activity');
   assert.equal(graph['componentGraphTab:legend'] || 0, 0, 'repainted static legend');
   assert.equal(graph['componentGraphTab:render:componentConnectionBody'] || 0, 0, 'rebuilt static connections');
   assert.ok(signals['vcdTab:render:watchTableBody'] > 0);

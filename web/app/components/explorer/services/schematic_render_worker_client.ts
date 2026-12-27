@@ -3,10 +3,12 @@ import type {
   RenderList,
   ThemePalette
 } from '../lib/types';
+import { SchematicActivity } from '../renderers/schematic_activity';
 
 const DEFAULT_SCHEMATIC_RENDER_WORKER_PATH = './assets/pkg/schematic_render_worker.js';
 
 interface SchematicRenderWorkerClient {
+  invalidateLayout: () => void;
   render: (renderList: RenderList, viewport: GraphViewport, palette: ThemePalette) => void;
   setCanvasSize: (pixelWidth: number, pixelHeight: number) => void;
   destroy: () => void;
@@ -114,14 +116,18 @@ export function createSchematicRenderWorkerClient({
     height: toPositiveInt(canvas.height, 600)
   }, [offscreen]);
 
+  let scene: SchematicActivity | undefined;
   return {
+    invalidateLayout() {
+      scene = undefined;
+    },
     render(renderList: RenderList, viewport: GraphViewport, palette: ThemePalette): void {
-      postMessage({
-        type: 'render',
-        renderList,
-        viewport,
-        palette
-      });
+      if (scene?.layout !== renderList) {
+        scene = new SchematicActivity(renderList);
+        postMessage({ type: 'render', renderList, viewport, palette });
+        return;
+      }
+      postMessage({ type: 'render', activity: scene.snapshot(), viewport, palette });
     },
     setCanvasSize(pixelWidth: number, pixelHeight: number): void {
       postMessage({
