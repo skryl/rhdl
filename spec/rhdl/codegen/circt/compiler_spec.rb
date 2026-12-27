@@ -43,6 +43,68 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
+  def compile_rtl(text)
+    Dir.mktmpdir('events') do |root|
+      path = File.join(root, 'events.sv')
+      File.write(path, text)
+      compiler.compile(path, frontend: :systemverilog, top: 'events')
+    end
+  end
+
+  it 'settles a complete sensitivity list and keeps active-low asynchronous resets separate from enables' do
+    design = compile_rtl(<<~SV)
+      module events(input clk, rst_n, sel, a, b, output reg y, q, held);
+        always @(sel or a or b)
+          if (sel) y = a; else y = b;
+        always @(posedge clk or negedge rst_n) begin
+          if (!rst_n) q <= 0;
+          else begin
+            q <= y;
+            if (sel) held <= b;
+          end
+        end
+      endmodule
+    SV
+    expect(design.mlir).not_to include('llhd.')
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.poke(:rst_n, 1).poke(:sel, 1).poke(:a, 1).poke(:b, 1).step(:clk)
+      sim.expect(:y, 1).expect(:q, 1).expect(:held, 1)
+      sim.poke(:a, 0).evaluate.expect(:y, 0).expect(:q, 1)
+      sim.poke(:rst_n, 0).evaluate.expect(:q, 0).expect(:held, 1)
+      sim.poke(:b, 0).step(:clk).expect(:held, 1)
+      sim.poke(:rst_n, 1).step(:clk).expect(:held, 0)
+      sim.poke(:sel, 0).poke(:b, 1).step(:clk).expect(:q, 1).expect(:held, 0)
+    end
+  end
+
+  it 'preserves falling edges on a bounded per-bit write loop' do
+    design = compile_rtl(<<~SV)
+      module events(input clk, input [7:0] data, mask, output reg [7:0] q);
+        integer i;
+        always @(negedge clk)
+          for (i = 0; i < 8; i = i + 1)
+            if (mask[i]) q[i] <= data[i];
+      endmodule
+    SV
+    expect(design.mlir).not_to include('llhd.')
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.poke(:data, 0x5a).poke(:mask, 255).poke(:clk, 1).evaluate
+      sim.poke(:clk, 0).commit.expect(:q, 0x5a)
+      sim.poke(:mask, 0xf).poke(:data, 0xf3).poke(:clk, 1).commit.expect(:q, 0x5a)
+      sim.poke(:clk, 0).commit.expect(:q, 0x53)
+    end
+  end
+
+  it 'does not infer combinational logic from an incomplete sensitivity list' do
+    expect do
+      compile_rtl(<<~SV)
+        module events(input a, b, output reg y);
+          always @(a) y = a ^ b;
+        endmodule
+      SV
+    end.to raise_error(circt::FrontendError, /process|sensitivity|conditional/)
+  end
+
   def javascript(bits = 8)
     compiler.register(:js) do |width, **|
       source, status = Open3.capture2e('node', 'examples/frontends/adder.mjs', width.to_s)

@@ -59,30 +59,62 @@ jobs:
           python3 - <<'PY'
           import collections, re
           text = open("s1.clean.mlir").read()
-          summary=collections.Counter()
-          groups={}
-          samples={}
           for mod in re.split(r'(?=^  hw.module )',text,flags=re.M):
               name=re.search(r'@([\w.$]+)',mod)
               if not name: continue
               name=name.group(1)
+              if name not in ('pcx_fifo','os2wb_dual','bw_r_scm','l1ddir','bw_r_tlb_fpga','bw_r_rf16x32','bw_r_icd'):continue
+              print('MODULE',name)
+              for l in mod.splitlines():
+                  if re.search(r'(%25 = |rstn|rst_n|%1 = |llhd.constant_time|%idcv_ary_0000|%stb_ramc_d|%payload0)',l) and len(l)<300: print(l)
               for m in re.finditer(r'^    (%\w+)(?::\d+)? = llhd.process .*?\n    }',mod, re.S|re.M):
-                  p=m.group(0)
-                  wait=next((l.strip() for l in p.splitlines() if 'llhd.wait' in l),"")
-                  dest=wait.split('^')[-1]
-                  fields=dest.split(':')[0].partition('(')[2] or 'empty'
-                  t='halt' if not wait else 'comb' if fields=='empty' else 'trigger'+str(fields.count(',')+1)
-                  ops=tuple(sorted(set(re.findall(r'(?:hw|comb|llhd|cf)\.[a-zA-Z_]+',p))))
-                  summary[(t,ops)]+=1
-                  key=(t,fields[:35],p.count('cf.cond_br')//5)
-                  groups.setdefault(key,[]).append(name)
-                  extra='\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l and m.group(1)+'#' in l)
-                  samples.setdefault(t,[]).append((len(p),name,p,extra))
-          for k,v in summary.items(): print(v,k)
-          for k,v in groups.items(): print(k, len(v), v[:4])
-          for key,values in samples.items():
-              if key=='comb': values=sorted(values)[:3]+[max(values)]
-              for _,n,p,d in sorted(values)[:8]:
-                  print(n)
-                  print(p[:3000], d[:460])
+                  lines=m.group(0).splitlines()
+                  print(lines[0][:64])
+                  for l in lines[3:15]:
+                      print(l[:120],l[-102:] if len(l)>120 else '')
+                  print(lines[-3][:130])
+                  print('\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l and m.group(1)+'#' in l)[:360])
           PY
+  boundary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build interpreter for projection parity
+        run: |
+          sudo apt-get install -y iverilog
+          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check zero-delay LLHD memory and reset drive recovery
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
+            --example 'shared conditional array updates' --example 'low element numbering' --example 'DSL reduction' --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
+      - name: Check preservation of named outputs during sharing
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+      - name: Combine external frontend and backend
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
+      - name: Check the model cache against compiler dependency changes
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
+      - name: Import complete designs through the host
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api}_spec.rb
