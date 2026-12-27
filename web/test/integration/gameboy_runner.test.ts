@@ -372,6 +372,8 @@ test('a Start tap between worker frames reaches the guest and releases on the si
         }
       };
       await wait(() => idle > 0);
+      const readouts = [shadowRoot!.querySelector('.frame')!, document.getElementById('simStatus')!];
+      const initial = readouts.map(label => ({ node: label.firstChild, text: label.textContent }));
       for (const type of ['keydown', 'keyup']) {
         canvas.dispatchEvent(new KeyboardEvent(type, {
           code: 'Enter', key: 'Enter', bubbles: true, composed: true, cancelable: true
@@ -379,13 +381,21 @@ test('a Start tap between worker frames reaches the guest and releases on the si
       }
       await wait(() => released);
       const pin = board.sim.peek('joystick');
+      const updates = readouts.map((label, index) => ({
+        changed: label.textContent !== initial[index].text,
+        reused: label.firstChild === initial[index].node
+      }));
       toggle.click();
-      return { pressed, guest, pin };
+      return { pressed, guest, pin, updates };
     });
     const minimum = 2 * 70224 + 456;
     assert(result.pressed >= minimum && result.pressed < minimum + 20000);
     assert(result.guest);
     assert.equal(result.pin, 0xff);
+    for (const update of result.updates) {
+      assert(update.changed, 'Live counters should keep advancing');
+      assert(update.reused, 'Counter updates should preserve the existing text node');
+    }
   });
 
 test('the Game Boy pin trace includes only published worker batches and downloads as VCD',

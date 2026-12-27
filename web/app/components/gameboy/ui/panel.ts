@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { setReadoutText } from '../../../core/lib/dom_updates';
 import { readGameBoyFrame } from '../lib/board';
 import { buttonForKey } from '../lib/controls';
 import { paintGameBoyLcd } from '../lib/lcd';
@@ -115,8 +116,7 @@ export class GameBoyPanel extends LitElement {
     this.pixels = readGameBoyFrame(this.board.sim, this.pixels);
     paintGameBoyLcd(this.pixels, this.image.data);
     ctx.putImageData(this.image, 0, 0);
-    const readout = this.renderRoot.querySelector('.frame');
-    if (readout) readout.textContent = `Frame ${frameNumber.format(this.frame)}`;
+    setReadoutText(this.renderRoot.querySelector('.frame'), `Frame ${frameNumber.format(this.frame)}`);
     this.redraw = false;
     return true;
   }

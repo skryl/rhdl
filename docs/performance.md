@@ -193,6 +193,11 @@ This includes the queue, the game's input polling and the wait for the
 next sampled VBlank. See the [native clock report](../prd/2026_12_27_gameboy_native_clock_prd.md)
 for the individual trials and browser timing limits.
 
+A later run with optimized live counters delivered **59.41 FPS** on the
+same three-CPU setup. Scheduled Verilator alone ran at 114.05 FPS. The
+browser presented all 600 new frames once each and took 54 ms longer
+than the DMG clock allows. That exceeds the one-frame timing tolerance.
+
 ## Backend Selection Guide
 
 ### When to Use Each Backend

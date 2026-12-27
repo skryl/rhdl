@@ -350,3 +350,91 @@ They delivered 58.953 and 58.827 FPS, respectively. Raising the callback
 rate gave 397 idle callbacks but still left three gaps of at least 42 ms.
 These two diagnostics omitted the reference replays and do not count
 toward acceptance.
+
+## Follow-up on browser layout
+
+Changing the frame and cycle readouts replaced two text nodes per
+displayed frame. In a Chromium trace, the mutation observer saw 170
+child-list changes at each label while clocking 144 measured frames,
+24 warmup frames and the surrounding state changes. Moving those
+elements to separate GPU layers reduced raster work but added about as
+much cost to Chromium's software compositor. A separate experiment that
+kept the existing text nodes and used only CSS layout and paint
+containment reduced style recalculation from 0.329 to 0.006 ms per
+displayed frame.
+
+- [x] Reproduce text node replacement under real Start input. Reuse
+  the existing text nodes and keep all visible counter updates.
+- [x] Check layout and paint containment with both themes and at
+  desktop and mobile widths. Preserve labels, focus and LCD bytes.
+- [x] Verify debugger and controller behavior, compare the previous and
+  revised production bundles and repeat the unmodified timing test.
+
+The Chromium Start-tap test now checks that the cycle and frame labels
+change while retaining their text nodes. This failed on the previous
+build and passed after the change. The text update helper leaves the
+first render and any non-text content to the usual DOM setter.
+
+The candidate contains layout and paint for the cycle and debugger
+readouts while Game Boy I/O is visible. Applying containment to the frame
+number as well changed its pixels in the Original theme, so the frame
+number keeps its previous CSS. A screenshot comparison of the cycle
+readout, LCD status row and debugger table with and without the final
+containment rules matched in all 18 cases. Both themes were checked at
+1440, 900 and 390 pixels wide with the canvas focused. Element and LCD
+dimensions also matched. No timing, clock, batch or WASM changes were
+needed.
+
+On the revised production build, `bundle exec rake hygiene:check web:check`
+passed, along with TypeScript, 506 web unit tests and all six required
+Chromium Game Boy cases. These include active-low pin sampling, switching
+all four engines, visibility changes, checkpoint replay, worker failure
+recovery, pause and VCD output.
+
+### Counter comparison
+
+Both builds used the same worker and WASM binaries. Each ran
+`bun run bench:gameboy:live 600 24 native` in the production I/O view
+with headless Chromium 145 at 1440 × 960. Three EPYC 9V74 logical
+CPUs were reserved for the browser. Background jobs shared a fourth.
+There were no CPU quota throttling events in the timed sections.
+Both builds ran 42,134,400 measured dots, carrying Right, Down and
+Right at the same physical offsets from the Level 1 checkpoint.
+
+| Measurement | Original counters | Reused text nodes |
+| --- | ---: | ---: |
+| Live duration over 600 periods | 10,149.615 ms | 10,099.635 ms |
+| Model, canvas and observed FPS | 59.116 | 59.408 |
+| Direct scheduled Verilator FPS | 109.80 | 114.05 |
+| Drift from the DMG clock | +103.991 ms | +54.011 ms |
+| Animation callback intervals under 24 ms / 24–42 ms / 42 ms or longer | 598 / 2 / 3 | 598 / 2 / 2 |
+| Idle callbacks waiting for the model / after completion | 1 / 2 | 0 / 2 |
+| 95th percentile / longest gap between new images | 18.645 / 99.750 ms | 16.960 / 48.725 ms |
+| Down, Right input to worker clock | 0.80, 0.70 ms | 5.96, 0.52 ms |
+| Down, Right input to observed FF8B response | 63.99, 66.51 ms | 66.66, 66.64 ms |
+| Native timing gate | Failed | Failed |
+
+Both builds presented all 600 new hardware frame IDs once each. Replays
+on scheduled Verilator, stock Verilator and Arcilator matched all 601
+LCD hashes, frame IDs, PCs and FF8B samples including the initial frame.
+The stock and Arcilator checks ran on shared CPUs after timing. Only
+the unchanged native timing assertion failed on either build.
+
+Every measured image on the revised page was ready at least 24.88 ms
+before observation. With a 60 Hz browser clock there are only about 2.7
+spare refreshes over 600 DMG periods. Four long gaps between animation
+callbacks were enough to miss the one-period timing tolerance.
+
+To isolate rendering cost, four separate Chromium timeline captures ran
+the same sequence in original, revised, revised and original order.
+The renderer's style recalculation CPU time per frame fell from
+0.335–0.386 ms to 0.001 ms. Paint time went from 0.635–0.662 ms to
+0.560–0.608 ms. Wall rates varied from 54.32 to 59.35 FPS with occasional
+long pauses across multiple browser threads. These trials establish
+lower style overhead, but cannot establish a consistent wall-time gain.
+
+With Chromium's frame rate limit disabled in a separate diagnostic,
+the revised page received 100.8 animation callbacks per second and
+displayed 59.647 FPS. All six diagnostic runs had matching images,
+frame IDs, PCs and FF8B values. They omitted the independent hardware
+replays and are excluded from the acceptance results.

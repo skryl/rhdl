@@ -254,6 +254,8 @@ export const SHELL_BASE_STYLE = String.raw`
     border-radius: 14px;
   }
 
+  /* Repaint live readouts within their own bounds as the LCD advances. */
+  .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) :is(#simStatus, #apple2DebugBody),
   .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) > .panel,
   #ioTab.active > #gameboyPanel:not([hidden]),
   #ioTab.active > #gameboyPanel:not([hidden]) + .io-layout {
