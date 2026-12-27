@@ -10,7 +10,22 @@ module AO486UnitSupport
     IR = RHDL::Codegen::CIRCT::IR
 
     def signature(mod)
+      @expressions.clear
       @drivers = {}
+      @instance_outputs = {}
+      instances = {}
+      mod.instances.each do |inst|
+        # Ruby identifiers encode the generated scope in gcache_0.ram.
+        name = instance_name(inst)
+        raise "Ambiguous instance #{name}" if instances.key?(name)
+
+        instances[name] = true
+        inst.connections.each do |conn|
+          next unless conn.direction == :out
+
+          @instance_outputs[conn.signal.to_s] = [name, conn.port_name.to_s]
+        end
+      end
       @active = {}
       mod.assigns.each do |assign|
         name = assign.target.to_s
@@ -52,12 +67,16 @@ module AO486UnitSupport
       stmt.is_a?(IR::SeqAssign) ? [stmt.target.to_s, super] : super
     end
 
+    def instance_name(inst)
+      inst.name.to_s.tr('.', '_')
+    end
+
     def instance_signature(inst)
       connections = inst.connections.map do |conn|
         source = expr_signature(conn.signal) if conn.direction == :in
         [conn.port_name.to_s, conn.direction.to_s, conn.width, source]
       end
-      [inst.name.to_s, inst.module_name.to_s, stable_sort((inst.parameters || {}).to_a), stable_sort(connections)]
+      [instance_name(inst), inst.module_name.to_s, stable_sort((inst.parameters || {}).to_a), stable_sort(connections)]
     end
 
     def expr_signature(expr)
@@ -76,7 +95,7 @@ module AO486UnitSupport
     def expr_fields(expr)
       case expr
       when IR::Signal
-        return [:signal, expr.name.to_s, expr.width]
+        return [:signal, @instance_outputs.fetch(expr.name.to_s, expr.name.to_s), expr.width]
       when IR::UnaryOp
         if expr.op == :~ && expr.operand.width == expr.width
           ones = IR::Literal.new(value: (1 << expr.width) - 1, width: expr.width)
