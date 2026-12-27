@@ -100,7 +100,11 @@ test('hidden panels stop rendering during live simulation and resume on demand',
       await page.waitForSelector('#componentVisual canvas', { timeout: 90000 });
       await page.click('#componentGraphZoomInBtn');
     }
-    if (tab === 'editorTab') await page.waitForSelector('#editorTerminalOutput canvas');
+    if (tab === 'editorTab') {
+      await page.waitForSelector('#editorTerminalOutput canvas');
+      // The Vim worker may finish its first paint well after Ghostty mounted.
+      await page.waitForFunction(() => document.getElementById('editorStatus')?.textContent === 'vim.wasm ready');
+    }
     const key = tab === 'memoryTab' ? 'memoryTab:render:memoryDump'
       : tab === 'componentTab' ? 'componentTab:render:componentSignalBody' : tab;
     await page.waitForFunction(id => window.rendererCounts[id] > 0, key);
@@ -120,6 +124,19 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.waitForFunction(() => document.querySelector('#traceStatus')?.textContent?.includes('Trace enabled'));
   const tracing = await samplePanel(page);
   const signals = await samplePanel(page, 'vcdTab');
+  await page.click('#pauseBtn');
+  const paused = await samplePanel(page, 'vcdTab');
+  assert.equal(paused.vcdTab || 0, 0, 'unchanged paused waveform should not repaint');
+  const expectRepaint = async (change: () => Promise<unknown>) => {
+    await page.evaluate(() => { window.rendererCounts = {}; });
+    await change();
+    await page.waitForFunction(() => window.rendererCounts.vcdTab > 0);
+  };
+  await expectRepaint(() => page.selectOption('#themeSelect', 'original'));
+  await expectRepaint(() => page.setViewportSize({ width: 1440, height: 1080 }));
+  await expectRepaint(() => page.click('#traceClearBtn'));
+  await expectRepaint(() => page.click('#stepBtn'));
+  await page.click('#runBtn');
   const inspector = await samplePanel(page, 'componentTab');
   const graph = await samplePanel(page, 'componentGraphTab');
   await page.click('#traceStopBtn');
@@ -133,6 +150,9 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   assert.ok(tracing['ioTab:render:apple2DebugBody'] > 0);
   assert.equal(signals.ioTab || 0, 0, 'hidden I/O canvas painted');
   assert.equal(signals['ioTab:render:apple2DebugBody'] || 0, 0, 'hidden I/O debug table rendered');
+  for (const sample of [signals, paused, inspector, graph]) {
+    assert.equal(sample.editorTab || 0, 0, 'hidden editor canvas painted');
+  }
   for (const sample of [first, after, tracing]) {
     assert.ok(sample['simStatus:dom'] > 0, 'simulation must still be running');
     for (const key of ['memoryTab', 'componentTab', 'componentGraphTab', 'vcdTab', 'editorTab', 'terminalPanel']) {

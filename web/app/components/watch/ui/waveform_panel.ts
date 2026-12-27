@@ -1,5 +1,6 @@
 // @ts-expect-error no @types/p5
 import p5 from 'p5';
+import { observeWaveformChanges } from '../lib/waveform_updates';
 import { observeRenderVisibility } from '../../../core/lib/render_visibility';
 
 function requireFn(name: Unsafe, fn: Unsafe) {
@@ -37,12 +38,31 @@ export function setupWaveformP5({
 
   const sketch = (p: Unsafe) => {
     const leftPad = 170;
-    let visible = false;
+    let unsubscribe: (() => void) | undefined;
+    let pendingFrame: number | undefined;
+
+    function requestDraw() {
+      if (!unsubscribe || pendingFrame !== undefined) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = undefined;
+        if (unsubscribe) p.redraw();
+      });
+    }
+
+    function suspend() {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+      pendingFrame = undefined;
+    }
 
     const resize = () => {
       const w = Math.max(300, hostElement.clientWidth);
       const h = Math.max(220, hostElement.clientHeight);
-      if (w !== p.width || h !== p.height) p.resizeCanvas(w, h, true);
+      if (w !== p.width || h !== p.height) {
+        p.resizeCanvas(w, h, true);
+        requestDraw();
+      }
     };
 
     p.setup = () => {
@@ -52,25 +72,26 @@ export function setupWaveformP5({
       runtime[runtimeKey] = p;
       p.textFont(waveformFontFamily(state.theme));
       p.textSize(11);
-      const disconnect = observeRenderVisibility(hostElement, show => {
-        visible = show;
-        if (show) {
-          resize();
-          p.loop();
-        } else {
-          p.noLoop();
-        }
+      p.noLoop();
+      const disconnect = observeRenderVisibility(hostElement, visible => {
+        if (!visible) return suspend();
+        unsubscribe = observeWaveformChanges(runtime, requestDraw);
+        resize();
+        requestDraw();
       });
-      p.registerMethod('remove', disconnect);
+      p.registerMethod('remove', () => {
+        disconnect();
+        suspend();
+      });
     };
 
     p.windowResized = () => {
-      if (visible) resize();
+      if (unsubscribe) resize();
     };
 
     p.draw = () => {
       // p5 calls draw once even if setup stopped the loop.
-      if (!visible) return;
+      if (!unsubscribe) return;
       const palette = waveformPalette(state.theme);
       p.background(...palette.bg);
       p.stroke(...palette.axis);

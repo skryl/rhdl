@@ -59,6 +59,7 @@ RHDL includes a browser-based simulator with WASM backends, live VCD tracing, in
 
 - [Open the simulator](https://skryl.github.io/rhdl/) with the default Apple II preset.
 - [Play Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy) on the handwritten Game Boy.
+- [Inspect signals](docs/web_simulator.md#panel-visibility-and-tracing) or collect a trace while using other tabs.
 - [Build and test the simulator](docs/web_simulator.md) from a checkout.
 
 ## Quick Start

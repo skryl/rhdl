@@ -1,3 +1,4 @@
+import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
 import { registerSimulationModule } from '../runtime/simulation_worker';
 
 export function createWasmImportObject() {
@@ -205,6 +206,7 @@ export function createSimRuntimeController({
     const chunk = runtime.sim.trace_take_live_vcd();
     if (chunk && runtime.parser && typeof runtime.parser.ingest === 'function') {
       runtime.parser.ingest(chunk);
+      invalidateWaveforms(runtime);
     }
   }
 
@@ -227,6 +229,7 @@ export function createSimRuntimeController({
     }
     if (runtime.parser && typeof runtime.parser.reset === 'function') {
       runtime.parser.reset();
+      invalidateWaveforms(runtime);
     }
     drainTrace();
   }

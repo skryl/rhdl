@@ -42,6 +42,11 @@ This work complements the separate simulator worker plan in
   schematic. **Green** Keep the live values current without repeatedly building
   the source text, connection list or untraced wiring. Exit when navigation,
   zooming, trace changes, and live values remain functional in Chromium.
+- [x] 5. Skip idle visible waveform redraws.
+  **Red** Pause on the Signals tab and observe the canvas across 15 browser
+  frames. **Green** Draw on new watch samples, VCD input, theme or size
+  changes and first visibility. Exit when a paused waveform stays idle but
+  displays the next sample or trace reset, even if the tab has been hidden.
 
 ## Results
 
@@ -62,6 +67,14 @@ the editor and waveform. A separate binding test covers the case where
 the user changes trace mode while paused and there is no next simulation
 poll to clear stale wire activity.
 
+Pausing on the visible Signals tab originally produced 6,975 canvas calls
+in 15 animation frames. The same interval now produces zero. Each of a
+theme change, viewport resize, clear and manual step repainted the paused
+waveform. The Chromium check waits for Vim to finish its first asynchronous
+paint before measuring the hidden editor. A separate Game Boy run found
+one late Vim startup paint after navigation and no recurring hidden editor
+draws across 540 further animation frames.
+
 Run these checks in `web/` after generating fixtures and installing Chromium.
 
 ```sh
@@ -74,7 +87,7 @@ RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
 The focused Chromium regression pass also covered WebGL wires, zoom/pan,
 trace controls, editor execution, mirb, xv6 UART input, memory highlighting,
 and app navigation. The CI Chromium job requires the visibility test alongside
-the Game Boy input and display tests. With the worker integration, all 478
+the Game Boy input and display tests. With the worker integration, all 479
 unit tests and all six required Chromium cases passed locally.
 
 ## Renderer cost

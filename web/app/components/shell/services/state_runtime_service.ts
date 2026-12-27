@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
+
 function requireFn(name: unknown, fn: unknown) {
   if (typeof fn !== 'function') {
     throw new Error(`createShellStateRuntimeService requires function: ${name}`);
@@ -166,9 +168,10 @@ export function createShellStateRuntimeService({
     if (dom.themeSelect && dom.themeSelect.value !== nextTheme) {
       dom.themeSelect.value = nextTheme;
     }
-    if (runtime.waveformP5 && typeof runtime.waveformP5.textFont === 'function') {
-      runtime.waveformP5.textFont(waveformFontFamily(state.theme));
+    for (const waveform of [runtime.waveformP5, runtime.editorWaveformP5]) {
+      waveform?.textFont?.(waveformFontFamily(state.theme));
     }
+    invalidateWaveforms(runtime);
     if (persist) {
       try {
         localStorageRef.setItem(THEME_KEY, nextTheme);

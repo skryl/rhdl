@@ -456,7 +456,7 @@ independent replays take longer than the timed UI run.
 - Clock options are labeled by execution mode:
   - `forced`: direct process clock stepping (`tick_forced`)
   - `driven`: toggle external clock (for example top-level `clk`) and propagate through combinational logic
-- The UI consumes incremental VCD chunks from `trace_take_live_vcd()` each frame.
+- When tracing is enabled, the UI consumes incremental VCD chunks from `trace_take_live_vcd()` on debugger updates.
 - Redux state bridge (if `redux.min.js` loads):
   - store: `window.__RHDL_REDUX_STORE__`
   - current in-memory app state: `window.__RHDL_UX_STATE__`
@@ -524,6 +524,23 @@ This keeps startup deterministic and testable without browser globals.
 - Bindings attach listeners and call domain methods.
 - Redux sync snapshots app state for toolability and test instrumentation.
 
+### Panel visibility and tracing
+
+Trace capture starts disabled. Turning it on records signal changes even
+when you leave **VCD + Signals**. Reopening the tab shows the latest
+samples. The visible waveform redraws on new data, an explicit clear,
+a resize or a theme change. Pausing with an unchanged trace stops those
+draws. Opening **I/O** refreshes its display and debug values.
+
+The editor and terminal drawer keep separate command sessions. Closing
+either view releases its Ghostty canvas and animation loop. Reopening it
+recreates the surface from the current output and prompt. Text selection
+in the old canvas is transient.
+
+The [Chromium visibility test](../web/test/integration/renderer_visibility.test.ts)
+visits every tab, counts canvas draws, schematic worker requests and table
+renders, and checks that switching back restores live updates.
+
 ### Schematic Renderer
 
 The component schematic tab (`4. Schematic`) renders interactive RTL schematics
@@ -546,14 +563,15 @@ into a child component's internal schematic. Left-button drag pans the viewport,
 mouse wheel/trackpad scroll zooms around the cursor, and `Zoom +` / `Zoom -` /
 `Reset View` buttons provide explicit viewport controls.
 
-**Live activity** updates wire and net colors each frame based on current signal
-values from the running simulation — non-zero signals highlight in green, toggled
-signals flash amber. This animation is gated by trace state: when trace is off,
-schematic activity is static; when trace is on, live activity animates.
+**Live activity** updates the signal table while the schematic is open.
+With tracing enabled, nonzero signals turn green and changes flash amber.
+Disabling tracing clears those colors even while paused. With tracing
+disabled, signal samples leave the wiring and connection list unchanged.
+Pan, zoom, hierarchy changes and completed layouts still update the drawing.
 
-Each element type has a distinct color: cyan for components, purple for IO ports,
-amber for ops/assigns, copper for memory, green for nets, and neutral gray for
-pins. A color legend is drawn in screen space in the bottom-right corner.
+The legend at the bottom right identifies components in cyan, I/O ports in
+purple, operations and assignments in amber, memory in copper, nets in
+green and pins in gray.
 
 ### Testing Strategy
 

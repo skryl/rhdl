@@ -1,3 +1,4 @@
+import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
 import { startSimulation } from '../services/loop_runtime_service';
 import type { GameBoyAction } from '../../gameboy/ui/panel';
 import { createListenerGroup } from '../../../core/bindings/listener_group';
@@ -154,6 +155,7 @@ export function bindSimBindings({
     }
     runtime.sim.trace_clear();
     runtime.parser.reset();
+    invalidateWaveforms(runtime);
     sim.refreshStatus();
     log('Trace cleared');
   });
