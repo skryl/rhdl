@@ -28,6 +28,39 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     MLIR
   end
 
+  it 'keeps ROMs read only by an instance operand or a write port during re-emission' do
+    source = <<~MLIR
+      hw.module @sink(in %d: i8, out y: i8) {
+        hw.output %d : i8
+      }
+      hw.module @fabric(in %clk: i1, in %a: i1, out direct: i8, out after: i8) {
+        %clock = seq.to_clock %clk
+        %first = hw.aggregate_constant [86 : i8, 18 : i8] : !hw.array<2xi8>
+        %d = hw.array_get %first[%a] : !hw.array<2xi8>, i1
+        %y = hw.instance "sample" @sink(d: %d: i8) -> (y: i8)
+        %second = hw.aggregate_constant [120 : i8, 52 : i8] : !hw.array<2xi8>
+        %word = hw.array_get %second[%a] : !hw.array<2xi8>, i1
+        %ram = seq.firmem 0, 1, undefined, port_order : <2 x 8>
+        %on = hw.constant true
+        seq.firmem.write_port %ram[%a] = %word, clock %clock enable %on : <2 x 8>
+        %q = seq.firmem.read_port %ram[%a], clock %clock : <2 x 8>
+        hw.output %y, %q : i8, i8
+      }
+    MLIR
+    circt = RHDL::Codegen::CIRCT
+    input = circt::Design.from_mlir(source)
+    emitted = circt::Design.from_mlir(circt::MLIR.generate(input.typed_modules))
+    raised = RHDL::Codegen.raise_circt_components(source, namespace: Module.new, top: 'fabric', strict: true)
+    expect(raised).to be_success, raised.diagnostics.map(&:message).join("\n")
+    top = raised.components.fetch('fabric')
+    [input, emitted, top.to_circt_design, top.to_circt_design(fresh: true)].each do |design|
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:a, 0).step(:clk).expect(:direct, 18).expect(:after, 52)
+        sim.poke(:a, 1).step(:clk).expect(:direct, 86).expect(:after, 120)
+      end
+    end
+  end
+
   it 'lowers shared conditional array updates once and keeps last enabled write priority' do
     # Each stage sees the previous array on both branches. Expanding this
     # graph as a tree would generate a write port for every control path.
