@@ -104,6 +104,29 @@ RSpec.describe 'Native binary plans' do
     sim&.close
   end
 
+  it 'keeps the storage writable when one register drives two named child outputs' do
+    text = <<~MLIR
+      hw.module @Storage(in %clk : !seq.clock, in %d : i8, out pc : i8, out pc_q : i8) {
+        %pc_q = seq.firreg %d clock %clk : i8
+        hw.output %pc_q, %pc_q : i8, i8
+      }
+      hw.module @Top(in %clk : !seq.clock, in %d : i8, out left : i8, out right : i8) {
+        %a, %b = hw.instance "child" @Storage(clk: %clk: !seq.clock, d: %d: i8) -> (pc: i8, pc_q: i8)
+        hw.output %a, %b : i8, i8
+      }
+    MLIR
+    sim = native::Simulator.new(circt::Design.from_mlir(text))
+    sim.poke('child__pc', 0xa5)
+    sim.evaluate
+    expect(%w[child__pc child__pc_q left right].map { |pin| sim.peek(pin) }).to eq([0xa5] * 4)
+    sim.poke('d', 22)
+    sim.poke('clk', 1)
+    sim.tick
+    expect(%w[child__pc child__pc_q left right].map { |pin| sim.peek(pin) }).to eq([22] * 4)
+  ensure
+    sim&.close
+  end
+
   it 'rejects stale identities, sizes, payloads and versions before creating a simulator' do
     bytes = native::Plan.compile(ruby_register, backend: :interpreter).bytes
     [bytes[0...-1], bytes + 'x', bytes.dup.tap { |b| b.setbyte(4, 99) },
