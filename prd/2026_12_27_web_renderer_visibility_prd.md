@@ -106,6 +106,11 @@ This work complements the separate simulator worker plan in
   and last characters of the 1 KiB page on return while paused. Confirm
   that unchanged text stays in place and serial terminals and debugging
   still work.
+- [x] 16. Check Game Boy navigation separately from document visibility.
+  **Red** Inject a hidden framebuffer read and a hidden debugger table
+  update separately. **Green** Switch from I/O to Components and Signals
+  during live play. Require continued hardware frames in both views and
+  compare the image, frame counter and program counter on return.
 
 ## Results
 
@@ -315,6 +320,13 @@ integration cases with Chromium required. It covered hidden renderers,
 live and paused views, worker startup and fallback, diagram layout,
 WebGL wire drawing, editor and terminal interaction, and tab changes
 while a simulation was running.
+
+The Game Boy navigation regression caught four injected hidden LCD reads
+in one trial and three debugger updates in another. Three consecutive
+runs of the production build passed. The worker advanced at least three
+hardware frames per tab. On both hidden views it made zero framebuffer
+reads, canvas submissions and debugger table updates. All 23,040 pixels,
+the frame counter and the PC matched the board on return to I/O.
 
 ## Acceptance criteria
 

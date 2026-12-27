@@ -258,6 +258,71 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
     assert.deepEqual(errors, []);
   });
 
+test('the Game Boy worker keeps clocking with the LCD and debugger hidden on Components and Signals',
+  { timeout: 120000 }, async t => {
+    const session = await startBrowserTest(t);
+    if (!session) return;
+    const page = await session.browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const panel = await loadGameBoy(page, session.baseUrl, true);
+    const result = await panel.evaluate(async el => {
+      const { board, shadowRoot } = el as Panel;
+      const { sim } = board;
+      const ctx = shadowRoot!.querySelector('canvas')!.getContext('2d')!;
+      const debug = document.getElementById('apple2DebugBody')!;
+      const calls: Record<string, number> = {};
+      function count(target: object, name: string) {
+        const original = Reflect.get(target, name);
+        Reflect.set(target, name, function(this: object, ...args: unknown[]) {
+          calls[name] = (calls[name] || 0) + 1;
+          return Reflect.apply(original, this, args);
+        });
+      }
+      count(sim, 'runner_framebuffer');
+      count(ctx, 'putImageData');
+      count(debug, 'setData');
+      count(debug, 'render');
+
+      async function visit(id: string) {
+        for (const key of Object.keys(calls)) calls[key] = 0;
+        document.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)!.click();
+        if (!document.getElementById(id)!.classList.contains('active')) throw new Error('Inactive ' + id);
+        const first = sim.runner_frame_count();
+        while (sim.runner_frame_count() < first + 3) {
+          await new Promise(requestAnimationFrame);
+          if (!board.workerActive) throw new Error('Worker stopped on ' + id);
+        }
+        return { ...calls };
+      }
+      const initial = await visit('ioTab');
+      const components = await visit('componentTab');
+      const signals = await visit('vcdTab');
+      const returned = await visit('ioTab');
+      const rgba = new DataView(ctx.getImageData(0, 0, 160, 144).data.buffer);
+      const colors = [0xddeda7ff, 0x99bc70ff, 0x486f53ff, 0x16302eff];
+      const pixels = sim.runner_framebuffer();
+      const matching = pixels.length === 160 * 144 &&
+        pixels.every((shade, i) => rgba.getUint32(4 * i) === colors[shade]);
+      const rows = Array.from(debug.shadowRoot!.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+      const pc = rows.find(row => row.cells[0].textContent === 'debug_pc')!.cells[1].textContent;
+      return {
+        initial, components, signals, returned, matching,
+        label: shadowRoot!.querySelector('.frame')!.textContent, frame: sim.runner_frame_count(),
+        displayedPc: Number(pc), pc: sim.peek('debug_pc')
+      };
+    });
+    for (const name of ['runner_framebuffer', 'putImageData', 'setData', 'render']) {
+      assert.ok(result.initial[name] > 0 && result.returned[name] > 0, 'I/O must call ' + name);
+      assert.equal(result.components[name], 0, 'Components called hidden ' + name);
+      assert.equal(result.signals[name], 0, 'Signals called hidden ' + name);
+    }
+    assert.ok(result.matching, 'Returned LCD must match the current hardware image');
+    assert.equal(result.label, 'Frame ' + result.frame.toLocaleString('en-US'));
+    assert.equal(result.displayedPc, result.pc);
+    assert.deepEqual(errors, []);
+  });
+
 test('a hidden tab, debugger edit and worker failure preserve the published Game Boy state',
   { timeout: 180000 }, async t => {
     const session = await startBrowserTest(t);
