@@ -155,6 +155,13 @@ checks while reporting a slower result.
   `workerDots` counts all published worker clocks, including warmup.
 * `idleCallbacks` counts animation callbacks with no new LCD image. This
   is normal when the monitor refresh rate exceeds the hardware rate.
+* `display.intervalsMs` includes every animation callback. The
+  `stats.intervalsMs` buckets count only intervals between fresh images.
+  On idle callbacks, `display.waitingForClock` counts how often the page
+  polled before the next complete frame finished computing. `afterClock`
+  counts the rest, which can include worker delivery and pacing delays.
+  The lead times measure the interval from the end of that frame's WASM
+  clock call to its observation by the benchmark.
 * `p95FrameMs` and `longestFrameMs` measure intervals between observed IDs.
   A positive target also requires no omitted or duplicated presentations.
 * `latency` reports time from each test key event to a clock batch with

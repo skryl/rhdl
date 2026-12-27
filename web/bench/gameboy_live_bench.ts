@@ -7,7 +7,7 @@ import { scenes } from '../app/components/gameboy/lib/checkpoints';
 import { paintGameBoyLcd } from '../app/components/gameboy/lib/lcd';
 import type { GameBoySession } from '../app/components/gameboy/lib/session';
 import { createStaticServer, serverBaseUrl } from '../test/integration/browser_test_harness';
-import { dotsPerFrame, frameMetrics, nativeTiming, type HardwareFrame } from './gameboy_frame_metrics';
+import { dotsPerFrame, frameMetrics, nativeTiming, refreshMetrics, type HardwareFrame } from './gameboy_frame_metrics';
 
 const frames = Number(process.argv[2] ?? 180);
 const warmup = Number(process.argv[3] ?? 24);
@@ -68,17 +68,21 @@ async function measure(panel: Locator) {
     };
     // Count fresh hardware samples only when the page accepts them. The
     // worker reports physical input levels at the start of each WASM call.
-    board.runWorker = (batch, now, consume) => poll(batch, now, sample => {
-      const value = sample.joystick;
-      if (value !== inputs.at(-1)?.value) {
-        inputs.push({ dots, value, at: sample.at - performance.timeOrigin });
-      }
-      clockAt = sample.at - performance.timeOrigin + sample.ms;
-      runMs += sample.ms;
-      dots += sample.result.cycles_run;
-      workerDots += sample.result.cycles_run;
-      consume(sample);
-    });
+    let polledAt = 0;
+    board.runWorker = (batch, now, consume) => {
+      polledAt = performance.now();
+      return poll(batch, now, sample => {
+        const value = sample.joystick;
+        if (value !== inputs.at(-1)?.value) {
+          inputs.push({ dots, value, at: sample.at - performance.timeOrigin });
+        }
+        clockAt = sample.at - performance.timeOrigin + sample.ms;
+        runMs += sample.ms;
+        dots += sample.result.cycles_run;
+        workerDots += sample.result.cycles_run;
+        consume(sample);
+      });
+    };
     ctx.putImageData = (image, x, y) => {
       paint(image, x, y);
       const frame = sim.runner_frame_count();
@@ -105,6 +109,7 @@ async function measure(panel: Locator) {
     toggle.click();
     let turns = 0;
     let idleCallbacks = 0;
+    const refreshes: { at: number, polledAt: number }[] = [];
     let active = performance.now();
     let seen = initial;
     try {
@@ -113,6 +118,7 @@ async function measure(panel: Locator) {
         const now = performance.now();
         if (now - active > 120000) throw new Error('No new Game Boy image in 120 seconds');
         const latest = shots.at(-1);
+        if (latest) refreshes.push({ at: now, polledAt });
         if (!latest || latest.frame <= seen) {
           if (start >= 0) idleCallbacks++;
           continue;
@@ -164,7 +170,7 @@ async function measure(panel: Locator) {
       if (!first || !guest) throw new Error('Missing timed joypad response ' + i);
       return { toClockMs: first.at - at, toGuestFrameMs: guest.observedAt! - at };
     });
-    return { shots: shots.slice(start), idleCallbacks, workerDots, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency };
+    return { shots: shots.slice(start), refreshes, idleCallbacks, workerDots, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency };
   }, { frames, warmup, rgba: Array.from(palette) });
 }
 
@@ -237,8 +243,10 @@ try {
     const simulatedMs = data.shots.at(-1)!.runMs - data.shots[0].runMs;
     const clockSpanMs = data.shots.at(-1)!.clockAt - data.shots[0].clockAt;
     const timing = nativeTiming(stats);
+    const display = refreshMetrics(data.shots, data.refreshes);
     console.log(JSON.stringify({ stats, timing, simulatedMs, clockSpanMs, idleCallbacks: data.idleCallbacks,
-      workerDots: data.workerDots, inputs: data.inputs, latency: data.latency }));
+      workerDots: data.workerDots, inputs: data.inputs, latency: data.latency, display }));
+    assert.equal(display.waitingForClock + display.afterClock, data.idleCallbacks);
     assert.equal(data.initial, scenes.level1.frame);
     assert.deepEqual(data.inputs.filter(x => x.value !== 255).map(x => x.value), [254, 247, 254]);
     assert(data.shots.some(s => s.buttons === 0x10), 'Guest did not read Right');

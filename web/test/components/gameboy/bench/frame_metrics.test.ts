@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameMetrics, nativeTiming } from '../../../../bench/gameboy_frame_metrics';
+import { frameMetrics, nativeTiming, refreshMetrics } from '../../../../bench/gameboy_frame_metrics';
 
 const sample = (frame: number, time: number | null, dots = (frame - 800) * 70224) => ({
   frame, dots, observedAt: time
@@ -55,4 +55,22 @@ test('native pacing reports drift from DMG time and rejects both fast and slow p
   assert(!check(duration + 20).onTime);
   assert(!check(duration - 20).onTime);
   assert(!check(10000).onTime, 'exactly 60 Hz is faster than DMG hardware');
+});
+
+test('idle animation callbacks separate unfinished clocks from presentation delays', () => {
+  const frames = [
+    { ...sample(801, 10), clockAt: 4 },
+    { ...sample(802, 42), clockAt: 40 },
+    { ...sample(803, 130), clockAt: 48 },
+  ];
+  const times = [10, 26, 42, 58, 88, 130];
+  // A page may poll just before a clock batch completes, then report
+  // the idle frame to the benchmark observer one callback later.
+  const polls = [9, 22, 41, 45, 74, 110];
+  const metrics = refreshMetrics(frames, times.map((at, i) => ({ at, polledAt: polls[i] })));
+  assert.equal(metrics.waitingForClock, 2);
+  assert.equal(metrics.afterClock, 1);
+  assert.deepEqual(metrics.intervalsMs, { below24: 3, from24To42: 1, atLeast42: 1 });
+  assert.equal(metrics.shortestLeadMs, 2);
+  assert.equal(metrics.longestLeadMs, 82);
 });

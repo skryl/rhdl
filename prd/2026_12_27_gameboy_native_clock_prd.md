@@ -210,6 +210,7 @@ DMG rate. A drift outside ±16.743 ms fails even if the run is too fast.
 | Four-period stall threshold | 2 | 60.027 | −50.104 | 0 | 87.22 | Failed |
 | Bound credit when the worker has no packet ready | 2 | 59.410 | +53.736 | 5 | 68.00 | Failed |
 | Wait for a spare packet and reuse LCD storage | 3 | 59.218 | +86.501 | 6 | 85.73 | Failed |
+| Same production build with CPU throttling | 2 | 56.164 | +637.281 | 8 | 86.89 | Failed |
 
 Every trial in the table simulated, submitted and showed all 600 new
 IDs once each. The maximum gap was zero. Scheduled Verilator, ordinary
@@ -247,3 +248,18 @@ polling interval. The guest may have reacted before that sample.
 The page delivered every frame and missed the native timing target.
 TypeScript, 480 unit tests, all four backend verification runs and five
 Chromium integration tests passed on this revision.
+
+A two-CPU rerun of the same page coincided with 100 container CPU
+throttling events between launching the browser and printing the UI
+results. The longest presentation interval was 345.955 ms. The two
+button changes reached the worker in 22.31 and 2.41 ms and appeared
+in FF8B within 83.18 and 65.82 ms. Playback remained exact when the
+host fell behind.
+
+The benchmark now reports both elapsed times between fresh LCD frames
+and intervals between all animation callbacks. It compares the time of
+the application's last poll on an idle callback to completion of the next
+LCD clock. Using the observation time instead could misclassify a late
+worker result as ready because the observation may occur up to a refresh
+later. A deterministic regression exercises that ordering. These
+diagnostics leave the timing thresholds and independent replay intact.
