@@ -27,6 +27,31 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
     end
   end
 
+  it 'ships a verified binary plan independently from the inspection metadata and schematic' do
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump_to_io)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:serialize_module)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:normalize_modules_for_runtime)
+    Dir.mktmpdir do |dir|
+      stub_const("#{described_class}::WEB_ROOT", dir)
+      design = RHDL::HDL::BitwiseNot.to_circt_design
+      file = File.join(dir, 'assets', 'fixtures', 'tiny', 'ir', 'tiny.json')
+      task = described_class.new
+      view = task.send(:write_model, design, file)
+      meta = JSON.parse(File.read(file))
+      expect(meta.fetch('ports').map { |port| port.fetch('name') }).to eq(%w[a y])
+      expect(meta.keys & %w[modules assigns exprs circt_json_version]).to be_empty
+      descriptor = meta.fetch('rhdl_model')
+      expect(descriptor.fetch('path')).to eq('./assets/fixtures/tiny/ir/tiny.rhdp')
+      bytes = File.binread(File.join(dir, descriptor.fetch('path')))
+      expect(Digest::SHA256.hexdigest(bytes)).to eq(descriptor.fetch('sha256'))
+      plan = RHDL::Sim::Native::IR::Plan.load(bytes, model_id: descriptor.fetch('model_id'))
+      expect(plan.bytes).to start_with('RHDP')
+      schematic = RHDL::Codegen::Schematic.bundle(design: design, sim_ir: view)
+      expect(schematic.fetch(:components)).not_to be_empty
+    end
+  end
+
   describe '#run' do
     it 'generates the current runner assets before building missing wasm' do
       task = described_class.new
