@@ -157,19 +157,19 @@ module RHDL
               @memory_by_name[memory.name.to_s] = memory
             end
 
-            @mod.write_ports.each do |write_port|
-              @used_memories << write_port.memory.to_s
+            # Typed import may connect an expression directly to a port.
+            # Discover reads on every consumer before deciding which memories
+            # can use an array and which need a multi-clock firmem.
+            visited = Set.new
+            @mod.write_ports.each do |port|
+              @used_memories << port.memory.to_s
+              collect_memory_reads([port.addr, port.enable, port.data], visited)
             end
-
-            @mod.assigns.each do |assign|
-              collect_memory_reads(assign.expr)
+            @mod.instances.each do |instance|
+              instance.connections.each { |port| collect_memory_reads(port.signal, visited) }
             end
-
-            @processes.each do |process|
-              process.statements.each do |statement|
-                collect_memory_reads(statement)
-              end
-            end
+            @mod.assigns.each { |assign| collect_memory_reads(assign.expr, visited) }
+            @processes.each { |process| collect_memory_reads(process.statements, visited) }
 
             # A single array register loses independent write clocks and is
             # expensive to lower for large RAMs. A zero-latency firmem retains
@@ -730,7 +730,7 @@ module RHDL
             if node.is_a?(IR::MemoryRead)
               @used_memories << node.memory.to_s
               @async_memory_names << node.memory.to_s
-              collect_memory_reads(node.addr, visited)
+              return collect_memory_reads(node.addr, visited)
             end
 
             node.instance_variables.each do |ivar|
