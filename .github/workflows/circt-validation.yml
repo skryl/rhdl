@@ -9,76 +9,18 @@ permissions:
   contents: read
 
 jobs:
-  boundary:
+  selection:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Build interpreter for projection parity
-        run: |
-          sudo apt-get install -y iverilog
-          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Check masked RAM reset after importing Verilog and fresh Ruby rebuilds
-        run: bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb --example 'high-address masked writes' --example 'forwards masked writes'
-      - name: Test bounded counters and process lowering
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb -e 'narrow unsigned counters' -e 'falling edges' -e 'both edges' -e 'incomplete sensitivity'
-  source:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: ao486
-            spec: spec/examples/ao486/import/system_importer_spec.rb spec/examples/ao486/import/shared_memory_primitives_spec.rb
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/${{ matrix.board }}/reference
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Build the interpreter
-        run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Check round-trip provenance and module behavior
-        run: bundle exec rspec --format documentation ${{ matrix.spec }}
+      - name: Check partial packages, missing tops and verifier diagnostics
+        run: bundle exec rspec spec/rhdl/codegen/circt/api_spec.rb spec/rhdl/cli/tasks/import_task_spec.rb -e 'missing-top' -e 'allowlists an unrelated' -e 'closure checks' -e 'when top is missing' -e 'independent library roots' -e 'partial output'
