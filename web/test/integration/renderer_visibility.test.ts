@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Page } from 'playwright';
+import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
+
+type Counts = Record<string, number>;
+
+declare global {
+  interface Window {
+    rendererCounts: Counts;
+  }
+}
+
+async function installProbe(page: Page) {
+  await page.addInitScript(() => {
+    window.rendererCounts = {};
+    function count(key: string) {
+      const counts = window.rendererCounts;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    // Include both the offscreen schematic worker and its main-thread fallback.
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(message: unknown, ...args: unknown[]) {
+      const packet = message as { type?: string; renderList?: unknown };
+      if (packet?.type === 'render' && packet.renderList) count('componentGraphTab');
+      Reflect.apply(post, this, [message, ...args]);
+    };
+    function hook(proto: object, name: string) {
+      const method = Reflect.get(proto, name);
+      if (!method) return;
+      Reflect.set(proto, name, function(this: CanvasRenderingContext2D, ...args: unknown[]) {
+        const root = this.canvas.getRootNode();
+        const host = root instanceof ShadowRoot ? root.host : this.canvas;
+        const panel = host.closest('.tab-panel, #terminalPanel');
+        if (panel) count(panel.id);
+        return Reflect.apply(method, this, args);
+      });
+    }
+    for (const name of ['fillText', 'fillRect', 'clearRect', 'drawImage', 'putImageData', 'stroke']) {
+      hook(CanvasRenderingContext2D.prototype, name);
+    }
+    for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+      if (globalThis.WebGL2RenderingContext) hook(WebGL2RenderingContext.prototype, name);
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      for (const panel of document.querySelectorAll('.tab-panel, #terminalPanel, #simStatus')) {
+        new MutationObserver(() => count(panel.id + ':dom')).observe(panel, {
+          subtree: true, childList: true, characterData: true
+        });
+      }
+    });
+  });
+}
+
+async function samplePanel(page: Page, tab = 'ioTab') {
+  await page.click('[data-tab="' + tab + '"]');
+  return page.evaluate(async () => {
+    const nextFrame = () => new Promise(requestAnimationFrame);
+    // Allow in-flight layout and visibility callbacks to settle before counting.
+    for (let i = 0; i < 5; i++) await nextFrame();
+    window.rendererCounts = {};
+    for (let i = 0; i < 15; i++) await nextFrame();
+    return window.rendererCounts;
+  });
+}
+
+test('hidden panels stop rendering during live simulation and resume on demand', { timeout: 180000 }, async (t) => {
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const page = await session.browser.newPage({ viewport: { width: 1600, height: 1200 } });
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(String(err)));
+  await installProbe(page);
+  await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
+  await waitForApple2Startup(page);
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('.tab-panel [id]')) {
+      const render = Reflect.get(el, 'render');
+      if (typeof render !== 'function') continue;
+      const key = el.closest('.tab-panel')!.id + ':render:' + el.id;
+      Reflect.set(el, 'render', function(this: Element, ...args: unknown[]) {
+        const counts = window.rendererCounts;
+        counts[key] = (counts[key] || 0) + 1;
+        return Reflect.apply(render, this, args);
+      });
+    }
+  });
+  // Keep the UI responsive even on a slow software backend.
+  await page.fill('#runBatch', '20');
+  await page.fill('#uiUpdateCycles', '20');
+  await page.click('#runBtn');
+  await page.waitForFunction(() => document.querySelector('#simStatus')?.textContent?.includes('RUNNING'));
+  const first = await samplePanel(page);
+
+  for (const tab of ['memoryTab', 'componentTab', 'componentGraphTab', 'vcdTab', 'editorTab']) {
+    await page.evaluate(() => { window.rendererCounts = {}; });
+    await page.click('[data-tab="' + tab + '"]');
+    if (tab === 'componentGraphTab') {
+      await page.waitForSelector('#componentVisual canvas', { timeout: 90000 });
+      await page.click('#componentGraphZoomInBtn');
+    }
+    if (tab === 'editorTab') await page.waitForSelector('#editorTerminalOutput canvas');
+    const key = tab === 'memoryTab' ? 'memoryTab:render:memoryDump'
+      : tab === 'componentTab' ? 'componentTab:render:componentSignalBody' : tab;
+    await page.waitForFunction(id => window.rendererCounts[id] > 0, key);
+  }
+  await page.click('[data-tab="ioTab"]');
+  await page.click('#terminalToggleBtn');
+  await page.waitForSelector('#terminalOutput canvas');
+  await page.waitForFunction(() => window.rendererCounts.terminalPanel > 0);
+  await page.click('#terminalOutput');
+  await page.keyboard.type('status');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('terminalOutput')?.dataset.terminalText?.includes('runner=apple2'));
+  await page.click('#terminalToggleBtn');
+  const after = await samplePanel(page);
+  assert.equal(await page.locator('#terminalOutput canvas, #editorTerminalOutput canvas').count(), 0);
+  await page.click('#traceStartBtn');
+  await page.waitForFunction(() => document.querySelector('#traceStatus')?.textContent?.includes('Trace enabled'));
+  const tracing = await samplePanel(page);
+  const signals = await samplePanel(page, 'vcdTab');
+  await page.click('#traceStopBtn');
+  assert.ok(signals['vcdTab:render:watchTableBody'] > 0);
+  assert.ok(signals.vcdTab > 0);
+  assert.ok(tracing['ioTab:render:apple2DebugBody'] > 0);
+  assert.equal(signals.ioTab || 0, 0, 'hidden I/O canvas painted');
+  assert.equal(signals['ioTab:render:apple2DebugBody'] || 0, 0, 'hidden I/O debug table rendered');
+  for (const sample of [first, after, tracing]) {
+    assert.ok(sample['simStatus:dom'] > 0, 'simulation must still be running');
+    for (const key of ['memoryTab', 'componentTab', 'componentGraphTab', 'vcdTab', 'editorTab', 'terminalPanel']) {
+      assert.deepEqual(Object.keys(sample).filter(name => name.startsWith(key)), [], key + ' updated while hidden');
+    }
+  }
+  await page.click('[data-tab="ioTab"]');
+  await page.click('#terminalToggleBtn');
+  await page.waitForSelector('#terminalOutput canvas');
+  assert.equal(await page.locator('#terminalOutput canvas').count(), 1);
+  assert.match(await page.getAttribute('#terminalOutput', 'data-terminal-text') || '', /runner=apple2/);
+  await page.click('#terminalToggleBtn');
+  for (const tab of ['vcdTab', 'editorTab']) {
+    await page.evaluate(() => { window.rendererCounts = {}; });
+    await page.click('[data-tab="' + tab + '"]');
+    await page.waitForFunction(id => window.rendererCounts[id] > 0, tab);
+  }
+  assert.deepEqual(errors, []);
+});

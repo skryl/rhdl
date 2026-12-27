@@ -1,5 +1,6 @@
 // @ts-expect-error no @types/p5
 import p5 from 'p5';
+import { observeRenderVisibility } from '../../../core/lib/render_visibility';
 
 function requireFn(name: Unsafe, fn: Unsafe) {
   if (typeof fn !== 'function') {
@@ -36,11 +37,12 @@ export function setupWaveformP5({
 
   const sketch = (p: Unsafe) => {
     const leftPad = 170;
+    let visible = false;
 
     const resize = () => {
       const w = Math.max(300, hostElement.clientWidth);
       const h = Math.max(220, hostElement.clientHeight);
-      p.resizeCanvas(w, h);
+      if (w !== p.width || h !== p.height) p.resizeCanvas(w, h, true);
     };
 
     p.setup = () => {
@@ -50,11 +52,25 @@ export function setupWaveformP5({
       runtime[runtimeKey] = p;
       p.textFont(waveformFontFamily(state.theme));
       p.textSize(11);
+      const disconnect = observeRenderVisibility(hostElement, show => {
+        visible = show;
+        if (show) {
+          resize();
+          p.loop();
+        } else {
+          p.noLoop();
+        }
+      });
+      p.registerMethod('remove', disconnect);
     };
 
-    p.windowResized = resize;
+    p.windowResized = () => {
+      if (visible) resize();
+    };
 
     p.draw = () => {
+      // p5 calls draw once even if setup stopped the loop.
+      if (!visible) return;
       const palette = waveformPalette(state.theme);
       p.background(...palette.bg);
       p.stroke(...palette.axis);

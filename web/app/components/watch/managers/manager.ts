@@ -48,7 +48,10 @@ export function createWatchManager({
     }
 
     state.watchRows = rows;
-    renderWatchTableRows(dom, rows, formatValue);
+    // Waveforms share the samples. Only the Signals tab needs a formatted table.
+    if (!state.activeTab || state.activeTab === 'vcdTab') {
+      renderWatchTableRows(dom, rows, formatValue);
+    }
   }
 
   function renderWatchList() {
