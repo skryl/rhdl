@@ -36,8 +36,7 @@ This work complements the separate simulator worker plan in
   **Green** Run browser interactions, unit tests, type checking and a production
   build. Exit when visible terminal input, waveforms, schematic navigation and
   simulation continue working and a second profile confirms the reduction.
-
-- [ ] 4. Separate static component views from live signal values.
+- [x] 4. Separate static component views from live signal values.
   **Red** With tracing off, nine schematic renders and nine connection table
   renders were recorded over 15 display callbacks in the visible Game Boy
   schematic. **Green** Keep the live values current without repeatedly building
@@ -52,6 +51,28 @@ also rendered 15 times. After switching through all tabs, both runs recorded
 zero hidden canvas operations and table renders. The schematic, component
 inspector, memory, and Vim views already stopped drawing while hidden.
 The Ghostty views and p5 loops needed explicit visibility handling.
+
+With the schematic tab open on Game Boy and capture off, a second profile
+recorded 40 signal updates without a single repaint of the wires or rebuild of
+the connection list. With capture enabled on Apple II, the component inspector
+formerly rewrote the same details in all 15 frames. The browser test now
+requires live signals and traced wire updates without those static writes. It
+also exercises a real terminal command, reopening a closed surface and resuming
+the editor and waveform.
+
+Run these checks in `web/` after generating fixtures and installing Chromium.
+
+```sh
+bun run build:prod
+bun run typecheck
+bun run test
+RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
+```
+
+The focused Chromium regression pass also covered WebGL wires, zoom/pan,
+trace controls, editor execution, mirb, xv6 UART input, memory highlighting,
+and app navigation. The CI Chromium job requires the visibility test alongside
+the Game Boy input and display tests.
 
 ## Acceptance criteria
 

@@ -175,7 +175,7 @@ export function createExplorerInspectorController({
     );
   }
 
-  function renderComponentInspector(node: ComponentNode | null): void {
+  function sampleInspectorSignals(node: ComponentNode | null) {
     const signalRows: Array<ComponentSignal & { value: unknown }> = node
       ? node.signals.slice(0, componentSignalPreviewLimit).map((signal) => ({
         ...signal,
@@ -184,6 +184,11 @@ export function createExplorerInspectorController({
       : [];
     const hiddenSignalCount = node ? Math.max(0, node.signals.length - signalRows.length) : 0;
 
+    return { signalRows, hiddenSignalCount, formatValue };
+  }
+
+  function renderComponentInspector(node: ComponentNode | null): void {
+    const { signalRows, hiddenSignalCount } = sampleInspectorSignals(node);
     const codeTextRhdl = node
       ? (formatSourceBackedComponentCode(state, node, 'rhdl', state.components.model as ComponentModel | null)
         || formatComponentCode(node))
@@ -256,6 +261,7 @@ export function createExplorerInspectorController({
     findComponentSchematicEntry,
     summarizeExpr,
     renderComponentInspector,
+    sampleInspectorSignals,
     renderComponentLiveSignals,
     renderComponentConnections,
     createSchematicElements

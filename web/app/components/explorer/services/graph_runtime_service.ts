@@ -263,7 +263,8 @@ export function createExplorerGraphRuntimeService({
   }
 
   function renderGraphWithViewport(graph: LocalGraphHandle): boolean {
-    if (!hasRenderableGraph(graph)) {
+    // An ELK result or an input event can arrive after the user leaves.
+    if (state.activeTab !== 'componentGraphTab' || !hasRenderableGraph(graph)) {
       return false;
     }
     syncGraphCanvasSize(graph);
@@ -344,6 +345,13 @@ export function createExplorerGraphRuntimeService({
     renderListRef = null;
   }
 
+  function shouldContinueBuild(token: number, key: string): boolean {
+    if (state.activeTab === 'componentGraphTab') return isBuildCurrent(token, key);
+    // Let ensureComponentGraph restart a cancelled build when the tab reopens.
+    clearBuildInFlightIfCurrent(token, key);
+    return false;
+  }
+
   async function buildComponentGraphAsync({
     model,
     focusNode,
@@ -354,13 +362,13 @@ export function createExplorerGraphRuntimeService({
   }: BuildGraphOptions): Promise<void> {
     try {
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
+      if (!shouldContinueBuild(token, graphKey)) {
         return;
       }
 
       const schematicElements = createSchematicElements(model, focusNode, showChildren);
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
+      if (!shouldContinueBuild(token, graphKey)) {
         return;
       }
 
@@ -403,7 +411,7 @@ export function createExplorerGraphRuntimeService({
           if (legendCanvas) {
             legendCanvas.hidden = !showLegendOverlay;
           }
-          if (graphHandle && state.components.graph === graphHandle && showLegendOverlay) {
+          if (state.activeTab === 'componentGraphTab' && graphHandle && state.components.graph === graphHandle && showLegendOverlay) {
             graphHandle.renderLegendOverlay(getThemePalette(state.theme));
           }
         }
@@ -447,8 +455,10 @@ export function createExplorerGraphRuntimeService({
       };
 
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
-        clearBuildInFlightIfCurrent(token, graphKey);
+      if (!shouldContinueBuild(token, graphKey)) {
+        renderer.destroy();
+        canvas.remove?.();
+        legendCanvas?.remove?.();
         return;
       }
 
@@ -513,9 +523,15 @@ export function createExplorerGraphRuntimeService({
         return;
       }
 
+      if (state.activeTab !== 'componentGraphTab') {
+        // The provisional graph has no layout yet. Restart it on next entry.
+        destroyComponentGraph();
+        return;
+      }
       const elkAvailable = typeof ELK === 'function';
       if (!elkAvailable) {
         state.components.graphLayoutEngine = 'missing';
+        rerender();
         return;
       }
 
@@ -540,11 +556,13 @@ export function createExplorerGraphRuntimeService({
           applyElkResult(renderList, result as Parameters<typeof applyElkResult>[1]);
           spatialIndex = buildSpatialIndex(renderList);
           graphHandle.spatialIndex = spatialIndex;
-          renderGraphWithViewport(graphHandle);
+          // Publish the final layout and its status even when tracing is off.
+          if (state.activeTab === 'componentGraphTab') rerender();
         })
         .catch(() => {
           if (state.components.graph === graphHandle && state.components.graphKey === graphKey) {
             state.components.graphLayoutEngine = 'error';
+            if (state.activeTab === 'componentGraphTab') rerender();
           }
         });
     } catch {

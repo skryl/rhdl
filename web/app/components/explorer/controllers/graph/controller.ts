@@ -56,6 +56,9 @@ export function createExplorerGraphController({
   requireFn('renderComponentLiveSignals', renderComponentLiveSignals);
   requireFn('renderComponentConnections', renderComponentConnections);
 
+  const isTraceEnabled = () => runtime.sim?.trace_enabled?.() === true;
+  let showingActivity = false;
+
   const runtimeService = createExplorerGraphRuntimeService({
     dom,
     state,
@@ -64,11 +67,7 @@ export function createExplorerGraphController({
     renderComponentViews,
     createSchematicElements,
     signalLiveValueByName,
-    isTraceEnabled: () => (
-      !!runtime.sim
-      && typeof runtime.sim.trace_enabled === 'function'
-      && runtime.sim.trace_enabled() === true
-    )
+    isTraceEnabled
   });
 
   function renderComponentGraphPanel(): void {
@@ -92,6 +91,7 @@ export function createExplorerGraphController({
       dom.componentGraphUpBtn.disabled = panelState.upDisabled;
     }
 
+    showingActivity = isTraceEnabled();
     if (!selectedNode || !focusNode) {
       runtimeService.renderComponentVisual({
         node: null,
@@ -112,7 +112,23 @@ export function createExplorerGraphController({
     renderComponentConnections(focusNode);
   }
 
+  function refreshGraphSignals(): void {
+    const traced = isTraceEnabled();
+    // The signal table is live independently of waveform capture. Wire colors
+    // change only while tracing and once more when clearing the last activity.
+    if (traced || showingActivity) {
+      runtimeService.renderComponentVisual({
+        node: currentSelectedComponentNode(),
+        model: state.components.model,
+        rerender: renderComponentGraphPanel
+      });
+    }
+    showingActivity = traced;
+    renderComponentLiveSignals(currentComponentGraphFocusNode());
+  }
+
   return {
+    refreshGraphSignals,
     destroyComponentGraph: runtimeService.destroyComponentGraph,
     zoomInComponentGraph: runtimeService.zoomInComponentGraph,
     zoomOutComponentGraph: runtimeService.zoomOutComponentGraph,

@@ -74,6 +74,7 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
   await waitForApple2Startup(page);
   await page.evaluate(() => {
+    // Lit can rebuild a shadow tree without a mutation in the panel itself.
     for (const el of document.querySelectorAll('.tab-panel [id]')) {
       const render = Reflect.get(el, 'render');
       if (typeof render !== 'function') continue;
@@ -119,7 +120,14 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.waitForFunction(() => document.querySelector('#traceStatus')?.textContent?.includes('Trace enabled'));
   const tracing = await samplePanel(page);
   const signals = await samplePanel(page, 'vcdTab');
+  const inspector = await samplePanel(page, 'componentTab');
+  const graph = await samplePanel(page, 'componentGraphTab');
   await page.click('#traceStopBtn');
+  assert.ok(inspector['componentTab:render:componentSignalBody'] > 0, 'live inspector values');
+  assert.equal(inspector['componentTab:dom'] || 0, 0, 'rewrote static component details');
+  assert.ok(graph['componentGraphTab:render:componentLiveSignals'] > 0, 'live graph values');
+  assert.ok(graph.componentGraphTab > 0, 'traced wires');
+  assert.equal(graph['componentGraphTab:render:componentConnectionBody'] || 0, 0, 'rebuilt static connections');
   assert.ok(signals['vcdTab:render:watchTableBody'] > 0);
   assert.ok(signals.vcdTab > 0);
   assert.ok(tracing['ioTab:render:apple2DebugBody'] > 0);

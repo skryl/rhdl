@@ -545,6 +545,13 @@ export function renderComponentTreeRows(
   }
 }
 
+export function renderInspectorSignals(
+  dom: ExplorerDomRefs,
+  { signalRows, hiddenSignalCount, formatValue }: Pick<InspectorViewPayload, 'signalRows' | 'hiddenSignalCount' | 'formatValue'>
+) {
+  dom.componentSignalBody?.setSignals?.(signalRows, hiddenSignalCount, formatValue);
+}
+
 export function renderComponentInspectorView({
   dom,
   node,
@@ -588,9 +595,7 @@ export function renderComponentInspectorView({
     dom.componentSignalMeta.textContent = String(signalMetaText || '');
   }
 
-  if (typeof dom.componentSignalBody.setSignals === 'function') {
-    dom.componentSignalBody.setSignals(signalRows, hiddenSignalCount, formatValue);
-  }
+  renderInspectorSignals(dom, { signalRows, hiddenSignalCount, formatValue });
 
   if (typeof dom.componentCode.setCodeTexts === 'function') {
     dom.componentCode.setCodeTexts({

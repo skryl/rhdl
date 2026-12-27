@@ -242,6 +242,11 @@ test('renderComponentVisual builds schematic graph asynchronously and reports lo
   assert.equal(createCalls, 0, 'graph build should be deferred to async task');
   assert.equal(componentVisual.textContent, 'Loading schematic...');
 
+  state.activeTab = 'ioTab';
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(createCalls, 0, 'leaving the tab cancels the deferred layout');
+  state.activeTab = 'componentGraphTab';
+  service.renderComponentVisual({ node: focusNode, model, rerender: () => { rerenderCalls++; } });
   for (let i = 0; i < 8 && !state.components.graph; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
