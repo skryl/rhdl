@@ -292,6 +292,8 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         mlir_path = File.join(dir, 'dff.normalized.llhd.mlir')
         File.write(mlir_path, simple_dff_llhd)
 
+        expect(RHDL::Codegen::CIRCT::Compiler).to receive(:normalize).and_call_original
+        expect(RHDL::Codegen::CIRCT::ImportCleanup).not_to receive(:cleanup_imported_core_mlir)
         result = described_class.prepare_arc_mlir_from_circt_mlir(
           mlir_path: mlir_path,
           work_dir: File.join(dir, 'work'),

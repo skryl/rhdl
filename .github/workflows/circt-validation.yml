@@ -62,12 +62,13 @@ jobs:
       - name: Inspect any residual process operations
         if: failure()
         run: |
+          circt-opt --help | grep -E 'arith|convert-.*hw' || true
           if [ -s residual.mlir ]; then
             circt-opt residual.mlir -o residual.clean
             python3 - <<'PY'
           import collections, re
           s=open('residual.clean').read()
-          print(collections.Counter(re.findall(r'llhd\.\w+',s)))
+          print(collections.Counter(re.findall(r'(?:llhd|arith)\.\w+',s)))
           for mod in re.split(r'(?=^  hw.module )', s, flags=re.M):
               if 'llhd.' not in mod: continue
               name=re.search(r'@([\w.$]+)',mod)
@@ -120,4 +121,4 @@ jobs:
         run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
       - name: Import complete designs through the host
         if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api}_spec.rb
+        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api,tooling}_spec.rb
