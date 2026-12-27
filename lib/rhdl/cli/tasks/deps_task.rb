@@ -2,7 +2,7 @@
 
 require_relative '../task'
 require_relative '../config'
-require_relative '../../codegen/circt/verifier'
+require_relative '../../codegen/circt/host'
 require 'digest/sha2'
 require 'open3'
 require 'timeout'
@@ -184,6 +184,7 @@ module RHDL
         def install_circt(platform = detect_platform)
           checks = arcilator_tool_health_checks
           missing = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
+          missing.concat(circt_host_missing) if missing.empty?
           if missing.empty?
             puts "[OK] arcilator tools are installed (CIRCT #{CIRCT_RELEASE})"
             return
@@ -192,6 +193,7 @@ module RHDL
           puts "[MISSING] CIRCT #{CIRCT_RELEASE} tools missing or incompatible: #{missing.join(', ')}"
           install_arcilator(platform)
           remaining = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
+          remaining.concat(circt_host_missing) if remaining.empty?
           unless remaining.empty?
             raise "CIRCT #{CIRCT_RELEASE} installation failed for #{remaining.join(', ')}"
           end
@@ -585,6 +587,11 @@ module RHDL
           puts "  source ~/.bashrc   # or your shell profile"
         end
 
+        def circt_host_missing
+          host = RHDL::Codegen::CIRCT::Host
+          host.missing_files(host.prefix)
+        end
+
         def install_arcilator(platform)
           asset_name, fallback_note = circt_release_asset_name_for(platform)
           unless asset_name
@@ -618,8 +625,17 @@ module RHDL
             source_lib = File.join(File.dirname(source_bin), 'lib')
             raise 'Missing CIRCT libraries in archive' unless File.directory?(source_lib)
 
+            source_root = File.dirname(source_bin)
+            missing = RHDL::Codegen::CIRCT::Host.missing_files(source_root)
+            raise "Incomplete CIRCT archive (#{missing.join(', ')})" unless missing.empty?
+
             ensure_dir(install_dir)
             ensure_dir(lib_install_dir)
+            include_dir = File.expand_path('~/.local/include')
+            ensure_dir(include_dir)
+            %w[circt-c mlir-c].each do |name|
+              FileUtils.cp_r(File.join(source_root, 'include', name), include_dir)
+            end
             FileUtils.cp_r(File.join(source_lib, '.'), lib_install_dir)
             tools.each do |tool|
               source = File.join(source_bin, tool)

@@ -1,0 +1,232 @@
+// Host-only bridge to the pinned MLIR and CIRCT C APIs. No MLIR pointer or
+// compiler library crosses into a simulator. The stream is a transient view
+// of the verified module, not the on-disk executable format.
+#include <circt-c/Dialect/Comb.h>
+#include <circt-c/Dialect/HW.h>
+#include <circt-c/Dialect/LLHD.h>
+#include <circt-c/Dialect/SV.h>
+#include <circt-c/Dialect/Seq.h>
+#include <circt-c/Dialect/Synth.h>
+#include <mlir-c/BuiltinAttributes.h>
+#include <mlir-c/BuiltinTypes.h>
+#include <mlir-c/IR.h>
+
+#include <cstdint>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+using std::string;
+
+string str(MlirStringRef s) { return string(s.data, s.length); }
+MlirStringRef ref(const string &s) { return mlirStringRefCreate(s.data(), s.size()); }
+
+void append(MlirStringRef chunk, void *data) {
+  static_cast<string *>(data)->append(chunk.data, chunk.length);
+}
+
+void number(uint64_t n) {
+  if (n > UINT32_MAX)
+    throw std::runtime_error("CIRCT view exceeds 32-bit record size");
+  for (int i = 0; i != 4; ++i)
+    std::cout.put(static_cast<char>(n >> (8 * i)));
+}
+
+void field(const string &s) {
+  number(s.size());
+  std::cout.write(s.data(), s.size());
+}
+
+string kind(MlirOperation op) {
+  return str(mlirIdentifierStr(mlirOperationGetName(op)));
+}
+
+string attribute(MlirAttribute a) {
+  if (mlirAttributeIsAString(a))
+    return str(mlirStringAttrGetValue(a));
+  if (mlirAttributeIsAFlatSymbolRef(a))
+    return str(mlirFlatSymbolRefAttrGetValue(a));
+  string result;
+  mlirAttributePrint(a, append, &result);
+  return result;
+}
+
+MlirAttribute get(MlirOperation op, const char *name) {
+  auto a = mlirOperationGetAttributeByName(op, mlirStringRefCreateFromCString(name));
+  if (mlirAttributeIsNull(a))
+    throw std::runtime_error(kind(op) + " has no " + name);
+  return a;
+}
+
+string location(MlirOperation op) {
+  string result;
+  mlirLocationPrint(mlirOperationGetLocation(op), append, &result);
+  return result;
+}
+
+void type(MlirType t) {
+  string spelling;
+  mlirTypePrint(t, append, &spelling);
+  field(spelling);
+  if (seqTypeIsAClock(t))
+    number(1);
+  else if (mlirTypeIsAInteger(t))
+    number(mlirIntegerTypeGetWidth(t));
+  else {
+    auto width = hwGetBitWidth(t);
+    number(width < 0 ? 0 : width);
+  }
+}
+
+void attrs(MlirOperation op) {
+  auto count = mlirOperationGetNumAttributes(op);
+  number(count);
+  for (intptr_t i = 0; i < count; ++i) {
+    auto a = mlirOperationGetAttribute(op, i);
+    field(str(mlirIdentifierStr(a.name)));
+    field(attribute(a.attribute));
+  }
+}
+
+// Allocate IDs by value identity, including forward uses and backedges.
+// Port IDs precede operation results. No dependence on SSA printer names.
+class ModuleView {
+  std::unordered_map<const void *, uint32_t> ids;
+  uint32_t id(MlirValue v) {
+    return ids.emplace(v.ptr, ids.size()).first->second;
+  }
+
+  void operation(MlirOperation op) {
+    field(kind(op));
+    field(location(op));
+    attrs(op);
+    auto inputs = mlirOperationGetNumOperands(op);
+    number(inputs);
+    for (intptr_t i = 0; i < inputs; ++i)
+      number(id(mlirOperationGetOperand(op, i)));
+    auto outputs = mlirOperationGetNumResults(op);
+    number(outputs);
+    for (intptr_t i = 0; i < outputs; ++i) {
+      auto value = mlirOperationGetResult(op, i);
+      number(id(value));
+      type(mlirValueGetType(value));
+    }
+    number(mlirOperationGetNumRegions(op));
+  }
+
+public:
+  void write(MlirOperation mod) {
+    field(kind(mod));
+    field(location(mod));
+    attrs(mod);
+    auto t = mlirTypeAttrGetValue(get(mod, "module_type"));
+    auto inputs = hwModuleTypeGetNumInputs(t);
+    number(inputs);
+    for (intptr_t i = 0; i < inputs; ++i) {
+      field(str(hwModuleTypeGetInputName(t, i)));
+      type(hwModuleTypeGetInputType(t, i));
+    }
+    auto outputs = hwModuleTypeGetNumOutputs(t);
+    number(outputs);
+    for (intptr_t i = 0; i < outputs; ++i) {
+      field(str(hwModuleTypeGetOutputName(t, i)));
+      type(hwModuleTypeGetOutputType(t, i));
+    }
+    if (kind(mod) != "hw.module") {
+      number(0);
+      return;
+    }
+    auto body = mlirRegionGetFirstBlock(mlirOperationGetRegion(mod, 0));
+    if (mlirBlockIsNull(body) || mlirBlockGetNumArguments(body) != inputs)
+      throw std::runtime_error("Inconsistent hw.module block arguments");
+    for (intptr_t i = 0; i < inputs; ++i)
+      id(mlirBlockGetArgument(body, i));
+    std::vector<MlirOperation> ops;
+    for (auto op = mlirBlockGetFirstOperation(body); !mlirOperationIsNull(op);
+         op = mlirOperationGetNextInBlock(op))
+      ops.push_back(op);
+    number(ops.size());
+    for (auto op : ops)
+      operation(op);
+  }
+};
+
+std::vector<MlirOperation> modules(MlirOperation root) {
+  std::vector<MlirOperation> result;
+  auto body = mlirRegionGetFirstBlock(mlirOperationGetRegion(root, 0));
+  for (auto op = mlirBlockGetFirstOperation(body); !mlirOperationIsNull(op);
+       op = mlirOperationGetNextInBlock(op)) {
+    auto name = kind(op);
+    if (name == "hw.module" || name == "hw.module.extern" ||
+        name == "hw.module.generated")
+      result.push_back(op);
+  }
+  return result;
+}
+
+void inspect(MlirOperation root) {
+  auto list = modules(root);
+  field("RHDL-CAPI-1");
+  number(list.size());
+  for (auto op : list)
+    ModuleView().write(op);
+}
+
+void project(MlirOperation root, int count, char **names) {
+  std::unordered_set<string> keep(names, names + count);
+  auto copy = mlirOperationClone(root);
+  for (auto op : modules(copy)) {
+    if (!keep.empty() && !keep.count(attribute(get(op, "sym_name")))) {
+      mlirOperationRemoveFromParent(op);
+      mlirOperationDestroy(op);
+    }
+  }
+  if (!mlirOperationVerify(copy))
+    throw std::runtime_error("Invalid CIRCT projection");
+  auto flags = mlirOpPrintingFlagsCreate();
+  mlirOpPrintingFlagsEnableDebugInfo(flags, true, false);
+  mlirOperationPrintWithFlags(copy, flags, [](MlirStringRef chunk, void *) {
+    std::cout.write(chunk.data, chunk.length);
+  }, nullptr);
+  mlirOpPrintingFlagsDestroy(flags);
+  mlirOperationDestroy(copy);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 2)
+    return 2;
+  auto ctx = mlirContextCreate();
+  mlirContextEnableMultithreading(ctx, false);
+  for (auto d : {mlirGetDialectHandle__hw__(), mlirGetDialectHandle__comb__(),
+                 mlirGetDialectHandle__seq__(), mlirGetDialectHandle__sv__(),
+                 mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__()})
+    mlirDialectHandleLoadDialect(d, ctx);
+
+  string source(std::istreambuf_iterator<char>(std::cin), {});
+  auto mod = mlirModuleCreateParse(ctx, ref(source));
+  int status = 0;
+  try {
+    if (mlirModuleIsNull(mod) || !mlirOperationVerify(mlirModuleGetOperation(mod)))
+      throw std::runtime_error("Unable to read verified CIRCT module");
+    auto root = mlirModuleGetOperation(mod);
+    if (string(argv[1]) == "inspect")
+      inspect(root);
+    else if (string(argv[1]) == "project")
+      project(root, argc - 2, argv + 2);
+    else
+      throw std::runtime_error("Unknown CIRCT host operation");
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    status = 1;
+  }
+  if (!mlirModuleIsNull(mod))
+    mlirModuleDestroy(mod);
+  mlirContextDestroy(ctx);
+  return status;
+}

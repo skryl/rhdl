@@ -1,14 +1,13 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative 'verifier'
+require_relative 'host'
 
 module RHDL
   module Codegen
     module CIRCT
-      # A verified translation unit. Preserve the typed operations alongside
-      # the assembly so lowering retains named wires, memories and source
-      # locations that are otherwise lost when printing MLIR again.
+      # An immutable verified translation unit. A selected hierarchy and its
+      # backend-specific projections share the same unmodified bytecode.
       class Design
         # Reuse a verified design across consumers only when re-elaboration
         # produced the identical operation graph and source selections. Never
@@ -23,11 +22,11 @@ module RHDL
         PROJECTIONS = ObjectSpace::WeakMap.new
         PROJECTION_LOCK = Mutex.new
         private_constant :PROJECTIONS, :PROJECTION_LOCK
-        # Only the elaborator and importer can pair operations with assembly.
+        PROFILE = 'hw-comb-seq-1'
         private_class_method :new
 
         attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
-                    :external_state_modules, :runtime_mlir
+                    :external_state_modules, :bytecode, :top_name
 
         # Public native consumers also accept typed nodes produced by imports
         # and by hand. Verify these once as a complete translation unit before
@@ -106,6 +105,12 @@ module RHDL
         # Keep the root of the original design as the source of the port
         # types, even if a separately raised class is available.
         def self.from_mlir(text, top: nil, &wrapper)
+          unless wrapper
+            design = allocate
+            design.send(:initialize_verified, text, top)
+            return design
+          end
+
           result, design = import_mlir(text, top: top, &wrapper)
           return design if design
 
@@ -190,13 +195,61 @@ module RHDL
                   else
                     bodies.join("\n\n").freeze
                   end
-          @fingerprint = Verifier.verify!(@mlir)
+          verified = Verifier.compile(@mlir)
+          @fingerprint = verified.fingerprint
+          @bytecode = verified.bytecode
+          @top_name = @top.name.to_s.dup.freeze
+          @views = {}
+          @view_lock = Mutex.new
           @runtime_mlir = spans ? project_runtime_mlir(lines, spans, lookup) : @mlir
           @source_map.freeze
           freeze_graph(@modules)
           @flat = {}
           @flat_lock = Mutex.new
           freeze
+        end
+
+        # Ordinary elaboration pays the inspection cost only when a typed
+        # consumer asks for it. Direct MLIR uses this same view to select a top.
+        def definitions
+          @view_lock.synchronize { @views[:definitions] ||= Host.read(bytecode) }
+        end
+
+        def interface
+          definitions.fetch(top_name).ports
+        end
+
+        def operations
+          definitions.fetch(top_name).operations
+        end
+
+        def hierarchy
+          all = definitions
+          @view_lock.synchronize { @views[:hierarchy] ||= reachable(all, top_name) }
+        end
+
+        def executable!
+          missing = hierarchy.values.select(&:external?).map(&:name)
+          raise ArgumentError, "Unbound external modules #{missing.join(', ')}" unless missing.empty?
+
+          self
+        end
+
+        def runtime_mlir
+          return @runtime_mlir if @runtime_mlir
+
+          names = hierarchy.keys
+          return mlir if names.size == definitions.size
+
+          @view_lock.synchronize { @views[:selected] ||= Host.project(bytecode, names) }
+        end
+
+        # Compilation identity is distinct from the translation-unit digest.
+        # Include a namespace for the plan ABI and deterministic option order.
+        def model_key(backend, target: RUBY_PLATFORM, abi: 1, **options)
+          identity = [fingerprint, top_name, PROFILE, Verifier::RELEASE, backend.to_s,
+                      target.to_s, abi, canonical_options(options)]
+          Digest::SHA256.hexdigest(JSON.generate(identity))
         end
 
         def flat(prefix: '')
@@ -214,6 +267,54 @@ module RHDL
         end
 
         private
+
+        def initialize_verified(source, selected)
+          verified = Verifier.compile(source)
+          @bytecode = verified.bytecode
+          @fingerprint = verified.fingerprint
+          @mlir = source.b.start_with?("ML\xefR".b) ? Host.project(bytecode) : source.dup.freeze
+          @views = {}
+          @view_lock = Mutex.new
+          all = definitions
+          if selected.to_s.empty?
+            roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
+            unless roots.size == 1
+              raise ArgumentError, "Expected a single top module, candidates [#{roots.sort.join(', ')}]"
+            end
+            selected = roots.first
+          end
+          @top_name = selected.to_s.dup.freeze
+          @top = all.fetch(@top_name) { raise ArgumentError, "Unknown CIRCT top #{@top_name}" }
+          @modules = hierarchy.values.freeze
+          @top_mlir = @mlir
+          @source_map = hierarchy.keys.to_h { |name| [name, :source] }.freeze
+          @component_names = {}.freeze
+          @external_state_modules = [].freeze
+          @flat = {}
+          @flat_lock = Mutex.new
+          freeze
+        end
+
+        def reachable(all, name, done = {}, active = {})
+          return if done.key?(name)
+          raise ArgumentError, "Recursive CIRCT instance at #{name}" if active[name]
+
+          active[name] = true
+          mod = all.fetch(name) { raise ArgumentError, "Unresolved CIRCT module #{name}" }
+          mod.children.each { |child| reachable(all, child, done, active) }
+          active.delete(name)
+          done[name] = mod
+          active.empty? ? done.freeze : done
+        end
+
+        def canonical_options(value)
+          case value
+          when Hash
+            value.map { |key, item| [key.to_s, canonical_options(item)] }.sort_by(&:first).to_h
+          when Array then value.map { |item| canonical_options(item) }
+          else value
+          end
+        end
 
         # Native MLIR execution infers the root. Keep the selected hierarchy
         # and file-level declarations, omitting only unrelated module bodies.

@@ -6,12 +6,14 @@ require 'open3'
 module RHDL
   module Codegen
     module CIRCT
-      # Every compilation is checked as one translation unit by the same CIRCT
-      # release. The cache contains only successful content digests, never DSL
-      # classes, mutable module graphs, failed checks or unbounded text.
+      # Retain bounded, immutable verification results. The executable identity
+      # is checked even on a cache hit and failed compilations are never cached.
       module Verifier
         RELEASE = 'firtool-1.143.0'
+        Verified = Struct.new(:fingerprint, :bytecode)
         LIMIT = 128
+        MAX_BYTES = 16 * 1024 * 1024
+        @bytes = 0
         FLAGS = %w[--mlir-disable-threading --emit-bytecode].freeze
         @verified = {}
         @checked = {}
@@ -34,6 +36,10 @@ module RHDL
         end
 
         def verify!(mlir)
+          compile(mlir).fingerprint
+        end
+
+        def compile(mlir)
           path, identity = executable
           key = [identity, FLAGS, Digest::SHA256.hexdigest(mlir)]
           @lock.synchronize do
@@ -51,9 +57,18 @@ module RHDL
           # Preserve SSA names and provenance in the key even where CIRCT can
           # discard them during serialization.
           fingerprint = Digest::SHA256.new.update(RELEASE).update(key.last).update(bytecode).hexdigest.freeze
+          bytecode = mlir.b if mlir.b.start_with?("ML\xefR".b)
+          unit = Verified.new(fingerprint, bytecode.freeze).freeze
+          return unit if bytecode.bytesize > MAX_BYTES
+
           @lock.synchronize do
-            @verified.shift if @verified.size >= LIMIT
-            @verified[key] = fingerprint
+            return @verified[key] if @verified.key?(key)
+
+            while @verified.size >= LIMIT || @bytes + bytecode.bytesize > MAX_BYTES
+              @bytes -= @verified.shift.last.bytecode.bytesize
+            end
+            @bytes += bytecode.bytesize
+            @verified[key] = unit
           end
         end
 

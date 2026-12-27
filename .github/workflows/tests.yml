@@ -19,6 +19,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host compiler
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Verify the CIRCT host API without a native simulator
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/verified_module_spec.rb \
+            spec/rhdl/cli/tasks/deps_task_spec.rb
+
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04
@@ -54,9 +73,6 @@ jobs:
           bundle exec rake deps:install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Verify the host CIRCT interface before building simulators
-        run: bundle exec rspec spec/rhdl/codegen/circt/verified_module_spec.rb
 
       - name: Cache Rust build outputs
         uses: Swatinem/rust-cache@v2

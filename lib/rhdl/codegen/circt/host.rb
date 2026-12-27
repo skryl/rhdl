@@ -1,0 +1,159 @@
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'shellwords'
+require 'tmpdir'
+require_relative 'verifier'
+
+module RHDL
+  module Codegen
+    module CIRCT
+      # Use a subprocess for the host API so a distinct LLVM used by a native
+      # simulator can never resolve symbols from the compiler, or vice versa.
+      module Host
+        SOURCE = File.expand_path('host.cpp', __dir__)
+        DIALECTS = %w[HW Comb Seq SV LLHD Synth].freeze
+        LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + %w[MLIRCAPIIR]).freeze
+        HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
+                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h]).freeze
+
+        module_function
+
+        def missing_files(root)
+          headers = HEADERS.reject { |h| File.file?(File.join(root, 'include', h)) }
+          libs = LIBRARIES.reject { |l| Dir.glob(File.join(root, 'lib', "lib#{l}.{so,dylib}")).any? }
+          headers + libs
+        end
+
+        def prefix
+          File.expand_path('../..', File.realpath(Verifier.require_tool!('circt-opt')))
+        end
+
+        def executable
+          root = prefix
+          missing = missing_files(root)
+          unless missing.empty?
+            raise "Incomplete #{Verifier::RELEASE} host at #{root} (#{missing.join(', ')}). Run rake deps:circt."
+          end
+
+          compiler = Shellwords.split(ENV.fetch('CXX', 'c++'))
+          key = Digest::SHA256.hexdigest([File.binread(SOURCE), Verifier::RELEASE, RUBY_PLATFORM, root, *compiler].join("\0"))
+          cache = File.join(ENV.fetch('XDG_CACHE_HOME') { File.expand_path('~/.cache') }, 'rhdl', 'circt')
+          path = File.join(cache, key)
+          return path if File.executable?(path)
+
+          FileUtils.mkdir_p(cache, mode: 0o700)
+          File.open("#{path}.lock", 'w', 0o600) do |lock|
+            lock.flock(File::LOCK_EX)
+            return path if File.executable?(path)
+
+            Dir.mktmpdir('build-', cache) do |dir|
+              output = File.join(dir, 'host')
+              command = [*compiler, '-std=c++17', '-O2', "-I#{root}/include", SOURCE,
+                         "-L#{root}/lib", "-Wl,-rpath,#{root}/lib", *LIBRARIES.map { |lib| "-l#{lib}" }, '-o', output]
+              log, status = Open3.capture2e(*command)
+              raise "Cannot build #{Verifier::RELEASE} host bridge\n#{log}" unless status.success?
+
+              File.rename(output, path)
+            end
+          end
+          path
+        end
+
+        def run(command, bytecode, *args)
+          out, error, status = Open3.capture3(executable, command, *args, stdin_data: bytecode, binmode: true)
+          raise ArgumentError, "CIRCT #{command} failed (#{status})\n#{error}" unless status.success?
+
+          out
+        end
+
+        def project(bytecode, names = [])
+          run('project', bytecode, *names).force_encoding(Encoding::UTF_8).freeze
+        end
+
+        def read(bytecode)
+          Reader.new(run('inspect', bytecode)).read
+        end
+
+        Port = Struct.new(:name, :direction, :type, :width)
+        Result = Struct.new(:id, :type, :width)
+        Operation = Struct.new(:name, :location, :attributes, :operands, :results, :regions)
+        Definition = Struct.new(:kind, :location, :attributes, :ports, :operations) do
+          def name
+            attributes.fetch('sym_name')
+          end
+
+          def external?
+            kind != 'hw.module'
+          end
+
+          def instances
+            operations.select { |op| op.name == 'hw.instance' }
+          end
+
+          def children
+            instances.map { |op| op.attributes.fetch('moduleName') }
+          end
+        end
+
+        class Reader
+          def initialize(data)
+            @data = data
+            @offset = 0
+          end
+
+          def read
+            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-1'
+
+            definitions = list { definition }
+            raise ArgumentError, 'Trailing CIRCT data' unless @offset == @data.bytesize
+
+            definitions.to_h { |d| [d.name, d] }.freeze
+          end
+
+          private
+
+          def uint
+            value = @data.unpack1('V', offset: @offset)
+            raise ArgumentError, 'Truncated CIRCT record' unless value
+
+            @offset += 4
+            value
+          end
+
+          def string
+            length = uint
+            raise ArgumentError, 'Truncated CIRCT field' if length > @data.bytesize - @offset
+
+            result = @data.byteslice(@offset, length)
+            @offset += length
+            -result.force_encoding(Encoding::UTF_8)
+          end
+
+          def list
+            size = uint
+            raise ArgumentError, 'Invalid CIRCT record count' if size > (@data.bytesize - @offset) / 4
+
+            Array.new(size) { yield }.freeze
+          end
+
+          def attributes
+            list { [string, string] }.to_h.freeze
+          end
+
+          def operation
+            Operation.new(string, string, attributes, list { uint },
+                          list { Result.new(uint, string, uint).freeze }, uint).freeze
+          end
+
+          def definition
+            kind, location, attrs = string, string, attributes
+            ports = %i[in out].flat_map { |dir| list { Port.new(string, dir, string, uint).freeze } }.freeze
+            Definition.new(kind, location, attrs, ports, list { operation }).freeze
+          end
+        end
+        private_constant :Reader
+      end
+    end
+  end
+end

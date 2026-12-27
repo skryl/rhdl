@@ -5,6 +5,7 @@ require 'rhdl/cli'
 
 RSpec.describe RHDL::CLI::Tasks::DepsTask do
   def stub_dependency_environment(task, firtool: true, arcilator: true, circt_verilog: true, llc: true)
+    allow(task).to receive(:circt_host_missing).and_return([])
     allow(task).to receive(:command_available?).and_return(false)
     allow(task).to receive(:command_available?).with('iverilog').and_return(true)
     allow(task).to receive(:command_available?).with('verilator').and_return(true)
@@ -361,6 +362,13 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
           FileUtils.mkdir_p(File.join(root, 'bin'))
           FileUtils.mkdir_p(File.join(root, 'lib'))
           tools.each { |name| File.write(File.join(root, 'bin', name), name) }
+          host = RHDL::Codegen::CIRCT::Host
+          host::HEADERS.each do |header|
+            file = File.join(root, 'include', header)
+            FileUtils.mkdir_p(File.dirname(file))
+            File.write(file, header)
+          end
+          host::LIBRARIES.each { |name| File.write(File.join(root, 'lib', "lib#{name}.so"), name) }
           true
         end
 
@@ -368,6 +376,7 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
         bin = File.join(Dir.home, '.local', 'bin')
         expect(ENV['PATH'].split(File::PATH_SEPARATOR).first).to eq(bin)
         tools.each { |name| expect(File.executable?(File.join(bin, name))).to be(true) }
+        expect(RHDL::Codegen::CIRCT::Host.missing_files(File.dirname(bin))).to be_empty
       end
 
       it 'rejects a mismatched archive before extraction' do
