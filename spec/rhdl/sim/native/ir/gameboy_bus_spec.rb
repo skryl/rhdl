@@ -57,6 +57,8 @@ module RHDL::SpecFixtures
     input :reset
     input :speedup
     input :cart_do, width: 8
+    input :boot_rom_do, width: 8
+    input :lcd_vsync
     input :address, width: 15
     input :write
     input :data, width: 8
@@ -66,6 +68,8 @@ module RHDL::SpecFixtures
     output :cart_wr
     output :cart_di, width: 8
     output :sample, width: 8
+    output :boot_rom_addr, width: 8
+    output :lcd_ce
     output :lcd_clkena
     output :lcd_data_gb, width: 2
     output :divider, width: 3
@@ -74,7 +78,9 @@ module RHDL::SpecFixtures
 
     behavior do
       ce <= speedup
+      lcd_ce <= ce
       lcd_clkena <= ce
+      boot_rom_addr <= address[7..0]
       lcd_data_gb <= cart_do[1..0]
       ext_bus_a15 <= lit(0, width: 1)
       ext_bus_addr <= address
@@ -182,6 +188,47 @@ RSpec.describe 'Game Boy CIRCT cartridge interface' do
       sim.poke('lcd_vsync', 0)
       sim.run_gb_cycles(8)
       expect(sim.read_framebuffer.first(2)).to eq([3, 0])
+    ensure
+      sim&.close
+    end
+
+    it "resets Game Boy RAM, LCD and MBC1 state but retains both ROMs on #{backend}", timeout: 120 do
+      design = RHDL::SpecFixtures::GameBoyBus.to_circt_design
+      sim = RHDL::Sim::Native::IR::Simulator.new(design, backend: backend)
+      expect(sim.gameboy_mode?).to be(true)
+      rom = Array.new(4 * 0x4000, 0)
+      rom[0x147] = 1 # MBC1
+      rom[0x148] = 1 # four banks
+      rom[0x100] = 0xc3
+      rom[0x4000] = 0x41
+      rom[0x8000] = 0x42
+      sim.load_rom(rom)
+      sim.load_boot_rom([0x31])
+      sim.poke('lcd_vsync', 1)
+      step(sim, 0x2000, 2)
+      sim.poke('lcd_vsync', 0)
+      expect(step(sim, 0x4000)).to eq(0x42)
+      expect(sim.peek('boot_rom_do')).to eq(0x31)
+      expect(sim.frame_count).to eq(1)
+      expect(sim.read_framebuffer.first).to eq(2)
+
+      sim.write_zpram(10, 42)
+      sim.write_wram(100, 51)
+      sim.write_vram(200, 67)
+      expect([sim.read_zpram(10), sim.read_wram(100), sim.read_vram(200)]).to eq([42, 51, 67])
+
+      # Leave the cartridge reset pin low to isolate the host reset.
+      sim.reset
+      aggregate_failures do
+        expect([sim.read_zpram(10), sim.read_wram(100), sim.read_vram(200)]).to eq([0, 0, 0])
+        expect(sim.frame_count).to eq(0)
+        expect(sim.read_framebuffer.uniq).to eq([0])
+        expect(sim.runner_read_memory(0x100, 1)).to eq([0xc3])
+        expect(sim.runner_read_memory(0x4000, 1)).to eq([0x41])
+        expect(step(sim, 0x4000)).to eq(0x41)
+        expect(sim.peek('boot_rom_do')).to eq(0x31)
+        expect(sim.read_framebuffer.first(2)).to eq([1, 0])
+      end
     ensure
       sim&.close
     end

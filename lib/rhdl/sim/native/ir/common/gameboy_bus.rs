@@ -22,9 +22,9 @@ pub struct GbLcdState {
 #[derive(Clone, Copy, Default)]
 pub struct GbState {
     pub lcd: GbLcdState,
-    bank_low: u8,
-    bank_high: u8,
-    banking_mode: u8,
+    pub(super) bank_low: u8,
+    pub(super) bank_high: u8,
+    pub(super) banking_mode: u8,
     pub(super) clock_phase: u8,
 }
 

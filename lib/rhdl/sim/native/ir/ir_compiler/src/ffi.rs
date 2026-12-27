@@ -250,6 +250,7 @@ pub const RUNNER_MEM_SPACE_DISK: c_uint = 7;
 pub const RUNNER_MEM_SPACE_UART_TX: c_uint = 8;
 pub const RUNNER_MEM_SPACE_UART_RX: c_uint = 9;
 pub const RUNNER_MEM_SPACE_DESIGN: c_uint = 10;
+pub const RUNNER_MEM_SPACE_GAMEBOY_CHECKPOINT: c_uint = 11;
 
 pub const RUNNER_MEM_FLAG_MAPPED: c_uint = 1;
 
@@ -883,6 +884,10 @@ pub unsafe extern "C" fn runner_get_caps(
             | bit(RUNNER_MEM_SPACE_ZPRAM)
             | bit(RUNNER_MEM_SPACE_WRAM)
             | bit(RUNNER_MEM_SPACE_FRAMEBUFFER);
+        let sim = &*ctx;
+        if sim.gameboy.as_ref().and_then(|gb| gb.checkpoint_len(&sim.core)).is_some() {
+            mem_spaces |= bit(RUNNER_MEM_SPACE_GAMEBOY_CHECKPOINT);
+        }
     }
     if kind == RUNNER_KIND_RISCV || kind == RUNNER_KIND_AO486 {
         mem_spaces |= bit(RUNNER_MEM_SPACE_DISK);
@@ -957,6 +962,26 @@ pub unsafe extern "C" fn runner_mem(
     if !ctx.is_null() && space != RUNNER_MEM_SPACE_DESIGN {
         let sim = &mut *ctx;
         if let Some(gb) = sim.gameboy.as_mut() {
+            if space == RUNNER_MEM_SPACE_GAMEBOY_CHECKPOINT {
+                if offset != 0 {
+                    return 0;
+                }
+                return match op {
+                    RUNNER_MEM_OP_READ => {
+                        let Some(bytes) = gb.save_checkpoint(&sim.core) else { return 0 };
+                        if len < bytes.len() {
+                            return 0;
+                        }
+                        ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+                        bytes.len()
+                    }
+                    RUNNER_MEM_OP_LOAD if Some(len) == gb.checkpoint_len(&sim.core) => {
+                        let bytes = slice::from_raw_parts(data, len);
+                        gb.load_checkpoint(&mut sim.core, bytes).map_or(0, |_| len)
+                    }
+                    _ => 0,
+                };
+            }
             return runner_gameboy_mem(&mut sim.core, gb, op, space, offset, data, len);
         }
     }
@@ -1715,6 +1740,9 @@ unsafe fn ir_sim_reset(ctx: *mut IrSimContext) {
     if !ctx.is_null() {
         let ctx = &mut *ctx;
         ctx.core.reset();
+        if let Some(gameboy) = &mut ctx.gameboy {
+            gameboy.reset();
+        }
         if let Some(ref cpu) = ctx.cpu8bit {
             cpu.reset_core(&mut ctx.core);
         }

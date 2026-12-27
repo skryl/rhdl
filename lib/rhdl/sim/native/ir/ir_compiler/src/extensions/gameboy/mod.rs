@@ -2,6 +2,7 @@
 type GbWord = u128;
 #[path = "../../../../common/gameboy_bus.rs"]
 mod bus;
+mod checkpoint;
 include!("../../../../common/gameboy.rs");
 include!("../../../../common/gameboy_live.rs");
 

@@ -1548,6 +1548,9 @@ unsafe fn ir_sim_reset(ctx: *mut JitSimContext) {
     if !ctx.is_null() {
         let ctx = &mut *ctx;
         ctx.core.reset();
+        if let Some(gameboy) = &mut ctx.gameboy {
+            gameboy.reset();
+        }
         if let Some(ref cpu) = ctx.cpu8bit {
             cpu.reset_core(&mut ctx.core);
         }

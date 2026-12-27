@@ -137,6 +137,15 @@ impl GameBoyExtension {
         self.state.lcd.frame_count
     }
 
+    /// Reset external state alongside the design while keeping both ROM images.
+    pub fn reset(&mut self) {
+        self.state = GbState::default();
+        self.framebuffer.fill(0);
+        self.vram.fill(0);
+        self.wram.fill(0);
+        self.zpram.fill(0);
+    }
+
     /// Reset LCD state
     pub fn reset_lcd_state(&mut self) {
         self.state.lcd = GbLcdState::default();
