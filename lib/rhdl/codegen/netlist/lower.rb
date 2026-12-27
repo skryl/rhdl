@@ -335,10 +335,16 @@ module RHDL
                    when Synthesis::AndInverter
                      inputs = expr.inputs.zip(expr.inverted).map do |input, invert|
                        bits = expression(input)
-                       invert.zero? ? bits : bits.map { |net| gate(:not, net) }
+                       if invert.zero?
+                         bits
+                       else
+                         pins = outputs if expr.inputs.one?
+                         bits.each_with_index.map { |net, i| gate(:not, net, output: pins&.[](i)) }
+                       end
                      end
+                     output_bits = outputs if inputs.size == 2
                      inputs.reduce do |a, b|
-                       a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: (outputs&.[](i) if inputs.size == 2)) }
+                       a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: output_bits&.[](i)) }
                      end
                    when Ops::Signal then signal(expr.name)
                    when Ops::Literal then literal(expr.value, width)
@@ -373,8 +379,9 @@ module RHDL
           a = expression(expr.left)
           b = expression(expr.right)
           case expr.op.to_sym
-          when :&
-            a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: outputs&.[](i)) }
+          when :&, :|, :^
+            cell = { :& => :and, :| => :or, :^ => :xor }.fetch(expr.op.to_sym)
+            a.each_index.map { |i| gate(cell, a[i], b.fetch(i), output: outputs&.[](i)) }
           when :==
             [reduce(:and, a.each_index.map { |i| gate(:not, gate(:xor, a[i], b.fetch(i))) })]
           else

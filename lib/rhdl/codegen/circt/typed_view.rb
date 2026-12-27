@@ -35,6 +35,7 @@ module RHDL
           @values = {}
           @producers = {}
           @active = {}
+          @holds = {}
           @outputs = []
           @names = {}
           @children = {}
@@ -221,11 +222,32 @@ module RHDL
           return @values[id] if @values.key?(id)
 
           op = @producers.fetch(id)
-          unsupported(op, 'combinational cycle') if @active[id]
+          if @active[id]
+            path = @active.keys.drop_while { |key| key != id }
+            # A feedback edge through mux data keeps the previously settled
+            # value. Never treat an arithmetic or select-input loop as state.
+            hold = false
+            path.each_with_index do |key, index|
+              edge = @producers.fetch(key)
+              case edge.name
+              when 'comb.mux'
+                unsupported(edge, 'combinational cycle through selector') if edge.operands.first == path[(index + 1) % path.size]
+                hold = true
+              when 'comb.concat', 'comb.extract', 'hw.wire' then next
+              else unsupported(edge, 'combinational cycle')
+              end
+            end
+            unsupported(op, 'combinational cycle') unless hold
+
+            return @holds[id] ||= net("hold_#{id}", op.results.first.width)
+          end
 
           @active[id] = true
           expr = expression(op)
-          if (hint = @hints[op]) && !@names.key?(hint)
+          if (feedback = @holds.delete(id))
+            drive(feedback.name, expr)
+            expr = feedback
+          elsif (hint = @hints[op]) && !@names.key?(hint)
             wire = net(hint, expr.width)
             drive(wire.name, expr)
             expr = wire

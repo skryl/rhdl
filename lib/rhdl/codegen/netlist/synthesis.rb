@@ -10,7 +10,11 @@ module RHDL
       # network. The lane runtime owns state cells, addressed storage and
       # wiring across the existing Ruby test bench.
       class Synthesis < CIRCT::TypedView
+        Ops = CIRCT::IR
         AndInverter = Struct.new(:inputs, :inverted, :width)
+        # Native single-bit cells preserve the public structure exports.
+        # Arithmetic and comparisons still go through full AIG synthesis.
+        PRIMITIVES = %w[comb.and comb.xor comb.or comb.mux].freeze
         AGGREGATES = %w[hw.array_get hw.array_create hw.array_concat hw.aggregate_constant].freeze
 
         def self.lower(design)
@@ -21,13 +25,19 @@ module RHDL
           cells = definitions.values.any? do |mod|
             mod.operations.any? { |op| state_mux?(op) }
           end
-          legal = cells ? AGGREGATES + ['comb.mux'] : AGGREGATES
+          primitive = definitions.values.all? do |mod|
+            mod.operations.all? { |op| !op.name.start_with?('comb.') || PRIMITIVES.include?(op.name) }
+          end
+          legal = AGGREGATES.dup
+          legal << 'comb.mux' if cells || primitive
+          legal.concat(%w[comb.or comb.xor]) if primitive
           passes = ["--convert-comb-to-synth=additional-legal-ops=#{legal.join(',')}"]
-          passes.concat(%w[--synth-lower-word-to-bits --synth-lower-variadic --synth-structural-hash]) unless cells
+          passes << '--synth-lower-word-to-bits' unless cells || primitive
+          passes.concat(%w[--synth-lower-variadic --synth-structural-hash]) unless cells
           input = CIRCT::Host.run('synth-input', design.bytecode, *definitions.keys)
           tool = CIRCT::Verifier.require_tool!('circt-opt')
           bytes, err, status = Open3.capture3(tool, *passes, *CIRCT::Verifier::FLAGS, stdin_data: input, binmode: true)
-          raise ArgumentError, "CIRCT Synth failed for #{design.top_name}\n#{err}" unless status.success?
+          raise ArgumentError, "CIRCT Synth failed for #{design.top_name}\n#{err.force_encoding(Encoding::UTF_8).scrub}" unless status.success?
 
           new(CIRCT::Host.read(bytes), design.top_name).build
         end
@@ -62,6 +72,16 @@ module RHDL
               unsupported(op, 'invalid AND-inverter fan-in')
             end
             return AndInverter.new(op.operands.map { |id| value(id) }, bits, op.results.first.width)
+          end
+
+          if %w[comb.or comb.xor].include?(op.name)
+            args = op.operands.map { |id| value(id) }
+            width = op.results.first.width
+            if op.name == 'comb.xor' && args.size == 2
+              mask = args.find { |a| a.is_a?(Ops::Literal) && a.value == (1 << width) - 1 }
+              return Ops::UnaryOp.new(op: :~, operand: args.find { |a| !a.equal?(mask) } || mask, width: width) if mask
+            end
+            return args.reduce { |a, b| Ops::BinaryOp.new(op: BINARY.fetch(op.name), left: a, right: b, width: width) }
           end
 
           if op.name.start_with?('comb.') && !%w[comb.extract comb.concat comb.replicate comb.mux].include?(op.name)

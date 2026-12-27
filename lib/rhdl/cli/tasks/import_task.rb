@@ -512,7 +512,10 @@ module RHDL
           return nil unless options[:emit_runtime_json]
           return nil unless design
 
-          resolved_top = design.top.name
+          # Explicit compatibility exports use the public projection of the
+          # same verified artifact, independent of how Ruby was raised.
+          design = RHDL::Codegen::CIRCT::Design.from_mlir(design.mlir, top: design.top_name)
+          resolved_top = design.top_name
           runtime_json_path =
             if mixed_mode
               File.join(out_dir, '.mixed_import', "#{resolved_top}.runtime.json")
