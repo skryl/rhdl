@@ -377,6 +377,11 @@ int main(int argc, char **argv) {
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);
+    } else if (string(argv[1]) == "export-modules") {
+      for (auto op : modules(root))
+        if (kind(op) == "hw.module")
+          mlirOperationRemoveAttributeByName(op, stringRef("sym_visibility"));
+      project(root, 0, nullptr);
     } else if (string(argv[1]) == "lower-processes")
       lowerProcesses(root);
     else if (string(argv[1]) == "resolve-signals")

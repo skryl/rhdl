@@ -81,6 +81,10 @@ module RHDL
           run('link-wrapper', bytecode + wrapper.b, bytecode.bytesize.to_s).force_encoding(Encoding::UTF_8).freeze
         end
 
+        def export_modules(bytecode)
+          run('export-modules', bytecode).force_encoding(Encoding::UTF_8).freeze
+        end
+
         def project(bytecode, names = [])
           run('project', bytecode, *names).force_encoding(Encoding::UTF_8).freeze
         end
