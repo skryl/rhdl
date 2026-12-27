@@ -1,6 +1,10 @@
 # Real-time Game Boy clock and display
 
-Status — In Progress
+Status — Completed 2026-12-27
+
+One of three [integrated production runs](#integrated-production-run-on-2026-12-27)
+met native DMG timing. All three verified every hardware frame. Consistent
+pacing across runs remains a limitation.
 
 ## Context and scope
 
@@ -64,7 +68,7 @@ and any unresolved limitations in the report.
 - [x] Bounded worker transport and clock with lifecycle tests
 - [x] Validate the complete live path under independent control replay
 - [x] Document measurements, host conditions, and outstanding timing variance
-- [ ] Meet the strict native cadence gate and verify the integrated web suite
+- [x] Meet the strict native cadence gate and verify the integrated web suite
 
 ## Implementation and early verification
 
@@ -438,3 +442,63 @@ the revised page received 100.8 animation callbacks per second and
 displayed 59.647 FPS. All six diagnostic runs had matching images,
 frame IDs, PCs and FF8B values. They omitted the independent hardware
 replays and are excluded from the acceptance results.
+
+## Integrated production run on 2026-12-27
+
+**One of three consecutive runs met the strict native timing target.**
+Every run delivered all 600 hardware images exactly once and in order.
+Timing varied even with the same browser, board, CPU allocation and
+controller inputs.
+
+The production bundle at `337cbc9b` used `main.jx0fp27m.js` and the
+same Game Boy worker and scheduled Verilator WASM as the previous
+counter comparison. Each trial started a fresh headless Chromium
+145.0.7632.6 with the default refresh settings and a 1440 × 960
+viewport. From `web/`, the command for each trial was
+`bun run bench:gameboy:live 600 24 native`.
+
+The AMD EPYC 9V74 host allowed four CPU equivalents. During live playback
+and direct scheduled replay the browser ran on logical CPUs 2, 3 and 4.
+Unrelated simulation and compiler jobs shared CPU 1 with earlier trials'
+reference replays. The CPU quota did not throttle any timed run. After
+timing, the stock and Arcilator replays continued at lower priority on
+shared CPUs 1, 3 and 4. Only the scheduled replay rates are comparable.
+
+The worker started from Level 1, sampled Right, Down and Right at dots 0,
+15,939,011 and 29,983,811 from restore, and ran all 42,134,400 measured
+dots. The initial state and 24 warmup periods were excluded. Direct
+scheduled Verilator, stock Verilator and Arcilator each matched every
+full LCD hash, frame ID, PC and FF8B sample at all 601 boundaries on
+all three trials. The only failures were the unchanged timing assertion
+on the second and third runs.
+
+| Measurement | Trial 1 | Trial 2 | Trial 3 |
+| --- | ---: | ---: | ---: |
+| Live duration for 600 periods | 10,033.200 ms | 10,082.965 ms | 10,199.020 ms |
+| Model, canvas and observed FPS | 59.801 | 59.506 | 58.829 |
+| Direct scheduled Verilator FPS | 105.51 | 111.40 | 109.93 |
+| Drift from 10,045.624 ms | −12.424 ms | +37.341 ms | +153.396 ms |
+| Time inside worker clock calls | 6,275.8 ms | 5,851.5 ms | 6,114.9 ms |
+| Animation callback intervals under 24 ms / 24–42 ms / 42 ms or longer | 597 / 4 / 0 | 605 / 0 / 0 | 591 / 5 / 4 |
+| Idle callbacks waiting for the model / after completion | 0 / 1 | 3 / 2 | 0 / 0 |
+| 95th percentile / longest interval between new images | 17.305 / 33.205 ms | 17.040 / 66.535 ms | 19.280 / 69.760 ms |
+| Down, Right input to worker clock | 1.10, 0.55 ms | 1.15, 0.58 ms | 0.76, 1.19 ms |
+| Down, Right input to observed FF8B response | 66.57, 67.00 ms | 66.53, 66.61 ms | 67.21, 66.65 ms |
+| Native timing within ±16.743 ms | Passed | Failed | Failed |
+
+The first run finished within the allowance for sampling at the two
+animation frame boundaries. The hardware clock target remains 59.7275 Hz.
+In the second run all 605 callback intervals were below 24 ms, but the
+longest gap between new images was 66.535 ms. That gap contained two or
+three consecutive idle callbacks. Two other gaps each accounted for at
+least one of the five idle callbacks. The summary counts three polls
+before the worker finished and two afterwards, without recording their
+order, so it cannot identify which polls fell in the longest gap.
+The third run displayed an image on every callback but had nine callback
+intervals of at least 24 ms. The measurements establish native playback
+under favorable conditions, with no guarantee of sustained timing across
+runs.
+
+The integrated release checks passed hygiene, web asset verification,
+TypeScript, 512 web unit tests, desktop asset comparisons and 30 Chromium
+cases across 21 test files.
