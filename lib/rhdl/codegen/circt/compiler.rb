@@ -65,7 +65,10 @@ module RHDL
           text = File.read(mlir)
           passes = []
           if text.include?('llhd.')
-            passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES
+            # Hoisting exposes individual writes to packed fields. Recombine
+            # them before promoting the resulting whole-signal drives.
+            passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES +
+                     %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
             text, err, status = Open3.capture3(Verifier.require_tool!('circt-opt'), *passes,
                                                '--mlir-print-debuginfo', mlir)
             raise FrontendError, "CIRCT normalization failed\n#{err}" unless status.success?

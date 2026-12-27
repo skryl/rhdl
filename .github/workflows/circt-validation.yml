@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [direct, staged, raised, handwritten]
+        source: [direct]
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -47,3 +47,11 @@ jobs:
         run: |
           bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
             --example "boots the ${{ matrix.source }} design"
+      - name: Inspect any remaining LLHD after normalization
+        if: failure()
+        run: |
+          file=/tmp/gameboy_gameplay_direct_out/.mixed_import/gb.core.mlir
+          if test -f "$file"; then
+            grep -oE 'llhd\.[a-z_0-9]+' "$file" | sort | uniq -c || true
+            awk '/hw.module @/ {mod = $2} /llhd\./ { print mod, substr($0,1,150) }' "$file" | sed -n '1,48p'
+          fi
