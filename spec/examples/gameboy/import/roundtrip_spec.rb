@@ -62,21 +62,6 @@ RSpec.describe 'GameBoy mixed import Verilog roundtrip AST comparison', slow: tr
     end.join("\n")
   end
 
-  def convert_verilog_to_mlir(verilog_source, base_dir:, stem:)
-    FileUtils.mkdir_p(base_dir)
-    verilog_path = File.join(base_dir, "#{stem}.v")
-    core_mlir_path = File.join(base_dir, "#{stem}.core.mlir")
-    File.write(verilog_path, verilog_source)
-
-    result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
-      verilog_path: verilog_path,
-      out_path: core_mlir_path,
-      tool: 'circt-verilog'
-    )
-    expect(result[:success]).to be(true), "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}"
-    File.read(core_mlir_path)
-  end
-
   def convert_mlir_to_verilog(mlir_source, base_dir:, stem:)
     mlir_path = File.join(base_dir, "#{stem}.mlir")
     verilog_path = File.join(base_dir, "#{stem}.v")
@@ -90,22 +75,6 @@ RSpec.describe 'GameBoy mixed import Verilog roundtrip AST comparison', slow: tr
     )
     expect(result[:success]).to be(true), "CIRCT->Verilog failed:\n#{result[:command]}\n#{result[:stderr]}"
     File.read(verilog_path)
-  end
-
-  def normalized_module_signatures_from_verilog(verilog_source, base_dir:, stem:)
-    mlir = convert_verilog_to_mlir(verilog_source, base_dir: base_dir, stem: stem)
-    cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
-      mlir,
-      strict: true
-    )
-    expect(cleanup.success?).to be(true), diagnostic_summary(cleanup.import_result)
-
-    import_result = RHDL::Codegen.import_circt_mlir(cleanup.cleaned_text)
-    expect(import_result.success?).to be(true), diagnostic_summary(import_result)
-
-    import_result.modules.each_with_object({}) do |mod, acc|
-      acc[mod.name.to_s] = semantic_signature_for_module(mod)
-    end
   end
 
   def module_signatures_from_mlir(mlir_source)
@@ -1280,14 +1249,13 @@ RSpec.describe 'GameBoy mixed import Verilog roundtrip AST comparison', slow: tr
         end
         expect(raise_result.success?).to be(true), diagnostic_summary(raise_result)
 
-        roundtrip_mlir = timed_roundtrip_step('components.to_ir') do
-          raise_result.components.keys.sort.map do |module_name|
-            raise_result.components.fetch(module_name).to_ir(top_name: module_name)
-          end.join("\n\n")
+        roundtrip_mlir = timed_roundtrip_step('fresh Ruby hierarchy') do
+          raise_result.components.fetch('gb').to_mlir_hierarchy(top_name: 'gb', fresh: true)
         end
         roundtrip_verilog = timed_roundtrip_step('mlir_to_verilog') do
           convert_mlir_to_verilog(roundtrip_mlir, base_dir: workspace, stem: 'roundtrip')
         end
+        expect(roundtrip_verilog).to match(/\bmodule\s+gb\s*\(/)
         roundtrip_sigs = timed_roundtrip_step('roundtrip signatures') do
           module_signatures_from_mlir(roundtrip_mlir)
         end
