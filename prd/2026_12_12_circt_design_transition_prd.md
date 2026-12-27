@@ -1,6 +1,6 @@
 # Verified CIRCT design and consumer cutover
 
-**Status** In Progress, 2026-12-12
+**Status** Completed 2026-12-27
 
 ## Context and goals
 
@@ -30,7 +30,7 @@ unrelated pending hardware features, publishing a release or merging the PR.
   Introduce a verified design, unify hierarchy and lowering, preserve typed
   views for existing callers, retire redundant paths and bound cache use.
   Require equivalent traces and fresh regeneration alongside source reuse.
-- [ ] **Final verification.** Run the full local default suite, opt-in checks,
+- [x] **Final verification.** Run the full local default suite, opt-in checks,
   native tests, web and example checks, external reproduction and GitHub CI.
   Record any unavailable hardware separately and close this checklist only
   after verifying the resulting revision.
@@ -48,6 +48,68 @@ streaming serialization and bounded immutable caches. Web artifacts risk
 drifting from their inputs. Check content hashes as well as actual simulation.
 
 ## Verification notes
+
+### Release verification at `1930d45f`
+
+The [pull request checks](https://github.com/skryl/rhdl/actions/runs/52114420019)
+passed on the code revision. They included 6,093 default Ruby examples,
+55 Rust tests, 522 web unit tests, 15 Chromium cases and verification
+of all 12 checked-in simulators.
+
+- Two workers ran the 6,093 standard examples and all 558 additional
+  opt-in cases in 3 h 38 min 23 s with seed `55682`. All 6,651 passed,
+  split 2,996 and 3,655. The event logs matched the discovered examples
+  by source, line and full description, including duplicate descriptions.
+  There were no pending tests, retries or missing cases. Both workers
+  used the frozen lock with JSON 2.21.2, ERB 6.0.7 and Prism 1.9.0.
+- On the Level 1 happy path all four Game Boy executions matched the
+  expected 17 LCD hashes. The clock, frame ID, LY and PC for each
+  of the 68 logged checkpoints matched the corresponding reference run.
+  For the import, fresh elaboration of the 76 generated Ruby files
+  reproduced all 6,954,161 bytes of verified simulator MLIR. The earlier
+  one-pixel difference from PyBoy at the falling-floor checkpoint is
+  shared by the hardware models.
+- Both SPARC64 profiles reproduced the full 11,802,362-byte and
+  38,655,368-byte exports byte for byte. All four matrix variants
+  imported the source, raised it to Ruby and regenerated MLIR. Both
+  backend builds succeeded for each variant. All 12 MLIR digests and
+  all 11 port widths matched the independent reference. The SPARC64 and
+  RISC-V threaded comparisons ran with their original settings throughout.
+- Two isolated runs of the RISC-V Verilator threading check compared
+  the program counter and registers x1 to x3 after the full 200,000 cycles.
+  Both passed without adjusting CPU affinity or timeouts. With output
+  enabled, the default model took 0.603 s and the four-thread model
+  took 1.931 s on this host.
+- `bundle exec rake native:build native:check` succeeded. All seven
+  crates passed `cargo test --locked --offline` with 55 tests in total.
+  The unpacked gem matched all 647 release entries, including 13 symlinks
+  and 25 guides. A clean interpreter built from the gem ran a 257-bit ROM
+  from verified MLIR and from a cached payload. With an empty `PATH`,
+  cached execution and a Ruby ALU still worked and compiling a new
+  design reported the missing tool.
+- `bundle exec rake hygiene:check web:check`, TypeScript, all 522 web
+  unit tests and all 31 Chromium cases passed locally. A second build
+  from a clean archive reproduced the page, UI, five worker scripts,
+  all 12 simulator binaries and the fixture contents. Of 228 files,
+  214 matched byte for byte. The remaining differences were confined to
+  12 generation timestamps and two snapshot dates. The
+  [renderer measurements](2026_12_27_web_renderer_visibility_prd.md#main-thread-cost-by-tab)
+  cover each tab with tracing on and off. The
+  [Game Boy timing trials](2026_12_27_gameboy_native_clock_prd.md)
+  include full LCD replays on three execution paths.
+
+### Test levels after release verification
+
+The [runtime levels](2026_12_27_test_runtime_levels_prd.md) change
+test selection and leave the hardware and simulator binaries unchanged.
+The six additional Rake checks and two additional Bun checks passed.
+The short suites passed 2,251 Ruby and 524 Bun tests. Both sequential
+and parallel dry discovery retained every earlier example in full.
+The browser command ran only the Game Boy hidden-display scenario in
+5.6 seconds when filtered by name. The multi-hour hardware run preceded
+the test selection changes.
+
+### Earlier results
 
 - **Correctness** — The initial focused run reproduced 17 failures. After
   the fixes, 324 CIRCT, simulator input, netlist and CLI checks passed.
@@ -549,7 +611,7 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   clock changed together. Both variants now pass with and without a
   registered output. All 328 focused register, memory, behavior and
   scheduling examples passed.
-- [ ] Run the complete Ruby and native regression suites after these
+- [x] Run the complete Ruby and native regression suites after these
   changes. Keep a separate regression for a cold Game Boy compile. The
   VCD group spent its first ten-second trace assertion compiling the
   board, and the same happened when running an individual CPU example.
@@ -580,10 +642,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   selecting the low bits for port A. The four memory and source parity
   tests passed under both Verilator 5.020 and 5.032. The current
   55-module, 1,195,073-byte native compiler input was unchanged.
-- [ ] Recheck the full CPU on the current CLI and real guest programs.
+- [x] Recheck the full CPU on the current CLI and real guest programs.
   The three DOS 6.22 boots through Verilator, Arcilator and the native
   compiler produced the same 897-byte screen and active drive prompt.
-  Each command exited successfully with empty standard error.
+  Each command exited successfully with empty standard error. The three
+  [FreeDOS runs](2026_03_09_ao486_cpu_top_dos_runner_prd.md) reached the
+  prompt, ran `VER` and returned to the prompt. Through 202.1 million
+  cycles, all 2,021 samples agreed after accounting for the independently
+  verified CMOS clock seed. All three final screen images matched exactly.
 
 ### SPARC64 raised sources
 
@@ -737,13 +803,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   compiled store and the diagnostic for an unsupported GPU backend.
   Actual GPU execution remains unverified on this machine.
 
-- [ ] Verify parallel runtime balancing. The installed `parallel_tests`
+- [x] Verify parallel runtime balancing. The installed `parallel_tests`
   rejects the `--record-runtime` option used by `pspec:prepare`.
   Exercise both preparation and balanced execution on a small suite,
   then repeat the full opt-in run with per-file timings.
   The two-worker check now records both files and reuses their timings.
   All 85 Rake interface tests passed. A separate failing preparation
-  retained the previous timing file.
+  retained the previous timing file. The final two-worker run used
+  measured weights for all 634 spec files with no missing entries.
 - [x] Check sequential selection with the shared expression cache.
   An isolated clocked case and a priority chain rejected the extra cache
   argument when generating MLIR. The Ruby evaluator also rejected both
