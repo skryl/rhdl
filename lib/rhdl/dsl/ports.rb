@@ -39,10 +39,11 @@ module RHDL
       class_methods do
         def inherited(subclass)
           super
-          # Copy definitions to subclass
-          subclass.instance_variable_set(:@_port_defs, (@_port_defs || []).dup)
-          subclass.instance_variable_set(:@_signal_defs, (@_signal_defs || []).dup)
-          subclass.instance_variable_set(:@_parameter_defs, (@_parameter_defs || {}).dup)
+          # mruby runs the Class.new block before inherited. Keep definitions
+          # already declared on the child, after the parent's definitions.
+          subclass.instance_variable_set(:@_port_defs, _port_defs + subclass._port_defs)
+          subclass.instance_variable_set(:@_signal_defs, _signal_defs + subclass._signal_defs)
+          subclass.instance_variable_set(:@_parameter_defs, _parameter_defs.merge(subclass._parameter_defs))
         end
 
         def _port_defs

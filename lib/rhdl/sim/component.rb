@@ -241,9 +241,9 @@ module RHDL
       # A fixed DSL hierarchy can also reuse its expression trees. The
       # sampled input, register and memory values are always read anew.
       def cache_combinational_behavior!(static_expressions: false)
-        @behavior_snapshots = {}.compare_by_identity
+        @behavior_snapshots = Sim.identity_hash
         if static_expressions
-          @simulation_contexts = {}.compare_by_identity
+          @simulation_contexts = Sim.identity_hash
           @subcomponents.each_value do |child|
             child.cache_combinational_behavior!(static_expressions: true)
           end

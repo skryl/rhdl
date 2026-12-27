@@ -47,8 +47,8 @@ async function runTerminalCommand(page: Page, command: string, expectedMarker: s
       if (section.includes(expectedMarker)) {
         return;
       }
-      if (section.toLowerCase().includes('error:')) {
-        throw new Error(`Terminal command failed for "${command}":\n${section.slice(0, 600)}`);
+      if (section.includes('__RHDL_MIRB_ERROR__:') || section.toLowerCase().includes('error:')) {
+        throw new Error(`Terminal command failed for "${command}":\n${section.slice(-600)}`);
       }
     }
 
@@ -87,6 +87,67 @@ test('terminal mirb supports one-shot and session flows', { timeout: 300000 }, a
 
   await runTerminalCommand(page, 'irb 6 * 7', '=> 42');
   await runTerminalCommand(page, 'irb "require \'rhdl\'; RHDL.minimal_runtime?"', '=> true');
+  // Exercise the actual embedded DSL, including active-low reset inference.
+  const register = `
+    require 'rhdl'
+    Register = Class.new(RHDL::Sim::SequentialComponent) do
+      include RHDL::DSL::Sequential
+      input :clk
+      input :resetn
+      input :mode, width: 2
+      output :q, width: 8
+      sequential clock: :clk, reset: :resetn, reset_values: { q: 7 } do
+        q <= if_chain(width: 8).when_cond(mode < 2, 42).else_val(case_of(mode, { 2 => 19, default: 66 }))
+      end
+    end
+    reg = Register.new
+    [0, 1, 2, 3, 0].map do |m|
+      reg.set_input(:mode, m)
+      reg.set_input(:resetn, m == 0 ? 0 : 1)
+      [0, 1].each { |v| reg.set_input(:clk, v); reg.propagate }
+      reg.get_output(:q)
+    end
+  `.trim().split('\n').map(line => line.trim()).join('; ');
+  await runTerminalCommand(page, `irb "${register}"`, '=> [7, 42, 19, 66, 7]');
+
+  // In mruby, inherited runs after the body of Class.new. Exercise the
+  // transferred ports and connections by changing a child input twice.
+  const hierarchy = `
+    require 'rhdl'
+    class Header < RHDL::Sim::Bundle
+      field :valid
+    end
+    Packet = Class.new(Header) { field :payload, width: 8 }
+    class IOData8Bit < RHDL::Sim::Component
+      input :d, width: 8
+      output :y, width: 8
+      behavior { y <= d ^ 15 }
+    end
+    class Base < RHDL::Sim::Component
+      parameter :width, default: 1
+      input :start
+    end
+    Unit = Class.new(Base) do
+      parameter :width, default: 8
+      input_bundle :bus, Packet, flipped: true
+      input_vec :lane, count: 2
+      wire :stage, width: :width
+      output :out, width: :width
+      instance :child, IOData8Bit
+      port :bus_payload => :stage
+      port :stage => [:child, :d]
+      port [:child, :y] => :out
+    end
+    u = Unit.new.cache_combinational_behavior!(static_expressions: true)
+    samples = [199, 3].map do |value|
+      u.set_input(:bus_payload, value)
+      u.propagate
+      u.get_output(:out)
+    end
+    [samples, u.inputs.size, Unit._bundle_defs.size, Unit._vec_defs.size, (-3).bit_length]
+  `.trim().split('\n').map(line => line.trim()).join('; ');
+  await runTerminalCommand(page, `irb "${hierarchy}"`, '=> [[200, 12], 5, 1, 1, 2]');
+
   await runTerminalCommand(page, 'mirb', 'mirb session started');
   await runTerminalCommand(page, 'n = 10', '=> 10');
   await runTerminalCommand(page, 'n + 5', '=> 15');

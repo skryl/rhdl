@@ -47,6 +47,14 @@ require_relative 'sim/sequential_component'
 module RHDL
   module Sim
     class << self
+      # Wires, components and block definitions use object identity by
+      # default. mruby only provides the ordinary Hash implementation.
+      def identity_hash
+        map = {}
+        map.compare_by_identity if map.respond_to?(:compare_by_identity)
+        map
+      end
+
       # Canonical gate-level simulation entrypoint.
       # Lower a verified CIRCT design or an array of wired component instances.
       # Design ports use the bound top symbol as their instance prefix.

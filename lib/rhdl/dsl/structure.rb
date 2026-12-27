@@ -34,8 +34,8 @@ module RHDL
           super
           # Copy definitions to subclass
           instances = _instance_defs.map { |inst| inst.merge(connections: inst[:connections].dup) }
-          subclass.instance_variable_set(:@_instance_defs, instances)
-          subclass.instance_variable_set(:@_connection_defs, (@_connection_defs || []).dup)
+          subclass.instance_variable_set(:@_instance_defs, instances.concat(subclass._instance_defs))
+          subclass.instance_variable_set(:@_connection_defs, _connection_defs + subclass._connection_defs)
         end
 
         def _instance_defs

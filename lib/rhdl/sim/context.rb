@@ -10,7 +10,7 @@ module RHDL
 
       def initialize(component)
         @component = component
-        @assignments = {}.compare_by_identity
+        @assignments = Sim.identity_hash
         @locals = {}
         @proxy_pool = ProxyPoolAccessor.pool
 

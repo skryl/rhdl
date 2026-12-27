@@ -30,7 +30,7 @@ module RHDL
       class_methods do
         def inherited(subclass)
           super
-          subclass.instance_variable_set(:@_vec_defs, (@_vec_defs || []).dup)
+          subclass.instance_variable_set(:@_vec_defs, _vec_defs + subclass._vec_defs)
         end
 
         def _vec_defs

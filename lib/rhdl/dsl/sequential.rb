@@ -64,7 +64,8 @@ module RHDL
       class << self
         def active_low_reset_name?(name)
           reset_name = name.to_s
-          reset_name.end_with?('_n', '_l') || reset_name.match?(/(?:\A|_)(?:rstn|resetn)\z/)
+          reset_name == 'rstn' || reset_name == 'resetn' ||
+            reset_name.end_with?('_n', '_l', '_rstn', '_resetn')
         end
       end
 
@@ -129,14 +130,14 @@ module RHDL
       class SequentialBlock
         attr_reader :clock, :reset, :reset_kind, :reset_active_low, :reset_values, :block
 
-        def initialize(clock:, reset: nil, reset_kind: :async, reset_values: {},
-                       reset_active_low: Sequential.active_low_reset_name?(reset), &block)
+        def initialize(clock:, reset: nil, reset_kind: :async, reset_values: {}, reset_active_low: nil, &block)
           raise ArgumentError, 'reset_kind must be :async or :sync' unless %i[async sync].include?(reset_kind)
 
           @clock = clock
           @reset = reset
           @reset_kind = reset_kind
-          @reset_active_low = reset_active_low
+          # mruby cannot reference a previous keyword in a default argument.
+          @reset_active_low = reset_active_low.nil? ? Sequential.active_low_reset_name?(reset) : reset_active_low
           @reset_values = reset_values
           @block = block
         end
@@ -198,12 +199,12 @@ module RHDL
         attr_reader :registers
 
         def initialize(component_class, clock:, reset: nil, reset_kind: :async, reset_values: {}, parameters: {},
-                       reset_active_low: Sequential.active_low_reset_name?(reset))
+                       reset_active_low: nil)
           super(component_class, parameters: parameters)
           @clock = clock
           @reset = reset
           @reset_kind = reset_kind
-          @reset_active_low = reset_active_low
+          @reset_active_low = reset_active_low.nil? ? Sequential.active_low_reset_name?(reset) : reset_active_low
           @reset_values = reset_values
           @registers = {}
         end
@@ -327,7 +328,7 @@ module RHDL
         #   end
         #
         def sequential(clock:, reset: nil, reset_kind: :async, reset_values: {}, initial_values: {},
-                       reset_active_low: Sequential.active_low_reset_name?(reset), &block)
+                       reset_active_low: nil, &block)
           @_sequential_blocks ||= []
           @_sequential_blocks << SequentialBlock.new(
             clock: clock,
