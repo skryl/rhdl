@@ -29,6 +29,21 @@ module RHDL
         attr_reader :mlir, :top_mlir, :fingerprint, :source_map, :component_names, :provenance,
                     :external_state_modules, :bytecode, :top_name
 
+        # A verified library can have several independent roots. Preserve
+        # its typed definitions for inspection without inventing a top or
+        # asking an assembly reader to interpret an already verified unit.
+        class AmbiguousTop < ArgumentError
+          def initialize(roots, source, definitions)
+            super("Expected a single top module, candidates [#{roots.sort.join(', ')}]")
+            @source = source
+            @definitions = definitions
+          end
+
+          def report
+            ImportResult.from_library(@source, @definitions)
+          end
+        end
+
         # Public native consumers also accept typed nodes produced by imports
         # and by hand. Verify these once as a complete translation unit before
         # deriving the single module that the native ABI executes.
@@ -64,6 +79,8 @@ module RHDL
         def self.import_mlir(text, top: nil, strict: true, extern_modules: [], &wrapper)
           begin
             design = from_mlir(text, top: top)
+          rescue AmbiguousTop => library
+            return [library.report, nil]
           rescue ArgumentError => error
             report = Import.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
             return [report, nil]
@@ -303,7 +320,9 @@ module RHDL
           if selected.to_s.empty?
             roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
             unless roots.size == 1
-              raise ArgumentError, "Expected a single top module, candidates [#{roots.sort.join(', ')}]"
+              raise AmbiguousTop.new(roots, @mlir, all) if roots.any? || all.values.all?(&:external?)
+
+              raise ArgumentError, 'Expected a single top module, no root found'
             end
             selected = roots.first
           end

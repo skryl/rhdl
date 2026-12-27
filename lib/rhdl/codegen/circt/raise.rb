@@ -259,6 +259,8 @@ module RHDL
         # reader. A verified module or bytecode is always projected by the host.
         def import_for_raising(input, top:, strict:)
           ImportResult.from_design(Design.from_mlir(input, top: top))
+        rescue Design::AmbiguousTop => library
+          library.report
         rescue ArgumentError => error
           if error.is_a?(InvalidModule) && !input.b.start_with?("ML\xefR".b) &&
              input.match?(/^\s*hw\.module\s+@[^\n(]+\([^)]*\)\s*->\s*\(/)

@@ -21,15 +21,17 @@ module RHDL
 
           design = Design.from_mlir(text, top: top)
           from_design(design)
+        rescue Design::AmbiguousTop => library
+          library.report
         rescue ArgumentError => error
           # Preserve compatibility with historical signatures, diagnostic
-          # fragments and libraries without a single selectable root. Do not
-          # retry valid but unsupported operations in a second reader.
+          # fragments and missing symbols. Never retry valid unsupported
+          # operations in a second reader.
           unless design || text.b.start_with?("ML\xefR".b)
             if error.is_a?(InvalidModule) && text.match?(/^\s*hw\.module\s+(?:private\s+)?@[^\n(]+\([^)]*\)\s*->\s*\(/)
               return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
             end
-            if error.message.match?(/Expected a single top|Unknown CIRCT top|unknown module|does not reference a valid|unknown symbol/i) ||
+            if error.message.match?(/Unknown CIRCT top|unknown module|does not reference a valid|unknown symbol/i) ||
                !extern_modules.empty?
               return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
             end
@@ -42,18 +44,23 @@ module RHDL
         # All executable data comes from the verified operation graph. The
         # human-readable report also records offsets in the original input.
         def self.from_design(design)
+          from_library(design.mlir, design.definitions) { design.typed_modules }
+        end
+
+        def self.from_library(mlir, definitions)
+          require_relative 'typed_view'
           counts = Hash.new(0)
-          design.definitions.each_value do |definition|
+          definitions.each_value do |definition|
             counts[definition.kind] += 1
             definition.operations.each { |op| counts[op.name] += 1 }
           end
-          spans = report_spans(design.mlir)
+          spans = report_spans(mlir)
           # A mixed HDL inventory can contain submodules that are not
           # reachable from the simulation top. Raise each definition once.
-          selected = design.typed_modules.to_h { |mod| [mod.name.to_s, mod] }
-          modules = design.definitions.values.reject(&:external?).map do |definition|
+          selected = (block_given? ? yield : []).to_h { |mod| [mod.name.to_s, mod] }
+          modules = definitions.values.reject(&:external?).map do |definition|
             selected.fetch(definition.name) do
-              TypedView.new(design.definitions, definition.name, local: true).build
+              TypedView.new(definitions, definition.name, local: true).build
             end
           end
           # Import reports have always used string parameter keys. Keep the
