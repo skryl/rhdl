@@ -137,6 +137,12 @@ at `d826bfe9` then passed 50 host examples, both malformed-input Rust
 tests, four plan examples and the standalone Ruby oracle. Broader runner
 parity remains open.
 
+The [five-backend comparison](https://github.com/skryl/rhdl/actions/runs/52165687635)
+at `c34a893d` passed the 514-sample oracle on the Rust interpreter, JIT,
+compiler, Arcilator and Verilator. Rust passed 18, 20 and 23 unit tests.
+The first broader native run found 66 failures across 233 examples, chiefly
+missing array and memory handling. These are rerun after the memory migration.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
@@ -185,7 +191,7 @@ parity remains open.
   Specify drive, settle, sample, commit and settle order, explicit clock edges,
   simultaneous edges and reset polarity. Discover memory, traces, breakpoints,
   internal probes and save/restore through capabilities.
-- [ ] **Exit.** One stimulus checks reset, wraparound and hold across the engines.
+- [x] **Exit.** One stimulus checks reset, wraparound and hold across the engines.
   Failures name the backend, cycle, clock, signal, expected and actual values.
   No implicit backend change. Switching build order or closing one session
   cannot change another session.

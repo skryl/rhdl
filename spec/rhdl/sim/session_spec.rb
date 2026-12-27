@@ -19,7 +19,7 @@ RSpec.describe 'Backend-neutral simulation sessions' do
   end
 
   %i[interpreter jit compiler arcilator verilator].each do |backend|
-    it "agrees with the reference and independent oracle on #{backend}" do
+    it "agrees with the reference and independent oracle on #{backend}", timeout: 90 do
       session.open(design, backend: backend) do |sim|
         trace = AccumulatorVectors.check(backend) do |pins|
           pins.each { |key, value| sim.poke(key, value) }

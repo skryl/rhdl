@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'ir'
+require_relative 'typed_memory'
 
 module RHDL
   module Codegen
@@ -9,6 +10,7 @@ module RHDL
       # SSA names to reconstruct from assembly. Registers and instance outputs
       # bind before their operands, allowing legal feedback through state.
       class TypedView
+        include TypedMemory
         BINARY = {
           'comb.add' => :+, 'comb.sub' => :-, 'comb.mul' => :*, 'comb.divu' => :/,
           'comb.divs' => :divs, 'comb.modu' => :%, 'comb.mods' => :mods,
@@ -36,6 +38,7 @@ module RHDL
           @outputs = []
           @names = {}
           @children = {}
+          @read_latencies = {}
           @mod.operations.each do |op|
             op.results.each { |result| @producers[result.id] = op }
           end
@@ -43,17 +46,22 @@ module RHDL
 
         def build
           declare_ports
+          @mod.operations.each { |op| declare_firmem(op) if op.name == 'seq.firmem' }
           @mod.operations.each { |op| declare(op) }
           @mod.operations.each do |op|
             case op.name
-            when *REGISTERS then register(op)
+            when *REGISTERS
+              op.results.first.depth.positive? ? array_register(op) : register(op)
+            when 'seq.firmem' then next
+            when 'seq.firmem.write_port' then firmem_write(op)
+            when 'seq.firmem.read_port' then firmem_read(op)
             when 'hw.instance' then instance(op)
             when 'hw.output'
               @outputs.zip(op.operands).each { |signal, id| drive(signal.name, value(id)) }
             when 'llhd.drv'
               unsupported(op, 'conditional driver') unless op.operands.size == 3
               drive(value(op.operands[0]).name, value(op.operands[1]))
-            when 'llhd.sig', 'llhd.constant_time' then next
+            when 'llhd.sig', 'llhd.constant_time', 'dbg.variable', 'dbg.scope' then next
             else
               unsupported(op) if op.results.empty?
               op.results.each { |result| value(result.id) }
@@ -101,7 +109,13 @@ module RHDL
         def declare(op)
           result = op.results.first
           case op.name
+          when 'seq.firmem.read_port'
+            if @read_latencies[op.operands.first] == 1
+              @values[result.id] = IR::Signal.new(name: unique("read_#{result.id}"), width: result.width)
+            end
           when *REGISTERS
+            return declare_array(op) if result.depth.positive?
+
             name = op.attributes['name'].to_s
             name = "reg_#{result.id}" if name.empty?
             @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
@@ -171,11 +185,14 @@ module RHDL
           reset_value = nil
           if ids.any?
             guard, literal = ids.map { |id| value(id) }
-            unsupported(op, 'nonconstant reset value') unless literal.is_a?(IR::Literal)
-            reset_value = literal.value
-            inverted = guard.inverted_bit_signal if guard.is_a?(IR::BinaryOp)
-            low = !inverted.nil?
-            reset = materialize(inverted || guard, "#{target.name}_reset")
+            if literal.is_a?(IR::Literal)
+              reset_value = literal.value
+              inverted = guard.inverted_bit_signal if guard.is_a?(IR::BinaryOp)
+              low = !inverted.nil?
+              reset = materialize(inverted || guard, "#{target.name}_reset")
+            elsif kind == :async
+              unsupported(op, 'nonconstant asynchronous reset value')
+            end
             data = mux(guard, literal, data)
           end
           initial = op.attributes['preset']
@@ -220,8 +237,13 @@ module RHDL
           result = op.results.first
           width = result.width
           attrs = op.attributes
+          return array_expression(op) if result.depth.positive?
+          return firmem_read(op) if op.name == 'seq.firmem.read_port'
+
           args = op.operands.map { |id| value(id) }
           case op.name
+          when 'hw.array_get' then read_word(*args)
+          when 'hw.bitcast' then pack_array(args.first, width)
           when 'hw.constant'
             IR::Literal.new(value: integer(attrs.fetch('value'), width), width: width)
           when 'hw.wire'

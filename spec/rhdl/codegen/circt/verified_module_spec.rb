@@ -49,6 +49,7 @@ RSpec.describe 'Verified CIRCT module boundary' do
     expect(a.bytecode).to eq(b.bytecode)
     expect(a.mlir).to eq(mlir)
   end
+
   it 'projects a selected child from a clone, retaining aliases and the original hierarchy' do
     source = <<~MLIR
       #origin = loc("pins.sv":12:4)

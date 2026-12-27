@@ -43,6 +43,8 @@ jobs:
           cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml model::plan::tests
           cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
           bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+          bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
+            --example 'seq.firmem' --example 'hw.array_create'
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
       - name: Check standalone RTL adapters
         run: |

@@ -886,24 +886,28 @@ RSpec.describe 'IR simulator input formats' do
              .gsub('<4 x 8>', '<4 x 8, mask 2>')
              .sub('enable %we : <4 x 8, mask 2>', 'enable %we mask %mask : <4 x 8, mask 2>, i2')
       RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
-      expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+      expect(unit.operations.map(&:name)).to include('seq.firmem.write_port')
+      expect { unit.typed_modules }.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
       next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
       expect do
         RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
-      end.to raise_error(RuntimeError, /seq\.firmem\.write_port/)
+      end.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
     end
 
     ['2, 1, undefined, port_order', '1, 2, undefined, port_order', '1, 1, new, port_order'].each do |settings|
       it "rejects unrepresentable seq.firmem settings #{settings}" do
         mlir = firmem_mlir(settings, enable: false)
         RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
-        expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem/)
+        unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+        expect(unit.operations.map(&:name)).to include('seq.firmem')
+        expect { unit.typed_modules }.to raise_error(ArgumentError, /seq\.firmem/)
         next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
         expect do
           RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
-        end.to raise_error(RuntimeError, /seq\.firmem/)
+        end.to raise_error(ArgumentError, /seq\.firmem/)
       end
     end
 

@@ -36,7 +36,7 @@ RSpec.describe 'CIRCT frontend contract' do
   end
 
   %i[interpreter verilator].each do |backend|
-    it "checks the ninth carry bit from Ruby, JS and SystemVerilog on #{backend}" do
+    it "checks the ninth carry bit from Ruby, JS and SystemVerilog on #{backend}", timeout: 120 do
       expect(circt::Import).not_to receive(:from_mlir)
       expect(circt::Raise).not_to receive(:to_components)
       rtl = compiler.compile('spec/fixtures/circt/adder.sv', frontend: :systemverilog, top: 'adder')

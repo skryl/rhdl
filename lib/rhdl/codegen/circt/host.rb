@@ -76,7 +76,7 @@ module RHDL
         end
 
         Port = Struct.new(:name, :direction, :type, :width)
-        Result = Struct.new(:id, :type, :width)
+        Result = Struct.new(:id, :type, :width, :depth, :element_width, :mask_width)
         Operation = Struct.new(:name, :location, :attributes, :operands, :results, :regions)
         Definition = Struct.new(:kind, :location, :attributes, :ports, :operations) do
           def name
@@ -103,7 +103,7 @@ module RHDL
           end
 
           def read
-            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-1'
+            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-2'
 
             definitions = list { definition }
             raise ArgumentError, 'Trailing CIRCT data' unless @offset == @data.bytesize
@@ -138,12 +138,21 @@ module RHDL
           end
 
           def attributes
-            list { [string, string] }.to_h.freeze
+            list do
+              key = string
+              value = case uint
+                      when 0 then string
+                      when 1 then list { string }
+                      when 2 then list { uint }
+                      else raise ArgumentError, 'Unknown CIRCT attribute encoding'
+                      end
+              [key, value]
+            end.to_h.freeze
           end
 
           def operation
             Operation.new(string, string, attributes, list { uint },
-                          list { Result.new(uint, string, uint).freeze }, uint).freeze
+                          list { Result.new(uint, string, uint, uint, uint, uint).freeze }, uint).freeze
           end
 
           def definition

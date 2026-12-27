@@ -91,7 +91,22 @@ void attrs(MlirOperation op) {
   for (intptr_t i = 0; i < count; ++i) {
     auto a = mlirOperationGetAttribute(op, i);
     field(str(mlirIdentifierStr(a.name)));
-    field(attribute(a.attribute));
+    if (mlirAttributeIsAArray(a.attribute)) {
+      number(1);
+      auto n = mlirArrayAttrGetNumElements(a.attribute);
+      number(n);
+      for (intptr_t j = 0; j < n; ++j)
+        field(attribute(mlirArrayAttrGetElement(a.attribute, j)));
+    } else if (mlirAttributeIsADenseI32Array(a.attribute)) {
+      number(2);
+      auto n = mlirDenseArrayGetNumElements(a.attribute);
+      number(n);
+      for (intptr_t j = 0; j < n; ++j)
+        number(static_cast<uint32_t>(mlirDenseI32ArrayGetElement(a.attribute, j)));
+    } else {
+      number(0);
+      field(attribute(a.attribute));
+    }
   }
 }
 
@@ -116,7 +131,22 @@ class ModuleView {
     for (intptr_t i = 0; i < outputs; ++i) {
       auto value = mlirOperationGetResult(op, i);
       number(id(value));
-      type(mlirValueGetType(value));
+      auto t = mlirValueGetType(value);
+      type(t);
+      if (seqTypeIsAFirMem(t)) {
+        number(seqFirMemTypeGetDepth(t));
+        number(seqFirMemTypeGetWidth(t));
+        number(seqFirMemTypeHasMask(t) ? seqFirMemTypeGetMaskWidth(t) : 0);
+      } else if (hwTypeIsAArrayType(t)) {
+        auto word = hwArrayTypeGetElementType(t);
+        number(hwArrayTypeGetSize(t));
+        number(mlirTypeIsAInteger(word) ? mlirIntegerTypeGetWidth(word) : 0);
+        number(0);
+      } else {
+        number(0);
+        number(0);
+        number(0);
+      }
     }
     number(mlirOperationGetNumRegions(op));
   }
@@ -173,7 +203,7 @@ std::vector<MlirOperation> modules(MlirOperation root) {
 
 void inspect(MlirOperation root) {
   auto list = modules(root);
-  field("RHDL-CAPI-1");
+  field("RHDL-CAPI-2");
   number(list.size());
   for (auto op : list)
     ModuleView().write(op);
