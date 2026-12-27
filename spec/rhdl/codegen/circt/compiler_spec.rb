@@ -95,6 +95,21 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
+  it 'samples a direct input on both edges of a single event signal' do
+    design = compile_rtl(<<~SV)
+      module events(input clk, d, output reg q);
+        always @(clk) q = d;
+      endmodule
+    SV
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.poke(:d, 1).step(:clk).expect(:q, 1)
+      sim.poke(:d, 0).evaluate.expect(:q, 1)
+      sim.poke(:clk, 0).commit.expect(:q, 0)
+      sim.poke(:d, 1).evaluate.expect(:q, 0)
+      sim.poke(:clk, 1).commit.expect(:q, 1)
+    end
+  end
+
   it 'does not infer combinational logic from an incomplete sensitivity list' do
     expect do
       compile_rtl(<<~SV)

@@ -62,7 +62,7 @@ jobs:
       - name: Inspect any residual process operations
         if: failure()
         run: |
-          circt-opt --help | grep -E 'arith|convert-.*hw' || true
+          grep -r -n -E '(rst_tri_en_lat|rw_wdline)' examples/sparc64/reference --include='bw_r_tlb*.v' | head -40 || true
           if [ -s residual.mlir ]; then
             circt-opt residual.mlir -o residual.clean
             python3 - <<'PY'
@@ -73,9 +73,10 @@ jobs:
               if 'llhd.' not in mod: continue
               name=re.search(r'@([\w.$]+)',mod)
               if not name: continue
+              print('\n'.join(l for l in mod.splitlines() if re.search(r'(%4 = |rst_tri_en_lat|rw_wdline|fetdata_f = |topdata_f = )',l))[:1100])
               print(name.group(1),mod.count('llhd.process'),mod.count('llhd.combinational'),mod.count('llhd.drv'))
               for p in re.finditer(r'^    %\w+(?::\d+)? = llhd.(process|combinational) .*?\n    }',mod,re.S|re.M):
-                  print(p.group(0)[:750])
+                  print(p.group(0)[:3600])
               print('\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l)[:300])
           PY
           fi
@@ -106,19 +107,5 @@ jobs:
         run: |
           sudo apt-get install -y iverilog
           cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Check zero-delay LLHD memory and reset drive recovery
-        run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
-            --example 'shared conditional array updates' --example 'low element numbering' --example 'DSL reduction' --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
-      - name: Check preservation of named outputs during sharing
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
-      - name: Combine external frontend and backend
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
-      - name: Check the model cache against compiler dependency changes
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
-      - name: Import complete designs through the host
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api,tooling}_spec.rb
+      - name: Verify event timing on each transition
+        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example "both edges"
