@@ -163,10 +163,20 @@ RSpec.describe 'Game Boy CLI' do
       end
 
       it 'captures LCD pixels while the batched clock enable is high' do
-        # Set every background palette entry to black before the first scanline.
-        runner.load_boot_rom([0x3E, 0xFF, 0xE0, 0x47, 0x76])
-        runner.run_steps(128)
-        expect(runner.read_framebuffer.first.first).to eq(3)
+        runner.load_boot_rom([
+          0x3E, 0xFF, 0xE0, 0x47, # BGP = $FF, every shade black
+          0x3E, 0x91, 0xE0, 0x40, # LCDC = $91, turn on the LCD and background
+          0x76                    # HALT
+        ])
+        runner.run_steps(160)
+        expect(runner.debug_state).to include(lcd_on: 1, lcd_clkena: 1)
+        row = runner.read_framebuffer.first
+        expect(row.first).to eq(3)
+        expect(row.last).to eq(0)
+
+        runner.run_steps(160)
+        expect(runner.debug_state.fetch(:lcd_clkena)).to eq(0)
+        expect(runner.read_framebuffer.first).to eq(Array.new(160, 3))
       end
 
       it 'runs cycles without a terminal connected' do
