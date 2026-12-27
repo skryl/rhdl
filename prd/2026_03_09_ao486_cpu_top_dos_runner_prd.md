@@ -73,6 +73,26 @@ normalized MLIR, 982,906-byte Verilog and optimized 55-module MLIR.
 bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb spec/examples/ao486/import/parity_spec.rb
 ```
 
+### Arcilator reset handling
+
+The direct CPU import test builds from the original AO486 sources without
+the runner's trace patches. Its old standalone Arcilator command rejected
+the 512-bit RAM's asynchronous clear. The test now checks that this clear
+survives import and flattening, then compiles with the runner's
+`HdlModel::ARC_FLAGS`. It verifies that the LLVM output is nonempty and
+that Arcilator exposes one-bit `clk` and `rst_n` inputs on `ao486`.
+
+The host sets `rst_n` with the clock low and holds it through the rising
+edge. This permits `--async-resets-as-sync` for the cycle-based runner.
+These checks do not cover reset pulses wholly between edges. The separate
+runtime tests execute the reset vector and trace BIOS execution through
+the headless ABI on both Arcilator and Verilator.
+
+```bash
+INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/ao486/import/cpu_arcilator_import_spec.rb
+bundle exec rspec spec/examples/ao486/integration/hdl_runtime_spec.rb -e 'executes the reset vector and BIOS'
+```
+
 ### Repeating the MS-DOS 6.22 checks
 
 Build the native extensions and follow the [CIRCT setup](../docs/circt.md#install-the-compiler).
