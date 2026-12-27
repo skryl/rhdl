@@ -504,20 +504,26 @@ RSpec.describe 'GameBoy RHDL Implementation' do
     end
   end
 
+  # The DMG firmware writes FF50 before the first cartridge fetch.
+  # PC reaches $0100 while the boot ROM is still mapped.
+  def finish_dmg_boot(runner)
+    runner.run_steps(18_521_505 - runner.cycle_count)
+    expect(runner.debug_state).to include(gb_core_boot_rom_enabled: 1, gb_core_cpu_addr: 0xff50)
+    runner.run_steps(1)
+    expect(runner.debug_state).to include(gb_core_boot_rom_enabled: 0)
+    runner.run_steps(4)
+    expect(runner.cpu_state).to include(pc: 0x0100, cycles: 18_521_510)
+    expect(runner.debug_state).to include(gb_core_cpu_addr: 0x0100, gb_core_cpu_rd_n: 0, gb_core_cpu_di: 0)
+    expect(runner.frame_count).to eq(260)
+  end
+
   describe 'Prince of Persia Long Run with VRAM/Framebuffer Tracing', :slow do
     let(:pop_rom_path) { File.expand_path('../../../examples/gameboy/software/roms/pop.gb', __dir__) }
 
     before do
       skip 'pop.gb ROM not found' unless File.exist?(pop_rom_path)
 
-      begin
-        require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
-        # Check if native library is available
-        test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-        test_runner = nil
-      rescue LoadError, RuntimeError => e
-        skip "IR runner not available: #{e.message}"
-      end
+      require_relative '../../../examples/gameboy/utilities/runners/ir_runner'
     end
 
     # Helper to read VRAM using the sim's read_vram method
@@ -558,13 +564,11 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       0
     end
 
-    it 'runs Prince of Persia for 1000 frames with VRAM and framebuffer tracing', timeout: 600 do
+    it 'runs Prince of Persia for 1000 frames with VRAM and framebuffer tracing', timeout: 1200 do
       rom_data = File.binread(pop_rom_path)
 
       # Local constants
       cycles_per_frame = 70224  # 154 scanlines * 456 dots
-      boot_complete_pc = 0x0100
-      max_boot_cycles = 500_000
 
       puts "\n  Prince of Persia - 1000 Frame Test with VRAM/Framebuffer Tracing"
       puts "  " + "=" * 70
@@ -578,21 +582,12 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       puts "\n  Phase 1: Boot ROM Execution"
       puts "  " + "-" * 50
 
-      boot_start = Time.now
-      boot_cycles = 0
-
-      # Run through boot ROM with coarse steps
-      while runner.cpu_state[:pc] < boot_complete_pc && boot_cycles < max_boot_cycles
-        runner.run_steps(10_000)
-        boot_cycles = runner.cycle_count
-      end
-
-      boot_elapsed = Time.now - boot_start
-      boot_pc = runner.cpu_state[:pc]
-      puts "    Boot completed at cycle #{boot_cycles} (PC=0x#{boot_pc.to_s(16)})"
-      puts "    Boot time: #{'%.3f' % boot_elapsed}s"
-
-      expect(boot_pc).to be >= boot_complete_pc, "Boot ROM did not complete (PC=0x#{boot_pc.to_s(16)})"
+      finish_dmg_boot(runner)
+      start_frame = runner.frame_count
+      # The cartridge disables the LCD to populate VRAM. These first
+      # twelve periods end before its first VBlank.
+      runner.run_steps(12 * cycles_per_frame)
+      expect(runner.frame_count).to eq(start_frame)
 
       # === Phase 2: Run 1000 frames with tracing ===
       puts "\n  Phase 2: Running 1000 frames with tracing"
@@ -609,7 +604,8 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       (target_frames / snapshot_interval).times do |i|
         runner.run_steps(cycles_per_snapshot)
 
-        current_frame = (runner.cycle_count - start_cycle) / cycles_per_frame
+        current_frame = runner.frame_count - start_frame
+        expect(current_frame).to eq((i + 1) * snapshot_interval)
         elapsed = Time.now - game_start
 
         # Read framebuffer
@@ -664,7 +660,7 @@ RSpec.describe 'GameBoy RHDL Implementation' do
 
       game_elapsed = Time.now - game_start
       total_game_cycles = runner.cycle_count - start_cycle
-      total_frames = total_game_cycles / cycles_per_frame
+      total_frames = runner.frame_count - start_frame
       speed_mhz = total_game_cycles / game_elapsed / 1_000_000.0
 
       # === Phase 3: Analysis ===
@@ -704,7 +700,7 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       output.each_line { |line| puts "    #{line}" }
 
       # === Assertions ===
-      expect(total_frames).to be >= target_frames, "Did not complete #{target_frames} frames"
+      expect(total_frames).to eq(target_frames), "Did not complete #{target_frames} frames"
 
       # Check framebuffer has ANY content (not completely black)
       any_fb_content = snapshots.any? { |s| s[:fb_non_zero_pixels] > 0 }
@@ -720,6 +716,8 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       end
 
       puts "\n  ✓ All assertions passed"
+    ensure
+      runner&.close
     end
   end
 
@@ -762,26 +760,31 @@ RSpec.describe 'GameBoy RHDL Implementation' do
       states.fetch(:compile)
     end
 
-    it 'completes boot ROM at the same cycle on both backends', timeout: 180 do
+    it 'completes boot ROM at the same cycle on both backends', timeout: 600 do
       start_runners(:compile, :verilator)
       expect(compare_state[:pc]).to eq(0)
       # Compare the complete register file every thousand clocks during boot.
-      500.times do
+      18_521.times do |index|
         runners.each_value { |runner| runner.run_steps(1000) }
-        break if compare_state[:pc] >= 0x100
+        expect(compare_state[:cycles]).to eq((index + 1) * 1000)
       end
-      expect(compare_state[:pc]).to be >= 0x100
-      expect(runners.fetch(:compile).cycle_count).to be <= 500_000
+      runners.each_value { |runner| finish_dmg_boot(runner) }
+      expect(compare_state[:pc]).to eq(0x0100)
     end
 
-    def compare_frames(count, interval)
+    def compare_frames(count, interval, blank_periods:)
       visible = 0
-      (count / interval).times do |sample|
-        runners.each_value { |runner| runner.run_steps(interval * cycles_per_frame) }
-        cycle = (sample + 1) * interval * cycles_per_frame
+      # Retain every fixed-cycle sample, then compare the actual final
+      # frame after the LCD-off time during boot and cartridge startup.
+      periods = (interval..count).step(interval).to_a
+      periods << count + blank_periods
+      periods.each do |period|
+        cycle = period * cycles_per_frame
+        runners.each_value { |runner| runner.run_steps(cycle - runner.cycle_count) }
         expect(compare_state[:cycles]).to eq(cycle)
         frames = runners.transform_values(&:frame_count)
         expect(frames.values.uniq.length).to eq(1), "VSync counts at cycle #{cycle}: #{frames.inspect}"
+        expect(frames.fetch(:compile)).to eq(count - blank_periods) if period == count
         expected = runners.fetch(:compile).read_framebuffer
         expect(expected.size).to eq(144)
         expect(expected.map(&:length).uniq).to eq([160])
@@ -790,21 +793,21 @@ RSpec.describe 'GameBoy RHDL Implementation' do
 
           expect(runner.read_framebuffer == expected).to be(true), "#{name} pixels diverged at cycle #{cycle}"
         end
-        visible += 1 if expected.any? { |row| row.any?(&:nonzero?) }
+        visible += 1 if period <= count && expected.any? { |row| row.any?(&:nonzero?) }
       end
       # Both a stalled LCD and two identically empty screens must fail.
-      expect(runners.fetch(:compile).frame_count).to be >= count
+      expect(runners.fetch(:compile).frame_count).to eq(count)
       expect(visible * 2).to be > count / interval
     end
 
     it 'compares 1000 frames between IR Compiler and Verilator backends', timeout: 1800 do
       start_runners(:compile, :verilator)
-      compare_frames(1000, 100)
+      compare_frames(1000, 100, blank_periods: 16)
     end
 
     it 'compares IR Compiler, IR JIT, IR Interpreter and Verilator over 100 frames', timeout: 3600 do
       start_runners(:compile, :jit, :interpret, :verilator)
-      compare_frames(100, 20)
+      compare_frames(100, 20, blank_periods: 4)
     end
   end
 

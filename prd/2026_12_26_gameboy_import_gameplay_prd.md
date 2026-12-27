@@ -301,6 +301,33 @@ offset is applied in the regression. These results establish the tested
 route through the lower chamber, without claiming equivalence on every
 scanline or the rest of the game.
 
+### Cold boot and completed frames
+
+Four comparisons of the handwritten board used incorrect timing
+assumptions. After 500,000 dots both CPUs were still at `$00d3` in
+the DMG firmware. They reached `$0100` before the boot ROM unmapped.
+The two-engine boot test compares registers every 1,000 dots, checks
+the `$ff50` address at dot 18,521,505, verifies unmapping on the next
+dot and checks the cartridge fetch on dot 18,521,510.
+
+With no buttons pressed, the LCD stays off for the first part of boot.
+The game then disables it again while filling VRAM. A Verilator probe
+sampled at most 1,024 dots apart first observed LCD power at dot 268,016,
+then observed it off at 18,522,548 and back on at 19,344,368. The
+display counter stayed at 260 through the second interval. Independent
+PyBoy samples showed the same transitions at dots 267,608, 18,521,796
+and 19,344,272.
+
+The original comparisons matched at every fixed-cycle sample but failed
+on the final frame count. After 100 nominal periods of 70,224 dots the
+display had completed 96 frames. After 1,000 periods it had completed
+984. The revised comparisons keep every original CPU and pixel check
+and compare the requested final frame as well. The compiler, JIT,
+interpreter and Verilator reached frame 100 after 104 periods. The
+compiler and Verilator reached frame 1,000 after 1,016 periods. A
+separate post-boot trace verified VRAM and the display every 100
+completed frames for 1,000 frames of cartridge execution.
+
 ## Reproduction
 
 Run all four cold boots with the bundled firmware and cartridge, the
@@ -325,4 +352,12 @@ run the following from the repository root.
 bundle exec rspec spec/examples/gameboy/hdl/cpu/sm83_bus_spec.rb \
   spec/examples/gameboy/hdl/gb_spec.rb \
   --example-matches 'HALT|interrupt|T3 of a memory read|shorter first LCD line'
+```
+
+Run the four cold boot and display-count checks on the handwritten
+board with all three native engines and Verilator available.
+
+```sh
+INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/gameboy/gameboy_spec.rb \
+  -e 'Backend Comparison' -e 'Prince of Persia Long Run'
 ```
