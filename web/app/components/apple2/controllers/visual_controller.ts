@@ -1,16 +1,11 @@
-import { screenLayout } from '../../sim/services/machine_io';
+import { setReadoutText } from '../../../core/lib/dom_updates';
+import { apple2TextLineAddress, screenLayout } from '../../sim/services/machine_io';
 import { renderUartTextGrid } from '../lib/uart_text';
 
 function requireFn(name: string, fn: unknown) {
   if (typeof fn !== 'function') {
     throw new Error(`createApple2VisualController requires function: ${name}`);
   }
-}
-
-function apple2TextLineAddress(row: number) {
-  const group = Math.floor(row / 8);
-  const lineInGroup = row % 8;
-  return 0x0400 + (lineInGroup * 0x80) + (group * 0x28);
 }
 
 function apple2DecodeChar(code: number) {
@@ -95,16 +90,7 @@ export function createApple2VisualController({
     return state.apple2?.ioConfig || {};
   }
 
-  function readRunnerMemory(offset: number, length: number, options: Unsafe = {}) {
-    if (!runtime.sim) {
-      return new Uint8Array(0);
-    }
-    if (runtime.sim.readScreen) return runtime.sim.readScreen(offset, length, options.mapped);
-    if (typeof runtime.sim.memory_read === 'function') {
-      return runtime.sim.memory_read(offset, length, options);
-    }
-    return new Uint8Array(0);
-  }
+  let pendingScreen: { sim: unknown; again: boolean } | undefined;
 
   function readUartText(length: number) {
     const sim = runtime?.sim;
@@ -139,8 +125,8 @@ export function createApple2VisualController({
     return new Uint8Array(0);
   }
 
-  function refreshApple2Screen() {
-    if (!dom.apple2TextScreen) {
+  async function refreshApple2Screen() {
+    if (!dom.apple2TextScreen || (state.activeTab && state.activeTab !== 'ioTab')) {
       return;
     }
     if (!isApple2UiEnabled()) {
@@ -174,8 +160,47 @@ export function createApple2VisualController({
     // The Game Boy panel draws its hardware LCD on VBlank and paused steps.
     if (displayMode === 'gameboy') return;
 
-    if (displayMode === 'apple2' && state.apple2.displayHires && dom.apple2HiresCanvas) {
-      const mem = readRunnerMemory(0x2000, 0x2000, { mapped: false });
+    const textConfig = ioConfig.display?.text || {};
+    if (displayMode === 'uart') {
+      const width = Math.max(1, Number.parseInt(textConfig.width, 10) || 80);
+      const height = resolveViewportTextRows(dom.apple2TextScreen, textConfig.height);
+      const uartBytes = readUartText(width * height);
+      setReadoutText(dom.apple2TextScreen, uartBytes.length
+        ? renderUartTextGrid(uartBytes, { width, height, textConfig }) : 'No UART output yet.');
+      return;
+    }
+
+    const { width, height, rowStride, rowLayout, dumpStart, dumpLength } = screenLayout(textConfig, displayMode);
+    const useHires = () => displayMode === 'apple2' && !!state.apple2.displayHires && !!dom.apple2HiresCanvas;
+    const hires = useHires();
+    const start = hires ? 0x2000 : dumpStart;
+    const length = hires ? 0x2000 : dumpLength;
+    const sim = runtime.sim;
+    let bytes: Uint8Array;
+    if (sim?.readScreen) {
+      // A worker may finish many clock batches between paints. Read only
+      // the visible page, keeping one outstanding read and a single retry.
+      if (pendingScreen && pendingScreen.sim === sim) {
+        pendingScreen.again = true;
+        return;
+      }
+      const generation = sim.generation;
+      const request = { sim, again: false };
+      pendingScreen = request;
+      try {
+        bytes = await sim.readScreen(start, length, !hires);
+      } finally {
+        if (pendingScreen === request) pendingScreen = undefined;
+      }
+      if (runtime.sim !== sim || sim.closed || (state.activeTab && state.activeTab !== 'ioTab')) return;
+      if (request.again) void refreshApple2Screen();
+      if (generation !== sim.generation || hires !== useHires()) return;
+    } else {
+      bytes = sim?.memory_read?.(start, length, { mapped: !hires }) ?? new Uint8Array();
+    }
+
+    if (hires) {
+      const mem = bytes;
       if (!mem || mem.length === 0) {
         dom.apple2TextScreen.textContent = 'Apple II hi-res page unavailable';
         return;
@@ -246,23 +271,7 @@ export function createApple2VisualController({
       return;
     }
 
-    if (displayMode === 'uart') {
-      const textConfig = ioConfig.display?.text || {};
-      const width = Math.max(1, Number.parseInt(textConfig.width, 10) || 80);
-      const height = resolveViewportTextRows(dom.apple2TextScreen, textConfig.height);
-      const maxBytes = width * height;
-      const uartBytes = readUartText(maxBytes);
-      if (!uartBytes || uartBytes.length === 0) {
-        dom.apple2TextScreen.textContent = 'No UART output yet.';
-        return;
-      }
-      dom.apple2TextScreen.textContent = renderUartTextGrid(uartBytes, { width, height, textConfig });
-      return;
-    }
-
-    const textConfig = ioConfig.display?.text || {};
-    const { width, height, rowStride, rowLayout, dumpStart, dumpLength } = screenLayout(textConfig, displayMode);
-    const dump = readRunnerMemory(dumpStart, dumpLength, { mapped: true });
+    const dump = bytes;
     if (!dump || dump.length === 0) {
       dom.apple2TextScreen.textContent = 'Runner text page unavailable';
       return;
@@ -282,7 +291,7 @@ export function createApple2VisualController({
       }
       lines.push(line);
     }
-    dom.apple2TextScreen.textContent = lines.join('\n');
+    setReadoutText(dom.apple2TextScreen, lines.join('\n'));
   }
 
   function refreshApple2Debug() {

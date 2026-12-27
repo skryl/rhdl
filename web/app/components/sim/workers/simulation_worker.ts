@@ -11,7 +11,6 @@ installSimulationWorker<MachineInit, Request<MachineCommand>, Reply<MachineResul
     const snapshot = result.snapshot;
     if (snapshot) {
       transfer.push(snapshot.signals.buffer);
-      for (const screen of snapshot.screens ?? []) transfer.push(screen.bytes.buffer);
       if (snapshot.uart) transfer.push(snapshot.uart.bytes.buffer);
     }
     if (result.bytes) transfer.push(result.bytes.buffer);

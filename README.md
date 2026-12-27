@@ -57,7 +57,8 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 
 The [browser simulator](docs/web_simulator.md#simulation-workers) runs
 the hardware clock in a Web Worker while the page handles controls and
-display updates. The debugger supports breakpoints, memory inspection,
+display updates. Switching tabs pauses rendering in the hidden panel.
+The debugger supports breakpoints, memory inspection,
 VCD export and source exploration. Open **Components** for live signal
 values or **Schematic** for the [interactive circuit diagram](docs/web_simulator.md#schematic-renderer).
 

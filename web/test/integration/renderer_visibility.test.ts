@@ -21,7 +21,18 @@ async function installProbe(page: Page) {
     // Include both the offscreen schematic worker and its main-thread fallback.
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function(message: unknown, ...args: unknown[]) {
-      const packet = message as { type?: string; renderList?: unknown; activity?: Uint8Array };
+      const packet = message as {
+        type?: string; renderList?: unknown; activity?: Uint8Array;
+        module?: WebAssembly.Module; backend?: string; command?: { type: string; mapped: boolean };
+      };
+      if (packet?.module && packet.backend) {
+        this.addEventListener('message', event => {
+          if (event.data?.result?.snapshot?.screens?.length) count('ioTab:batchScreens');
+        });
+      }
+      if (packet?.command?.type === 'screen') {
+        count(packet.command.mapped ? 'ioTab:text' : 'ioTab:hires');
+      }
       if (packet?.type === 'render' && (packet.renderList || packet.activity)) {
         count('componentGraphTab');
         count(packet.renderList ? 'componentGraphTab:geometry' : 'componentGraphTab:activity');
@@ -98,6 +109,17 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.click('#runBtn');
   await page.waitForFunction(() => document.querySelector('#simStatus')?.textContent?.includes('RUNNING'));
   const first = await samplePanel(page);
+  assert.equal(first['ioTab:batchScreens'] || 0, 0, 'sent screen buffers with every clock batch');
+  await page.check('#toggleHires');
+  const hires = await samplePanel(page);
+  await page.uncheck('#toggleHires');
+  const text = await samplePanel(page);
+  for (const [sample, visible, hidden] of [[hires, 'hires', 'text'], [text, 'text', 'hires']] as const) {
+    const reads = sample['ioTab:' + visible];
+    assert.ok(reads > 0 && reads <= 16, `read ${visible} ${reads} times in 15 refreshes`);
+    assert.equal(sample['ioTab:' + hidden] || 0, 0, 'read inactive display mode');
+  }
+  assert.ok(hires.ioTab > 0, 'active high-resolution canvas');
 
   for (const tab of ['memoryTab', 'componentTab', 'componentGraphTab', 'vcdTab', 'editorTab']) {
     await page.evaluate(() => { window.rendererCounts = {}; });
@@ -141,6 +163,22 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.click('#pauseBtn');
   const paused = await samplePanel(page, 'vcdTab');
   assert.equal(paused.vcdTab || 0, 0, 'unchanged paused waveform should not repaint');
+  // The first and last visible characters share one interleaved 1 KiB page.
+  // A paused view needs a fresh read when it is opened, with no new clocks.
+  const pausedStatus = await page.innerText('#simStatus');
+  await page.click('[data-tab="memoryTab"]');
+  for (const [addr, value] of [['0x0400', '0x5A'], ['0x07F7', '0x21']]) {
+    await page.fill('#memoryWriteAddr', addr);
+    await page.fill('#memoryWriteValue', value);
+    await page.click('#memoryWriteBtn');
+  }
+  await page.click('[data-tab="ioTab"]');
+  await page.waitForFunction(() => {
+    const screen = document.getElementById('apple2TextScreen')!.textContent!;
+    return screen.startsWith('Z') && screen.endsWith('!');
+  });
+  assert.equal(await page.innerText('#simStatus'), pausedStatus);
+  await page.click('[data-tab="vcdTab"]');
   const expectRepaint = async (change: () => Promise<unknown>) => {
     await page.evaluate(() => { window.rendererCounts = {}; });
     await change();
@@ -178,6 +216,9 @@ test('hidden panels stop rendering during live simulation and resume on demand',
     [canvas.width, canvas.height]);
   assert.ok(vimSize.every(size => size > 0), 'hidden Vim canvas was resized to zero');
   for (const sample of [signals, paused, inspector, graph]) {
+    for (const key of ['ioTab:text', 'ioTab:hires', 'ioTab:batchScreens']) {
+      assert.equal(sample[key] || 0, 0, 'hidden screen data transferred for ' + key);
+    }
     assert.equal(sample.editorTab || 0, 0, 'hidden editor canvas painted');
   }
   for (const sample of [first, after, tracing]) {

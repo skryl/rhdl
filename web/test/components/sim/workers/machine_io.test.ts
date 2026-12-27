@@ -16,6 +16,8 @@ test('Apple II interleaved text reads the entire mapped page, including the last
   const layout = screenLayout({}, 'apple2');
   assert.equal(layout.dumpStart, 0x400);
   assert.equal(layout.dumpLength, 0x400);
+  const interleaved = screenLayout({ start: 0x400, width: 40, height: 24, rowStride: 128, rowLayout: 'apple2' }, 'apple2');
+  assert.equal(interleaved.dumpLength, 0x400, 'the Apple II text page ends at $07FF');
   assert.equal(screenLayout({ start: 0, width: 10, height: 6, rowStride: 16 }, 'text').dumpLength, 96);
 });
 

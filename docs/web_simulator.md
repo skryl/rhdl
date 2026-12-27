@@ -159,12 +159,15 @@ batches. The last one can still finish. A breakpoint stops on the first
 matching edge. **Step** executes the requested count in fragments so
 **Reset** or a runner switch can interrupt a long step.
 
-The page reads signals at the last completed batch boundary. Screen
-updates can share a single display refresh. The worker sends display
-pages, changed UART output and requested memory windows. Opening
-**Memory** reads a window of at most 64 KiB and uses it for both the
-hex view and disassembly. Saving a dump requests the configured guest
-memory range separately. Closing the tab stops live reads.
+The page reads signals at the last completed batch boundary. **I/O**
+requests the visible text or graphics page when it needs to draw.
+Switching to **Components** or another tab stops these reads. Reopening
+**I/O** refreshes the screen even when paused. The worker sends changed
+UART output independently so the serial terminal keeps working.
+
+Opening **Memory** reads a window of at most 64 KiB and uses it for both
+the hex view and disassembly. Saving a dump requests the configured
+guest memory range separately. Closing the tab stops live reads.
 
 Game Boy has a full state-transfer interface. It uses a separate
 [playback and debugger protocol](#game-boy-runner) to keep its LCD and

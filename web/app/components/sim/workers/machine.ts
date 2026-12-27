@@ -1,4 +1,4 @@
-import { readMemoryWindow, screenLayout, writeMappedKey } from '../services/machine_io';
+import { readMemoryWindow, writeMappedKey } from '../services/machine_io';
 import { initializeTraceCapture } from '../services/trace_control';
 import { resetBoard } from '../services/reset_sequence';
 import { initializeApple2Mode } from '../services/initializer_runtime_service';
@@ -56,7 +56,7 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
 
   function captureIo(frame: Snapshot) {
     if (!io.enabled) return;
-    const { display, sound } = io.ioConfig;
+    const { sound } = io.ioConfig;
     if (sound.enabled && sound.mode === 'memory_mapped' && sound.addr != null) {
       frame.sound = sim.memory_read_byte(sound.addr, { mapped: true });
     }
@@ -69,13 +69,6 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
         frame.uart = { length, bytes };
       }
     }
-    if (!display.enabled || display.mode === 'uart') return;
-    const { dumpStart, dumpLength } = screenLayout(display.text, display.mode);
-    const region = (start: number, length: number, mapped: boolean) => ({
-      start, mapped, bytes: sim.memory_read(start, length, { mapped })
-    });
-    frame.screens = [region(dumpStart, dumpLength, true)];
-    if (display.mode === 'apple2') frame.screens.push(region(0x2000, 0x2000, false));
   }
 
   function snapshot(): Snapshot {
@@ -152,6 +145,7 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
         }
         return { snapshot: snapshot() };
       }
+      case 'screen':
       case 'read': {
         const { offset, length, mapped, addressSpace } = command;
         const read = (start: number, count: number) => sim.memory_read(start, count, { mapped });

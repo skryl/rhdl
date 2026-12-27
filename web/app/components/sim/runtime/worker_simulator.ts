@@ -95,9 +95,9 @@ export class WorkerSimulator {
     void this.io({ type: 'input', bytes });
   }
 
-  readScreen(start: number, length: number, mapped: boolean) {
-    const page = this.latest.screens?.find(region => region.start === start && region.mapped === mapped);
-    return page?.bytes.subarray(0, length) ?? new Uint8Array();
+  async readScreen(offset: number, length: number, mapped: boolean) {
+    const reply = await this.io({ type: 'screen', offset, length, mapped });
+    return reply.bytes ?? new Uint8Array();
   }
 
   mappedSound() { return this.latest.sound; }

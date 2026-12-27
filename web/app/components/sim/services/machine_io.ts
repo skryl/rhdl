@@ -29,15 +29,21 @@ function numberOr(value: unknown, fallback: number) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-// Both the page renderer and the worker use the same layout. Apple II
-// character rows are interleaved and include holes in the text page.
+// The three groups of eight rows occupy the same 1 KiB text page.
+// Within a group the next line starts 128 bytes later.
+export function apple2TextLineAddress(row: number) {
+  return 0x400 + (row % 8) * 0x80 + Math.floor(row / 8) * 0x28;
+}
+
 export function screenLayout(text: TextPage, mode: string) {
   const width = Math.max(1, numberOr(text.width, 40));
   const height = Math.max(1, numberOr(text.height, 24));
   const rowStride = Math.max(width, numberOr(text.rowStride, width));
   const rowLayout = text.rowLayout || (mode === 'apple2' ? 'apple2' : 'linear');
   const dumpStart = numberOr(text.start, 0x400);
-  const dumpLength = Math.max(rowLayout === 'apple2' ? 0x400 : 0, rowStride * height);
+  const dumpLength = rowLayout === 'apple2'
+    ? Math.max(0x400, apple2TextLineAddress(Math.ceil(height / 8) * 8 - 1) + width - dumpStart)
+    : rowStride * height;
   return { width, height, rowStride, rowLayout, dumpStart, dumpLength };
 }
 

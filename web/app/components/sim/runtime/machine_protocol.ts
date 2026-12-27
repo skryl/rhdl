@@ -48,10 +48,8 @@ export interface Execution {
 }
 
 export interface UartTail { length: number; bytes: Uint8Array }
-export interface ScreenRegion { start: number; mapped: boolean; bytes: Uint8Array }
 
 export interface Snapshot {
-  screens?: ScreenRegion[];
   sound?: number;
   uart?: UartTail;
   signals: Uint32Array;
@@ -64,7 +62,7 @@ export type MachineCommand =
   | { type: 'trace'; action: 'start' | 'stop' | 'clear' }
   | { type: 'vcd' }
   | { type: 'input'; bytes: Uint8Array }
-  | { type: 'read'; offset: number; length: number; mapped: boolean; addressSpace?: number }
+  | { type: 'read' | 'screen'; offset: number; length: number; mapped: boolean; addressSpace?: number }
   | { type: 'write'; address: number; value: number; mapped: boolean }
   | { type: 'load'; offset: number; bytes: Uint8Array; rom: boolean }
   | { type: 'resetVector'; address: number }

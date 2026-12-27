@@ -69,7 +69,7 @@ This work complements the separate simulator worker plan in
   segments. Verify each bend, endpoint, color, zoom-dependent width and
   the vertex divisors on consecutive draws. Exit when the WebGL and
   browser tests pass with both traced and untraced panels.
-- [ ] 10. Check dense visible waveform rendering.
+- [x] 10. Check dense visible waveform rendering.
   **Red** Count canvas operations in a traced view of a running board.
   **Green** Preserve every transition, including changes at the window
   boundaries, while limiting repeated stroke calls. Exit when the
@@ -98,8 +98,20 @@ This work complements the separate simulator worker plan in
   zooms. **Green** Retain each new layout in the drawing worker and send
   changed visual state separately. Verify every activity flag, selection
   clearing, the replacement layout and the normal and fallback paths.
+- [ ] 15. Fetch only the screen that will be drawn.
+  **Red** Count worker transfers while inspecting components, signals,
+  Apple II text and graphics. Hold a screen read through a tab change,
+  reset or replacement of the machine. **Green** Request the visible
+  page at display refreshes and bound outstanding reads. Check the first
+  and last characters of the 1 KiB page on return while paused. Confirm
+  that unchanged text stays in place and serial terminals and debugging
+  still work.
 
 ## Results
+
+At `337cbc9b`, all 512 web unit tests and all 30 Chromium tests passed.
+The browser tests included both xv6 boots and verified hidden and
+active panels, software WebGL recovery and dense signal rendering.
 
 The new browser probe caught 1,035 hidden waveform canvas operations in
 15 animation frames with tracing off. With tracing on the hidden watch table
@@ -271,6 +283,32 @@ only the call on the page. A separate Chromium replay compared the
 workers on two themes, four zoom levels and a changed route. All pixels
 of ten successive 660 × 450 frames matched for each of WebGL and
 Canvas 2D.
+
+### Screen reads while inspecting a running board
+
+The page stopped drawing hidden displays, but Apple II still sent a
+3,072-byte text buffer and an 8,192-byte graphics buffer with every
+clock reply. In Chromium with tracing off and 20 cycles per batch, a
+probe counted 6,510,592 bytes of screen data in 30 display refreshes
+on Components and 5,530,624 bytes on Signals. At 20,000 cycles per
+batch the same probe counted 450,560 and 428,032 bytes respectively.
+Both views now transfer zero screen bytes at either setting. The clock
+continues publishing signal values and UART changes independently.
+
+The visible display now requests one page at a time. In the first
+30-refresh text sample at 20 cycles per batch, screen traffic fell from
+3,886,080 to 30,720 bytes. In graphics mode it fell from 4,021,248 to
+229,376 bytes. These counts measure transferred buffers. The simulation
+and host load varied across the runs.
+
+The Apple II interleaves three groups of eight lines in a single KiB.
+A test with the configured 128-byte stride originally requested three
+KiB. An unchanged text screen also replaced its contents every refresh.
+Both regressions now pass. Chromium wrote the first and last displayed
+characters via Memory, opened I/O and read them back while the cycle
+counter remained paused. Unit tests also held a read through a mode
+change, tab change, reset and machine replacement. TypeScript, 160
+focused unit tests and ten Chromium cases passed.
 
 ## Acceptance criteria
 
