@@ -23,14 +23,13 @@ module RHDL
           @use_rust_memory = false  # Will be set true if Rust MOS6502 mode available
           @last_speaker_sync_time = nil
 
-          # Generate IR JSON from RHDL::Examples::MOS6502::CPU component
-          ir = RHDL::Examples::MOS6502::CPU.to_flat_circt_nodes
-          @ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: @sim_backend)
+          design = RHDL::Examples::MOS6502::CPU.to_circt_design
+          @plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: @sim_backend)
         end
 
         def create_simulator
           sim = RHDL::Sim::Native::IR::Simulator.new(
-            @ir_json,
+            @plan,
             backend: @sim_backend
           )
 

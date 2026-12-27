@@ -122,7 +122,7 @@ jobs:
       - name: Run CPU vectors with the typed lowering
         run: |
           bundle exec rspec spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb \
-            spec/examples/gameboy/import/ir_runner_spec.rb \
+            spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb \
             spec/examples/riscv/ir_runner_backend_parity_spec.rb
           bundle exec rspec spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
 

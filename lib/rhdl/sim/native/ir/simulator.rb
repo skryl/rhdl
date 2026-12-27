@@ -88,7 +88,7 @@ module RHDL
 
       # Unified IR simulator wrapper for interpreter, JIT and compiler backends.
       class Simulator
-        attr_reader :ir_json, :sub_cycles, :input_format, :effective_input_format
+        attr_reader :ir_json, :plan_bytes, :sub_cycles, :input_format, :effective_input_format
 
         RUNNER_KIND_NONE = 0
         RUNNER_KIND_APPLE2 = 1
@@ -347,10 +347,12 @@ module RHDL
           @sub_cycles = sub_cycles.clamp(1, 14)
           @requested_backend = self.class.normalize_backend_name(backend)
           selected = select_backend(@requested_backend)
+          input_format ||= :plan if ir_json.is_a?(Plan)
           @input_format = self.class.resolve_input_format(@requested_backend, input_format)
           prepared = prepare_model(ir_json, @input_format, selected)
           @ir_json = prepared[:source]
           @effective_input_format = prepared[:effective_format]
+          @plan_bytes = prepared[:bytes] if retain_ir_json && @effective_input_format == :plan
           @signal_widths_by_name = Hash.new do |widths, name|
             result = core_signal(SIM_SIGNAL_WIDTH, name: name)
             widths[name] = result[:value] if result[:ok]
@@ -1470,6 +1472,19 @@ module RHDL
           Simulator.resolve_input_format(backend, explicit_input_format, env: env)
         end
 
+        # Boards can share the compiled program without sharing live state.
+        def compiled_plan(design, backend:, cache: nil, target: RUBY_PLATFORM)
+          require_relative '../../session'
+          name = Simulator.normalize_backend_name(backend)
+          if name == :auto
+            name = %i[compiler jit interpreter].find { |item| Simulator::BACKEND_CONFIGS[item][:available] }
+            raise LoadError, 'No Rust simulator is installed' unless name
+          end
+          model = Backends.default.build(design, backend: name, cache: cache, target: target)
+          Plan.load(File.binread(model.path), model_id: model.model_id)
+        end
+
+        # Explicit compatibility export for consumers of saved CIRCT JSON.
         def sim_json(ir_obj, backend: :interpreter, format: nil, env: ENV)
           input_format = format ? Simulator.normalize_input_format(format) : input_format_for_backend(backend, env: env)
           case input_format

@@ -34,6 +34,7 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
   # This integration check includes a fresh full-board compile.
   it 'releases the compiled input in headless mode and keeps running', timeout: 60 do
     headless = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: :interpret)
+    expect(headless.runner.plan_bytes).to be_nil
     expect(headless.runner.ir_json.nil?).to be(true)
     expect(headless.sim.ir_json.nil?).to be(true)
     headless.reset
@@ -66,20 +67,21 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
       after(:context) { @compiled&.close }
 
       it 'retains the simulator payload for callers requesting a runner directly' do
-        expect(@compiled.ir_json).to be_a(String)
-        expect(@compiled.ir_json).to equal(@compiled.sim.ir_json)
+        expect(@compiled.plan_bytes).to start_with('RHDP')
+        expect(@compiled.plan_bytes).to equal(@compiled.sim.plan_bytes)
+        expect(@compiled.ir_json).to be_nil
         expect(@compiled.input_names).to match_array(@compiled.sim.input_names)
       end
 
       it 'runs without the compiler and gives each simulator its own state' do
         path = ENV['PATH']
-        payload = @compiled.ir_json.freeze
+        payload = @compiled.plan_bytes.freeze
         ENV['PATH'] = ''
         expect { RHDL::Codegen::CIRCT::Verifier.identity }.to raise_error(RuntimeError, /circt-opt/)
-        first = described_class.new(ir_json: payload)
-        second = described_class.new(ir_json: payload, retain_ir_json: false)
-        expect(first.ir_json).to equal(payload)
-        expect(second.ir_json).to be_nil
+        first = described_class.new(plan: payload)
+        second = described_class.new(plan: payload, retain_ir_json: false)
+        expect(first.plan_bytes).to equal(payload)
+        expect(second.plan_bytes).to be_nil
 
         # LD A,$5A / LDH [$FF80],A / HALT. The second board has seen no writes.
         first.load_boot_rom([0x3e, 0x5a, 0xe0, 0x80, 0x76].pack('C*').ljust(256, "\0"))

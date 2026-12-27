@@ -16,11 +16,11 @@ module RHDL
           SCREEN_HEIGHT = 144
           attr_reader :cycles, :backend, :top_name
 
-          def initialize(component_class: nil, mlir: nil, runtime_json: nil, top: 'gb', backend: :compile)
+          def initialize(component_class: nil, mlir: nil, runtime_json: nil, plan: nil, top: 'gb', backend: :compile)
             @backend = backend
             @top_name = top.to_s
-            if [component_class, mlir, runtime_json].compact.size != 1
-              raise ArgumentError, 'Provide exactly one of component_class, mlir, or runtime_json'
+            if [component_class, mlir, runtime_json, plan].compact.size != 1
+              raise ArgumentError, 'Provide exactly one of component_class, mlir, plan, or runtime_json'
             end
 
             design = if component_class
@@ -28,13 +28,21 @@ module RHDL
                      elsif mlir
                        RHDL::Codegen::CIRCT::Design.from_mlir(mlir, top: @top_name)
                      end
-            payload = RHDL::Sim::Native::IR.sim_json(design || runtime_json, backend: backend)
+            native = RHDL::Sim::Native::IR
+            payload = if design
+                        native.compiled_plan(design, backend: backend)
+                      elsif plan
+                        plan.is_a?(native::Plan) ? plan : native::Plan.load(plan)
+                      else
+                        runtime_json
+                      end
             design = nil
             trim_ruby_heap! if mlir
 
             @sim = RHDL::Sim::Native::IR::Simulator.new(
               payload,
               backend: backend,
+              input_format: runtime_json ? :circt : :plan,
               retain_ir_json: false,
               trim_batched_gameboy_state: true
             )

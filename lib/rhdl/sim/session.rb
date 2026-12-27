@@ -50,11 +50,16 @@ module RHDL
         end
 
         def build(design, target:, cache: nil)
-          tools = { plan: Native::IR::Plan::VERSION }
+          tools = { plan: Native::IR::Plan::VERSION, lowering: lowering_digest }
           Model.build(design, backend: @backend, file: 'model.rhdp', target: target, tools: tools, cache: cache) do |path, _, id|
             plan = Native::IR::Plan.compile(design, backend: @backend, target: target, model_id: id)
             File.binwrite(path, plan.bytes)
           end
+        end
+
+        def lowering_digest
+          files = %w[native/ir/plan_encoder.rb ../codegen/circt/typed_view.rb ../codegen/circt/typed_memory.rb]
+          Digest::SHA256.hexdigest(files.map { |f| Digest::SHA256.file(File.expand_path(f, __dir__)).digest }.join)
         end
 
         def open(model)

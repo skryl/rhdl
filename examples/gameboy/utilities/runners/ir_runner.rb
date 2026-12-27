@@ -33,7 +33,7 @@ module RHDL
           component_class.to_flat_circt_nodes
         end
 
-        # Convert to JSON format for the simulator
+        # Explicit export for consumers with saved JSON fixtures
         def ir_json(component_class: ::RHDL::Examples::GameBoy::Gameboy, backend: :interpreter)
           ir = flat_ir(component_class: component_class)
           RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
@@ -114,14 +114,16 @@ module RHDL
       # @param hdl_dir [String, nil] Optional HDL directory override.
       # @param top [String, nil] Imported top component/module override for imported HDL trees.
       # @param retain_ir_json [Boolean] Keep the compiled input available after loading.
-      # @param ir_json [String, nil] Precompiled handwritten board. Reuses only
-      #   the immutable program, never simulation state or a selected import.
-      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true, ir_json: nil)
+      # @param plan [String, nil] Immutable program for the handwritten board.
+      # @param ir_json [String, nil] Explicit legacy payload.
+      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true, plan: nil, ir_json: nil)
         require 'rhdl/codegen'
         require 'rhdl/sim/native/ir/simulator'
-        unless ir_json.nil?
-          raise ArgumentError, 'ir_json cannot be combined with hdl_dir or top' unless hdl_dir.nil? && top.nil?
-          raise ArgumentError, 'ir_json must be a runtime JSON string' unless ir_json.is_a?(String)
+        native = RHDL::Sim::Native::IR
+        if ir_json || plan
+          raise ArgumentError, 'Pass either plan or ir_json' if ir_json && plan
+          raise ArgumentError, 'ir_json or plan cannot be combined with hdl_dir or top' if hdl_dir || top
+          raise ArgumentError, 'ir_json must be a runtime JSON string' if ir_json && !ir_json.is_a?(String)
         end
 
         backend_names = { interpret: "Interpreter", jit: "JIT", compile: "Compiler" }
@@ -131,16 +133,18 @@ module RHDL
         @backend = backend
         payload = if ir_json
                     ir_json.frozen? ? ir_json : ir_json.dup.freeze
+                  elsif plan
+                    plan.is_a?(native::Plan) ? plan : native::Plan.load(plan)
                   else
                     component_class = resolve_component_class(hdl_dir: hdl_dir, top: top&.to_s)
-                    GameBoyIr.ir_json(component_class: component_class, backend: backend)
+                    native.compiled_plan(component_class.to_circt_design, backend: backend)
                   end
         @sim = RHDL::Sim::Native::IR::Simulator.new(
-          payload, backend: backend, input_format: ir_json ? :circt : nil, retain_ir_json: retain_ir_json
+          payload, backend: backend, input_format: ir_json ? :circt : :plan, retain_ir_json: retain_ir_json
         )
-        if ir_json && !(@sim.gameboy_mode? && input_names.include?('speedup'))
+        if (ir_json || plan) && !(@sim.gameboy_mode? && input_names.include?('speedup'))
           @sim.close
-          raise ArgumentError, 'ir_json must contain the handwritten Game Boy board'
+          raise ArgumentError, 'Expected the handwritten Game Boy board'
         end
 
         elapsed = Time.now - start_time
@@ -181,6 +185,10 @@ module RHDL
 
         # Load boot ROM if available
         load_boot_rom if File.exist?(DMG_BOOT_ROM_PATH)
+      end
+
+      def plan_bytes
+        @sim.plan_bytes
       end
 
       def ir_json

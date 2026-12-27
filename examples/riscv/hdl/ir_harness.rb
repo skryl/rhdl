@@ -40,10 +40,10 @@ module RHDL
           @clk = 0
           @rst = 0
 
-          ir = CPU.to_flat_circt_nodes
-          ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
+          design = CPU.to_circt_design
+          plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend)
           @sim = RHDL::Sim::Native::IR::Simulator.new(
-            ir_json,
+            plan,
             backend: backend
           )
           @native_riscv = @sim.native? && @sim.runner_kind == :riscv

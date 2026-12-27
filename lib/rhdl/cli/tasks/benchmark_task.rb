@@ -334,11 +334,11 @@ module RHDL
           require_relative '../../../../examples/mos6502/utilities/apple2/bus'
 
           ir_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          ir = RHDL::Examples::MOS6502::CPU.to_flat_circt_nodes
-          ir_json_by_backend = {
-            interpreter: RHDL::Sim::Native::IR.sim_json(ir, backend: :interpreter),
-            jit: RHDL::Sim::Native::IR.sim_json(ir, backend: :jit),
-            compiler: RHDL::Sim::Native::IR.sim_json(ir, backend: :compiler)
+          ir = RHDL::Examples::MOS6502::CPU.to_circt_design
+          plans = {
+            interpreter: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :interpreter),
+            jit: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :jit),
+            compiler: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :compiler)
           }
           ir_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ir_start
           puts "done (#{format('%.3f', ir_elapsed)}s)"
@@ -406,11 +406,11 @@ module RHDL
 
                 sim = case runner[:backend]
                 when :interpreter
-                  RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:interpreter], backend: :interpreter)
+                  RHDL::Sim::Native::IR::Simulator.new(plans[:interpreter], backend: :interpreter)
                 when :jit
-                  RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:jit], backend: :jit)
+                  RHDL::Sim::Native::IR::Simulator.new(plans[:jit], backend: :jit)
                 when :compiler
-                  RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:compiler], backend: :compiler)
+                  RHDL::Sim::Native::IR::Simulator.new(plans[:compiler], backend: :compiler)
                 end
               end
 
@@ -573,11 +573,11 @@ module RHDL
 
           require_relative '../../../../examples/apple2/hdl'
           ir_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
-          ir_json_by_backend = {
-            interpreter: RHDL::Sim::Native::IR.sim_json(ir, backend: :interpreter),
-            jit: RHDL::Sim::Native::IR.sim_json(ir, backend: :jit),
-            compiler: RHDL::Sim::Native::IR.sim_json(ir, backend: :compiler)
+          ir = RHDL::Examples::Apple2::Apple2.to_circt_design
+          plans = {
+            interpreter: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :interpreter),
+            jit: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :jit),
+            compiler: RHDL::Sim::Native::IR.compiled_plan(ir, backend: :compiler)
           }
           ir_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ir_start
           puts "done (#{format('%.3f', ir_elapsed)}s)"
@@ -632,11 +632,11 @@ module RHDL
 
               sim = case runner[:backend]
               when :interpreter
-                RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:interpreter], backend: :interpreter)
+                RHDL::Sim::Native::IR::Simulator.new(plans[:interpreter], backend: :interpreter)
               when :jit
-                RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:jit], backend: :jit)
+                RHDL::Sim::Native::IR::Simulator.new(plans[:jit], backend: :jit)
               when :compiler
-                RHDL::Sim::Native::IR::Simulator.new(ir_json_by_backend[:compiler], backend: :compiler, sub_cycles: compiler_sub_cycles)
+                RHDL::Sim::Native::IR::Simulator.new(plans[:compiler], backend: :compiler, sub_cycles: compiler_sub_cycles)
               when :verilator
                 require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
                 RHDL::Examples::Apple2::VerilogRunner.new(sub_cycles: 14)

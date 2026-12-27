@@ -44,7 +44,8 @@ module RHDL
             hash = Digest::SHA256.new.update(bytes.byteslice(0, 44)).update(bytes.byteslice(HEADER_SIZE..))
             raise ArgumentError, 'Corrupt Rust plan' unless hash.digest == bytes.byteslice(44, 32)
 
-            new(bytes.b.freeze, id.freeze)
+            immutable = bytes.frozen? && bytes.encoding == Encoding::BINARY ? bytes : bytes.b.freeze
+            new(immutable, id.freeze)
           end
 
           def initialize(bytes, id)
