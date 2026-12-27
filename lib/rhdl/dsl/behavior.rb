@@ -646,8 +646,20 @@ module RHDL
         end
       end
 
+      # Keep the input width until after the reduction. Its result is always one bit.
+      module Reductions
+        %i[reduce_and reduce_or reduce_xor].each do |op|
+          define_method(op) do |signal|
+            operand = signal.is_a?(BehaviorExpr) ? signal : BehaviorLiteral.new(signal)
+            BehaviorUnaryOp.new(op, operand, width: 1)
+          end
+        end
+      end
+
       # Context for inside a case branch
       class BehaviorCaseBranchContext
+        include Reductions
+
         def initialize(parent_context, assignments)
           @parent_context = parent_context
           @assignments = assignments
@@ -931,7 +943,7 @@ module RHDL
           when BehaviorBinaryOp
             compute_binary(expr.op, compute_value(expr.left), compute_value(expr.right), expr.width, expr.left.width)
           when BehaviorUnaryOp
-            compute_unary(expr.op, compute_value(expr.operand), expr.width)
+            compute_unary(expr.op, compute_value(expr.operand), expr.width, expr.operand.width)
           when BehaviorBitSelect
             # Handle dynamic index (expr.index can be an expression or integer)
             idx = expr.index.is_a?(Integer) ? expr.index : compute_value(expr.index)
@@ -1019,7 +1031,7 @@ module RHDL
             compute_binary(ir.op, left, right, ir.width, ir.left.width)
           when RHDL::Codegen::CIRCT::IR::UnaryOp
             operand = compute_value_from_ir(ir.operand)
-            compute_unary(ir.op, operand, ir.width)
+            compute_unary(ir.op, operand, ir.width, ir.operand.width)
           when RHDL::Codegen::CIRCT::IR::Slice
             base = compute_value_from_ir(ir.base)
             low = [ir.range.begin, ir.range.end].min
@@ -1066,11 +1078,14 @@ module RHDL
           result & mask
         end
 
-        def compute_unary(op, operand, width)
+        def compute_unary(op, operand, width, operand_width)
           mask = (1 << width) - 1
           case op
           when :~ then (~operand) & mask
           when :- then (-operand) & mask
+          when :reduce_and then operand == (1 << operand_width) - 1 ? 1 : 0
+          when :reduce_or then operand.zero? ? 0 : 1
+          when :reduce_xor then operand.to_s(2).count('1') & 1
           else
             raise "Unknown unary operator: #{op}"
           end
@@ -1093,6 +1108,8 @@ module RHDL
 
       # Evaluator that provides the DSL context for behavior blocks
       class BehaviorEvaluator
+        include Reductions
+
         def initialize(context, proxies, readers: nil)
           @context = context
           @proxies = proxies
