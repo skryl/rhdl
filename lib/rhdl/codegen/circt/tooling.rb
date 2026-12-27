@@ -170,7 +170,7 @@ module RHDL
           current_path = source_mlir_path
           current_text = text
 
-          normalize = skipped_stage_result(tool: 'ruby-import-cleanup', out_path: normalized_core_mlir_path)
+          normalize = skipped_stage_result(tool: 'circt-normalize', out_path: normalized_core_mlir_path)
           transform = skipped_transform_result(current_text)
           flatten = skipped_stage_result(tool: 'circt-opt', out_path: flattened_hwseq_mlir_path)
           flatten_cleanup = skipped_stage_result(tool: 'circt-opt', out_path: flattened_cleaned_hwseq_mlir_path)
@@ -189,25 +189,24 @@ module RHDL
             normalize =
               case cleanup_mode
               when :semantic, :llhd_only
-                # Let upstream CIRCT resolve control flow and delta cycles
-                # before projecting the remaining signal overlays into HW.
-                if cleanup_mode == :semantic && current_text.include?('llhd.')
-                  begin
-                    current_text = lower_core_control_flow(current_path)
-                  rescue RuntimeError => e
-                    failure = failed_result(tool: 'circt-opt', cmd: core_control_flow_command(current_path),
-                                            out_path: normalized_core_mlir_path, stderr: e.message)
-                    return prepare_arc_failure(normalize: failure, work_dir: work_dir)
+                compatibility = cleanup_mode == :llhd_only || Array(stub_modules).any? || Array(extern_modules).any?
+                begin
+                  if compatibility
+                    if cleanup_mode == :semantic && current_text.include?('llhd.')
+                      current_text = lower_core_control_flow(current_path)
+                    end
+                    cleaned_text = cleanup_imported_core_mlir_text(
+                      current_text, top: top, strict: strict, extern_modules: extern_modules,
+                      stub_modules: stub_modules, llhd_only: cleanup_mode == :llhd_only
+                    )
+                  else
+                    cleaned_text, passes = Compiler.normalize(current_path)
                   end
+                rescue RuntimeError, ArgumentError => e
+                  failure = failed_result(tool: 'circt-opt', cmd: core_control_flow_command(current_path),
+                                          out_path: normalized_core_mlir_path, stderr: e.message)
+                  return prepare_arc_failure(normalize: failure, work_dir: work_dir)
                 end
-                cleaned_text = cleanup_imported_core_mlir_text(
-                  current_text,
-                  top: top,
-                  strict: strict,
-                  extern_modules: extern_modules,
-                  stub_modules: stub_modules,
-                  llhd_only: cleanup_mode == :llhd_only
-                )
                 File.write(normalized_core_mlir_path, cleaned_text)
                 {
                   success: true,
@@ -215,7 +214,8 @@ module RHDL
                   stdout: '',
                   stderr: '',
                   output_path: normalized_core_mlir_path,
-                  tool: cleanup_mode == :llhd_only ? 'ruby-import-cleanup-llhd-only' : 'ruby-import-cleanup'
+                  passes: passes || [],
+                  tool: compatibility ? "compatibility-#{cleanup_mode}" : 'circt-normalize'
                 }
               when :syntax_only
                 syntax_only_arc_input_cleanup!(
