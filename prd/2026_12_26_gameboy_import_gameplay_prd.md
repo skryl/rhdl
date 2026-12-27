@@ -106,8 +106,8 @@ Both strict gameplay runs compiled their selected Verilator sources.
 A separate cache check changed one staged Verilog file, one included
 SystemVerilog file and the normalized Verilog in turn, keeping file sizes
 and timestamps unchanged. Five of six Verilator and Arcilator cache keys
-had stayed stale. All six now change, and both runners reject a missing
-source selected on the CLI. A live Arcilator JIT run through LLVM
+initially missed the edit. All six now change, and both runners reject
+a missing source selected on the CLI. A live Arcilator JIT run through LLVM
 `lli` returned all 64 state fields, including the two previously omitted
 VRAM probes. After 1,000 clocks the JIT reported PC `$000b`, matching the
 saved-core AOT run and the native interpreter, JIT and compiler.
@@ -226,6 +226,16 @@ The OAM and HBlank STAT sources also needed independent timing from the
 mode bits. A new cold Verilator replay with all of the CPU and video
 changes passed all 17 original screen checks without adjusting any
 button times. The final sample was frame 1,424, LY 148 and PC `$3334`.
+The updated native board also passed its 19-million-dot test of the
+full boot ROM, FF50 unmapping and cartridge execution.
+
+The [browser regression](2026_12_27_gameboy_web_runner_prd.md) uses
+the same handwritten hardware and button schedule through the New Game
+door. It then leaves the buttons released until the Prince lands. The
+compiler WASM matched the corresponding complete LCD frames at the
+title, menu and first fall. Separate one-frame Start, Right and Down
+tests after restore matched the game's FF8B input byte and the complete
+Verilator LCD output after 2, 7 and 6 frames respectively.
 
 ### Additional VBlank comparisons
 
@@ -238,24 +248,48 @@ samples, and the handwritten board matched PyBoy on 994.
 
 Of 23,086,080 pixels compared between the handwritten and staged designs,
 479 differed. All were on three transitional frames during background
-palette changes. The guest wrote FF47 on the handwritten board at the
-following times.
+palette changes. T3 bus samples placed the FF47 writes at these DMG dots
+and scanlines.
 
-| Reference frame | DMG dot | FF47 | LY | Differing pixels |
-| --- | --- | --- | --- | --- |
-| 486 | 34,021,850 | `$ff` | 1 | 145 |
-| 508 | 35,583,446 | `$1e` | 38 | 312 |
-| 556 | 38,962,738 | `$1e` | 56 | 22 |
+| Frame | FF47 | MiSTer dot | LY | Handwritten dot | LY | Differing pixels |
+| --- | --- | --- | --- | --- | --- | --- |
+| 486 | `$ff` | 34,021,344 | 0 | 34,021,850 | 1 | 145 |
+| 508 | `$1e` | 35,582,556 | 36 | 35,583,446 | 38 | 312 |
+| 556 | `$1e` | 38,962,328 | 56 | 38,962,738 | 56 | 22 |
 
-These writes took effect one to two scanlines later in the picture than
-on MiSTer. For each differing pixel, the two values were its colors in
-the preceding and following frames. All three models agreed on both
+The palette changes took effect one to two visible rows later on
+the handwritten board. Each differing pixel showed its color from
+either the preceding or the following frame. All three models agreed on both
 neighboring frames in each case. The 17 named checkpoints remain exact
 whole-frame checks.
 
 The first cartridge fetch at `$0100` sampled on T3 occurred at dot
-18,521,510 on the handwritten board and 18,521,532 on MiSTer. In a
-separate diagnostic run, moving the first three Start holds 22 dots
+18,521,510 on the handwritten board and 18,521,532 on MiSTer. The
+first Start press at 32,195,264 reached the button reads at 32,261,478
+and 32,261,500 respectively. Both CPUs read `$d7` from P1.
+
+The first interrupt timing difference after aligning those fetches
+occurred during `SWAP A` at `$1172`. Both CPUs saved `$1174`, but
+MiSTer reached the LCD vector four dots earlier relative to its first
+cartridge fetch. An isolated LYC test reproduced the difference with
+`SWAP A` and `RLC A`. When the interrupt arrived between the CB prefix
+and the second byte, the T80 treated the latter as another M1 and took
+four machine cycles to dispatch. The handwritten SM83 completes the
+two-byte instruction and uses five cycles for the interrupt. Starting
+with A = `$91`, both saved the same return address and preserved `$19`
+or `$23` respectively across RETI. Moving the instruction one machine
+cycle earlier or later removed the difference.
+
+The second Start press at 34,021,092 fell between the final button
+reads at PC `$1185`. The handwritten CPU read `$df` two dots before
+the press. MiSTer read `$d7` 16 dots after it. The handwritten CPU
+needed one more 524-dot poll. The palette writes differed by 528, 912
+and 432 dots respectively after aligning the first cartridge fetches.
+Between the first and second writes the guest polled STAT and issued
+4,620 VRAM writes on each model. Combining four consecutive retries of
+identical writes per trace left 4,616 matching address and data pairs.
+
+In a separate diagnostic run, moving the first three Start holds 22 dots
 earlier on the handwritten board reduced the three differences to
 4, 184 and 0 pixels respectively.
 The input phase therefore explains part of the discrepancy. No timing
