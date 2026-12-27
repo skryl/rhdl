@@ -50,6 +50,10 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Check mux feedback and board probe names
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/feedback_spec.rb
+          bundle exec rspec spec/examples/gameboy/utilities/ir_runner_spec.rb --example 'precompiled handwritten board'
       - name: Verify AO486 Rust source selection
         run: |
           bundle exec rspec spec/examples/ao486/integration/ir_runner_boot_smoke_spec.rb \
