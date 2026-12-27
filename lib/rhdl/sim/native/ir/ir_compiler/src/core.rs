@@ -32,7 +32,9 @@ pub(crate) type CompiledSampleFn =
 pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue, bool);
 
 const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
-const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 32;
+// Retain shared expression temporaries across nearby plan assignments without
+// handing the optimizer a single unbounded function on processor designs.
+const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 48;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 8_192;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;
 const LARGE_RUSTC_SOURCE_BYTES_THRESHOLD: usize = 8 * 1024 * 1024;
