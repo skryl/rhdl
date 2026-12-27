@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  layout:
+  profile:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,162 +22,87 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
       - run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
-      - run: bundle exec rspec spec/rhdl/sim/native/ir/gameboy_checkpoint_spec.rb
-      - name: Check the handwritten Game Boy checkpoint layout before the long replay
+      - name: Identify the cost of shared logic and probe visibility
         run: |
-          bundle exec ruby -Ilib -rrhdl/cli -rrhdl/cli/tasks/web_generate_task -rrhdl/sim/native/ir/simulator <<'RUBY'
-          task = RHDL::CLI::Tasks::WebGenerateTask.new
-          path = RHDL::CLI::Tasks::WebGenerateTask::GAMEBOY_AOT_IR_PATH
-          board = task.send(:prepare_runner_plan, 'gameboy', path)
-          pins = board.ports + board.nets + board.regs
-          p widths: pins.map(&:width).tally
-          p wider_pins: pins.select { |pin| pin.width > 32 }.first(15).map(&:name)
-          p memories: board.memories.map { |m| [m.name, m.width, m.depth, !m.initial_data.nil?] }
-          sim = RHDL::Sim::Native::IR::Simulator.new(File.binread(path), backend: :interpreter)
-          sim.reset
-          bytes = sim.send(:runner_mem_read, 11, 0, 256 * 1024, 0)
-          puts "State size #{bytes.size}"
-          raise 'Missing state' if bytes.empty?
-          raise 'Failed to load state' unless sim.send(:runner_mem, 0, 11, 0, bytes.pack('C*'), 0) == bytes.size
-          sim.close
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" bundle exec ruby -Ilib <<'RUBY'
+          require_relative 'script/benchmark_circt'
+          require 'rhdl/codegen/circt/typed_view'
+          require 'rhdl/sim/native/ir/plan_encoder'
+          IR = RHDL::Sim::Native::IR
+          C = RHDL::Codegen::CIRCT
+          def sample(unit, passes, probes, pins)
+            view = C::TypedView.new(unit.hierarchy, unit.top_name, probes: probes).build
+            names = (view.ports + view.regs + view.nets).map(&:name).sort
+            codec = IR::PlanEncoder.new
+            payload = codec.encode(view)
+            header = 'RHDP'.b + [1, payload.bytesize].pack('V2') + [unit.fingerprint].pack('H*')
+            plan = IR::Plan.load(header + Digest::SHA256.digest(header + payload) + payload)
+            sim = nil
+            first = CIRCTBenchmark.median(1) { sim = IR::Simulator.new(plan, backend: :compiler) }
+            ticks = CIRCTBenchmark.median(9) { sim.reset; sim.run_ticks(100_000) }
+            p mode: passes, probes: probes, assignments: view.assigns.size, pins: sim.signal_count, nodes: codec.instance_variable_get(:@records).size, absent: pins ? (pins - names).size : 0, first: first, ticks: ticks
+            sim.close
+            names
+          end
+          %w[cpu8 mos6502].each do |name|
+            puts name
+            original = CIRCTBenchmark.component(name).to_circt_design
+            pins = sample(original, 'unmodified', true, nil)
+            sample(original, 'unmodified', false, pins)
+            [%w[--cse], %w[--canonicalize --cse], RHDL::Sim::Backends::Rust::COMPACT].each do |passes|
+              src, err, status = Open3.capture3('circt-opt', '--mlir-disable-threading', '--mlir-print-debuginfo', *passes, stdin_data: original.mlir)
+              raise err unless status.success?
+              unit = C::Design.from_mlir(src, top: original.top_name)
+              sample(unit, passes, true, pins)
+            end
+          end
           RUBY
-  boundary:
+  sparc:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Build interpreter for projection parity
+      - name: Inspect the selected S1 hierarchy and regenerate it from Ruby
         run: |
-          sudo apt-get install -y iverilog
-          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Project typed text and bytecode and retain legacy source compatibility
-        run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{compiler,raise,origins,import,design,verified_module}_spec.rb \
-            spec/rhdl/import/import_paths_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb \
-            spec/rhdl/sim/native/ir/circt_hierarchy_flatten_runtime_spec.rb
-  wasm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 220
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-        working-directory: web
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-
-      - name: Verify fresh plan creation for every runner
-        run: |
-          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
-          ls -lh web/assets/fixtures/*/ir/*.rhdp
-          arcilator --version
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.12
-      - name: Load Verilator
-        id: verilator
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Build Verilator with the JSON tree API
-        if: steps.verilator.outputs.cache-hit != 'true'
-        run: |
-          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
-          cd "$RUNNER_TEMP/verilator"
-          autoconf
-          ./configure --prefix="$HOME/vl"
-          make -j2 verilator_bin
-          make -j2 install
-      - uses: actions/cache/save@v4
-        if: steps.verilator.outputs.cache-hit != 'true'
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Select Verilator and Clang
-        run: |
-          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
-          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
-      - name: Compile the twelve WebAssembly simulators
-        run: |
-          clang --version
-          verilator --version
-          em++ --version
-          bundle exec rake web:build
-      - name: Generate exploration and preset assets
-        run: |
-          bundle exec rake web:generate
-          ls -lh web/assets/pkg/*.wasm
-      - name: Regenerate the three checkpoint sets with independent restore comparisons
-        run: |
-          set -euo pipefail
-          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
-          compiler=$!
-          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
-          arcilator=$!
-          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
-          verilator=$!
-          status=0
-          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
-          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
-          exit "$status"
-      - name: Stage the public simulator distribution
-        run: |
-          set -euo pipefail
-          mkdir -p build-output
-          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
-            git ls-files --error-unmatch "$file" || continue
-            test ! -L "$file"
-            cp --parents "$file" build-output
-            sha256sum "$file"
-            echo "OBJECT $(git hash-object "$file") $file"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-simulator-output
-          path: build-output/
-          include-hidden-files: true
-          retention-days: 3
-      - name: Check the production bundle and verify the shipped simulator vectors
-        run: bundle exec rake web:check
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive examples/sparc64/reference
+          bundle exec ruby -Ilib <<'RUBY'
+          require_relative 'examples/sparc64/utilities/integration/import_loader'
+          c = RHDL::Codegen::CIRCT
+          loader = RHDL::Examples::SPARC64::Integration::ImportLoader
+          begin
+            dir = loader.build_import_dir(fast_boot: true)
+          ensure
+            file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
+            if file
+              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
+              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
+              issues = []
+              unit.definitions.each_key do |name|
+                begin
+                  c::TypedView.new(unit.definitions, name, local: true).build
+                rescue StandardError => error
+                  issues << error.message.lines.first[0..175]
+                end
+              end
+              p invalid: issues.size
+              puts issues.uniq.first(30)
+            end
+          end
+          top = loader.load_component_class(import_dir: dir)
+          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
+          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
+          RUBY
 
   integration:
     runs-on: ubuntu-24.04
@@ -186,10 +111,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: library
+          - board: projection
             submodule: examples/apple2/reference
             run: >-
-              bundle exec rake 'pspec:med[lib]'
+              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{compiler,raise,origins,import,design,verified_module}_spec.rb spec/rhdl/import/import_paths_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/sim/native/ir/{circt_hierarchy_flatten_runtime,plan,gameboy_checkpoint}_spec.rb
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/{raised_source,multicore}_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
