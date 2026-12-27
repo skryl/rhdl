@@ -225,7 +225,11 @@ the palette lookup and registering the output matched the reference.
 The OAM and HBlank STAT sources also needed independent timing from the
 mode bits. A new cold Verilator replay with all of the CPU and video
 changes passed all 17 original screen checks without adjusting any
-button times. The final sample was frame 1,424, LY 148 and PC `$3334`.
+button times. A separate cold replay of the same board through the
+native IR compiler matched Verilator at all 17 checkpoints after the
+T3 read fix. Each comparison included the dot, frame number, LY, PC
+and SHA-256 of all 23,040 LCD pixels. Both reached the lower chamber
+at dot 101,082,272 on frame 1,424, with LY 148 and PC `$3334`.
 The updated native board also passed its 19-million-dot test of the
 full boot ROM, FF50 unmapping and cartridge execution.
 

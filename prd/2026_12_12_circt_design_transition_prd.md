@@ -481,6 +481,9 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   replays agreed on all 17 rows of screen digests, clock counts, frame
   numbers, LY and PC. Both handwritten runners matched the images
   at the same DMG dots, ending at dot 101,082,272 in the lower chamber.
+  A separate cold native replay after the T3 read correction matched
+  all 17 handwritten Verilator checkpoints on every field, including
+  frame 1,424, LY 148 and PC `$3334` on the final screen.
   The [gameplay report](2026_12_26_gameboy_import_gameplay_prd.md)
   covers the additional VBlank samples and timing differences.
 - [x] Rebuild and test the native libraries. All six cargo test commands
@@ -504,8 +507,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   over a private pipe and reports the exhausted budget on timeout.
   It still honors an explicit absolute process limit. All 84 Rakefile
   checks and all nine netlist loader checks passed in fresh subprocesses.
-- [ ] Repeat both long groups with the watchdog enabled and check the
-  completed example list against discovery.
+- [x] Repeat both long groups with the watchdog enabled and check the
+  completed example list against discovery. The sequential run finished
+  all 31 AO486 IR boot examples and all 486 SPARC64 unit import examples.
+  The nine AO486 runner interface and 26 Apple II keyboard examples also
+  passed. Across 375 processes the runner completed 6,066 examples with
+  no failures, pending examples or crashed files. Adding the new AO486
+  memory regression in its own process accounted for all 6,067 default
+  examples by file and full name, with no missing or duplicate runs.
 
 ### Native netlist failures
 
@@ -561,11 +570,20 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   optimization. Three checks passed after running the pinned CIRCT
   canonicalization and CSE passes. The first pass pair reduced the IR to
   21,435 lines. The second reduced that to 21,416 lines of
-  assembly. The final compiler input is 1,194,750 bytes. Two 12,000-cycle
-  runs matched the previous CPU and screen checkpoints. The previous
+  assembly. At this stage the compiler input was 1,194,750 bytes.
+  Two 12,000-cycle runs matched the CPU and screen checkpoints. The previous
   source-backed design and the unoptimized fresh design also reproduced
   the same six checkpoints twice. All 31 native boot smoke tests passed.
+- [x] Check portability of the shared memory primitive. In CI, Verilator
+  5.020 rejected a slice directly on a function call. A real asymmetric
+  port test failed in Icarus too. Keep the entire forwarded word until
+  selecting the low bits for port A. The four memory and source parity
+  tests passed under both Verilator 5.020 and 5.032. The current
+  55-module, 1,195,073-byte native compiler input was unchanged.
 - [ ] Recheck the full CPU on the current CLI and real guest programs.
+  The three DOS 6.22 boots through Verilator, Arcilator and the native
+  compiler produced the same 897-byte screen and active drive prompt.
+  Each command exited successfully with empty standard error.
 
 ### SPARC64 raised sources
 
@@ -575,13 +593,17 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   rebuild from only the 490 generated Ruby files matched all 11,804,486
   bytes of the existing normalized MLIR. The raw artifact is a separate
   5,134,954-byte reference.
-- [ ] Rebuild S1 from only the raised Ruby files. Check that the MLIR
+- [x] Rebuild S1 from only the raised Ruby files. Check that the MLIR
   selected for Arcilator and the MLIR handed to firtool by the Verilator
   runner match this hierarchy. Use separate staged Verilog runs to check
   boot handoff, acknowledged Wishbone traffic and mailbox results.
   The first real test regenerated the 490-module design and verified
   the actual Arcilator and firtool inputs. The ten source normalization
-  checks passed too.
+  checks passed too. After the explicit-top fix, a separate import
+  reproduced all 490 sources and both runtime payloads. The Ruby-only
+  rebuild matched the prior normalized MLIR, 2,966,901-byte Verilog
+  output and 84,633,940-byte native payload byte for byte. All eight
+  dual-core tests completed successfully.
 - [x] Reject silent fallback from raised to raw SPARC64 MLIR. Four
   focused checks first failed on raw-only trees, aliases of the raw
   file, a stale report and export without fresh elaboration. All five
@@ -608,6 +630,22 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   Track single-core behavior independently of the new multicore mode.
 
 ### Release checks from the documented entry points
+
+- [x] Verify the complete default suite on a clean CI runner. The first
+  run found that the locked Playwright version lacked a Chromium shell
+  on Ubuntu 26.04. Ubuntu 24.04 provided a supported browser and exposed
+  the older Verilator parsing failure described above. After both fixes,
+  [CI on `399e9c81`](https://github.com/skryl/rhdl/actions/runs/52056288562)
+  passed all 6,067 Ruby examples with no failures or pending tests.
+  All 55 Rust tests, 457 Bun tests and three Game Boy Chromium tests
+  passed. CI also verified the web simulator package and its inputs.
+- [x] Compare local default discovery at `832105cf` with the recorded
+  results by file and full example name, including duplicate counts.
+  The 375-process serial run completed 6,066 examples. The later AO486
+  memory and Game Boy probe tests both passed separately. This covered
+  all 6,068 default examples with zero failures, omissions or pending
+  tests. A fresh gem build passed the unpacked interpreter, 257-bit
+  memory, pure Ruby and missing-tool checks at the same revision.
 
 - [x] Respect the explicitly selected top in native MLIR execution.
   A package with roots `First` and `Other` returned 73 from the CIRCT
@@ -674,6 +712,18 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   `-m hdl` to a runner that rejected that mode. The six new forwarding
   tests and the complete 52-example task suite passed. The actual
   `--demo` command reached a rendered frame, then exited on Ctrl+C.
+- [x] Correct the imported Game Boy CPU data probe. With both staged
+  Verilog and the saved CIRCT core, Arcilator reported the previous
+  opcode `0x18` at cycle 39,996 while the CPU read `0xfe` at `0x0101`.
+  A single `arc.tap` in the simulation copy exposes the live `DI` wire.
+  The original MLIR remained byte-identical. The 113 focused runner and
+  capture checks passed. Both initially failing examples passed with a
+  fresh import across all six paths, including the cartridge and idle
+  reads, frame count and all 23,040 pixels after 1,200,000 cycles.
+  At `832105cf` a separate four-million-cycle replay passed all ten
+  pairwise comparisons of staged and normalized Verilator, staged and
+  saved-core Arcilator and freshly raised native execution. Each pair
+  matched on 128 boot samples, final CPU state and video.
 - [x] Verify the batched LCD test on all three native Game Boy engines.
   The original program set the palette but left the LCD off and failed
   on each backend. The updated program enables the LCD and checks the
