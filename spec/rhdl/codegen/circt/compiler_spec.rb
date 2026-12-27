@@ -17,6 +17,32 @@ RSpec.describe 'CIRCT frontend contract' do
     stub_const('BoundaryAdder', klass)
   end
 
+  it 'requires explicit wired OR resolution and rejects delayed drivers' do
+    source = <<~MLIR
+      hw.module @bus(in %a: i4, in %b: i4, out result: i4) {
+        %time = llhd.constant_time <0ns, 0d, 1e>
+        %zero = hw.constant 0 : i4
+        %shared = llhd.sig %zero : i4
+        llhd.drv %shared, %a after %time : i4
+        llhd.drv %shared, %b after %time : i4
+        %y = llhd.prb %shared : i4
+        hw.output %y : i4
+      }
+    MLIR
+    expect { circt::Host.normalize_signals(source) }.to raise_error(ArgumentError, /multiple drivers/)
+    expect do
+      circt::Host.normalize_signals(source.sub('0ns', '1ns'), wired_or: ['bus.shared'])
+    end.to raise_error(ArgumentError, /delayed driver/)
+    design = circt::Design.from_mlir(circt::Host.normalize_signals(source, wired_or: ['bus.shared']))
+    expect(design.mlir).not_to include('llhd.')
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.poke('a', 3)
+      sim.poke('b', 10)
+      sim.evaluate
+      expect(sim.peek('result')).to eq(11)
+    end
+  end
+
   def javascript
     compiler.register(:js) do |width, **|
       source, status = Open3.capture2e('node', 'examples/frontends/adder.mjs', width.to_s)
