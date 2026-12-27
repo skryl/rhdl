@@ -18,6 +18,7 @@ RSpec.describe 'RISC-V IR runner backend parity', timeout: 30 do
 
       before do
         skip "#{backend} backend not available" unless available
+        expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
       end
 
       it 'uses the native RISC-V runner and executes ADDI' do
@@ -88,6 +89,7 @@ RSpec.describe 'RISC-V IR runner backend parity', timeout: 30 do
 
       before do
         skip "#{backend} backend not available" unless available
+        expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
       end
 
       it 'uses the native RISC-V runner and executes ADDI' do

@@ -4,9 +4,8 @@ require 'spec_helper'
 require 'rhdl/codegen'
 
 RSpec.describe '8-bit CPU IR runner extension' do
-  def cpu_ir_json(backend)
-    ir = RHDL::HDL::CPU::CPU.to_flat_circt_nodes
-    RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
+  def cpu_plan(backend)
+    RHDL::Sim::Native::IR.compiled_plan(RHDL::HDL::CPU::CPU.to_circt_design, backend: backend)
   end
 
   def backend_available?(backend)
@@ -24,15 +23,9 @@ RSpec.describe '8-bit CPU IR runner extension' do
 
   def create_simulator(backend)
     RHDL::Sim::Native::IR::Simulator.new(
-      cpu_ir_json(backend),
+      cpu_plan(backend),
       backend: backend
     )
-  end
-
-  def create_simulator_or_skip(backend)
-    create_simulator(backend)
-  rescue StandardError => e
-    skip "failed to initialize #{backend} backend: #{e.message}"
   end
 
   %i[interpreter jit compiler].each do |backend|
@@ -40,7 +33,7 @@ RSpec.describe '8-bit CPU IR runner extension' do
       it 'reports cpu8bit runner mode' do
         skip "#{backend} backend unavailable" unless backend_available?(backend)
 
-        sim = create_simulator_or_skip(backend)
+        sim = create_simulator(backend)
         expect(sim.runner_mode?).to be(true)
         expect(sim.runner_kind).to eq(:cpu8bit)
       end
@@ -48,7 +41,7 @@ RSpec.describe '8-bit CPU IR runner extension' do
       it 'executes program through runner memory ABI' do
         skip "#{backend} backend unavailable" unless backend_available?(backend)
 
-        sim = create_simulator_or_skip(backend)
+        sim = create_simulator(backend)
 
         # LDI 0x55 ; STA 0x40 ; HLT
         program = [0xA0, 0x55, 0x21, 0x40, 0xF0]
@@ -66,7 +59,7 @@ RSpec.describe '8-bit CPU IR runner extension' do
       it 'supports batched cycle execution through runner API' do
         skip "#{backend} backend unavailable" unless backend_available?(backend)
 
-        sim = create_simulator_or_skip(backend)
+        sim = create_simulator(backend)
 
         # LDI 0x33 ; STA 0x41 ; HLT
         program = [0xA0, 0x33, 0x21, 0x41, 0xF0]

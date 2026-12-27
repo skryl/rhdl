@@ -119,6 +119,13 @@ jobs:
             spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             spec/rhdl/codegen/circt/{design_parity,register_preset,register_reset,memory_parity}_spec.rb
 
+      - name: Run CPU vectors with the typed lowering
+        run: |
+          bundle exec rspec spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb \
+            spec/examples/gameboy/import/ir_runner_spec.rb \
+            spec/examples/riscv/ir_runner_backend_parity_spec.rb
+          bundle exec rspec spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
+
       - name: Check the web simulator
         working-directory: web
         run: |
