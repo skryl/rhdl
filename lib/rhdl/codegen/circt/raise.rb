@@ -70,6 +70,17 @@ module RHDL
           modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, top: top, strict: strict)
           sources = {}
 
+          # Class and identifier conversion is lossy. Detect ambiguity before
+          # writing files or loading classes into a caller's namespace.
+          conflicts = name_conflicts(modules, 'module', diagnostics) { |name| camelize(name) }
+          modules.each do |mod|
+            conflicts |= name_conflicts(mod.instances, "#{mod.name} instance", diagnostics) { |name| sanitize_name(name) }
+            conflicts |= name_conflicts(mod.ports, "#{mod.name} port", diagnostics) { |name| sanitize_name(name) }
+          end
+          if conflicts
+            return SourceResult.new(sources: {}, diagnostics: diagnostics, modules: modules)
+          end
+
           modules.each do |mod|
             class_name = camelize(mod.name)
             sources[mod.name.to_s] = emit_component(mod, class_name, diagnostics, strict: strict)
@@ -78,6 +89,17 @@ module RHDL
           append_missing_top_error(modules, diagnostics, top)
           SourceResult.new(sources: sources, diagnostics: diagnostics, modules: modules)
         end
+
+        def name_conflicts(definitions, scope, diagnostics)
+          collisions = definitions.group_by { |item| yield(item.name) }.select { |_name, group| group.length > 1 }
+          collisions.each do |target, group|
+            names = group.map(&:name).join(', ')
+            diagnostics << Diagnostic.new(severity: :error, op: 'raise.name',
+                                          message: "#{scope} names #{names} map to the same Ruby name #{target}")
+          end
+          !collisions.empty?
+        end
+        private_class_method :name_conflicts
 
         def to_dsl(nodes_or_mlir, out_dir:, top: nil, strict: false, format: false)
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)

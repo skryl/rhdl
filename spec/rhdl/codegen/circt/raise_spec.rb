@@ -816,6 +816,18 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
       expect(result.diagnostics.map(&:message).join).to match(/Cache.*way\.0.*way_0/)
     end
 
+    it 'reports colliding Ruby port names on otherwise legal hardware' do
+      text = <<~MLIR
+        hw.module @Inputs(in %a.b: i8, in %a_b: i8, out y: i8) {
+          hw.output %a.b : i8
+        }
+      MLIR
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+      result = described_class.to_sources(design)
+      expect(result.sources).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/Inputs.*a\.b.*a_b/)
+    end
+
     it 'reports colliding Ruby constants before one raised module overwrites another' do
       text = <<~MLIR
         hw.module @a_b() { hw.output }
