@@ -222,6 +222,29 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     end
   end
 
+  it 'uses the full operand width for every DSL reduction in the Ruby evaluator' do
+    stub_const('BitReductions', Class.new(RHDL::HDL::Component) do
+      include RHDL::DSL::Behavior
+      input :bits, width: 17
+      output :odd
+      output :any_set
+      output :all_set
+      behavior do
+        odd <= reduce_xor(bits)
+        any_set <= reduce_or(bits)
+        all_set <= reduce_and(bits)
+      end
+    end)
+    dut = BitReductions.new('dut')
+    [0, 1, 3, 0x10000, 0x1ffff].each do |bits|
+      dut.set_input(:bits, bits)
+      dut.propagate
+      expect(dut.get_output(:odd)).to eq(bits.to_s(2).count('1') & 1)
+      expect(dut.get_output(:any_set)).to eq(bits.zero? ? 0 : 1)
+      expect(dut.get_output(:all_set)).to eq(bits == 0x1ffff ? 1 : 0)
+    end
+  end
+
   it 'exports the DSL reduction as a single comb.parity' do
     stub_const('ParityReduction', Class.new(RHDL::Sim::Component) do
       input :bits, width: 17

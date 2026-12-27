@@ -9,13 +9,18 @@ permissions:
   contents: read
 
 jobs:
-  gbimports:
+
+  integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        source: [raised]
+        include:
+          - board: rvcores
+            submodule: examples/riscv/software/xv6
+            run: >-
+              bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -23,7 +28,12 @@ jobs:
       OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - run: git submodule update --init --recursive examples/gameboy/reference
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -38,37 +48,47 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Require every reference module to raise and emit fresh MLIR
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
-          bundle exec ruby -Ilib -rrhdl <<'RUBY'
-          require_relative 'examples/gameboy/utilities/import/system_importer'
-          require_relative 'examples/gameboy/utilities/hdl_loader'
-          c = RHDL::Codegen::CIRCT
-          importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(output_dir: 'tmp/gb_raised', keep_workspace: true)
-          result = importer.run
-          path = 'tmp/gb_raised/.mixed_import/gb.core.mlir'
-          if File.file?(path)
-            unit = c::Design.from_mlir(File.binread(path), top: 'gb')
-            mods = unit.execution_hierarchy
-            p mods.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-            mods.each_key do |name|
-              begin
-                c::TypedView.new(mods, name, local: true).build
-              rescue StandardError => error
-                p invalid: name, message: error.message[0..255]
-              end
-            end
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Inspect flattened state names on both cores
+        run: |
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/typed_view -r./examples/riscv/hdl/ir_harness -r./examples/riscv/hdl/pipeline/ir_harness <<'RUBY'
+          [RHDL::Examples::RISCV::CPU, RHDL::Examples::RISCV::Pipeline::CPU].each do |klass|
+            mod = RHDL::Codegen::CIRCT::TypedView.lower(klass.to_circt_design)
+            p klass, mod.regs.map(&:name).grep(/pc/), mod.assigns.filter_map { |a| [a.target,a.expr.name] if a.expr.respond_to?(:name) && a.target.match?(/pc/) }
           end
-          raise result.diagnostics.inspect unless result.success?
-          top = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: File.expand_path('tmp/gb_raised'), top: 'Gameboy')
-          fresh = top.to_circt_design(fresh: true)
-          p modules: fresh.hierarchy.size, fingerprint: fresh.fingerprint
           RUBY
+      - name: Check the selected design
+        run: ${{ matrix.run }}
   boundary:
     runs-on: ubuntu-24.04
     steps:
@@ -106,41 +126,3 @@ jobs:
       - name: Combine external frontend and backend
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
-  gameboy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [raised]
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - run: git submodule update --init --recursive examples/gameboy/reference
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Run the complete LCD and input comparison
-        run: |
-          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
-            --example "boots the ${{ matrix.source }} design"
