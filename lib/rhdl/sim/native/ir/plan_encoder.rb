@@ -13,6 +13,7 @@ module RHDL
             @bytes = String.new(encoding: Encoding::BINARY)
             @ids = {}.compare_by_identity
             @records = []
+            @interned = {}
             text(model.name)
             list(model.ports) { |p| signal(p); word(p.direction.to_s == 'out' ? 1 : 0) }
             list(model.nets) { |net| signal(net) }
@@ -94,25 +95,34 @@ module RHDL
                        else raise ArgumentError, "Unsupported Rust plan expression #{expr.class}"
                        end
             inputs = operands.map { |part| reference(part) }
-            @records << [expr, inputs]
-            @ids[expr] = @records.length - 1
+            # Pure computations can share one record even when the source
+            # operations have distinct locations. The signal directory,
+            # assignments and sequential state remain independently observable.
+            tag = TAGS.fetch(expr.class)
+            extra = case expr
+                    when Nodes::Signal then expr.name.to_s
+                    when Nodes::Literal then expr.value.to_s
+                    when Nodes::UnaryOp, Nodes::BinaryOp then expr.op.to_s
+                    when Nodes::MemoryRead then expr.memory.to_s
+                    when Nodes::Slice then expr.range.begin
+                    end
+            key = [tag, expr.width, extra, inputs]
+            @ids[expr] = @interned[key] ||= begin
+              @records << key
+              @records.length - 1
+            end
           end
 
           TAGS = [Nodes::Signal, Nodes::Literal, Nodes::UnaryOp, Nodes::BinaryOp, Nodes::Mux,
                   Nodes::Slice, Nodes::Concat, Nodes::Resize, Nodes::MemoryRead].each_with_index.to_h.freeze
 
-          def expression(expr, inputs)
-            word(TAGS.fetch(expr.class))
-            word(expr.width)
-            case expr
-            when Nodes::Signal then text(expr.name)
-            when Nodes::Literal then text(expr.value)
-            when Nodes::UnaryOp, Nodes::BinaryOp then text(expr.op)
-            when Nodes::Concat then word(inputs.size)
-            when Nodes::MemoryRead then text(expr.memory)
-            end
+          def expression(tag, width, extra, inputs)
+            word(tag)
+            word(width)
+            text(extra) if extra.is_a?(String)
+            word(inputs.size) if tag == TAGS.fetch(Nodes::Concat)
             inputs.each { |id| word(id) }
-            word(expr.range.begin) if expr.is_a?(Nodes::Slice)
+            word(extra) if tag == TAGS.fetch(Nodes::Slice)
           end
         end
         private_constant :PlanEncoder
