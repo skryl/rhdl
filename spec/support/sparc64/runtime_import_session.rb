@@ -363,6 +363,15 @@ module Sparc64UnitSupport
       RuntimeImportSession.current.module_record(module_name).component_class
     end
 
+    # MLIR can inline the assignments to Ruby bridge wires. Inspect the
+    # verified hw.instance operands, which also cover unnamed expressions.
+    def typed_instance_inputs(mod)
+      mod.instances.to_h do |instance|
+        inputs = instance.connections.select { |connection| connection.direction == :in }
+        [instance.name.to_sym, inputs.to_h { |connection| [connection.port_name.to_sym, connection.signal] }]
+      end
+    end
+
     def require_reference_tree!(importer_class = RHDL::Examples::SPARC64::Import::SystemImporter)
       skip 'SPARC64 reference tree not available' unless Dir.exist?(importer_class::DEFAULT_REFERENCE_ROOT)
       skip 'SPARC64 top source file not available' unless File.file?(importer_class::DEFAULT_TOP_FILE)
