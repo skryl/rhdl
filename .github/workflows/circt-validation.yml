@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  projection:
+  layout:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +22,22 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Require direct raising for both text and bytecode
+      - run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check the handwritten Game Boy checkpoint layout before the long replay
         run: |
-          bundle exec rspec spec/rhdl/codegen/circt/raise_spec.rb --example "raises text and bytecode" --example "pre-profile arrow"
+          bundle exec ruby -Ilib -rrhdl/cli -rrhdl/cli/tasks/web_generate_task -rrhdl/sim/native/ir/simulator <<'RUBY'
+          task = RHDL::CLI::Tasks::WebGenerateTask.new
+          path = RHDL::CLI::Tasks::WebGenerateTask::GAMEBOY_AOT_IR_PATH
+          board = task.send(:prepare_runner_plan, 'gameboy', path)
+          pins = board.ports + board.nets + board.regs
+          p widths: pins.map(&:width).tally
+          p wider_pins: pins.select { |pin| pin.width > 32 }.first(15).map(&:name)
+          p memories: board.memories.map { |m| [m.name, m.width, m.depth, !m.initial_data.nil?] }
+          sim = RHDL::Sim::Native::IR::Simulator.new(File.binread(path), backend: :interpreter)
+          sim.reset
+          bytes = sim.send(:runner_mem_read, 11, 0, 256 * 1024, 0)
+          puts "State size #{bytes.size}"
+          raise 'Missing state' if bytes.empty?
+          raise 'Failed to load state' unless sim.send(:runner_mem, 0, 11, 0, bytes.pack('C*'), 0) == bytes.size
+          sim.close
+          RUBY
