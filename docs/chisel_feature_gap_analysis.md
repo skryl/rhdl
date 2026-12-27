@@ -222,9 +222,9 @@ switch(opcode) {
 
 Pattern matching on hardware values.
 
-**RHDL Status:** Has `case_select` and `case_of` but less ergonomic.
-
-**Gap:** `case_select` requires hash syntax; `case_of` doesn't support multiple values per case.
+RHDL uses a hash for `case_select`. In a clocked block,
+[`case_of`](dsl.md#clocked-cases-and-priority-selection) accepts an
+array of keys for a shared value.
 
 ---
 

@@ -970,8 +970,12 @@ module RHDL
           when Integer
             expr
           else
-            raise "Unknown expression type: #{expr.class}"
+            compute_custom_value(expr)
           end
+        end
+
+        def compute_custom_value(expr)
+          raise "Unknown expression type: #{expr.class}"
         end
 
         # Compute case expression value during simulation

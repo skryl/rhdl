@@ -22,23 +22,25 @@
 #     input :mode, width: 2
 #     output :count, width: 8
 #
-#     sequential clock: :clk, reset: :rst, reset_value: { count: 0 } do
-#       case_of mode,
+#     sequential clock: :clk, reset: :rst, reset_values: { count: 0 } do
+#       count <= case_of(mode,
 #         0 => count,           # Hold
 #         1 => count + 1,       # Count up
 #         2 => count - 1,       # Count down
 #         default: 0            # Reset
+#       )
 #     end
 #   end
 #
 # Example - ALU with case:
-#   class ALU < Component
+#   class ALU < SequentialComponent
+#     input :clk
 #     input :a, width: 8
 #     input :b, width: 8
 #     input :op, width: 4
 #     output :result, width: 8
 #
-#     behavior do
+#     sequential clock: :clk do
 #       result <= case_of(op,
 #         0x00 => a + b,
 #         0x01 => a - b,
@@ -66,29 +68,16 @@ module RHDL
         end
       end
 
-      # Case expression for synthesis - maps to Verilog case
-      class BehaviorCase < Behavior::BehaviorExpr
-        attr_reader :selector, :cases, :default_case
+      # Share case evaluation and cache-aware lowering with combinational logic.
+      class BehaviorCase < Behavior::BehaviorCaseSelect
+        alias default_case default_val
 
         def initialize(selector, cases, default_case: nil, width: 8)
-          @selector = selector.is_a?(Behavior::BehaviorExpr) ? selector : Behavior::BehaviorLiteral.new(selector)
-          @cases = cases.transform_values do |v|
-            v.is_a?(Behavior::BehaviorExpr) ? v : Behavior::BehaviorLiteral.new(v, width: width)
+          choices = {}
+          cases.each do |keys, value|
+            Array(keys).each { |key| choices[key] = value }
           end
-          @default_case = if default_case
-            default_case.is_a?(Behavior::BehaviorExpr) ? default_case : Behavior::BehaviorLiteral.new(default_case, width: width)
-          end
-          super(width: width)
-        end
-
-        def to_ir
-          RHDL::Codegen::CIRCT::IR::Case.new(
-            selector: @selector.to_ir,
-            cases: @cases.transform_keys { |k| k.is_a?(Array) ? k : [k] }
-                        .transform_values(&:to_ir),
-            default: @default_case&.to_ir,
-            width: @width
-          )
+          super(selector, choices, default_val: default_case, width: width)
         end
       end
 
@@ -104,6 +93,7 @@ module RHDL
         end
 
         def when_cond(condition, value)
+          @expression = nil
           cond = condition.is_a?(Behavior::BehaviorExpr) ? condition : Behavior::BehaviorLiteral.new(condition)
           val = value.is_a?(Behavior::BehaviorExpr) ? value : Behavior::BehaviorLiteral.new(value, width: @width)
           @conditions << cond
@@ -112,22 +102,26 @@ module RHDL
         end
 
         def else_val(value)
+          @expression = nil
           @else_branch = value.is_a?(Behavior::BehaviorExpr) ? value : Behavior::BehaviorLiteral.new(value, width: @width)
           self
         end
 
-        def to_ir
-          # Convert to nested muxes for IR
-          result = @else_branch&.to_ir || RHDL::Codegen::CIRCT::IR::Literal.new(value: 0, width: @width)
-          @conditions.reverse.zip(@branches.reverse).each do |cond, branch|
-            result = RHDL::Codegen::CIRCT::IR::Mux.new(
-              condition: cond.to_ir,
-              when_true: branch.to_ir,
-              when_false: result,
-              width: @width
-            )
+        # The first matching condition wins in simulation and synthesis.
+        def expression
+          @expression ||= begin
+            result = @else_branch || Behavior::BehaviorLiteral.new(0, width: @width)
+            (@conditions.length - 1).downto(0) do |i|
+              result = Behavior::BehaviorConditional.new(
+                @conditions[i], when_true: @branches[i], when_false: result, width: @width
+              )
+            end
+            result
           end
-          result
+        end
+
+        def to_ir(cache = nil)
+          expression.to_ir(cache)
         end
       end
 
@@ -174,6 +168,13 @@ module RHDL
           @reset_values = reset_values
           @registers = {}
         end
+
+        def compute_custom_value(expr)
+          return super unless expr.is_a?(BehaviorIfChain)
+
+          mask_value(compute_value(expr.expression), expr.width)
+        end
+        private :compute_custom_value
 
         # Override to use SequentialEvaluator instead of BehaviorEvaluator
         # IMPORTANT: Uses non-blocking assignment semantics where all RHS values
@@ -222,8 +223,8 @@ module RHDL
         #     default: a
         #   )
         def case_of(selector, cases_hash)
-          # Extract default if present
-          default_val = cases_hash.delete(:default)
+          default_val = cases_hash[:default]
+          cases_hash = cases_hash.except(:default)
 
           # Determine width from first case value
           first_val = cases_hash.values.first

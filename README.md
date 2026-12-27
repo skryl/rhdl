@@ -38,7 +38,7 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 |----------|-------------|
 | [Overview](docs/overview.md) | Introduction to the HDL framework |
 | [CLI Reference](docs/cli.md) | Command line interface reference |
-| [DSL Guide](docs/dsl.md) | DSL reference for synthesizable components |
+| [DSL Guide](docs/dsl.md) | Synthesizable components, [clocked cases and priority selection](docs/dsl.md#clocked-cases-and-priority-selection) |
 | [Components](docs/components.md) | Complete reference for all HDL components |
 | [Simulation](docs/simulation.md) | Core simulation engine infrastructure |
 | [CIRCT migration](docs/circt.md) | Toolchain, changed APIs and compiled designs |

@@ -462,6 +462,24 @@ in the following example holds its previous value until the next rising
 clock edge. CIRCT import preserves this distinction for `seq.firreg` and
 treats the reset on `seq.compreg` as synchronous.
 
+### Clocked cases and priority selection
+
+In a `sequential` block, use `case_of` to select a value by key. An
+array groups keys that share a result. Use `if_chain` when conditions
+can overlap. The first true condition wins. Both expressions return
+zero on a miss unless you supply a default.
+
+```ruby
+sequential clock: :clk do
+  selected <= case_of(mode, [0, 3] => 19, 1 => 45, default: 66)
+  priority <= if_chain(width: 8).when_cond(mode == 1, 45).when_cond(mode < 3, 19).else_val(66)
+end
+```
+
+With a three-bit `mode` and eight-bit outputs, both registers take
+the value 45 when `mode` is 1. When `mode` is 3, `selected` takes
+19 and `priority` takes 66.
+
 ### D Flip-Flop
 
 ```ruby
