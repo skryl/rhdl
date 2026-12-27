@@ -76,15 +76,14 @@ module RHDL
 
           parser = OptionParser.new do |opts|
             opts.banner = <<~BANNER
-              Usage: #{program_name} import [options]
+              Usage: #{program_name} import --out DIR [options]
 
               Import the Game Boy reference design into raised RHDL.
 
               Options:
             BANNER
 
-            opts.on('--out DIR',
-                    "Output directory for raised DSL (default: #{default_output_dir})") do |v|
+            opts.on('--out DIR', 'Required output directory for raised DSL') do |v|
               options[:output_dir] = v
               out_provided = true
             end

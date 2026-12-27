@@ -16,8 +16,8 @@ RSpec.describe RHDL::Examples::GameBoy::CLI do
 
       expect(status).to eq(0)
       expect(stderr.string).to eq('')
-      expect(stdout.string).to include('Usage: bin/gb import [options]')
-      expect(stdout.string).to include('--out DIR')
+      expect(stdout.string).to include('Usage: bin/gb import --out DIR [options]')
+      expect(stdout.string).to match(/--out DIR\s+Required output directory for raised DSL/)
       expect(stdout.string).to include('--workspace DIR')
       expect(stdout.string).to include('--strategy STRATEGY')
       expect(stdout.string).to include('--[no-]keep-structure')
@@ -85,7 +85,7 @@ RSpec.describe RHDL::Examples::GameBoy::CLI do
 
       expect(status).to eq(1)
       expect(stdout.string).to eq('')
-      expect(stderr.string).to include('Usage: bin/gb import [options]')
+      expect(stderr.string).to include('Usage: bin/gb import --out DIR [options]')
       expect(stderr.string).to include('Error: --out is required to run import.')
       expect(fake_importer_class.last_kwargs).to be_nil
     end

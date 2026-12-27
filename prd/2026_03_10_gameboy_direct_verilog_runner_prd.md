@@ -2,6 +2,10 @@
 
 Completed - 2026-03-10
 
+The [current CLI](../docs/gameboy.md#importing-the-reference-design) uses
+`--source DIR` in place of the historical `--verilog-dir` and `--hdl-dir`
+options below. Use `--use-rhdl-source` to export the selected RHDL tree.
+
 # Context
 
 The Game Boy import flow now emits runnable mixed-import Verilog artifacts into both the output tree and the import workspace:

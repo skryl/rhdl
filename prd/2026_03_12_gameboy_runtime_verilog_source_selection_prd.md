@@ -141,6 +141,8 @@ and `--use-rhdl-source` paths. All eight runs reached PC `$8009` after 4,096
 cycles with the following command and the corresponding source flag.
 
 ```sh
+import_dir=examples/gameboy/import
+bundle exec rhdl examples gameboy import --out "$import_dir"
 bundle exec ruby examples/gameboy/bin/gb --mode verilog --source "$import_dir" --top Gameboy --headless --cycles 4096 --pop
 ```
 
