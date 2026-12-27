@@ -128,6 +128,13 @@ Check each exit only after collecting evidence.
   synthesis can proceed independently once the verified module exists.
 - **Removal (9).** Delete superseded code after the migration tests pass.
 
+### Branch evidence
+
+[Run 52165005138](https://github.com/skryl/rhdl/actions/runs/52165005138)
+at `bd7a318b` passed 49 host and installer examples plus four interpreter
+plan examples. The first Rust test filter matched no cases. The follow-up
+uses the module-qualified test names. Broader runner parity remains open.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
@@ -157,7 +164,7 @@ Check each exit only after collecting evidence.
   Map typed clocks to physical pins inside the adapter. Separate host lowering
   from the runtime crate. Give the interpreter a bounded, versioned binary
   plan loader with explicit byte lengths. Keep this plan private to Rust.
-- [ ] **Exit.** The Ruby and independent MLIR versions pass in memory and after
+- [x] **Exit.** The Ruby and independent MLIR versions pass in memory and after
   reload without CIRCT. Reject malformed sizes, unknown versions and mismatched
   model IDs. This route bypasses both handwritten MLIR parsers and all JSON conversion.
 

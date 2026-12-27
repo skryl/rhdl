@@ -49,4 +49,29 @@ RSpec.describe 'Verified CIRCT module boundary' do
     expect(a.bytecode).to eq(b.bytecode)
     expect(a.mlir).to eq(mlir)
   end
+  it 'projects a selected child from a clone, retaining aliases and the original hierarchy' do
+    source = <<~MLIR
+      #origin = loc("pins.sv":12:4)
+      module attributes {test.unit = "pair"} {
+        hw.module @Child(in %a : i8, out z : i8) {
+          %mask = hw.constant 10 : i8 loc(#origin)
+          %v = comb.xor %a, %mask : i8
+          hw.output %v : i8
+        }
+        hw.module @Parent(in %a : i8, out z : i8) {
+          %out = hw.instance "inner" @Child(a: %a: i8) -> (z: i8)
+          hw.output %out : i8
+        }
+      }
+    MLIR
+    child = circt::Design.from_mlir(source, top: 'Child')
+    parent = circt::Design.from_mlir(child.bytecode)
+    expect(parent.hierarchy.keys).to eq(%w[Child Parent])
+    expect(child.runtime_mlir).to include('@Child', 'pins.sv', 'test.unit')
+    expect(child.runtime_mlir).not_to include('@Parent')
+    expect(child.mlir).to eq(source)
+    expect(parent.mlir).to include('@Parent')
+    expect(child.bytecode).to eq(parent.bytecode)
+    expect(circt::Design.from_mlir(child.runtime_mlir).top_name).to eq('Child')
+  end
 end

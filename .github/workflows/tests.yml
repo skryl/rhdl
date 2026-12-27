@@ -40,9 +40,10 @@ jobs:
 
       - name: Test compiled plans and tool-free replay
         run: |
-          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml runtime_plan
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml model::plan::tests
           cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
           bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
 
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
@@ -103,6 +104,12 @@ jobs:
           for crate in ir_interpreter ir_jit ir_compiler; do
             cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$crate/Cargo.toml"
           done
+
+      - name: Exercise the native compiler and backend contracts
+        run: |
+          bundle exec rspec spec/rhdl/sim/session_spec.rb spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
+            spec/rhdl/codegen/circt/{design_parity,register_preset,register_reset,memory_parity}_spec.rb
 
       - name: Check the web simulator
         working-directory: web

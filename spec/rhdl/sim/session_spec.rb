@@ -1,0 +1,63 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require_relative '../../fixtures/circt/accumulator'
+
+RSpec.describe 'Backend-neutral simulation sessions' do
+  let(:design) { ConformanceAccumulator.to_circt_design(fresh: true) }
+  let(:session) { RHDL::Sim::Session }
+  let(:ruby_trace) do
+    env = { 'PATH' => '/nonexistent', 'RHDL_MINIMAL_RUNTIME' => '1', 'RUBYOPT' => nil, 'RUBYLIB' => nil }
+    output, status = Open3.capture2e(env, RbConfig.ruby, '--disable-gems', '-Ilib', 'spec/fixtures/circt/accumulator.rb')
+    expect(status).to be_success, output
+    output.strip.split(',').map { |x| Integer(x) }
+  end
+
+  it 'checks the dependency-free interpreter between and at every clock edge' do
+    expect(ruby_trace.length).to eq(514)
+    expect(ruby_trace.first(8)).to eq([0, 0, 0, 250, 250, 4, 4, 4])
+  end
+
+  %i[interpreter jit compiler arcilator verilator].each do |backend|
+    it "agrees with the reference and independent oracle on #{backend}" do
+      session.open(design, backend: backend) do |sim|
+        trace = AccumulatorVectors.check(backend) do |pins|
+          pins.each { |key, value| sim.poke(key, value) }
+          pins[:clk].zero? ? sim.evaluate : sim.commit
+          sim.peek(:q)
+        end
+        expect(trace).to eq(ruby_trace)
+      end
+    end
+  end
+
+  it 'keeps independent sessions and reports the first failing signal with cycle and clock' do
+    a = session.open(design, backend: :interpreter)
+    b = session.open(design, backend: :interpreter)
+    a.reset(:rst, clock: :clk)
+    a.poke(:d, 13).poke(:en, 1).step(:clk)
+    a.expect(:q, 13)
+    expect { a.expect(:q, 14) }.to raise_error(/interpreter.*cycle=.*clk.*q.*14.*13/)
+    a.close
+    b.expect(:q, 0)
+    expect { b.poke(:missing, 1) }.to raise_error(ArgumentError, /missing/)
+    expect { b.checkpoint }.to raise_error(RHDL::Sim::Unsupported, /checkpoint/)
+  ensure
+    a&.close
+    b&.close
+  end
+
+  it 'registers an independent backend and closes it even when an assertion fails' do
+    registry = RHDL::Sim::Backends.new
+    implementation = Object.new
+    runtime = double('runtime', close: true)
+    implementation.define_singleton_method(:build) { |unit, **| unit.top_name }
+    implementation.define_singleton_method(:open) { |_model| runtime }
+    registry.register(:test, implementation, capabilities: %i[signals])
+    expect(runtime).to receive(:close).once
+    expect do
+      session.open(design, backend: :test, registry: registry) { |sim| sim.trace }
+    end.to raise_error(RHDL::Sim::Unsupported, /trace/)
+    expect { session.open(design, backend: :missing, registry: registry) }.to raise_error(ArgumentError, /missing/)
+  end
+end

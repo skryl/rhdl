@@ -181,11 +181,12 @@ RSpec.describe 'Verified CIRCT designs' do
     end
 
     it 'keeps the exact child hierarchy when the selected module is itself instantiated' do
-      expect(circt::Verifier).to receive(:verify!).with(hierarchy).and_call_original
-      selected = hierarchy.partition('  hw.module @Parent').first + "}\n"
-      expect(circt::Verifier).to receive(:verify!).with(selected).and_call_original
+      expect(circt::Verifier).to receive(:compile).with(hierarchy).and_call_original
       design = circt::Design.from_mlir(hierarchy, top: 'Selected')
-      simulate(design, 99) { |text| expect(text).to eq(selected) }
+      simulate(design, 99) do |text|
+        expect(text).to include('@Leaf', '@Selected', 'test.source')
+        expect(text).not_to include('@Parent')
+      end
       expect(design.mlir).to eq(hierarchy)
     end
 
@@ -212,7 +213,7 @@ RSpec.describe 'Verified CIRCT designs' do
       MLIR
       fingerprint = circt::Verifier.verify!(source)
       design = circt::Design.from_mlir(source)
-      simulate(design, 99) { |text| expect(text).not_to include('loc(#device)') }
+      simulate(design, 99) { |text| expect(text).to include('core.sv', 'loc(#device)') }
       expect(design.mlir).to eq(source)
       expect(design.fingerprint).to eq(fingerprint)
     end
