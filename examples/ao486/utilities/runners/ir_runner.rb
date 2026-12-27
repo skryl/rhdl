@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'open3'
 require 'tmpdir'
 require 'thread'
 
@@ -166,19 +165,6 @@ module RHDL
             @mutex ||= Mutex.new
           end
 
-          def optimize_runtime_mlir(mlir)
-            # Re-elaborating the tree expands common address and decode
-            # expressions. Merging them exposes further folds in this CPU.
-            tool = RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
-            passes = %w[--canonicalize --cse --canonicalize --cse]
-            output, error, status = Open3.capture3(tool, '--mlir-disable-threading', *passes, stdin_data: mlir)
-            unless status.success? && !output.empty?
-              raise ArgumentError, "AO486 circt-opt failed: #{error.strip}"
-            end
-
-            output
-          end
-
           def build_runtime_bundle(backend:)
             import_result = RuntimeDesign.import
             cleaned_mlir = File.read(import_result.normalized_core_mlir_path)
@@ -195,13 +181,9 @@ module RHDL
             end
             # Keep Verilator and Arcilator on the normalized source. The
             # native runner must exercise the Ruby hierarchy and MLIR emitter.
-            regenerated_mlir = component.to_mlir_hierarchy(top_name: 'ao486', fresh: true)
-            {
-              backend: backend,
-              ir_payload: optimize_runtime_mlir(regenerated_mlir),
-              input_format: :mlir,
-              import_result: import_result
-            }
+            design = component.to_circt_design(top_name: 'ao486', fresh: true)
+            model = RHDL::Sim::Native::IR.compiled_model(design, backend: backend, optimize: true)
+            { model: model, import_result: import_result }.freeze
           end
         end
 
@@ -209,7 +191,9 @@ module RHDL
           raise ArgumentError, 'IrRunner imported AO486 runtime requires an IR compiler or JIT backend' unless backend
 
           new(backend: backend, headless: true).tap do |runner|
-            runner.send(:initialize_imported_parity_runtime!, mlir_text, input_format: :mlir)
+            design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir_text)
+            plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend)
+            runner.send(:initialize_imported_parity_runtime!, plan, input_format: :plan)
           end
         end
 
@@ -610,11 +594,8 @@ module RHDL
           return @sim = build_imported_parity_simulator! if imported_parity_mode?
 
           bundle = self.class.runtime_bundle(backend: sim_backend || :compile)
-          @sim = RHDL::Sim::Native::IR::Simulator.new(
-            bundle.fetch(:ir_payload),
-            backend: bundle.fetch(:backend),
-            input_format: bundle.fetch(:input_format)
-          )
+          model = bundle.fetch(:model).verify!
+          @sim = RHDL::Sim::Backends.default.fetch(model.backend).builder.open(model)
           raise "Imported AO486 runner did not bind to native :ao486 mode" unless @sim.runner_kind == :ao486
 
           @sim.reset

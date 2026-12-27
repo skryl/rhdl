@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'open3'
 require_relative 'model'
 require_relative 'native/ir/plan'
 
@@ -49,16 +50,38 @@ module RHDL
           @backend = backend
         end
 
-        def build(design, target:, cache: nil)
+        # A large raised design can contain repeated decode expressions.
+        # Preserve the source in the manifest and optimize a private copy.
+        COMPACT = %w[--canonicalize --cse --canonicalize --cse].freeze
+
+        def self.optimize(mlir)
+          tool = RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
+          text, err, status = Open3.capture3(tool, '--mlir-disable-threading', '--mlir-print-debuginfo',
+                                              *COMPACT, stdin_data: mlir)
+          raise ArgumentError, "Rust lowering circt-opt failed\n#{err}" unless status.success? && !text.empty?
+
+          text
+        end
+
+        def build(design, target:, cache: nil, optimize: false)
           tools = { plan: Native::IR::Plan::VERSION, lowering: lowering_digest }
-          Model.build(design, backend: @backend, file: 'model.rhdp', target: target, tools: tools, cache: cache) do |path, _, id|
-            plan = Native::IR::Plan.compile(design, backend: @backend, target: target, model_id: id)
+          options = optimize ? { optimize: true, passes: COMPACT } : {}
+          Model.build(design, backend: @backend, file: 'model.rhdp', target: target, tools: tools, cache: cache,
+                      **options) do |path, _, id|
+            input = if optimize
+                      text = self.class.optimize(design.runtime_mlir)
+                      RHDL::Codegen::CIRCT::Design.from_mlir(text, top: design.top_name)
+                    else
+                      design
+                    end
+            plan = Native::IR::Plan.compile(input, backend: @backend, target: target, model_id: id)
             File.binwrite(path, plan.bytes)
           end
         end
 
         def lowering_digest
-          files = %w[native/ir/plan_encoder.rb ../codegen/circt/typed_view.rb ../codegen/circt/typed_memory.rb]
+          files = %w[native/ir/plan_encoder.rb native/ir/plan.rb ../codegen/circt/typed_view.rb
+                     ../codegen/circt/typed_memory.rb ../codegen/circt/host.cpp ../codegen/circt/host.rb]
           Digest::SHA256.hexdigest(files.map { |f| Digest::SHA256.file(File.expand_path(f, __dir__)).digest }.join)
         end
 

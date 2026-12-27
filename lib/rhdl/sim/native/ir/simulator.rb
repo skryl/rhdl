@@ -1473,14 +1473,18 @@ module RHDL
         end
 
         # Boards can share the compiled program without sharing live state.
-        def compiled_plan(design, backend:, cache: nil, target: RUBY_PLATFORM)
+        def compiled_model(design, backend:, cache: nil, target: RUBY_PLATFORM, optimize: false)
           require_relative '../../session'
           name = Simulator.normalize_backend_name(backend)
           if name == :auto
             name = %i[compiler jit interpreter].find { |item| Simulator::BACKEND_CONFIGS[item][:available] }
             raise LoadError, 'No Rust simulator is installed' unless name
           end
-          model = Backends.default.build(design, backend: name, cache: cache, target: target)
+          Backends.default.build(design, backend: name, cache: cache, target: target, optimize: optimize)
+        end
+
+        def compiled_plan(design, **options)
+          model = compiled_model(design, **options)
           Plan.load(File.binread(model.path), model_id: model.model_id)
         end
 
