@@ -9,6 +9,7 @@ import {
 } from '../app/components/gameboy/lib/board';
 import { captureState, restoreState, scenes } from '../app/components/gameboy/lib/checkpoints';
 import { createWasmImportObject } from '../app/components/sim/controllers/runtime_controller';
+import { LiveVcdParser } from '../app/components/sim/runtime/live_vcd_parser';
 import { parseIrMeta } from '../app/core/lib/ir_meta_utils';
 import { WasmIrSimulator } from '../app/components/sim/runtime/wasm_ir_simulator';
 
@@ -301,6 +302,28 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
   assert(readGameBoyFrame(sim).every(shade => shade === 0));
 }
 
+function verifyPinTrace(sim: WasmIrSimulator, json: string, path: string) {
+  assert.equal(sim.trace_enabled(), false, basename(path));
+  sim.trace_all_signals();
+  assert(sim.trace_start(), basename(path) + ' cannot start tracing');
+  sim.trace_capture();
+  sim.trace_stop();
+  const parser = new LiveVcdParser();
+  const vcd = sim.trace_take_live_vcd();
+  assert.ok(vcd, basename(path) + ' produced an empty VCD');
+  assert.equal(vcd, sim.trace_to_vcd());
+  parser.ingest(vcd);
+  const pins = new Set<string>([...sim.input_names(), ...sim.output_names()]);
+  const { widths } = parseIrMeta(json);
+  assert.ok(pins.size > 0);
+  assert.equal(parser.signalIds.size, pins.size);
+  for (const name of pins) {
+    const label = basename(path) + ' ' + name;
+    assert.equal(parser.signalWidths.get(name), widths.get(name), label);
+    assert.equal(parser.value(name), sim.peek(name) >>> 0, label);
+  }
+}
+
 function exerciseRunner(json: string, path: string, backend: string, runner: string) {
   const instance = new WebAssembly.Instance(loadSimulator(path), createWasmImportObject());
   const sim = new WasmIrSimulator(instance, json, backend);
@@ -334,6 +357,7 @@ function exerciseRunner(json: string, path: string, backend: string, runner: str
       assert.deepEqual(Array.from(sim.runner_read_memory(0x400, 2)), Array.from(bytes));
       assert.equal(sim.runner_run_cycles(16)?.cycles_run, 16);
     }
+    if (backend === 'arcilator' || backend === 'verilator') verifyPinTrace(sim, json, path);
   } finally {
     sim.destroy();
   }

@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress
+Completed 2026-12-27
 
 ## Context
 
@@ -37,7 +37,7 @@ also calls for tracing while simulation runs outside the display thread.
   while continuing to advance the hardware in its worker. Exit when the
   UI reports the sample granularity and a real input transition appears
   in the downloaded VCD at a published boundary.
-- [ ] 3. Verify each adapter and document behavior.
+- [x] 3. Verify each adapter and document behavior.
   **Red** Exercise all six previously empty traces with real board
   binaries. **Green** Compare captured values with live pin reads and
   run the production and integration checks. Exit when the board checks,
@@ -57,3 +57,21 @@ tracing off performs no additional signal reads for capture.
   unsupported widths and verify declarations against the design.
 - Queued frames can be abandoned. Sample after the user-visible state
   is accepted. Avoid reads from speculative frames.
+
+
+## Verification
+
+Before the change both Game Boy and Apple II adapters returned disabled
+after a start request. Both RISC-V adapters returned enabled with zero
+changes and empty exports. The parser read `0x80000004` as `4`.
+The new ABI checks in `web/tools/verify_simulators.ts` compared every
+sampled name, width and value with the model metadata and a fresh pin
+read across all six board binaries. The five-runner verifier passed.
+
+The first Chromium test with pin capture enabled received no worker
+batches. After moving capture to checkpoint acceptance, the downloaded
+trace matched every worker joystick transition, including the active-low
+press and release. A production build, type checking, the web unit suite
+and all seven required Chromium cases passed. Repeat with
+`bundle exec rake web:check` and the commands in the
+[simulator guide](../docs/web_simulator.md#testing-strategy).

@@ -17,7 +17,7 @@ simulators. See [Build pipeline](#build-pipeline) to work from a checkout.
 - Step, run, pause, reset simulation
 - Clocked stepping (forced clock edge) or unclocked ticking
 - Tunable run pacing: `Cycles/Frame` and `UI Every` (cycles) to batch simulation and reduce UI/VCD overhead
-- Live VCD streaming from Rust tracer to the browser
+- Live VCD from Rust simulators and sampled board pins on Arcilator and Verilator
 - Watch list + current value table
 - Value breakpoints (`signal == value`)
 - Export full VCD file for GTKWave
@@ -188,15 +188,16 @@ Pausing discards unpublished work and leaves the most recent complete
 batch immediately available to the debugger. Edits, cartridge changes,
 resets and backend switches invalidate queued work. If the browser blocks
 worker creation, the page continues on the published state in the main
-thread. Explicit stepping, active breakpoints and tracing also use the
-synchronous debugger path.
+thread. Explicit stepping and active breakpoints also use the synchronous
+debugger path. Turning on tracing keeps the worker clock running.
 
 Changing **Backend** reloads the preset with its bundled cartridge.
 **Pause** and **Resume** retain the current simulation. **Restart**
 restores the selected starting point and runs. The global **Reset**
 restores it and pauses. One **Step** tick advances one DMG dot. Set
 the step count to `70224` for one ordinary LCD frame. Inspect `debug_pc`
-and `joystick` in Runner Debug. Use a Rust backend for VCD capture.
+and `joystick` in Runner Debug. [Capture a VCD](#panel-visibility-and-tracing)
+to inspect the active-low joypad levels sampled by the circuit.
 
 **Open .gb** loads a local cartridge from DMG boot. Supply a complete
 ROM-only or MBC1 image (header types `0x00`–`0x03`) up to 2 MiB. The
@@ -531,6 +532,19 @@ when you leave **VCD + Signals**. Reopening the tab shows the latest
 samples. The visible waveform redraws on new data, an explicit clear,
 a resize or a theme change. Pausing with an unchanged trace stops those
 draws. Opening **I/O** refreshes its display and debug values.
+
+Select **Start** under **Trace**, run the board, then choose **Stop** and
+**Save VCD**. Rust simulators supply a native trace. Arcilator and Verilator
+expose a fixed set of board pins. Their **pins sampled per batch** mode
+captures the initial values and changes at each published batch boundary.
+On Game Boy the trace uses the input level that the worker actually clocked.
+Discarded work cannot add samples.
+
+Each timestamp in a sampled pin VCD counts a sample. The 1 ns timescale
+lets viewers display the samples in order. It does not represent elapsed
+board time. Set a smaller batch or use single steps to inspect a pulse
+that might start and end between samples. **Clear** discards the current
+recording. A stopped trace remains available to download.
 
 The editor and terminal drawer keep separate command sessions. Closing
 either view releases its Ghostty canvas and animation loop. Reopening it
