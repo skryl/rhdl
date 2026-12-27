@@ -188,7 +188,7 @@ async function checkWorkerSession(panel: Locator) {
     board.runWorker = polls;
     // Compare all registers, pins, mapper bytes, memories and the LCD against
     // the same backend executing the same real clock batches directly.
-    board.restart('menu');
+    board.restart();
     for (const { joystick, dots } of samples) {
       sim.poke('joystick', joystick);
       if (sim.runner_run_cycles(dots, 0, false, true)?.cycles_run !== dots) {
@@ -211,17 +211,17 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
     const errors: string[] = [];
     page.on('pageerror', err => errors.push(err.message));
     const panel = await loadGameBoy(page, session.baseUrl, true);
-    for (const backend of ['arcilator', 'compiler', 'verilator']) {
+    for (const backend of ['arcilator', 'compiler', 'interpreter', 'verilator']) {
       await page.selectOption('#backendSelect', backend);
       await page.locator('#loadRunnerBtn:enabled').waitFor({ state: 'attached' });
       await panel.getByRole('button', { name: 'Pause', exact: true }).waitFor();
       assert.equal((await page.textContent('#backendStatus'))?.split(' (')[0].trim(), `Backend: ${backend}`);
-      assert.equal(await panel.locator('select').inputValue(), 'menu');
+      assert.equal(await panel.locator('select').inputValue(), backend === 'interpreter' ? 'boot' : 'menu');
       assert.equal(await panel.getByRole('checkbox', { name: 'Scheduled Verilator' }).count(),
         backend === 'verilator' ? 1 : 0);
       await page.click('#resetBtn');
       await panel.getByRole('button', { name: 'Resume' }).waitFor();
-      assert.equal(await lcdHash(page), scenes.menu.lcd, backend);
+      if (backend !== 'interpreter') assert.equal(await lcdHash(page), scenes.menu.lcd, backend);
       assert.deepEqual(await checkWorkerSession(panel), {
         usedWorker: true, frozen: true, input: 0xfe, matchingState: true
       }, backend);

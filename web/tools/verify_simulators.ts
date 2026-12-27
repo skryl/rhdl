@@ -270,25 +270,25 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
 
   // Resume mid-frame. Check every pin and memory byte against continuous
   // execution after crossing the next scanline.
+  const before = captureState(sim);
+  assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
+  const continued = captureState(sim);
+  initializeGameBoy(sim, diagnostic, cartridge);
+  restoreState(sim, before);
+  assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
+  const buffer = before.slice();
+  assert(captureState(sim, buffer) === buffer, backend + ' allocated an extra worker state buffer');
+  assert.deepEqual(buffer, continued);
+  // Reject bad magic, LCD coordinates, bank, reset width or pixel shades
+  // before mutating the board. The first pin follows the 20-byte header.
+  for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [23, 0x80], [before.length - 1, 4]]) {
+    const invalid = before.slice();
+    invalid[offset] = value;
+    assert.throws(() => restoreState(sim, invalid), /checkpoint/);
+  }
+  assert.throws(() => restoreState(sim, before.slice(1)), /checkpoint/);
+  assert.deepEqual(captureState(sim), continued, 'Failed restore must leave the running board untouched');
   if (backend !== 'interpreter') {
-    const before = captureState(sim);
-    assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
-    const continued = captureState(sim);
-    initializeGameBoy(sim, diagnostic, cartridge);
-    restoreState(sim, before);
-    assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
-    const buffer = before.slice();
-    assert(captureState(sim, buffer) === buffer, backend + ' allocated an extra worker state buffer');
-    assert.deepEqual(buffer, continued);
-    // A malformed header, LCD cursor, mapper bank or pixel must not partially
-    // overwrite the current board, even if all preceding fields were valid.
-    for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [before.length - 1, 4]]) {
-      const invalid = before.slice();
-      invalid[offset] = value;
-      assert.throws(() => restoreState(sim, invalid), /checkpoint/);
-    }
-    assert.throws(() => restoreState(sim, before.slice(1)), /checkpoint/);
-    assert.deepEqual(captureState(sim), continued, 'Failed restore must leave the running board untouched');
     exerciseGameBoyCheckpoints(sim, backend, json, boot, cartridge);
     if (backend === 'verilator') verifyVerilatorBus(sim);
   }

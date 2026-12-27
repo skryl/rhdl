@@ -482,7 +482,7 @@ impl CoreSimulator {
         &self.exprs
     }
 
-    fn memory_layout(&self, index: usize) -> Option<(usize, usize)> {
+    pub(crate) fn memory_layout(&self, index: usize) -> Option<(usize, usize)> {
         self.memory_arrays.get(index).map(|mem| (mem.len(), self.memory_widths[index]))
     }
 

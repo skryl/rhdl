@@ -537,6 +537,7 @@ unsafe fn runner_read_rom_impl(
 }
 
 include!("../../common/gameboy_memory.rs");
+include!("../../common/gameboy_checkpoint_ffi.rs");
 
 unsafe fn runner_read_disk_impl(
     ctx: *const IrSimContext,
@@ -777,6 +778,10 @@ pub unsafe extern "C" fn runner_get_caps(
             | bit(RUNNER_MEM_SPACE_ZPRAM)
             | bit(RUNNER_MEM_SPACE_WRAM)
             | bit(RUNNER_MEM_SPACE_FRAMEBUFFER);
+        let sim = &*ctx;
+        if sim.gameboy.as_ref().and_then(|gb| gb.checkpoint_len(&sim.core)).is_some() {
+            mem_spaces |= bit(RUNNER_MEM_SPACE_GAMEBOY_CHECKPOINT);
+        }
     }
     if kind == RUNNER_KIND_RISCV || kind == RUNNER_KIND_AO486 {
         mem_spaces |= bit(RUNNER_MEM_SPACE_DISK);
@@ -850,6 +855,9 @@ pub unsafe extern "C" fn runner_mem(
     if !ctx.is_null() && space != RUNNER_MEM_SPACE_DESIGN {
         let sim = &mut *ctx;
         if let Some(gb) = sim.gameboy.as_mut() {
+            if space == RUNNER_MEM_SPACE_GAMEBOY_CHECKPOINT {
+                return runner_gameboy_checkpoint(&mut sim.core, gb, op, offset, data, len);
+            }
             return runner_gameboy_mem(&mut sim.core, gb, op, space, offset, data, len);
         }
     }

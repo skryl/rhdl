@@ -62,7 +62,7 @@ and any unresolved limitations in the report.
 
 - [x] Reproduce and explain the display shortfall
 - [x] Bounded worker transport and clock with lifecycle tests
-- [ ] Validate the complete live path under independent control replay
+- [x] Validate the complete live path under independent control replay
 - [ ] Document measurements and pass the integrated gates
 
 ## Implementation and early verification
@@ -263,3 +263,36 @@ LCD clock. Using the observation time instead could misclassify a late
 worker result as ready because the observation may occur up to a refresh
 later. A deterministic regression exercises that ordering. These
 diagnostics leave the timing thresholds and independent replay intact.
+
+## Interpreter state transfer
+
+The first interpreter test failed because no live worker batches arrived.
+The interpreter now saves and restores its narrow signal words, byte
+memories, previous clock levels, cartridge controller, RAM mirrors and LCD.
+A shared Rust implementation validates every field before writing any of
+them. The interpreter traverses its separate memory arrays, while the
+compiler still stores RAM after its last named signal. Different magic
+bytes prevent cross-loading. The interpreter starts at cold firmware,
+and the worker resumes the published state on subsequent runs. The
+preset still offers three bundled hardware checkpoints on the other
+backends.
+
+A fresh `bundle exec rake web:build` regenerated the twelve simulator
+artifacts. The Verilator and Arcilator modules matched the previous
+production build and the independent build byte for byte. The Rust
+compiler modules and interpreter changed along with the source stamp.
+
+* `bundle exec rake hygiene:check web:check` verified all twelve output
+  digests, the boot ROM, cartridge and checkpoint bundles. The desktop
+  prebuild copied the same four Game Boy binaries and worker script.
+* The simulator verifier on each Game Boy backend compared a mid-frame
+  save and restore plus 512 real dots against uninterrupted execution.
+  Bad lengths, identification, bank, reset pin, LCD coordinate and pixel
+  values failed without modifying the active board.
+* TypeScript and all 481 unit tests passed. All five Game Boy Chromium
+  cases passed. The backend switching case now starts the interpreter on
+  firmware, drives Right through the worker, pauses, and checks every
+  returned byte against a fresh direct execution from the same reset.
+* All 27 native Game Boy bus and runner examples passed after rebuilding
+  the interpreter, JIT and compiler. All 36 schedule generation and web
+  task examples passed.

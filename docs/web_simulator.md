@@ -172,8 +172,8 @@ Uncheck **Scheduled Verilator** to use Verilator's ordinary `eval()` on
 every edge. The switch preserves the exact current board state. Single-dot
 steps and reset use ordinary evaluation in both modes.
 
-During continuous play the browser runs the circuit in a dedicated worker.
-The page handles input, the debugger and the LCD. Each batch transfers the
+All four backends run the circuit in a dedicated worker during continuous
+play. The page handles input, the debugger and the LCD. Each batch transfers the
 current hardware state and the LCD in order. At each animation callback
 the page can present one new hardware frame. It follows the DMG clock at
 4,194,304 dots/s, or about 59.73 Hz for 70,224 dots per frame. The simulation
@@ -221,6 +221,13 @@ the hardware batches, input levels and pace. Only the adapter publishes
 a returned sample to the foreground model. Destroying the transport
 terminates pending calls and rejects late results. Reinitialize from
 the foreground state before resuming after a debugger edit.
+
+The [Rust state format](../lib/rhdl/sim/native/ir/common/gameboy_core_checkpoint.rs)
+stores the signal words, memory cells, previous clock levels, bus and LCD
+for a single engine. The compiler and interpreter use different format
+identifiers and memory layouts. The interpreter can pause and resume the
+live board but starts a new session from firmware. It has no bundled
+Prince of Persia checkpoint.
 
 ### Game Boy checkpoints
 
