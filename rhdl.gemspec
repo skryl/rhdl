@@ -17,11 +17,11 @@ Gem::Specification.new do |spec|
   DESC
   spec.homepage      = "https://github.com/skryl/rhdl"
   spec.license       = "MIT"
-  spec.required_ruby_version = ">= 2.6.0"
+  spec.required_ruby_version = ">= 3.1.0"
 
   spec.metadata["homepage_uri"] = spec.homepage
   spec.metadata["source_code_uri"] = spec.homepage
-  spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/main/CHANGELOG.md"
+  spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/master/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
   # Bundler evaluates this file on every CLI startup. Walking the complete
@@ -48,7 +48,7 @@ Gem::Specification.new do |spec|
 
   # Runtime dependencies
   spec.add_dependency "base64"
-  spec.add_dependency "fiddle"
+  spec.add_dependency "fiddle", ">= 1.1.1"
   spec.add_dependency "syntax_tree"
 
   # Development dependencies (for those developing the gem itself)

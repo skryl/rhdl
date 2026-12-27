@@ -3,7 +3,7 @@ PATH
   specs:
     rhdl (1.0.0)
       base64
-      fiddle
+      fiddle (>= 1.1.1)
       syntax_tree
 
 GEM
