@@ -50,7 +50,9 @@ module altdpram #(
     reg [widthad-1:0] write_address_reg;
     reg write_enable_reg;
     reg [width_byteena-1:0] write_byteena_reg;
-    integer idx;
+    // Clear the visible words in one event without resetting the RAM array.
+    // An uninitialized flag leaves any preloaded data visible.
+    reg [DEPTH-1:0] cleared;
 
     wire effective_aclr = (aclr === 1'b1);
     wire effective_sclr = (sclr === 1'b1);
@@ -94,49 +96,46 @@ module altdpram #(
 
     assign effective_byteena = sanitize_byteena(byteena);
 
+    wire advance = effective_inclocken && !effective_wraddressstall;
+    wire commit_write = advance && write_enable_reg;
+    wire [width-1:0] prior_word = (cleared[effective_write_address] === 1'b1)
+        ? {width{1'b0}} : mem[effective_write_address];
+    wire [width-1:0] next_word = apply_byteena(prior_word, write_data_reg, write_byteena_reg);
+
+    always @(posedge inclock) begin
+        if (!effective_aclr && !effective_sclr && commit_write)
+            mem[effective_write_address] <= next_word;
+    end
+
     always @(posedge inclock or posedge aclr) begin
-        if (effective_aclr || effective_sclr) begin
-            for (idx = 0; idx < DEPTH; idx = idx + 1) begin
-                mem[idx] <= {width{1'b0}};
-            end
+        if (aclr) begin
+            cleared <= {DEPTH{1'b1}};
             write_data_reg <= {width{1'b0}};
-            if (widthad > 0) begin
-                write_address_reg <= {widthad{1'b0}};
-            end
+            write_address_reg <= {widthad{1'b0}};
             write_enable_reg <= 1'b0;
             write_byteena_reg <= {width_byteena{1'b1}};
-        end else begin
-            if (effective_inclocken && !effective_wraddressstall && write_enable_reg) begin
-                mem[effective_write_address] <= apply_byteena(
-                    mem[effective_write_address],
-                    write_data_reg,
-                    write_byteena_reg
-                );
-            end
-
-            if (effective_inclocken && !effective_wraddressstall) begin
-                write_data_reg <= data;
-                if (widthad > 0) begin
-                    write_address_reg <= wraddress;
-                end
-                write_enable_reg <= wren;
-                write_byteena_reg <= effective_byteena;
-            end
+        end else if (effective_sclr) begin
+            cleared <= {DEPTH{1'b1}};
+            write_data_reg <= {width{1'b0}};
+            write_address_reg <= {widthad{1'b0}};
+            write_enable_reg <= 1'b0;
+            write_byteena_reg <= {width_byteena{1'b1}};
+        end else if (advance) begin
+            if (write_enable_reg)
+                cleared[effective_write_address] <= 1'b0;
+            write_data_reg <= data;
+            write_address_reg <= wraddress;
+            write_enable_reg <= wren;
+            write_byteena_reg <= effective_byteena;
         end
     end
 
     always @* begin
         read_word = {width{1'b0}};
         if (effective_outclocken && !effective_rdaddressstall && effective_rden) begin
-            read_word = mem[rdaddress];
-            if (effective_inclocken && !effective_wraddressstall && write_enable_reg &&
-                (rdaddress == effective_write_address)) begin
-                read_word = apply_byteena(
-                    mem[effective_write_address],
-                    write_data_reg,
-                    write_byteena_reg
-                );
-            end
+            read_word = (cleared[rdaddress] === 1'b1) ? {width{1'b0}} : mem[rdaddress];
+            if (commit_write && (rdaddress == effective_write_address))
+                read_word = next_word;
         end
     end
 

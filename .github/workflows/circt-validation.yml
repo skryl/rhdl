@@ -56,8 +56,8 @@ jobs:
               name=re.search(r'@([\w.$]+)',m)
               if not name or 'llhd.process' not in m: continue
               print(name.group(1),m.count('llhd.process'))
-              if 'altdpram' in name.group(1):
-                  print(m[:4900])
+              if name.group(1) in ['altdpram','altsyncram','l1_icache','l2_cache']:
+                  i=m.index('llhd.process');print(m[max(i-320,0):i+3700])
               else:
                   print('\n'.join(l.strip()[-170:] for l in m.splitlines() if 'llhd.wait' in l)[:480])
           PY
@@ -95,7 +95,8 @@ jobs:
         env:
           INCLUDE_SLOW_TESTS: "1"
         run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{library_parity,feedback}_spec.rb --example SRLatch --example "SR latch" --example "one-bit latch"
+          bundle exec rspec spec/rhdl/codegen/circt/{library_parity,feedback}_spec.rb --example SRLatch --example "CIRCT combinational feedback"
+          bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb --example 'forwards masked writes'
       - name: Verify typed library inspection and ROM reads
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/codegen/circt/{api,memory_parity,origins}_spec.rb --example 'independent library roots' --example 'ROMs read only' --example 'relocates a raised Ruby tree'
