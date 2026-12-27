@@ -236,6 +236,27 @@ and 600 frames at 146.26 FPS on scheduled Verilator, 15.82 on plain
 Verilator and 5.18 on Arcilator. Separate checks measured the six panels
 with and without tracing. All 12 measured intervals sustained 59.80 FPS.
 
+The [JIT shell runs](https://github.com/skryl/rhdl/actions/runs/52186852853/job/161377126020)
+booted xv6 on both CPU variants, executed an echo command over UART and
+returned to the prompt in 12 minutes 44 seconds total. The
+[raised dual-core SPARC64 test](https://github.com/skryl/rhdl/actions/runs/52187876444/job/161380412278)
+matched the staged Verilator bus transactions and both cores returned 1,027.
+
+The [Apple II FIRRTL check](https://github.com/skryl/rhdl/actions/runs/52188967670/job/161383898550)
+reduced the CPU6502 representation from 3,425,649 bytes and 64,059 muxes
+to 28,996 bytes and 375 muxes by naming shared expressions. The measured
+firtool step went from 28.92 seconds to 0.08 seconds. The
+[full library run](https://github.com/skryl/rhdl/actions/runs/52188967670/job/161383898942)
+passed 2,599 examples. The [projection checks](https://github.com/skryl/rhdl/actions/runs/52189904392/job/161386917807)
+passed 183 examples after the compatibility flattener switched to the
+verified hierarchy.
+
+The [AO486 round trip](https://github.com/skryl/rhdl/actions/runs/52190638365/job/161389281159)
+matched all 72 modules after generating fresh MLIR from raised Ruby. The
+comparison traces each output, state update, memory write and child input
+through named probes. Swapping same-width ports or changing an operand
+produces a mismatch.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace

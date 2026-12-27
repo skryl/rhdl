@@ -223,6 +223,11 @@ in an otherwise valid library produces a closure diagnostic and retains
 the typed definitions for partial output. A verifier error in a complete
 unit is fatal even when the caller has listed external modules.
 
+Ruby class names, ports and instance identifiers must stay distinct after
+conversion. For example, `way.0` and `way_0` both become `way_0`. Raising
+reports `raise.name` with both original names and emits no classes for
+that unit. The verified design is still available for direct simulation.
+
 Raising is optional. To test regeneration, use
 `RHDL::Codegen.raise_circt_components(design, strict: true)`, then compile
 the generated class with `to_circt_design(fresh: true)`. This forces new
