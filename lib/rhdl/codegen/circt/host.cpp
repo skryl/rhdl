@@ -24,7 +24,7 @@ namespace {
 using std::string;
 
 string str(MlirStringRef s) { return string(s.data, s.length); }
-MlirStringRef ref(const string &s) { return mlirStringRefCreate(s.data(), s.size()); }
+MlirStringRef stringRef(const string &s) { return mlirStringRefCreate(s.data(), s.size()); }
 
 void append(MlirStringRef chunk, void *data) {
   static_cast<string *>(data)->append(chunk.data, chunk.length);
@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
     mlirDialectHandleLoadDialect(d, ctx);
 
   string source(std::istreambuf_iterator<char>(std::cin), {});
-  auto mod = mlirModuleCreateParse(ctx, ref(source));
+  auto mod = mlirModuleCreateParse(ctx, stringRef(source));
   int status = 0;
   try {
     if (mlirModuleIsNull(mod) || !mlirOperationVerify(mlirModuleGetOperation(mod)))

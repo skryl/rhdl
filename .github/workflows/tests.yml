@@ -38,6 +38,11 @@ jobs:
           bundle exec rspec spec/rhdl/codegen/circt/verified_module_spec.rb \
             spec/rhdl/cli/tasks/deps_task_spec.rb
 
+      - name: Test compiled plans and tool-free replay
+        run: |
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04

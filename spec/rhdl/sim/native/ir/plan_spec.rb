@@ -1,0 +1,102 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rhdl'
+require 'tmpdir'
+
+RSpec.describe 'Native binary plans' do
+  let(:circt) { RHDL::Codegen::CIRCT }
+  let(:native) { RHDL::Sim::Native::IR }
+  let(:source) do
+    <<~MLIR
+      hw.module @Reg8(in %clock : !seq.clock, in %d : i8, out q : i8) {
+        %r = seq.compreg %d, %clock : i8 loc("counter.sv":7:3)
+        hw.output %r : i8
+      }
+    MLIR
+  end
+  let(:ruby_register) do
+    klass = Class.new(RHDL::Sim::SequentialComponent) do
+      include RHDL::DSL::Behavior
+      include RHDL::DSL::Sequential
+      input :clock
+      input :d, width: 8
+      output :q, width: 8
+      sequential(clock: :clock) { q <= d }
+    end
+    stub_const('PlanRegister', klass)
+    klass.to_circt_design(fresh: true)
+  end
+
+  def check_edges(sim)
+    q = 0
+    [0, 250, 4, 255].each do |d|
+      sim.poke('clock', 0)
+      sim.poke('d', d)
+      sim.evaluate
+      expect(sim.peek('q')).to eq(q)
+      sim.poke('clock', 1)
+      sim.tick
+      expect(sim.peek('q')).to eq(d)
+      q = d
+    end
+  ensure
+    sim&.close
+  end
+
+  it 'runs independently emitted and Ruby registers without a text reader, flattener or JSON' do
+    expect(circt::Import).not_to receive(:from_mlir)
+    expect(circt::Flatten).not_to receive(:to_flat_module)
+    expect(circt::RuntimeJSON).not_to receive(:dump)
+    expect_any_instance_of(circt::Design).not_to receive(:flat)
+    [circt::Design.from_mlir(source), ruby_register].each do |unit|
+      plan = native::Plan.compile(unit, backend: :interpreter)
+      expect(plan.bytes).to start_with("RHDP".b)
+      expect(plan.model_id).to eq(unit.model_key(:interpreter))
+      check_edges(native::Simulator.new(plan))
+      check_edges(native::Simulator.new(unit))
+    end
+    check_edges(native::Simulator.new(source, input_format: :mlir))
+  end
+
+  it 'reopens the exact bytes without loading the compiler in a separate process' do
+    Dir.mktmpdir do |dir|
+      plan = native::Plan.compile(circt::Design.from_mlir(source), backend: :interpreter)
+      path = File.join(dir, 'register.rhdp')
+      File.binwrite(path, plan.bytes)
+      script = <<~'RUBY'
+        require 'rhdl/sim/native/ir/simulator'
+        native = RHDL::Sim::Native::IR
+        sim = native::Simulator.new(native::Plan.load(File.binread(ARGV[0]), model_id: ARGV[1]))
+        begin
+          sim.poke('clock', 0)
+          sim.poke('d', 250)
+          sim.evaluate
+          sim.poke('clock', 1)
+          sim.tick
+          abort 'wrong register value' unless sim.peek('q') == 250
+          abort 'compiler loaded' if defined?(RHDL::Codegen::CIRCT::Host)
+        ensure
+          sim.close
+        end
+      RUBY
+      env = { 'PATH' => '/nonexistent', 'RUBYOPT' => nil, 'RUBYLIB' => nil, 'LD_LIBRARY_PATH' => nil }
+      log, status = Open3.capture2e(env, RbConfig.ruby, '--disable-gems', '-Ilib', '-e', script, path, plan.model_id)
+      expect(status).to be_success, log
+    end
+  end
+
+  it 'rejects stale identities, sizes, payloads and versions before creating a simulator' do
+    bytes = native::Plan.compile(ruby_register, backend: :interpreter).bytes
+    [bytes[0...-1], bytes + 'x', bytes.dup.tap { |b| b.setbyte(4, 99) },
+     bytes.dup.tap { |b| b.setbyte(-1, b.getbyte(-1) ^ 1) }].each do |invalid|
+      expect { native::Plan.load(invalid) }.to raise_error(ArgumentError)
+    end
+    expect { native::Plan.load(bytes, model_id: '0' * 64) }.to raise_error(ArgumentError, /model/i)
+  end
+
+  it 'rejects ambiguous raw MLIR before entering Rust' do
+    expect { native::Simulator.new(source + source.gsub('Reg8', 'Second'), input_format: :mlir) }
+      .to raise_error(ArgumentError, /top.*Reg8.*Second/)
+  end
+end
