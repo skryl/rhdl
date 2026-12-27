@@ -26,11 +26,13 @@ pub(super) fn normalize(payload: &str) -> Result<Value, String> {
         return Err("First CIRCT module is not an object".to_string());
     };
     let pool = module.remove("exprs").unwrap_or(Value::Array(Vec::new()));
-    let pool = pool.as_array().ok_or("Expected expression pool array")?;
+    let Value::Array(pool) = pool else {
+        return Err("Expected expression pool array".to_string());
+    };
     let mut state = vec![0; pool.len()];
     // Validate the entire pool, including nodes not referenced by outputs.
     for id in 0..pool.len() {
-        check_ref(id, pool, &mut state)?;
+        check_ref(id, &pool, &mut state)?;
     }
     for field in ["assigns", "processes", "write_ports", "sync_read_ports"] {
         if let Some(value) = module.get(field) {
@@ -90,13 +92,14 @@ fn check_operands(node: &Value, len: usize) -> Result<(), String> {
 }
 
 fn module_to_normalized_value(
-    module_obj: Map<String, Value>,
-    pool: &[Value],
+    mut module_obj: Map<String, Value>,
+    mut normalized_exprs: Vec<Value>,
 ) -> Result<Value, String> {
-    let mut normalized_exprs = pool
-        .iter()
-        .map(|v| expr_to_normalized_value(Some(v)))
-        .collect::<Result<Vec<_>, _>>()?;
+    // References have already been validated. Preserve indices while
+    // releasing each original expression as its replacement is built.
+    for expr in &mut normalized_exprs {
+        *expr = expr_to_normalized_value(Some(expr))?;
+    }
     let mut out = Map::new();
     out.insert(
         "name".to_string(),
@@ -105,7 +108,7 @@ fn module_to_normalized_value(
     out.insert(
         "ports".to_string(),
         Value::Array(
-            array_field(&module_obj, "ports")
+            take_array(&mut module_obj, "ports")
                 .into_iter()
                 .map(|v| port_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -114,7 +117,7 @@ fn module_to_normalized_value(
     out.insert(
         "nets".to_string(),
         Value::Array(
-            array_field(&module_obj, "nets")
+            take_array(&mut module_obj, "nets")
                 .into_iter()
                 .map(|v| net_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -123,7 +126,7 @@ fn module_to_normalized_value(
     out.insert(
         "regs".to_string(),
         Value::Array(
-            array_field(&module_obj, "regs")
+            take_array(&mut module_obj, "regs")
                 .into_iter()
                 .map(|v| reg_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -132,7 +135,7 @@ fn module_to_normalized_value(
     out.insert(
         "assigns".to_string(),
         Value::Array(
-            array_field(&module_obj, "assigns")
+            take_array(&mut module_obj, "assigns")
                 .into_iter()
                 .map(|v| assign_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -141,7 +144,7 @@ fn module_to_normalized_value(
     out.insert(
         "processes".to_string(),
         Value::Array(
-            array_field(&module_obj, "processes")
+            take_array(&mut module_obj, "processes")
                 .into_iter()
                 .map(|v| process_to_normalized_value(&v, &mut normalized_exprs))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -151,7 +154,7 @@ fn module_to_normalized_value(
     out.insert(
         "memories".to_string(),
         Value::Array(
-            array_field(&module_obj, "memories")
+            take_array(&mut module_obj, "memories")
                 .into_iter()
                 .map(|v| memory_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -160,7 +163,7 @@ fn module_to_normalized_value(
     out.insert(
         "write_ports".to_string(),
         Value::Array(
-            array_field(&module_obj, "write_ports")
+            take_array(&mut module_obj, "write_ports")
                 .into_iter()
                 .map(|v| write_port_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -169,7 +172,7 @@ fn module_to_normalized_value(
     out.insert(
         "sync_read_ports".to_string(),
         Value::Array(
-            array_field(&module_obj, "sync_read_ports")
+            take_array(&mut module_obj, "sync_read_ports")
                 .into_iter()
                 .map(|v| sync_read_port_to_normalized_value(&v))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -283,7 +286,7 @@ fn process_to_normalized_value(
 }
 
 fn flatten_statements(
-    statements: Vec<Value>,
+    statements: &[Value],
     normalized_exprs: &mut Vec<Value>,
 ) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
@@ -299,14 +302,14 @@ fn flatten_statements(
 }
 
 fn flatten_statements_with_guard(
-    statements: Vec<Value>,
+    statements: &[Value],
     guard: Option<Value>,
     out: &mut Vec<Value>,
     effective_targets: &mut HashMap<String, Value>,
     normalized_exprs: &mut Vec<Value>,
 ) -> Result<(), String> {
     for stmt in statements {
-        let stmt_obj = as_object(&stmt, "statement")?;
+        let stmt_obj = as_object(stmt, "statement")?;
         match stmt_obj.get("kind").and_then(Value::as_str).unwrap_or("") {
             "seq_assign" => {
                 let target = value_to_string(stmt_obj.get("target"));
@@ -536,8 +539,8 @@ fn expr_to_normalized_value(expr: Option<&Value>) -> Result<Value, String> {
                 "parts".to_string(),
                 Value::Array(
                     array_field(obj, "parts")
-                        .into_iter()
-                        .map(|part| expr_to_normalized_value(Some(&part)))
+                        .iter()
+                        .map(|part| expr_to_normalized_value(Some(part)))
                         .collect::<Result<Vec<_>, _>>()?,
                 ),
             );
@@ -648,10 +651,17 @@ fn as_object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>,
         .ok_or_else(|| format!("Expected {} object", what))
 }
 
-pub(super) fn array_field(obj: &Map<String, Value>, key: &str) -> Vec<Value> {
+fn take_array(obj: &mut Map<String, Value>, key: &str) -> Vec<Value> {
+    match obj.remove(key) {
+        Some(Value::Array(values)) => values,
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn array_field<'a>(obj: &'a Map<String, Value>, key: &str) -> &'a [Value] {
     obj.get(key)
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 

@@ -1513,8 +1513,8 @@ fn prefix_expr(expr: &Value, prefix: &str) -> Value {
         ),
         "concat" => concat_expr(
             array_field(obj, "parts")
-                .into_iter()
-                .map(|part| prefix_expr(&part, prefix))
+                .iter()
+                .map(|part| prefix_expr(part, prefix))
                 .collect(),
             value_to_usize(obj.get("width")),
         ),
