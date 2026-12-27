@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { buildMirbCommand } from '../lib/mirb_source';
+
 const DEFAULT_MIRB_JS_PATH = './assets/pkg/mirb.js';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_STDIN_BUFFER_BYTES = 1 << 20;
@@ -52,43 +54,12 @@ function resolveScriptUrl(scriptUrl: unknown, { documentRef, globalRef }: unknow
   }
 }
 
-function encodeUtf8(text: unknown) {
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(String(text ?? ''));
-  }
-  const source = String(text ?? '');
-  const bytes = [];
-  for (let i = 0; i < source.length; i += 1) {
-    bytes.push(source.charCodeAt(i) & 0xff);
-  }
-  return Uint8Array.from(bytes);
-}
-
 function stripToken(text: unknown, token: unknown) {
   return String(text || '').split(String(token || '')).join('');
 }
 
 function createCommandToken(requestId: unknown, nonce: unknown) {
   return `__RHDL_MIRB_DONE_${requestId}_${Date.now()}_${nonce}__`;
-}
-
-function buildCommandSource(source: unknown, token: unknown) {
-  const code = String(source ?? '').replace(/\r/g, '');
-  const encoded = JSON.stringify(code);
-  return [
-    'begin',
-    `__rhdl_result__ = eval(${encoded}, binding, '(rhdl)', 1)`,
-    "puts '=> ' + __rhdl_result__.inspect",
-    `puts '${token}'`,
-    'STDOUT.flush',
-    'STDERR.flush',
-    'rescue => __rhdl_error__',
-    "puts '__RHDL_MIRB_ERROR__:' + __rhdl_error__.message + ' (' + __rhdl_error__.class.to_s + ')'",
-    `puts '${token}'`,
-    'STDOUT.flush',
-    'STDERR.flush',
-    'end'
-  ].join('; ') + '\n';
 }
 
 function normalizeMirbResult(result: unknown = {}) {
@@ -376,12 +347,11 @@ function createWorkerClient({
     return capacity - (write - read) - 1;
   }
 
-  async function enqueueInput(text: unknown) {
+  async function enqueueInput(bytes: Uint8Array) {
     if (!stdinControl || !stdinData) {
       throw new Error('mirb stdin channel is not ready');
     }
 
-    const bytes = encodeUtf8(text);
     if (bytes.length === 0) {
       return;
     }
@@ -446,7 +416,7 @@ function createWorkerClient({
     commandNonce += 1;
 
     const token = createCommandToken(requestId, commandNonce);
-    const commandSource = buildCommandSource(sourceText, token);
+    const command = buildMirbCommand(sourceText, token);
 
     return new Promise((resolve, reject) => {
       const timeoutId = setTimeout(() => {
@@ -467,7 +437,7 @@ function createWorkerClient({
         reject
       };
 
-      enqueueInput(commandSource).catch((err) => {
+      enqueueInput(command).catch((err) => {
         if (activeCommand && activeCommand.requestId === requestId) {
           rejectActiveCommand(err);
         }

@@ -77,6 +77,11 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
   // The editor should not initialize Vim on a zero-sized hidden surface.
   assert.equal(await page.locator('#editorVimCanvas').isVisible(), false);
   assert.doesNotMatch(await page.innerText('#editorStatus'), /vim\.wasm ready/);
+  // Initialize Vim with a multiline buffer larger than mirb's console,
+  // including UTF-8 and a Ruby interpolation that needs the editor binding.
+  await page.locator('#editorFallback').evaluate((field: HTMLTextAreaElement, source: string) => {
+    field.value = source;
+  }, ('# ' + 'π'.repeat(25) + '\n').repeat(200) + 'width = 8\n"bits=#{width}"');
   await page.click('[data-tab="editorTab"]');
   await page.waitForFunction(() => {
     const editorTab = document.querySelector('#editorTab');
@@ -90,6 +95,20 @@ test('editor tab executes code in mirb and refreshes IO trace view', { timeout: 
     return canvas && canvas.width > 0 && canvas.height > 0
       && document.querySelector('#editorStatus')?.textContent === 'vim.wasm ready';
   }, null, { timeout: 60000 });
+  await page.click('#editorExecuteBtn');
+  await page.waitForFunction(() =>
+    document.querySelector<HTMLElement>('#editorTerminalOutput')?.dataset.terminalText?.includes('=> "bits=8"'),
+    null, { timeout: 25000 });
+  // Change the last line in Vim itself and execute without saving.
+  await page.click('#editorVimCanvas');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Shift+G');
+  await page.keyboard.type('cc17 + 5');
+  await page.keyboard.press('Escape');
+  await page.click('#editorExecuteBtn');
+  await page.waitForFunction(() =>
+    document.querySelector<HTMLElement>('#editorTerminalOutput')?.dataset.terminalText?.includes('=> 22'),
+    null, { timeout: 25000 });
   await runEditorTerminalCommand(page, '6 * 7', '=> 42');
 
   await page.waitForFunction(() => {

@@ -277,6 +277,9 @@
 
         bytesRead += 1;
         buffer[offset + i] = result;
+        // End the console read at the newline. Otherwise getchar() can
+        // buffer the code that the Ruby command reads from STDIN itself.
+        if (result === 10) break;
       }
 
       if (bytesRead > 0) {

@@ -13,6 +13,7 @@ import { handleSimWatchCommand } from '../controllers/commands/sim_watch';
 import { handleApple2MemoryCommand } from '../controllers/commands/apple2_memory';
 import { handleUiCommand } from '../controllers/commands/ui';
 import { handleIrbCommand } from '../controllers/commands/irb';
+import { buildMirbSessionReplaySource } from '../lib/mirb_source';
 import { createMirbCommandRunner } from './mirb_runner_service';
 import { renderUartTextGrid } from '../../apple2/lib/uart_text';
 
@@ -40,22 +41,6 @@ function createStatusText({ state, runtime, actions }: unknown) {
     `watches=${state.watches.size}`,
     `breakpoints=${state.breakpoints.length}`
   ].join(' ');
-}
-
-function buildMirbSessionReplaySource(lines: unknown[] = []) {
-  const encodedLines = lines.map((line: unknown) => JSON.stringify(String(line ?? ''))).join(',');
-  return [
-    '__rhdl_session_binding__ = binding',
-    '__rhdl_session_value__ = nil',
-    'begin',
-    `  [${encodedLines}].each do |__rhdl_session_line__|`,
-    "    __rhdl_session_value__ = eval(__rhdl_session_line__, __rhdl_session_binding__, '(rhdl-session)', 1)",
-    '  end',
-    '  puts "__RHDL_SESSION_RESULT__:" + __rhdl_session_value__.inspect',
-    'rescue => __rhdl_session_error__',
-    '  puts "__RHDL_SESSION_ERROR__:" + __rhdl_session_error__.message + " (" + __rhdl_session_error__.class.to_s + ")"',
-    'end'
-  ].join('\n');
 }
 
 function parseCssPixelValue(raw: unknown) {
