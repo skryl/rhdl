@@ -341,7 +341,7 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
       hw.module @Window(in %index: i2, in %a: i8, in %b: i8, in %c: i8, in %d: i8, out y: i16) {
         %hi = hw.array_create %a, %b : i8
         %lo = hw.array_create %c, %d : i8
-        %all = hw.array_concat %hi, %lo : (2, 2 x i8)
+        %all = "hw.array_concat"(%hi, %lo) : (!hw.array<2xi8>, !hw.array<2xi8>) -> !hw.array<4xi8>
         %pair = hw.array_slice %all[%index] : (!hw.array<4xi8>) -> !hw.array<2xi8>
         %bits = hw.bitcast %pair : (!hw.array<2xi8>) -> i16
         hw.output %bits : i16

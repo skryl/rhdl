@@ -229,11 +229,17 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       behavior { result <= reduce_xor(bits) }
     end)
     expect(ParityReduction.to_mlir).to include('comb.parity %bits : i17')
-    dut = ParityReduction.new('dut')
-    [0, 1, 3, 0x10000, 0x1ffff].each do |value|
-      dut.set_input(:bits, value)
-      dut.propagate
-      expect(dut.get_output(:result)).to eq(value.to_s(2).count('1') & 1)
+    unit = ParityReduction.to_circt_design(top_name: 'parity')
+    raised = RHDL::Codegen.raise_circt_components(unit, strict: true)
+    expect(raised).to be_success
+    [ParityReduction, raised.components.fetch('parity')].each do |klass|
+      expect(klass.to_mlir_hierarchy(fresh: true)).to include('comb.parity')
+      dut = klass.new('dut')
+      [0, 1, 3, 0x10000, 0x1ffff].each do |value|
+        dut.set_input(:bits, value)
+        dut.propagate
+        expect(dut.get_output(:result)).to eq(value.to_s(2).count('1') & 1)
+      end
     end
   end
 

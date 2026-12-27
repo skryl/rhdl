@@ -1709,7 +1709,11 @@ module RHDL
             operand = expr_to_ruby_cached(expr.operand, diagnostics, strict: strict, cache: cache)
             return nil if operand.nil?
 
-            "(#{expr.op}#{operand})"
+            case expr.op.to_s
+            when 'reduce_and', 'reduce_or', 'reduce_xor' then "#{expr.op}(#{operand})"
+            when '^' then "reduce_xor(#{operand})"
+            else "(#{expr.op}#{operand})"
+            end
           when IR::Mux
             expr_to_ruby_mux(expr, diagnostics, strict: strict, cache: cache)
           when IR::Slice
