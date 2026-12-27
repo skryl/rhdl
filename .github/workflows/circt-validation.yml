@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  library:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check inspection of verified libraries
+        run: bundle exec rspec spec/rhdl/codegen/circt/api_spec.rb --example 'independent library roots'
   source:
     strategy:
       fail-fast: false

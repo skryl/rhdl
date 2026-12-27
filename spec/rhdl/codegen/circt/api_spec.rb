@@ -83,6 +83,26 @@ RSpec.describe 'RHDL::Codegen CIRCT APIs' do
       end
     end
 
+    it 'inspects and raises independent library roots without selecting an executable top' do
+      source = <<~MLIR
+        hw.module @first(in %a: i1, out y: i1) { hw.output %a : i1 }
+        hw.module @second(in %b: i4, out y: i4) { hw.output %b : i4 }
+      MLIR
+      circt = RHDL::Codegen::CIRCT
+      expect(circt::Import).not_to receive(:from_mlir)
+      [source, circt::Verifier.compile(source).bytecode].each do |input|
+        report = RHDL::Codegen.import_circt_mlir(input, strict: true)
+        expect(report).to be_success
+        expect(report.modules.map(&:name)).to eq(%w[first second])
+        expect(report.op_census.fetch('hw.output')).to eq(2)
+        inspection, design = circt::Design.import_mlir(input)
+        expect(inspection).to be_success
+        expect(design).to be_nil
+        expect(RHDL::Codegen.raise_circt_sources(input).sources.keys).to match_array(%w[first second])
+        expect { circt::Design.from_mlir(input) }.to raise_error(ArgumentError, /Expected a single top/)
+      end
+    end
+
     it 'imports MLIR into CIRCT modules with diagnostics' do
       result = RHDL::Codegen.import_circt_mlir(mlir)
       expect(result).to be_a(RHDL::Codegen::CIRCT::ImportResult)
