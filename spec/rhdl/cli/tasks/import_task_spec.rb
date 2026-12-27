@@ -686,7 +686,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
         end architecture;
       VHDL
 
-      described_class.new(mode: :mixed, input: top_path, out: tmp_dir, top: 'mixed_top', strict: true).run
+      described_class.new(mode: :mixed, input: top_path, out: tmp_dir, top: 'mixed_top', strict: true, emit_runtime_json: true).run
       report = JSON.parse(File.read(File.join(tmp_dir, 'import_report.json')))
       paths = report.fetch('artifacts')
       raw = File.binread(paths.fetch('firtool_verilog_path'))
@@ -726,7 +726,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
       }
     MLIR
     File.write(path, source)
-    described_class.new(mode: :circt, input: path, out: tmp_dir).run
+    described_class.new(mode: :circt, input: path, out: tmp_dir, emit_runtime_json: true).run
     expect(File.read(path)).to eq(source)
     report = JSON.parse(File.read(File.join(tmp_dir, 'import_report.json')))
     paths = report.fetch('artifacts')
@@ -980,6 +980,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
 
       task = described_class.new(
         mode: :mixed,
+        emit_runtime_json: true,
         manifest: manifest_path,
         out: tmp_dir,
         strict: true,
@@ -1098,6 +1099,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
 
       task = described_class.new(
         mode: :mixed,
+        emit_runtime_json: true,
         input: top_path,
         out: tmp_dir,
         top: 'mixed_top',
@@ -1204,7 +1206,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
       expect(artifacts.fetch('firtool_verilog_path')).to eq(mixed.fetch('firtool_verilog_path'))
     end
 
-    it 'skips mixed runtime JSON emission when emit_runtime_json is false' do
+    it 'skips mixed runtime JSON emission by default' do
       staged_verilog = File.join(tmp_dir, 'mixed_top.sv')
       report_path = File.join(tmp_dir, 'mixed_report.json')
       File.write(staged_verilog, "module mixed_top(input a, output y); assign y = a; endmodule\n")
@@ -1215,8 +1217,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
         out: tmp_dir,
         top: 'mixed_top',
         strict: true,
-        report: report_path,
-        emit_runtime_json: false
+        report: report_path
       )
 
       allow(task).to receive(:discover_rtl_files).and_return([staged_verilog])
