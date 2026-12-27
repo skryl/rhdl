@@ -43,14 +43,48 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
-  def javascript
+  def javascript(bits = 8)
     compiler.register(:js) do |width, **|
       source, status = Open3.capture2e('node', 'examples/frontends/adder.mjs', width.to_s)
       raise source unless status.success?
 
       source
     end
-    compiler.compile(8, frontend: :js)
+    compiler.compile(bits, frontend: :js)
+  end
+
+  it 'combines an external emitter and independently registered backend and reopens it in standalone Ruby' do
+    require_relative '../../../../examples/backends/truth_table'
+    registry = RHDL::Sim::Backends.new
+    registry.register(:table, TruthTable::Builder.new, capabilities: [:signals])
+    expect(circt::Import).not_to receive(:from_mlir)
+    expect(circt::Raise).not_to receive(:to_components)
+    unit = javascript(3)
+    Dir.mktmpdir do |root|
+      model = registry.build(unit, backend: :table, cache: root)
+      expect(model.backend).to eq(:table)
+      RHDL::Sim::Session.open(model, registry: registry) do |sim|
+        (0..7).each do |a|
+          (0..7).each { |b| sim.poke(:a, a).poke(:b, b).evaluate.expect(:sum, a + b) }
+        end
+        expect { sim.trace }.to raise_error(RHDL::Sim::Unsupported)
+      end
+
+      script = <<~RUBY
+        require_relative 'examples/backends/truth_table'
+        registry = RHDL::Sim::Backends.new
+        registry.register(:table, TruthTable::Builder.new, capabilities: [:signals])
+        model = RHDL::Sim::Model.load(ARGV.fetch(0))
+        RHDL::Sim::Session.open(model, registry: registry) do |sim|
+          sim.poke(:a, 7).poke(:b, 6).evaluate.expect(:sum, 13)
+        end
+      RUBY
+      env = { 'PATH' => '/nonexistent', 'RUBYOPT' => nil, 'RUBYLIB' => nil }
+      output, status = Open3.capture2e(env, RbConfig.ruby, '--disable-gems', '-Ilib', '-e', script, File.dirname(model.path))
+      expect(status).to be_success, output
+      expect { registry.build(adder.to_circt_design, backend: :table, cache: root) }
+        .to raise_error(RHDL::Sim::Unsupported, /input bits/)
+    end
   end
 
   it 'accepts externally emitted bytecode without reimporting source' do
