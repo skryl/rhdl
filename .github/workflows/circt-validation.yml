@@ -54,8 +54,8 @@ jobs:
           set -euo pipefail
           test -f s1.debug.mlir || exit 0
           circt-opt --help | grep -Ei 'llhd-|convert-.*llhd'
-          circt-opt s1.debug.mlir -o s1.clean.mlir
-          circt-opt s1.debug.mlir --mlir-print-op-generic | grep -E '("llhd.(wait|process)"|"cf.(cond_br|br)"|"llhd.drv")' | cut -c1-260 | sed -n '1,12p'
+          circt-opt s1.debug.mlir --llhd-unroll-loops --canonicalize --llhd-lower-processes --llhd-remove-control-flow --canonicalize --llhd-deseq --llhd-remove-control-flow --canonicalize --llhd-combine-drives --llhd-sig2reg --canonicalize -o s1.clean.mlir || cp s1.debug.mlir s1.clean.mlir
+          circt-opt s1.clean.mlir --mlir-print-op-generic | grep -E '("llhd.wait"|"llhd.process")' | cut -c1-420 | sed -n '1,12p' || true
           python3 - <<'PY'
           import collections, re
           text = open("s1.clean.mlir").read()
@@ -81,8 +81,8 @@ jobs:
           for k,v in summary.items(): print(v,k)
           for k,v in groups.items(): print(k, len(v), v[:4])
           for key,values in samples.items():
-              if key=='comb': continue
-              for _,n,p,d in sorted(values)[:2]:
+              if key=='comb': values=sorted(values)[:3]+[max(values)]
+              for _,n,p,d in sorted(values)[:8]:
                   print(n)
-                  print(p[:1700], d[:650])
+                  print(p[:3000], d[:460])
           PY
