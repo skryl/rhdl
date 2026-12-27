@@ -134,8 +134,25 @@ void attrs(MlirOperation op) {
   number(count);
   for (intptr_t i = 0; i < count; ++i) {
     auto a = mlirOperationGetAttribute(op, i);
-    field(str(mlirIdentifierStr(a.name)));
-    if (mlirAttributeIsAArray(a.attribute)) {
+    auto key = str(mlirIdentifierStr(a.name));
+    field(key);
+    if (key == "parameters" && mlirAttributeIsAArray(a.attribute)) {
+      // Parameter names are symbols, and the declared width matters even
+      // when an integer attribute has a negative assembly spelling.
+      number(3);
+      auto n = mlirArrayAttrGetNumElements(a.attribute);
+      number(n);
+      for (intptr_t j = 0; j < n; ++j) {
+        auto param = mlirArrayAttrGetElement(a.attribute, j);
+        if (!hwAttrIsAParamDeclAttr(param))
+          throw std::runtime_error("Invalid HW parameter declaration");
+        field(str(hwParamDeclAttrGetName(param)));
+        auto t = hwParamDeclAttrGetType(param);
+        auto value = hwParamDeclAttrGetValue(param);
+        number(mlirTypeIsAInteger(t) ? mlirIntegerTypeGetWidth(t) : 0);
+        field(mlirAttributeIsNull(value) ? "" : attribute(value));
+      }
+    } else if (mlirAttributeIsAArray(a.attribute)) {
       number(1);
       auto n = mlirArrayAttrGetNumElements(a.attribute);
       number(n);
@@ -254,7 +271,7 @@ std::vector<MlirOperation> modules(MlirOperation root) {
 
 void inspect(MlirOperation root) {
   auto list = modules(root);
-  field("RHDL-CAPI-3");
+  field("RHDL-CAPI-4");
   number(list.size());
   for (auto op : list)
     ModuleView().write(op);

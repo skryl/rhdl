@@ -21,8 +21,8 @@ module RHDL
         REGISTERS = %w[seq.compreg seq.compreg.ce seq.firreg].freeze
         class Unsupported < ArgumentError; end
 
-        def self.lower(design)
-          new(design.hierarchy, design.top_name, probes: true).build
+        def self.lower(design, prefix: '')
+          new(design.hierarchy, design.top_name, prefix: prefix, probes: true).build
         end
 
         def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false)
@@ -32,7 +32,8 @@ module RHDL
           @mod = hierarchy.fetch(name)
           @prefix = prefix
           @model = model || IR::ModuleOp.new(name: name, ports: [], nets: [], regs: [], assigns: [],
-                                            processes: [], instances: [], memories: [], write_ports: [])
+                                            processes: [], instances: [], memories: [], write_ports: [],
+                                            parameters: @mod.attributes.fetch('parameters', {}))
           @values = {}
           @producers = {}
           @active = {}
@@ -190,7 +191,8 @@ module RHDL
               IR::PortConnection.new(port_name: port.name, signal: signal, direction: port.direction, width: port.width)
             end
             @model.instances << IR::Instance.new(name: op.attributes.fetch('instanceName'),
-                                                 module_name: child.name, connections: connections)
+                                                 module_name: child.name, connections: connections,
+                                                 parameters: op.attributes.fetch('parameters', {}))
             return
           end
           self.class.new(@hierarchy, child.name, prefix: path, model: @model, probes: @probes).build

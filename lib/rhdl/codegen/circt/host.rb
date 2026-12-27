@@ -110,7 +110,7 @@ module RHDL
           end
 
           def read
-            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-3'
+            raise ArgumentError, 'Incompatible CIRCT host' unless string == 'RHDL-CAPI-4'
 
             definitions = list { definition }
             raise ArgumentError, 'Trailing CIRCT data' unless @offset == @data.bytesize
@@ -144,6 +144,21 @@ module RHDL
             Array.new(size) { yield }.freeze
           end
 
+          def parameter
+            name, width, raw = string.to_sym, uint, string
+            token = raw.split.first
+            value = case token
+                    when nil then nil
+                    when 'true' then 1
+                    when 'false' then 0
+                    when /\A-?(?:0x[0-9a-fA-F]+|[0-9]+)\z/
+                      n = Integer(token, 0)
+                      width.positive? && n.negative? ? n & ((1 << width) - 1) : n
+                    else raw
+                    end
+            [name, value]
+          end
+
           def attributes
             list do
               key = string
@@ -151,6 +166,7 @@ module RHDL
                       when 0 then string
                       when 1 then list { string }
                       when 2 then list { uint }
+                      when 3 then list { parameter }.to_h.freeze
                       else raise ArgumentError, 'Unknown CIRCT attribute encoding'
                       end
               [key, value]

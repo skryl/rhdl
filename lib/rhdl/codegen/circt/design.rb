@@ -176,9 +176,8 @@ module RHDL
         private_class_method :graph_key
 
         def initialize(entries, lines: nil, spans: nil)
-          @modules = entries.map(&:first)
-          @top = @modules.last
-          lookup = MLIR.build_module_lookup(@modules)
+          elaborated = entries.map(&:first)
+          lookup = MLIR.build_module_lookup(elaborated)
           @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
           @external_state_modules = entries.filter_map do |mod, _, _, external|
             mod.name.to_s if external
@@ -201,13 +200,11 @@ module RHDL
           verified = Verifier.compile(@mlir)
           @fingerprint = verified.fingerprint
           @bytecode = verified.bytecode
-          @top_name = @top.name.to_s.dup.freeze
+          @top_name = elaborated.last.name.to_s.dup.freeze
           @views = {}
           @view_lock = Mutex.new
-          @runtime_mlir = spans ? project_runtime_mlir(lines, spans, lookup) : @mlir
           freeze_graph(@source_files)
           @source_map.freeze
-          freeze_graph(@modules)
           @flat = {}
           @flat_lock = Mutex.new
           freeze
@@ -220,11 +217,11 @@ module RHDL
         end
 
         def top
-          @top || modules.last
+          typed_modules.last
         end
 
         def modules
-          @modules || typed_modules
+          typed_modules
         end
 
         def debug_map
@@ -268,8 +265,6 @@ module RHDL
         end
 
         def runtime_mlir
-          return @runtime_mlir if @runtime_mlir
-
           names = hierarchy.keys
           return mlir if names.size == definitions.size
 
@@ -356,45 +351,9 @@ module RHDL
 
         # Native MLIR execution infers the root. Keep the selected hierarchy
         # and file-level declarations, omitting only unrelated module bodies.
-        # The full, verified translation unit remains available for export.
-        def selected_hierarchy(lines, spans, lookup)
-          return @mlir if spans.size == 1
-
-          omitted = spans.keys - Import.reachable_module_names(@top.name, lookup)
-          return @mlir if omitted.empty?
-
-          selected = lines.dup
-          omitted.each do |name|
-            span = spans.fetch(name)
-            selected.fill('', (span.fetch(:start_line) - 1)...span.fetch(:end_line))
-          end
-          selected.join
-        end
-
-        def project_runtime_mlir(lines, spans, lookup)
-          text = selected_hierarchy(lines, spans, lookup)
-          # The native parser cannot read operation locations. CIRCT's
-          # standard assembly printer omits them without running any passes.
-          if text.include?('loc(') && text.match?(/^[ \t]*[^#\s][^\n]*[ \t]loc\(/)
-            text, error, status = Open3.capture3(Verifier.require_tool!('circt-opt'), '--mlir-disable-threading',
-                                                 stdin_data: text)
-            raise ArgumentError, "CIRCT runtime MLIR projection failed\n#{error}" unless status.success?
-          end
-          return @mlir if text.equal?(@mlir)
-
-          Verifier.verify!(text)
-          text.freeze
-        end
-
         def project_flat(prefix)
-          mod = if @modules.nil? && prefix.empty?
-                  require_relative 'typed_view'
-                  TypedView.lower(self)
-                elsif prefix.empty? && top.instances.empty?
-                  top
-                else
-                  Flatten.to_flat_module(modules, top: top.name, prefix: prefix)
-                end
+          require_relative 'typed_view'
+          mod = TypedView.lower(executable!, prefix: prefix)
           freeze_graph(mod)
           PROJECTION_LOCK.synchronize { PROJECTIONS[mod] = true }
           mod
