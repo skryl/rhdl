@@ -92,7 +92,7 @@ module RHDL
                   clean_output: true,
                   strict: true,
                   patches_dir: resolved_patches_dir,
-                  emit_runtime_json: true,
+                  emit_runtime_json: false,
                   progress: ->(_message) {}
                 )
                 result = importer.run

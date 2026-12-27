@@ -46,6 +46,10 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Test model identity and SPARC64 import isolation
+        run: |
+          bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
+            --example 'compiled models' --example 'does not pre-reject compiler-backed' --example 'importer-managed'
       - name: Run directed interpreter board checks
         run: |
           bundle exec rspec spec/examples/8bit/hdl/cpu/circt_program_spec.rb \
@@ -129,6 +133,12 @@ jobs:
             spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb \
             spec/examples/riscv/ir_runner_backend_parity_spec.rb
           bundle exec rspec spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
+
+      - name: Verify board import and cache boundaries
+        run: |
+          bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
+            spec/examples/gameboy/import/{headless_runtime_support,system_importer}_spec.rb \
+            spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb
 
       - name: Check the web simulator
         working-directory: web

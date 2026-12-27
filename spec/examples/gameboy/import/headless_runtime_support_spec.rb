@@ -47,7 +47,7 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
         File.write(File.join(out, name), name)
       end
       allow(helper).to receive(:stable_import_dirs).with('fixture').and_return([out, dir])
-      expect(helper).to receive(:import_gameboy!).with(out_dir: out, workspace: dir, emit_runtime_json: true)
+      expect(helper).to receive(:import_gameboy!).with(out_dir: out, workspace: dir, emit_runtime_json: false)
       sources = helper.import_runtime_sources!('fixture')
       root = sources.fetch(:raised)
 

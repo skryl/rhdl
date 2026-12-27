@@ -110,7 +110,7 @@ module RHDL
                          keep_workspace: false,
                          clean_output: true,
                          maintain_directory_structure: true,
-                         emit_runtime_json: true,
+                         emit_runtime_json: false,
                          auto_stub_modules: DEFAULT_AUTO_STUB_MODULES,
                          stub_modules: [],
                          patches_dir: nil,

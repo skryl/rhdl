@@ -1,11 +1,6 @@
 # frozen_string_literal: true
 
-require 'digest'
-require 'fileutils'
-require 'json'
-
 require 'rhdl/codegen'
-require 'rhdl/codegen/atomic_file'
 require 'rhdl/sim/native/ir/simulator'
 
 require_relative 'run_control'
@@ -24,7 +19,7 @@ module RHDL
 
         def initialize(backend: :compile, import_dir: nil, top: 'S1Top', component_class: nil,
                        sim_factory: nil, strict_runner_kind: true, trace_reader: nil, fault_reader: nil,
-                       fast_boot: false, compiler_mode: :rustc)
+                       fast_boot: false, compiler_mode: :rustc, model_cache: nil)
           @backend = backend.to_sym
           @compiler_mode = normalize_compiler_mode(compiler_mode)
           @import_dir = import_dir && Integration::ImportLoader.resolve_import_dir(import_dir: import_dir)
@@ -33,7 +28,7 @@ module RHDL
             import_dir: @import_dir,
             fast_boot: fast_boot
           ) { |directory| @import_dir = directory }
-          @sim = sim_factory ? sim_factory.call : build_simulator(@component_class, @backend)
+          @sim = sim_factory ? sim_factory.call : build_simulator(@component_class, @backend, model_cache)
           @trace_reader = trace_reader || default_trace_reader
           @fault_reader = fault_reader || default_fault_reader
           @clock_count = 0
@@ -169,87 +164,11 @@ module RHDL
           raise 'SPARC64 native runner lacks the W1 reset PROM mapping. Rebuild the native IR extension.'
         end
 
-        def build_simulator(component_class, backend)
-          # :compile is compile-or-fail in the native API. Do not alter
-          # process-wide settings for this runner or concurrent simulators.
-          json = cached_runtime_json_payload(component_class) ||
-                 RHDL::Sim::Native::IR.sim_json(component_class.to_flat_circt_nodes, backend: backend)
-          RHDL::Sim::Native::IR::Simulator.new(json, backend: backend)
-        end
-
-        def cached_runtime_json_payload(component_class)
-          path = ensure_runtime_json_cache_path!(component_class)
-          return nil unless path && File.file?(path)
-
-          File.read(path)
-        end
-
-        def ensure_runtime_json_cache_path!(component_class)
-          return nil unless import_dir
-
-          artifact_path = runtime_json_path_from_report
-          return artifact_path if artifact_path && File.file?(artifact_path) && File.size?(artifact_path)
-
-          verilog_name = component_class.respond_to?(:verilog_module_name) ? component_class.verilog_module_name.to_s : nil
-          return nil if verilog_name.nil? || verilog_name.empty?
-
-          runtime_json_path = File.join(import_dir, '.mixed_import', "#{verilog_name}.runtime.json")
-          require 'rhdl/codegen/circt/runtime_json' unless defined?(RHDL::Codegen::CIRCT::RuntimeJSON)
-          FileUtils.mkdir_p(File.dirname(runtime_json_path))
-          RHDL::Codegen::AtomicFile.write(runtime_json_path) do |io|
-            RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(component_class.to_flat_circt_nodes, io, compact_exprs: true)
-          end
-          update_runtime_json_path_in_report(runtime_json_path)
-          runtime_json_path
-        end
-
-        def runtime_json_path_from_report
-          report = read_import_report
-          artifact_path = report.dig('artifacts', 'runtime_json_path')
-          return nil if artifact_path.nil? || artifact_path.empty?
-          signature = report.dig('artifacts', 'runtime_json_export_signature')
-          return File.expand_path(artifact_path, import_dir) if signature.nil? || signature.empty?
-          return nil unless signature == runtime_json_export_signature
-
-          File.expand_path(artifact_path, import_dir)
-        end
-
-        def update_runtime_json_path_in_report(runtime_json_path)
-          report_path = import_report_path
-          return unless report_path && File.file?(report_path)
-
-          report = read_import_report
-          report['artifacts'] ||= {}
-          report['artifacts']['runtime_json_path'] = runtime_json_path
-          report['artifacts']['runtime_json_export_signature'] = runtime_json_export_signature
-          RHDL::Codegen::AtomicFile.write(report_path) { |io| io.write(JSON.pretty_generate(report)) }
-        rescue JSON::GeneratorError
-          nil
-        end
-
-        def read_import_report
-          report_path = import_report_path
-          return {} unless report_path && File.file?(report_path)
-
-          JSON.parse(File.read(report_path))
-        rescue JSON::ParserError
-          {}
-        end
-
-        def import_report_path
-          return nil unless import_dir
-
-          File.join(import_dir, 'import_report.json')
-        end
-
-        def runtime_json_export_signature
-          @runtime_json_export_signature ||= begin
-            runtime_json_file = File.expand_path('../../../../lib/rhdl/codegen/circt/runtime_json.rb', __dir__)
-            Digest::SHA256.hexdigest([
-              Digest::SHA256.file(runtime_json_file).hexdigest,
-              'compact_exprs=true'
-            ].join("\n"))
-          end
+        def build_simulator(component_class, backend, cache)
+          # The report describes the import. Always key compilation by the
+          # elaborated design, including edits to the raised components.
+          plan = RHDL::Sim::Native::IR.compiled_plan(component_class.to_circt_design, backend: backend, cache: cache)
+          RHDL::Sim::Native::IR::Simulator.new(plan, backend: backend)
         end
 
         def normalize_compiler_mode(value)

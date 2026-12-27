@@ -509,7 +509,7 @@ module RHDL
         end
 
         def emit_runtime_json_artifact!(design:, out_dir:, mixed_mode:)
-          return nil if options.key?(:emit_runtime_json) && !options[:emit_runtime_json]
+          return nil unless options[:emit_runtime_json]
           return nil unless design
 
           resolved_top = design.top.name

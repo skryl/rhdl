@@ -98,7 +98,7 @@ module GameboyImportHeadlessRuntimeSupport
     legs
   end
 
-  def import_gameboy!(out_dir:, workspace:, emit_runtime_json: true)
+  def import_gameboy!(out_dir:, workspace:, emit_runtime_json: false)
     importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(
       output_dir: out_dir,
       workspace_dir: workspace,
@@ -122,7 +122,7 @@ module GameboyImportHeadlessRuntimeSupport
     [out_dir, workspace]
   end
 
-  def import_runtime_sources!(prefix, emit_runtime_json: true)
+  def import_runtime_sources!(prefix, emit_runtime_json: false)
     out_dir, workspace = stable_import_dirs(prefix)
     import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: emit_runtime_json)
     ruby_dir = raised_ruby_dir(out_dir: out_dir, workspace: workspace)
