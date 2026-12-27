@@ -260,6 +260,10 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
   assert.equal(sim.runner_read_zpram(0), 0xee);
   assert.equal(sim.runner_read_zpram(1), 0xd6);
   const pixels = readGameBoyFrame(sim);
+  const scratch = new Uint8Array(pixels.length).fill(0xff);
+  assert(readGameBoyFrame(sim, scratch) === scratch, backend + ' allocated an extra LCD buffer');
+  assert.deepEqual(scratch, pixels);
+  assert.deepEqual(readGameBoyFrame(sim, scratch.subarray(1)), pixels, 'Resize short LCD buffers');
   assert(pixels.slice(0, 160).every((shade, x) => shade === 2 + (x & 1)), 'Game Boy LCD row');
   setGameBoyButtons(sim, 0);
   assert.equal(sim.peek('joystick'), 0xff);

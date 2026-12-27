@@ -1031,12 +1031,12 @@ export class WasmIrSimulator {
     );
   }
 
-  runner_framebuffer() {
+  runner_framebuffer(reuse?: Uint8Array) {
     const len = this.runnerProbe(RUNNER_PROBE_FRAMEBUFFER_LEN) >>> 0;
     if (len === 0) {
       return new Uint8Array(0);
     }
-    return this.runnerMemRead(RUNNER_MEM_SPACE_FRAMEBUFFER, 0, len, 0);
+    return this.runnerMemRead(RUNNER_MEM_SPACE_FRAMEBUFFER, 0, len, 0, reuse);
   }
 
   runner_frame_count() {

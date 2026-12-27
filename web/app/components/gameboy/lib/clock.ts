@@ -30,6 +30,10 @@ export interface ClockSample {
 const frameDots = 456 * 154;
 const dotsPerMs = 4194304 / 1000;
 
+function clocksWholeFrames(scheduled: boolean, batch: number) {
+  return scheduled && batch >= 4096;
+}
+
 // Fast boards can reach VBlank inside a display refresh. Keep every
 // configured simulation boundary and tap transition, without blocking
 // between batches on the browser's message queue. Slower engines advance
@@ -37,7 +41,7 @@ const dotsPerMs = 4194304 / 1000;
 export function prepareClockSlices(
   scheduled: boolean, batch: number, slice: number, joystickAt: (offset: number) => number
 ): ClockRequest {
-  const budget = scheduled && batch >= 4096 ? frameDots : Math.min(batch, slice);
+  const budget = clocksWholeFrames(scheduled, batch) ? frameDots : Math.min(batch, slice);
   const clocks = [];
   for (let at = 0; at < budget; at += batch) {
     clocks.push({ dots: Math.min(batch, budget - at), joystick: joystickAt(at) });
@@ -49,27 +53,41 @@ export function prepareClockSlices(
 // displays. Do not accumulate catch-up debt during long stalls.
 export class GameBoyPacer {
   private deadline?: number;
+  constructor(private readonly initialPackets = 1) {}
 
-  take(now: number, dots: number) {
+  waiting(now: number) {
+    // If no packet is ready, bound credit to one frame. Otherwise a slow
+    // worker startup could push the board above native speed for seconds.
+    if (this.deadline !== undefined) {
+      this.deadline = Math.max(this.deadline, now - frameDots / dotsPerMs);
+    }
+  }
+
+  take(now: number, dots: number, ready = 1) {
+    // Start the display clock with one spare frame on fast hardware.
+    // This absorbs a late first batch without waiting again each frame.
+    if (this.deadline === undefined && ready < this.initialPackets) return false;
     const duration = dots / dotsPerMs;
     const next = this.deadline === undefined ? now : this.deadline + duration;
     if (next > now) return false;
-    // After a long stall keep half a frame of credit. Dropping all
-    // credit would force another wait on a slightly faster 60 Hz screen.
+    // Keep the absolute DMG phase through up to three missed display
+    // callbacks. A 60 Hz screen has three spare refreshes across 600
+    // DMG frames. Longer stalls rebase with half a frame of credit so the
+    // next refresh can present, without building a long catch-up queue.
     const period = frameDots / dotsPerMs;
-    this.deadline = now - next > 2 * period ? now - period / 2 : next;
+    this.deadline = now - next > 4 * period ? now - period / 2 : next;
     return true;
   }
 }
 
-// Keep at most two frame periods outstanding, including worker calls.
+// Keep at most three frame periods outstanding, including worker calls.
 // Every response is a coherent hardware boundary, including the LCD and
 // debugger signals. Worker writes never mutate the foreground instance.
 // Discarding this queue immediately pauses at the last published dot.
 export class GameBoyClock {
   private readonly worker: SimulationWorker<ClockInit, ClockRequest, ClockTransfer[]>;
   private readonly queued: ClockTransfer[][] = [];
-  private readonly pacer = new GameBoyPacer();
+  private readonly pacer: GameBoyPacer;
   private readonly buffers: Uint8Array[] = [];
   private pending = 0;
   private readonly scheduled: boolean;
@@ -83,6 +101,7 @@ export class GameBoyClock {
   ) {
     this.revision = sim.revision;
     this.scheduled = init.scheduled;
+    this.pacer = new GameBoyPacer(clocksWholeFrames(this.scheduled, this.batch) ? 2 : 1);
     this.worker = new SimulationWorker(
       './assets/pkg/gameboy_worker.js', { instance: sim.instance, backend: sim.backend.id, ir },
       init, sample => this.receive(sample), failed
@@ -93,7 +112,10 @@ export class GameBoyClock {
     // Let the worker start the following frame before the page paints.
     // A simulated tap can expire partway through a batch. Until the exact
     // clock count is known, avoid predicting past an early VBlank.
-    while (!this.closed && this.pending + this.queued.length < 2) {
+    // A third frame absorbs a late worker wake-up. Slow engines stay
+    // within two shorter slices for responsive input.
+    const limit = clocksWholeFrames(this.scheduled, this.batch) ? 3 : 2;
+    while (!this.closed && this.pending + this.queued.length < limit) {
       if (this.pending && this.pad.extending) break;
       const joystick = this.sim.peek('joystick');
       const queued = delivering.concat(...this.queued);
@@ -132,10 +154,11 @@ export class GameBoyClock {
   get edited() { return this.revision !== this.sim.revision; }
 
   poll(now: number, publish: (sample: ClockSample) => void) {
+    if (!this.queued.length) this.pacer.waiting(now);
     while (!this.closed && this.queued.length) {
       const samples = this.queued[0];
       const dots = samples.reduce((total, sample) => total + sample.result.cycles_run, 0);
-      if (!this.pacer.take(now, dots)) break;
+      if (!this.pacer.take(now, dots, this.queued.length)) break;
       this.queued.shift();
       this.request(samples);
       if (this.closed) return;

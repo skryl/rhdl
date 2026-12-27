@@ -39,6 +39,7 @@ export class GameBoyPanel extends LitElement {
   private redraw = false;
   private focusScreen = false;
   private image?: ImageData;
+  private pixels?: Uint8Array;
   private hz = 0;
   private lastReadout = 0;
 
@@ -73,7 +74,10 @@ export class GameBoyPanel extends LitElement {
       this.error = '';
       this.focusScreen = show;
     }
-    if (changed) this.image = undefined;
+    if (changed) {
+      this.image = undefined;
+      this.pixels = undefined;
+    }
     this.board = board;
     this.running = running;
     this.active = show;
@@ -108,7 +112,8 @@ export class GameBoyPanel extends LitElement {
     const ctx = screen.getContext('2d', { alpha: false });
     if (!ctx) return false;
     this.image ??= ctx.createImageData(160, 144);
-    paintGameBoyLcd(readGameBoyFrame(this.board.sim), this.image.data);
+    this.pixels = readGameBoyFrame(this.board.sim, this.pixels);
+    paintGameBoyLcd(this.pixels, this.image.data);
     ctx.putImageData(this.image, 0, 0);
     const readout = this.renderRoot.querySelector('.frame');
     if (readout) readout.textContent = `Frame ${frameNumber.format(this.frame)}`;

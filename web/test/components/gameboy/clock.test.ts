@@ -55,3 +55,41 @@ test('a stalled browser can present on the next 60 Hz refresh without releasing 
   assert(!pacer.take(120, 70224));
   assert(pacer.take(120 + 1000 / 60, 70224));
 });
+
+test('a two-refresh stall uses available display headroom without losing DMG phase', () => {
+  const pacer = new GameBoyPacer();
+  const frameMs = 1000 * 70224 / 4194304;
+  let shown = 0;
+  // A 60 Hz monitor has 603 refresh intervals for 600 DMG periods.
+  // Two consecutive missing callbacks make a 50 ms presentation gap.
+  for (let refresh = 0; refresh <= 603; refresh++) {
+    if (refresh === 40 || refresh === 41) continue;
+    const now = refresh * 1000 / 60;
+    if (pacer.take(now, 70224)) shown++;
+    assert((shown - 1) * frameMs <= now, 'The clock must never run ahead of elapsed time');
+  }
+  assert.equal(shown, 601, 'The first presentation starts the timer');
+});
+
+test('a late worker cannot bank missed display callbacks and then run fast', () => {
+  const pacer = new GameBoyPacer();
+  const frameMs = 1000 * 70224 / 4194304;
+  assert(pacer.take(0, 70224));
+  // First batches may take longer while the host compiles the WASM.
+  for (let i = 1; i <= 3; i++) pacer.waiting(i * 1000 / 60);
+  assert(pacer.take(4 * 1000 / 60, 70224));
+  let shown = 0;
+  for (let i = 1; i <= 600; i++) {
+    if (pacer.take((i + 4) * 1000 / 60, 70224)) shown++;
+  }
+  assert(shown <= Math.ceil(10000 / frameMs));
+});
+
+test('scheduled clocks prefill one spare packet before the first presentation only', () => {
+  const paced = new GameBoyPacer(2);
+  assert(!paced.take(0, 1000, 1), 'Wait for the second scheduled packet');
+  assert(paced.take(25, 1000, 2));
+  assert(!paced.take(25, 70224, 1), 'Start pacing from the first visible sample');
+  assert(paced.take(42, 70224, 1), 'One packet is enough after startup');
+  assert(new GameBoyPacer().take(0, 1000, 1), 'Do not hold up the slower backends');
+});

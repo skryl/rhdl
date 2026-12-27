@@ -180,8 +180,9 @@ the page can present one new hardware frame. It follows the DMG clock at
 slows down on machines that cannot keep up. A higher display refresh rate
 does not speed up the guest.
 
-The worker can run at most two frame periods ahead. New button levels
-reach the next queued request. Tap timing counts only clocks when the
+The scheduled clock starts with one spare packet ready. The worker can
+run at most three frame periods ahead, about 50 ms at full speed. New
+button levels reach the next request after that queue. Tap timing counts only clocks when the
 guest received the requested input. Hiding the tab suspends execution.
 Pausing discards unpublished work and leaves the most recent complete
 batch immediately available to the debugger. Edits, cartridge changes,

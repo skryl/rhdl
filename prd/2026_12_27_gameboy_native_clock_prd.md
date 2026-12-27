@@ -73,7 +73,7 @@ private instance and transfers the results of each real hardware batch.
 The main thread synchronizes complete registers, cartridge controller,
 memories and LCD in order, on animation callbacks. It updates watches at
 the requested cycle cadence. The first VBlank ends that turn's publishing.
-The maximum lookahead is two hardware frame periods. The user can pause
+The maximum lookahead is three hardware frame periods. The user can pause
 immediately at the last published batch without waiting for the worker.
 
 Pending controls use the active-low pin actually sampled by the worker.
@@ -124,7 +124,7 @@ compositor and 1.6 ms rasterizing. These costs overlap with simulation.
 Scheduled clocks now send at most one frame period per worker packet and
 stop at the first VBlank. They still execute and publish each configured
 batch in order. A 20,000-dot batch produces at most four states per packet.
-Two packets can be outstanding, counting ready and in-flight work. For a
+Three packets can be outstanding, counting ready and in-flight work. For a
 short tap, the worker can only receive the next packet when the previous
 clock count is known. Small requested batches and slow backends keep
 adaptive slices. The foreground model copies the validated state before
@@ -185,3 +185,65 @@ The following checks passed on this revision.
 The interpreter initially has no portable state export. This revision
 uses the inline fallback for that backend. Adding and verifying safe
 live-state transfer for the interpreter is a separate follow-up.
+
+## Native cadence trials
+
+Tests used the production page on Chromium 145.0.7632.6 at 1440 × 960
+in Playwright. The host had an AMD EPYC 9V74 and a four-CPU quota. We
+pinned the browser and kept unrelated jobs off its assigned logical CPUs
+for the timed section. From `web/` after the production build, repeat with
+`bun run bench:gameboy:live 600 24 native`.
+
+The test starts Level 1 and holds Right during 24 warmup frames. It turns
+Down after 200 measured frames and Right again after 400. The worker
+publishes every 20,000-dot debugger interval, ending each packet at the
+first VBlank. The page records the actual RGBA image submitted to the
+canvas and checks a final readback. Browser animation callbacks provide
+the observed IDs and times. The measurement ends at software
+presentation in Chromium. Comparing the first and last
+of 601 observed IDs measures 42,134,400 dots, or 10,045.624 ms at the
+DMG rate. A drift outside ±16.743 ms fails even if the run is too fast.
+
+| Revision | CPUs | Visible FPS | Drift (ms) | Idle callbacks | Direct FPS | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Three packets and two-period stall threshold | 2 | 59.506 | +37.381 | 4 | 89.79 | Failed |
+| Four-period stall threshold | 2 | 60.027 | −50.104 | 0 | 87.22 | Failed |
+| Bound credit when the worker has no packet ready | 2 | 59.410 | +53.736 | 5 | 68.00 | Failed |
+| Wait for a spare packet and reuse LCD storage | 3 | 59.218 | +86.501 | 6 | 85.73 | Failed |
+
+Every trial in the table simulated, submitted and showed all 600 new
+IDs once each. The maximum gap was zero. Scheduled Verilator, ordinary
+Verilator and Arcilator independently matched all 601 LCD hashes, frame
+IDs, PCs and guest FF8B values on every trial. The third trial's
+ordinary and Arcilator replays shared CPUs with other tests after the timed
+sections. Their rates are unsuitable for a throughput comparison.
+
+A 47 ms pause in the first run crossed the original threshold for
+restarting the display clock. A deterministic test reproduced the
+phase loss after two missed 60 Hz callbacks. Preserving phase across
+four periods fixed that test. The second run then revealed the opposite
+problem. Slow initial WASM calls could leave the display several periods
+behind the initial deadline. Short traces showed this happened while the
+message queue was empty. The next revision bounds timing credit when no
+packet is ready. Another deterministic test rejects three late initial
+packets followed by sustained playback above native speed.
+
+The fourth revision starts the fast display clock with two packets ready,
+so there is already a spare when the first frame is displayed. This
+prefill happens only once per worker. When running, a single available
+packet can be published immediately at its deadline. The display also
+reuses the 23,040-byte transfer buffer and packs the four RGBA channels in
+a single store. Tests verify allocation count, byte order and unaligned
+destinations. No changes to the benchmark or acceptance thresholds were
+needed.
+
+On three reserved CPUs the measured interval took 10,132.125 ms.
+Eight presentation intervals exceeded 24 ms. The longest was 34.305 ms.
+No CPU quota throttling occurred during the live or direct measurements.
+The two keyboard changes reached the worker after 2.42 and 0.49 ms and
+appeared in guest HRAM at an observed VBlank after 66.89 and 66.73 ms.
+The latter includes already queued frames and the guest's joypad
+polling interval. The guest may have reacted before that sample.
+The page delivered every frame and missed the native timing target.
+TypeScript, 480 unit tests, all four backend verification runs and five
+Chromium integration tests passed on this revision.

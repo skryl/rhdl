@@ -90,3 +90,12 @@ test('converts the first, middle and last LCD pixels to opaque four-shade colors
   const green = [0, 1, 2, 3].map(i => shade(i)[1]);
   assert.ok(green[0] > green[1] && green[1] > green[2] && green[2] > green[3]);
 });
+
+test('the four DMG colors keep their RGBA byte order even in an unaligned slice', () => {
+  const rgba = new Uint8ClampedArray(18).fill(0x5a);
+  paintGameBoyLcd(Uint8Array.of(0, 1, 2, 3), rgba.subarray(1, 17));
+  assert.deepEqual([...rgba], [
+    0x5a, 221, 237, 167, 255, 153, 188, 112, 255,
+    72, 111, 83, 255, 22, 48, 46, 255, 0x5a
+  ]);
+});

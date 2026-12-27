@@ -97,6 +97,7 @@ test('each live VBlank updates the LCD and frame counter without rebuilding cont
   let frame = 998;
   const readout = { textContent: '' };
   const drawn: number[] = [];
+  const allocations = new Set<Uint8Array>();
   const context = {
     createImageData: () => ({ data: new Uint8ClampedArray(160 * 144 * 4) }),
     putImageData: (image: ImageData) => drawn.push(image.data[1])
@@ -104,7 +105,10 @@ test('each live VBlank updates the LCD and frame counter without rebuilding cont
   const screen = { getContext: () => context, focus() {} };
   Object.assign(board.sim, {
     runner_frame_count: () => frame,
-    runner_framebuffer: () => new Uint8Array(160 * 144).fill(frame & 3)
+    runner_framebuffer: (buffer = new Uint8Array(160 * 144)) => {
+      allocations.add(buffer);
+      return buffer.fill(frame & 3);
+    }
   });
   const panel = new GameBoyPanel();
   Object.defineProperty(panel, 'renderRoot', {
@@ -121,6 +125,7 @@ test('each live VBlank updates the LCD and frame counter without rebuilding cont
   assert.equal(updates, 0);
   assert.equal(readout.textContent, 'Frame 1,001');
   assert.deepEqual(drawn, [111, 48, 237, 188]);
+  assert.equal(allocations.size, 1, 'Reuse the LCD transfer buffer across repaints');
   panel.sync(board, false, true);
   assert(updates > 0);
 });

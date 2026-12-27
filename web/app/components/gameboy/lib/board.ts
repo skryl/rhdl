@@ -66,8 +66,8 @@ export function restoreGameBoyCheckpoint(
   return scenes[checkpoint].dots;
 }
 
-export function readGameBoyFrame(sim: GameBoyBoard): Uint8Array {
-  const pixels = sim.runner_framebuffer();
+export function readGameBoyFrame(sim: GameBoyBoard, reuse?: Uint8Array): Uint8Array {
+  const pixels = sim.runner_framebuffer(reuse);
   if (pixels.length !== 160 * 144) {
     throw new Error(`Invalid Game Boy framebuffer length: ${pixels.length}`);
   }
