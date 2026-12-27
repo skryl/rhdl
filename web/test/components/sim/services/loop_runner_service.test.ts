@@ -95,7 +95,7 @@ function createHarness({
     refreshApple2Screen: () => calls.push('refreshApple2Screen'),
     refreshApple2Debug: () => calls.push('refreshApple2Debug'),
     refreshMemoryView: () => calls.push('refreshMemoryView'),
-    isComponentTabActive: () => false,
+    isComponentTabActive: () => state.activeTab === 'componentGraphTab',
     refreshActiveComponentTab: () => calls.push('refreshActiveComponentTab'),
     requestFrame: () => calls.push('requestFrame'),
     nowMs
@@ -303,8 +303,30 @@ test('a Game Boy worker packet samples each debugger boundary but presents only 
   assert.equal(state.uiCyclesPending, 10224);
   assert.deepEqual(inputs, [1, 1, 1, 0]);
   assert.equal(calls.filter(name => name === 'refreshWatchTable').length, 3);
+  assert.equal(calls.filter(name => name === 'drainTrace').length, 3);
+  assert.equal(calls.filter(name => name === 'refreshApple2Debug').length, 1);
   assert.equal(calls.filter(name => name === 'refreshStatus').length, 1);
   assert.equal(calls.filter(name => name === 'requestFrame').length, 1);
+});
+
+test('a traced Game Boy packet updates the visible schematic once while keeping all clock samples', () => {
+  const { controller, state, runtime, calls } = createHarness({ traceEnabled: true });
+  state.activeTab = 'componentGraphTab';
+  Object.assign(runtime, { gameboy: {
+    pad: { advance() {} },
+    runWorker(_batch: number, _now: number, consume: (sample: object) => void) {
+      for (let i = 0; i < 4; i++) {
+        consume({ joystick: 255, result: { cycles_run: 32, frames_completed: 0 } });
+      }
+      return true;
+    }
+  } });
+  controller.runFrame();
+  assert.equal(state.cycle, 128);
+  assert.equal(calls.filter(name => name === 'drainTrace').length, 4);
+  assert.equal(calls.filter(name => name === 'refreshWatchTable').length, 4);
+  assert.equal(calls.filter(name => name === 'refreshActiveComponentTab').length, 1);
+  assert.ok(calls.indexOf('refreshActiveComponentTab') > calls.lastIndexOf('drainTrace'));
 });
 
 test('worker batches continue without presentation callbacks and stop exactly at a breakpoint', async () => {

@@ -471,15 +471,18 @@ export function createSimLoopRunnerService({
         }
         if (board?.runWorker && !state.breakpoints?.length) {
           let refresh = false;
+          let panelsDirty = false;
+          const markPanelsDirty = () => { panelsDirty = true; };
           // Pace against the display clock. A busy UI can invoke the
           // callback several milliseconds after this refresh started.
           const active = board.runWorker(batch, timestamp ?? nowMs(), (sample: ClockSample) => {
             const dots = sample.result.cycles_run;
             const frame = acceptRunnerResult(sample.result, dots, false, true, sample.joystick ^ 255);
-            // Keep all requested watch samples, but a packet has only one
-            // visible status and at most one completed frame.
-            if (finishBatch(null, dots, uiEvery, frame, true)) refresh = true;
+            // Keep every requested watch and trace sample. The browser
+            // can paint only the final panel state of this packet.
+            if (finishBatch(null, dots, uiEvery, frame, true, markPanelsDirty)) refresh = true;
           });
+          if (panelsDirty) refreshPanels();
           if (active) {
             if (refresh) {
               lastStatus = nowMs();
@@ -530,7 +533,15 @@ export function createSimLoopRunnerService({
     finishBatch(hit, cyclesRan, uiEvery, present, false);
   }
 
-  function finishBatch(hit: Unsafe, cyclesRan: number, uiEvery: number, present: boolean, deferStatus: boolean) {
+  function refreshPanels() {
+    refreshApple2Screen();
+    refreshApple2Debug();
+    if (state.activeTab === 'memoryTab') refreshMemoryView();
+    if (isComponentTabActive()) refreshActiveComponentTab();
+  }
+
+  function finishBatch(hit: Unsafe, cyclesRan: number, uiEvery: number, present: boolean,
+                       deferStatus: boolean, updatePanels = refreshPanels) {
     setUiCyclesPendingState(Math.max(0, state.uiCyclesPending + cyclesRan));
     const traceFollowEnabled = isTraceFollowEnabled();
     const shouldRefreshUi = shouldRefreshUiAfterRun({
@@ -545,14 +556,7 @@ export function createSimLoopRunnerService({
     if (updateDebug) {
       drainTrace();
       refreshWatchTable();
-      refreshApple2Screen();
-      refreshApple2Debug();
-      if (state.activeTab === 'memoryTab') {
-        refreshMemoryView();
-      }
-      if (isComponentTabActive()) {
-        refreshActiveComponentTab();
-      }
+      updatePanels();
       setUiCyclesPendingState(0);
     }
 
