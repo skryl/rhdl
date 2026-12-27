@@ -9,31 +9,64 @@ permissions:
   contents: read
 
 jobs:
-
-  integration:
+  firrtl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Measure the cold and hot Apple II CPU exports and lowering
+        run: |
+          set -euo pipefail
+          bundle exec ruby -Ilib -rrhdl -rbenchmark -r ./examples/apple2/hdl/cpu6502 <<'RUBY'
+          cpu = RHDL::Examples::Apple2::CPU6502
+          2.times do |i|
+            text = nil
+            build = Benchmark.realtime { text = cpu.to_firrtl }
+            puts "FIRRTL pass=#{i} time=#{build} bytes=#{text.bytesize} muxes=#{text.scan('mux(').size} longest=#{text.lines.map(&:size).max}"
+            File.write('cpu.fir', text)
+            mlir = nil
+            build = Benchmark.realtime { mlir = cpu.to_mlir_hierarchy(fresh: true) }
+            puts "MLIR pass=#{i} time=#{build} bytes=#{mlir.bytesize} muxes=#{mlir.scan('comb.mux ').size}"
+            File.write('cpu.mlir', mlir)
+          end
+          RUBY
+          /usr/bin/time -f 'firtool FIRRTL %es %M KiB' firtool --lowering-options=disallowLocalVariables,disallowPackedArrays --format=fir cpu.fir -o from_fir.v
+          /usr/bin/time -f 'firtool MLIR %es %M KiB' firtool --lowering-options=disallowLocalVariables --format=mlir cpu.mlir -o from_mlir.v
+          wc -c *.v
+          sudo apt-get update -qq
+          sudo apt-get install -y iverilog
+          bundle exec rspec spec/examples/apple2/hdl/cpu6502_spec.rb --profile 5
+          bundle exec rspec spec/rhdl/codegen/circt/memory_parity_spec.rb -e 'shared FIRRTL'
+
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - board: ao486
-            submodule: examples/ao486/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/import spec/examples/ao486/utilities
+        scope: [lib, apple2]
+    timeout-minutes: 355
     env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
+      SCOPE: ${{ matrix.scope }}
       OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -43,13 +76,17 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
@@ -72,26 +109,28 @@ jobs:
           bundle exec rake native:build native:check
 
       - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
           curl --fail --show-error --silent --location --retry 3 \
             https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
             -o "$RUNNER_TEMP/apple2dead.bin"
           echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
-      - name: Inspect the verified cache signals and regenerated links
+      - name: Run every spec file including cold builds and guest operating systems
         run: |
-          bundle exec ruby -Ilib -Ispec -r spec_helper -r ./spec/support/ao486/runtime_import_session <<'RUBY'
-          session = AO486UnitSupport::RuntimeImportSession.current
-          klass = session.module_record('l1_icache').component_class
-          [false, true].each do |fresh|
-            design = klass.to_circt_design(top_name: 'l1_icache', fresh: fresh)
-            flat = design.flat
-            puts "AO#{fresh} regs=#{flat.regs.map(&:name).inspect[0,1400]}"
-            puts "AO#{fresh} writes=#{flat.processes.flat_map(&:statements).map{|s| s.target if s.respond_to?(:target)}.inspect[0,1300]}"
-            p flat.assigns.filter_map { |a| [a.target, a.expr.respond_to?(:name) ? a.expr.name : a.expr.class.name] if /empty|state|burstleft|hold|addr_q/.match?(a.target.to_s) }.take(45)
-          end
-          RUBY
-      - name: Check the selected design
-        if: ${{ !cancelled() }}
-        run: ${{ matrix.run }}
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi

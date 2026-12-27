@@ -246,6 +246,41 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     SV
   end
 
+  it 'emits a shared FIRRTL expression once and keeps two independent ROM addresses' do
+    skip 'Icarus Verilog is required' unless HdlToolchain.iverilog_available?
+
+    chain = (1..12).map { |i| "%v#{i} = comb.or %v#{i - 1}, %v#{i - 1} : i8" }
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @lookup(in %a: i2, in %b: i2, in %sel: i1, out q: i8) {
+        %packed = hw.constant 0x04030201 : i32
+        %rom = hw.bitcast %packed : (i32) -> !hw.array<4xi8>
+        %ra = hw.array_get %rom[%a] : !hw.array<4xi8>, i2
+        %rb = hw.array_get %rom[%b] : !hw.array<4xi8>, i2
+        %v0 = comb.mux %sel, %ra, %rb : i8
+        #{chain.join("\n")}
+        hw.output %v12 : i8
+      }
+    MLIR
+    firrtl = design.firrtl
+    expect(firrtl.scan('wire _rom_').size).to eq(2)
+    expect(firrtl.scan('or(').size).to eq(12)
+    result = Dir.mktmpdir { |dir| CirctHelper.firtool_to_verilog(firrtl, base_dir: dir) }
+    expect(result[:success]).to be(true), result[:error]
+    simulate_memory_verilog(result[:verilog], <<~SV)
+      module bench;
+        reg [1:0] a, b;
+        reg sel;
+        wire [7:0] q;
+        lookup dut(.*);
+        integer i;
+        initial for (i = 0; i < 32; i = i + 1) begin
+          {sel, a, b} = i[4:0];
+          #1 if (q !== (sel ? a : b) + 1) $fatal(1, "Wrong ROM word");
+        end
+      endmodule
+    SV
+  end
+
   it 'unpacks signed and wide memory images at the exact element boundaries' do
     [[4, 129, (3 << 128) | 1, [(1 << 128) | 1, 1, 0, 0]],
      [3, 5, -2, [30, 31, 31]], [3, 5, 0x7ffe, [30, 31, 31]]].each do |depth, width, bits, expected|

@@ -81,7 +81,8 @@ module RHDL
           end
 
           # Collect memory reads to set up read ports
-          memory_reads = collect_memory_reads(module_def)
+          expressions = ExpressionIndex.new(module_def)
+          memory_reads = expressions.reads
 
           # Ports
           module_def.ports.each do |port|
@@ -120,7 +121,7 @@ module RHDL
           end
 
           # Auto-declare any signals referenced in expressions but not yet declared
-          all_refs = collect_all_signal_refs(module_def)
+          all_refs = expressions.signals
           mem_names = module_def.memories.map { |m| sanitize(m.name) }.to_set
           auto_wires = []
           all_refs.each do |ref_name|
@@ -224,6 +225,30 @@ module RHDL
                       !module_def.memories.empty? || !seq_output_targets.empty? || needs_fake_clock
           lines << "" if has_decls
 
+          # Bind reads directly by identity. Two distinct address expressions
+          # keep distinct ports regardless of expression traversal order.
+          names = {}.compare_by_identity
+          indices = Hash.new(0)
+          memory_reads.each do |read|
+            key = read.memory.to_s
+            idx = indices[key]
+            indices[key] += 1
+            port = reads_per_mem[key] > 1 ? "read#{idx}" : "read"
+            names[read] = rom_read_wires.fetch([key, idx]) { "#{sanitize(key)}.#{port}.data" }
+          end
+
+          emitted_names.merge(mem_names).merge(rom_read_wires.values)
+          module_def.instances.each { |inst| emitted_names.add(sanitize(inst.name)) }
+          serial = 0
+          expressions.shared.each do |value|
+            begin
+              name = "_rhdl_expr_#{serial}"
+              serial += 1
+            end until emitted_names.add?(name)
+            lines << "    node #{name} = #{expr(value, names: names, output_regs: seq_output_targets)}"
+            names[value] = name
+          end
+
           # ROM combinational lookup logic
           rom_read_idx = Hash.new(0)
           memory_reads.each do |mr|
@@ -232,7 +257,7 @@ module RHDL
             mem = rom_memory_map[mem_key]
             idx = rom_read_idx[mem_key]
             wire_name = rom_read_wires[[mem_key, idx]]
-            addr_str = expr(mr.addr)
+            addr_str = expr(mr.addr, names: names)
             lookup_str = rom_lookup_expr(mem.initial_data, mem.width, mem.depth, addr_str)
             lines << "    connect #{wire_name}, #{lookup_str}"
             rom_read_idx[mem_key] += 1
@@ -253,7 +278,7 @@ module RHDL
             clk_signal = clock ? clock_expr(clock) : "_fake_clk"
             lines << "    connect #{mem_name}.#{read_port}.clk, #{clk_signal}"
             lines << "    connect #{mem_name}.#{read_port}.en, UInt<1>(1)"
-            lines << "    connect #{mem_name}.#{read_port}.addr, #{expr(mr.addr)}"
+            lines << "    connect #{mem_name}.#{read_port}.addr, #{expr(mr.addr, names: names)}"
             mem_read_index[mem_key] += 1
           end
 
@@ -275,9 +300,8 @@ module RHDL
           end
 
           # Continuous assignments - use memory read port data
-          mem_read_index = Hash.new(0)
           module_def.assigns.each do |assign|
-            lines << "    connect #{sanitize(assign.target)}, #{expr_with_mem_reads(assign.expr, memory_reads, mem_read_index, rom_read_wires: rom_read_wires)}"
+            lines << "    connect #{sanitize(assign.target)}, #{expr(assign.expr, names: names)}"
           end
 
           # Connect output ports to their internal registers
@@ -291,15 +315,13 @@ module RHDL
             if process.clocked
               process.statements.each do |stmt|
                 lines.concat(statement(stmt, indent: 4, output_regs: seq_output_targets,
-                                       memory_reads: memory_reads, mem_read_index: mem_read_index,
-                                       rom_read_wires: rom_read_wires))
+                                       names: names))
               end
             else
               # Combinational process - convert to assignments
               process.statements.each do |stmt|
                 lines.concat(statement(stmt, indent: 4, output_regs: Set.new,
-                                       memory_reads: memory_reads, mem_read_index: mem_read_index,
-                                       rom_read_wires: rom_read_wires))
+                                       names: names))
               end
             end
           end
@@ -318,10 +340,10 @@ module RHDL
             mem_width = mem&.width || 8
 
             lines << "    connect #{mem_name}.#{write_port}.clk, #{clock_expr(wp.clock)}"
-            lines << "    connect #{mem_name}.#{write_port}.en, #{expr(wp.enable)}"
-            lines << "    connect #{mem_name}.#{write_port}.addr, #{expr(wp.addr)}"
+            lines << "    connect #{mem_name}.#{write_port}.en, #{expr(wp.enable, names: names)}"
+            lines << "    connect #{mem_name}.#{write_port}.addr, #{expr(wp.addr, names: names)}"
             lines << "    connect #{mem_name}.#{write_port}.mask, UInt<#{mem_width}>(#{(1 << mem_width) - 1})"
-            lines << "    connect #{mem_name}.#{write_port}.data, #{expr(wp.data)}"
+            lines << "    connect #{mem_name}.#{write_port}.data, #{expr(wp.data, names: names)}"
             write_port_index[wp.memory] += 1
           end
 
@@ -335,7 +357,7 @@ module RHDL
 
             # Generate explicit connections
             instance.connections.each do |conn|
-              signal_str = conn.signal.is_a?(String) ? sanitize(conn.signal) : expr(conn.signal)
+              signal_str = conn.signal.is_a?(String) ? sanitize(conn.signal) : expr(conn.signal, names: names)
               inst_port = "#{sanitize(instance.name)}.#{sanitize(conn.port_name)}"
               # FIRRTL flow: input ports are sinks (connect TO them), output ports are sources (connect FROM them)
               if conn.direction == :out
@@ -378,130 +400,77 @@ module RHDL
           module_def.write_ports.first&.clock
         end
 
-        def collect_memory_reads(module_def)
-          reads = []
-          module_def.assigns.each do |assign|
-            collect_memory_reads_from_expr(assign.expr, reads)
+        # A verified SSA value may feed many operations. Count graph edges by
+        # object identity so each read gets one physical port and each shared
+        # computation can be emitted once, before its users.
+        class ExpressionIndex
+          attr_reader :signals, :reads, :shared
+
+          def initialize(mod)
+            @signals = Set.new
+            @reads = []
+            @uses = Hash.new(0).compare_by_identity
+            @order = []
+            mod.assigns.each { |assign| statement(assign) }
+            mod.processes.each { |process| process.statements.each { |stmt| statement(stmt) } }
+            mod.write_ports.each do |write|
+              [write.addr, write.data, write.enable].each { |value| visit(value) }
+            end
+            mod.instances.each do |instance|
+              instance.connections.each { |conn| visit(conn.signal) if conn.signal.is_a?(IR::Expr) }
+            end
+            @shared = @order.select { |value| @uses[value] > 1 }
           end
-          module_def.processes.each do |process|
-            process.statements.each do |stmt|
-              collect_memory_reads_from_stmt(stmt, reads)
+
+          private
+
+          def statement(stmt)
+            case stmt
+            when IR::Assign, IR::SeqAssign
+              @signals.add(stmt.target.to_s)
+              visit(stmt.expr)
+            when IR::If
+              visit(stmt.condition)
+              stmt.then_statements.each { |child| statement(child) }
+              stmt.else_statements.each { |child| statement(child) }
             end
           end
-          reads
+
+          def visit(value)
+            return if value.nil? || value.is_a?(IR::Literal)
+            return @signals.add(value.name.to_s) if value.is_a?(IR::Signal)
+
+            @uses[value] += 1
+            return if @uses[value] > 1
+
+            case value
+            when IR::MemoryRead
+              visit(value.addr)
+              # A ROM lookup uses its address in every word comparison.
+              @uses[value.addr] += 1
+              @reads << value
+              return
+            when IR::UnaryOp then visit(value.operand)
+            when IR::BinaryOp
+              visit(value.left)
+              visit(value.right)
+            when IR::Mux
+              visit(value.condition)
+              visit(value.when_true)
+              visit(value.when_false)
+            when IR::Slice then visit(value.base)
+            when IR::Resize then visit(value.expr)
+            when IR::Concat then value.parts.each { |part| visit(part) }
+            when IR::Case
+              visit(value.selector)
+              value.cases.each { |_, branch| visit(branch) }
+              visit(value.default)
+            end
+            @order << value
+          end
         end
 
-        def collect_memory_reads_from_expr(expr_node, reads)
-          case expr_node
-          when IR::MemoryRead
-            reads << expr_node
-          when IR::UnaryOp
-            collect_memory_reads_from_expr(expr_node.operand, reads)
-          when IR::BinaryOp
-            collect_memory_reads_from_expr(expr_node.left, reads)
-            collect_memory_reads_from_expr(expr_node.right, reads)
-          when IR::Mux
-            collect_memory_reads_from_expr(expr_node.condition, reads)
-            collect_memory_reads_from_expr(expr_node.when_true, reads)
-            collect_memory_reads_from_expr(expr_node.when_false, reads)
-          when IR::Concat
-            expr_node.parts.each { |p| collect_memory_reads_from_expr(p, reads) }
-          when IR::Slice
-            collect_memory_reads_from_expr(expr_node.base, reads)
-          when IR::Resize
-            collect_memory_reads_from_expr(expr_node.expr, reads)
-          when IR::Case
-            collect_memory_reads_from_expr(expr_node.selector, reads)
-            expr_node.cases.each { |_v, branch| collect_memory_reads_from_expr(branch, reads) }
-            collect_memory_reads_from_expr(expr_node.default, reads) if expr_node.default
-          end
-        end
-
-        def collect_memory_reads_from_stmt(stmt, reads)
-          case stmt
-          when IR::SeqAssign
-            collect_memory_reads_from_expr(stmt.expr, reads)
-          when IR::If
-            collect_memory_reads_from_expr(stmt.condition, reads)
-            stmt.then_statements.each { |s| collect_memory_reads_from_stmt(s, reads) }
-            stmt.else_statements.each { |s| collect_memory_reads_from_stmt(s, reads) }
-          end
-        end
-
-        def expr_with_mem_reads(expr_node, memory_reads, mem_read_index, output_regs: Set.new, rom_read_wires: {})
-          case expr_node
-          when IR::MemoryRead
-            mem_key = expr_node.memory.to_s
-            idx = mem_read_index[mem_key]
-            mem_read_index[mem_key] += 1
-            # ROM memories use pre-computed lookup wires
-            if rom_read_wires.key?([mem_key, idx])
-              rom_read_wires[[mem_key, idx]]
-            else
-              mem_name = sanitize(expr_node.memory)
-              read_count = memory_reads.count { |mr| mr.memory.to_s == mem_key }
-              read_port = read_count > 1 ? "read#{idx}" : "read"
-              "#{mem_name}.#{read_port}.data"
-            end
-          when IR::Signal
-            name = output_regs.include?(expr_node.name) ? "#{expr_node.name}_reg" : expr_node.name
-            sanitize(name)
-          when IR::Literal
-            literal(expr_node.value, expr_node.width)
-          when IR::UnaryOp
-            case expr_node.op
-            when :~, :!
-              "not(#{expr_with_mem_reads(expr_node.operand, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)})"
-            else
-              raise ArgumentError, "Unsupported unary op: #{expr_node.op}"
-            end
-          when IR::BinaryOp
-            left = expr_with_mem_reads(expr_node.left, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            right = expr_with_mem_reads(expr_node.right, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            right_stripped = nil
-            if %i[<< >>].include?(expr_node.op) && expr_node.right.is_a?(IR::Resize) && expr_node.right.width > expr_node.right.expr.width
-              right_stripped = expr_with_mem_reads(expr_node.right.expr, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            end
-            binary_op_str(expr_node.op, left, right, right_stripped: right_stripped)
-          when IR::Mux
-            cond = expr_with_mem_reads(expr_node.condition, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            when_true = expr_with_mem_reads(expr_node.when_true, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            when_false = expr_with_mem_reads(expr_node.when_false, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            "mux(#{cond}, #{when_true}, #{when_false})"
-          when IR::Concat
-            parts = expr_node.parts.map { |p| expr_with_mem_reads(p, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires) }
-            "cat(#{parts.join(', ')})"
-          when IR::Slice
-            base = expr_with_mem_reads(expr_node.base, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            high = [expr_node.range.begin, expr_node.range.end].max
-            low = [expr_node.range.begin, expr_node.range.end].min
-            "bits(#{base}, #{high}, #{low})"
-          when IR::Resize
-            inner = expr_with_mem_reads(expr_node.expr, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            target_width = expr_node.width
-            source_width = expr_node.expr.width
-            if target_width == source_width
-              inner
-            elsif target_width > source_width
-              "pad(#{inner}, #{target_width})"
-            else
-              "bits(#{inner}, #{target_width - 1}, 0)"
-            end
-          when IR::Case
-            selector = expr_with_mem_reads(expr_node.selector, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)
-            default_expr = expr_node.default ? expr_with_mem_reads(expr_node.default, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires) : literal(0, expr_node.width)
-            result = default_expr
-            expr_node.cases.reverse_each do |values, branch|
-              values.each do |v|
-                cond = "eq(#{selector}, #{literal(v, expr_node.selector.width)})"
-                result = "mux(#{cond}, #{expr_with_mem_reads(branch, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)}, #{result})"
-              end
-            end
-            result
-          else
-            raise ArgumentError, "Unsupported FIRRTL expression: #{expr_node.inspect}"
-          end
-        end
+        private_constant :ExpressionIndex
 
         def binary_op_str(op, left, right, right_stripped: nil)
           case op
@@ -554,58 +523,6 @@ module RHDL
           end
         end
 
-        # Collect all signal names referenced in expressions throughout the module
-        def collect_all_signal_refs(module_def)
-          refs = Set.new
-          module_def.assigns.each do |a|
-            refs.add(a.target.to_s)
-            collect_expr_signal_refs(a.expr, refs)
-          end
-          module_def.processes.each do |p|
-            p.statements.each { |s| collect_stmt_signal_refs(s, refs) }
-          end
-          module_def.write_ports.each do |wp|
-            collect_expr_signal_refs(wp.enable, refs)
-            collect_expr_signal_refs(wp.addr, refs)
-            collect_expr_signal_refs(wp.data, refs)
-          end
-          refs
-        end
-
-        def collect_expr_signal_refs(expr_node, refs)
-          case expr_node
-          when IR::Signal then refs.add(expr_node.name.to_s)
-          when IR::UnaryOp then collect_expr_signal_refs(expr_node.operand, refs)
-          when IR::BinaryOp
-            collect_expr_signal_refs(expr_node.left, refs)
-            collect_expr_signal_refs(expr_node.right, refs)
-          when IR::Mux
-            collect_expr_signal_refs(expr_node.condition, refs)
-            collect_expr_signal_refs(expr_node.when_true, refs)
-            collect_expr_signal_refs(expr_node.when_false, refs)
-          when IR::MemoryRead then collect_expr_signal_refs(expr_node.addr, refs)
-          when IR::Slice then collect_expr_signal_refs(expr_node.base, refs)
-          when IR::Resize then collect_expr_signal_refs(expr_node.expr, refs)
-          when IR::Concat then expr_node.parts.each { |p| collect_expr_signal_refs(p, refs) }
-          when IR::Case
-            collect_expr_signal_refs(expr_node.selector, refs)
-            expr_node.cases.each { |_v, b| collect_expr_signal_refs(b, refs) }
-            collect_expr_signal_refs(expr_node.default, refs) if expr_node.default
-          end
-        end
-
-        def collect_stmt_signal_refs(stmt, refs)
-          case stmt
-          when IR::SeqAssign
-            refs.add(stmt.target.to_s)
-            collect_expr_signal_refs(stmt.expr, refs)
-          when IR::If
-            collect_expr_signal_refs(stmt.condition, refs)
-            stmt.then_statements.each { |s| collect_stmt_signal_refs(s, refs) }
-            stmt.else_statements.each { |s| collect_stmt_signal_refs(s, refs) }
-          end
-        end
-
         def find_clock_for_reg(module_def, reg_name)
           module_def.processes.each do |process|
             return process.clock if process.clocked && process.clock
@@ -644,7 +561,7 @@ module RHDL
           "UInt<#{width}>"
         end
 
-        def statement(stmt, indent:, output_regs: Set.new, memory_reads: [], mem_read_index: Hash.new(0), rom_read_wires: {})
+        def statement(stmt, indent:, output_regs: Set.new, names: {})
           pad = " " * indent
 
           if memory_write_statement?(stmt)
@@ -655,14 +572,14 @@ module RHDL
           when IR::SeqAssign
             # Rewrite target to use internal register if it's an output
             target = output_regs.include?(stmt.target) ? "#{stmt.target}_reg" : stmt.target
-            ["#{pad}connect #{sanitize(target)}, #{expr_with_mem_reads(stmt.expr, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)}"]
+            ["#{pad}connect #{sanitize(target)}, #{expr(stmt.expr, output_regs: output_regs, names: names)}"]
           when IR::If
             lines = []
-            lines << "#{pad}when #{expr_with_mem_reads(stmt.condition, memory_reads, mem_read_index, output_regs: output_regs, rom_read_wires: rom_read_wires)}:"
-            stmt.then_statements.each { |s| lines.concat(statement(s, indent: indent + 2, output_regs: output_regs, memory_reads: memory_reads, mem_read_index: mem_read_index, rom_read_wires: rom_read_wires)) }
+            lines << "#{pad}when #{expr(stmt.condition, output_regs: output_regs, names: names)}:"
+            stmt.then_statements.each { |s| lines.concat(statement(s, indent: indent + 2, output_regs: output_regs, names: names)) }
             unless stmt.else_statements.empty?
               lines << "#{pad}else:"
-              stmt.else_statements.each { |s| lines.concat(statement(s, indent: indent + 2, output_regs: output_regs, memory_reads: memory_reads, mem_read_index: mem_read_index, rom_read_wires: rom_read_wires)) }
+              stmt.else_statements.each { |s| lines.concat(statement(s, indent: indent + 2, output_regs: output_regs, names: names)) }
             end
             lines
           else
@@ -676,7 +593,9 @@ module RHDL
           stmt.is_a?(IR.const_get(:MemoryWrite))
         end
 
-        def expr(expr_node, output_regs: Set.new)
+        def expr(expr_node, output_regs: Set.new, names: {})
+          return names[expr_node] if names.key?(expr_node)
+
           case expr_node
           when IR::Signal
             # Use internal register for sequential reads of outputs
@@ -685,42 +604,42 @@ module RHDL
           when IR::Literal
             literal(expr_node.value, expr_node.width)
           when IR::UnaryOp
-            unary_expr(expr_node, output_regs: output_regs)
+            unary_expr(expr_node, output_regs: output_regs, names: names)
           when IR::BinaryOp
-            binary_expr(expr_node, output_regs: output_regs)
+            binary_expr(expr_node, output_regs: output_regs, names: names)
           when IR::Mux
-            "mux(#{expr(expr_node.condition, output_regs: output_regs)}, #{expr(expr_node.when_true, output_regs: output_regs)}, #{expr(expr_node.when_false, output_regs: output_regs)})"
+            "mux(#{expr(expr_node.condition, output_regs: output_regs, names: names)}, #{expr(expr_node.when_true, output_regs: output_regs, names: names)}, #{expr(expr_node.when_false, output_regs: output_regs, names: names)})"
           when IR::Concat
-            "cat(#{expr_node.parts.map { |p| expr(p, output_regs: output_regs) }.join(', ')})"
+            "cat(#{expr_node.parts.map { |p| expr(p, output_regs: output_regs, names: names) }.join(', ')})"
           when IR::Slice
-            slice_expr(expr_node, output_regs: output_regs)
+            slice_expr(expr_node, output_regs: output_regs, names: names)
           when IR::Resize
-            resize_expr(expr_node, output_regs: output_regs)
+            resize_expr(expr_node, output_regs: output_regs, names: names)
           when IR::Case
-            case_expr(expr_node, output_regs: output_regs)
+            case_expr(expr_node, output_regs: output_regs, names: names)
           when IR::MemoryRead
-            "#{sanitize(expr_node.memory)}[#{expr(expr_node.addr, output_regs: output_regs)}]"
+            "#{sanitize(expr_node.memory)}[#{expr(expr_node.addr, output_regs: output_regs, names: names)}]"
           else
             raise ArgumentError, "Unsupported FIRRTL expression: #{expr_node.inspect}"
           end
         end
 
-        def unary_expr(node, output_regs: Set.new)
+        def unary_expr(node, output_regs: Set.new, names: {})
           case node.op
           when :~
-            "not(#{expr(node.operand, output_regs: output_regs)})"
+            "not(#{expr(node.operand, output_regs: output_regs, names: names)})"
           when :!
-            "not(#{expr(node.operand, output_regs: output_regs)})"
+            "not(#{expr(node.operand, output_regs: output_regs, names: names)})"
           else
             raise ArgumentError, "Unsupported unary op: #{node.op}"
           end
         end
 
-        def binary_expr(node, output_regs: Set.new)
-          left = expr(node.left, output_regs: output_regs)
-          right = expr(node.right, output_regs: output_regs)
+        def binary_expr(node, output_regs: Set.new, names: {})
+          left = expr(node.left, output_regs: output_regs, names: names)
+          right = expr(node.right, output_regs: output_regs, names: names)
 
-          shift = strip_shift_resize(right, node.right, output_regs: output_regs) if [:<<, :>>, :'>>>'].include?(node.op)
+          shift = strip_shift_resize(right, node.right, output_regs: output_regs, names: names) if [:<<, :>>, :'>>>'].include?(node.op)
           binary_op_str(node.op, left, right, right_stripped: shift)
         end
 
@@ -728,24 +647,24 @@ module RHDL
         # (result_width = left_width + 2^shift_width - 1). If the shift amount was
         # padded (Resize) to match the left operand, strip the Resize and use the
         # original narrower width to avoid exceeding firtool's width limits.
-        def strip_shift_resize(firrtl_expr, ir_node, output_regs: Set.new)
+        def strip_shift_resize(firrtl_expr, ir_node, output_regs: Set.new, names: {})
           if ir_node.is_a?(IR::Resize) && ir_node.width > ir_node.expr.width
-            expr(ir_node.expr, output_regs: output_regs)
+            expr(ir_node.expr, output_regs: output_regs, names: names)
           else
             firrtl_expr
           end
         end
 
-        def slice_expr(node, output_regs: Set.new)
-          base = expr(node.base, output_regs: output_regs)
+        def slice_expr(node, output_regs: Set.new, names: {})
+          base = expr(node.base, output_regs: output_regs, names: names)
           high = [node.range.begin, node.range.end].max
           low = [node.range.begin, node.range.end].min
 
           "bits(#{base}, #{high}, #{low})"
         end
 
-        def resize_expr(node, output_regs: Set.new)
-          inner = expr(node.expr, output_regs: output_regs)
+        def resize_expr(node, output_regs: Set.new, names: {})
+          inner = expr(node.expr, output_regs: output_regs, names: names)
           target_width = node.width
           source_width = node.expr.width
 
@@ -758,16 +677,16 @@ module RHDL
           end
         end
 
-        def case_expr(node, output_regs: Set.new)
+        def case_expr(node, output_regs: Set.new, names: {})
           # Convert case to nested mux
-          selector = expr(node.selector, output_regs: output_regs)
-          default_expr = node.default ? expr(node.default, output_regs: output_regs) : literal(0, node.width)
+          selector = expr(node.selector, output_regs: output_regs, names: names)
+          default_expr = node.default ? expr(node.default, output_regs: output_regs, names: names) : literal(0, node.width)
 
           result = default_expr
           node.cases.reverse_each do |values, branch|
             values.each do |v|
               cond = "eq(#{selector}, #{literal(v, node.selector.width)})"
-              result = "mux(#{cond}, #{expr(branch, output_regs: output_regs)}, #{result})"
+              result = "mux(#{cond}, #{expr(branch, output_regs: output_regs, names: names)}, #{result})"
             end
           end
           result
