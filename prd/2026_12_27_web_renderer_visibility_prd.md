@@ -80,6 +80,12 @@ This work complements the separate simulator worker plan in
   **Green** Keep all requested signal samples, draw each visible panel
   once and redraw the legend only on first use, theme or size changes.
   Exit when the clock, visibility, WebGL and control tests pass.
+- [x] 12. Keep the schematic usable after a drawing worker fails.
+  **Red** Block worker construction, then simulate a worker failure after
+  transferring the canvas. Check whether zoom and wire drawing still work.
+  **Green** Retain a usable page canvas or rebuild it once on failure.
+  Ignore stale errors and avoid starting hidden views. Exit when the worker
+  client tests and the Chromium WebGL, zoom and visibility checks pass.
 
 ## Results
 
@@ -206,6 +212,17 @@ the level entering the plot. The Apple II browser test recorded 7,822
 strokes for 11 signals over 15 refreshes before the fix. It now requires
 at most 345, including the axis and grid lines. These counts measure
 rendering work. They do not measure the simulator's clock rate.
+
+### Drawing worker failures
+
+Blocking worker construction left the page with a transferred canvas.
+Letting the worker start but failing context creation also left the
+diagram blank. In Chromium, neither zoom button produced a wire draw.
+The client now tries worker construction before giving up the canvas.
+After a transfer failure, the active graph can rebuild on the page
+using a fresh canvas. Three unit tests cover both cases, failed posts
+and stale replies. Chromium passed the WebGL test with the injected
+failure, the normal zoom and pan test and the panel visibility test.
 
 ## Acceptance criteria
 

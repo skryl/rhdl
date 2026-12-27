@@ -45,6 +45,16 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
   page.setDefaultTimeout(120000);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  // A rendering worker can load successfully and then fail to get a
+  // context on the transferred canvas. The page must recover a usable one.
+  let attempts = 0;
+  await page.route('**/schematic_render_worker.js', route => {
+    attempts++;
+    return route.fulfill({
+      contentType: 'application/javascript',
+      body: "self.onmessage = () => self.postMessage({ type: 'error', error: 'context unavailable' });"
+    });
+  });
 
   await page.addInitScript(() => {
     const probe: WireProbe = {
@@ -76,9 +86,6 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
       return;
     }
 
-    // This probe wraps HTMLCanvasElement. Exercise the main-thread WebGL
-    // implementation even on browsers that normally use OffscreenCanvas.
-    Object.defineProperty(proto, 'transferControlToOffscreen', { value: undefined });
     const originalGetContext = proto.getContext;
     proto.getContext = function patchedGetContext(this: HTMLCanvasElement, type: unknown, ...args: unknown[]) {
       const context = Reflect.apply(
@@ -147,11 +154,14 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
     if (!renderList || !Array.isArray(renderList.wires) || renderList.wires.length === 0) {
       return false;
     }
-    return state?.components?.graphRenderBackend === 'webgl';
+    // The provisional graph can report WebGL before the worker answers.
+    const probe = (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!;
+    return state?.components?.graphRenderBackend === 'webgl' && probe.lineDrawCalls > 0;
   }, null, { timeout: 120000 });
 
   await page.click('#componentGraphZoomInBtn');
   await page.click('#componentGraphZoomOutBtn');
+  assert.equal(attempts, 1, 'must try the rendering worker once');
   const countLegends = () => page.evaluate(() =>
     (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!.legendPaints);
   const beforeTheme = await countLegends();
@@ -181,6 +191,7 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
     };
   });
 
+  assert.equal(attempts, 1, 'rebuilding after a theme change must not retry the failed worker');
   assert.equal(probeState.backend, 'webgl', 'probe should run in webgl mode');
   assert.ok(probeState.wireCount > 0, 'schematic should include wire elements');
   assert.ok(probeState.wrappedContexts > 0, 'probe should wrap at least one WebGL context');

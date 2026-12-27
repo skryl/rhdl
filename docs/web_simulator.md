@@ -539,8 +539,8 @@ flowchart LR
     Page -->|controls and accepted state| GB
     GB -->|hardware checkpoint and LCD| Page
     Page -->|visible panel only| Render["Display, debugger and waveforms"]
-    Page -->|layout requests| Graph["Schematic layout worker"]
-    Graph --> Render
+    Page -->|geometry and wire activity| Graph["Schematic drawing worker"]
+    Graph --> Canvas["Schematic canvas"]
 ```
 
 The [shared transport](../web/app/components/sim/runtime/simulation_worker.ts)
@@ -633,8 +633,12 @@ computed positions back onto the schematic primitives (symbols, pins, nets, wire
 **Rendering** uses a dedicated drawing worker where OffscreenCanvas is
 available. WebGL 2 draws all routed wire segments in one instanced pass
 and the symbols, nets and pins in another. The Canvas 2D fallback uses
-the same `RenderList` and theme palette. The [WebGL browser test](../web/test/integration/schematic_webgl_wires.test.ts)
-also exercises the main-thread renderer, zoom controls and legend.
+the same `RenderList` and theme palette. If the browser blocks the drawing
+worker, the page draws the schematic itself. If the worker loses a canvas
+after transfer, the page creates a fresh one when the tab is visible.
+This keeps the active simulation in its own worker.
+The [WebGL browser test](../web/test/integration/schematic_webgl_wires.test.ts)
+exercises this recovery, the zoom controls and the legend.
 
 **Interaction** checks pins first, then nets and component symbols.
 A click selects a component or highlights a signal. A double-click drills down

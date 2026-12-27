@@ -18,6 +18,7 @@ interface CreateSchematicRenderWorkerClientOptions {
   documentRef?: Document;
   globalRef?: typeof globalThis;
   onBackend?: (backend: string) => void;
+  onFailure: () => void;
 }
 
 function resolveScriptUrl(
@@ -47,7 +48,8 @@ export function createSchematicRenderWorkerClient({
   workerScriptUrl = DEFAULT_SCHEMATIC_RENDER_WORKER_PATH,
   documentRef = globalThis.document,
   globalRef = globalThis,
-  onBackend
+  onBackend,
+  onFailure
 }: CreateSchematicRenderWorkerClientOptions): SchematicRenderWorkerClient | null {
   const WorkerCtor = globalRef?.Worker;
   if (!canvas || typeof WorkerCtor !== 'function') {
@@ -57,53 +59,60 @@ export function createSchematicRenderWorkerClient({
     return null;
   }
 
-  let worker: Worker | null = null;
-  let disposed = false;
-
-  const absoluteWorkerScriptUrl = resolveScriptUrl(workerScriptUrl, { documentRef, globalRef });
-
+  let worker: Worker | undefined;
+  let offscreen: OffscreenCanvas;
   try {
-    const offscreen = canvas.transferControlToOffscreen();
-    worker = new WorkerCtor(absoluteWorkerScriptUrl, { type: 'module' });
-
-    worker.onmessage = (event: MessageEvent) => {
-      if (disposed) {
-        return;
-      }
-      const message = event?.data;
-      if (!message || typeof message !== 'object') {
-        return;
-      }
-      if (message.type === 'ready' && typeof onBackend === 'function') {
-        onBackend(String(message.backend || ''));
-      }
-    };
-
-    worker.postMessage({
-      type: 'init',
-      canvas: offscreen,
-      width: toPositiveInt(canvas.width, 800),
-      height: toPositiveInt(canvas.height, 600)
-    }, [offscreen as unknown as Transferable]);
-  } catch (_err: unknown) {
-    try {
-      worker?.terminate();
-    } catch (_innerErr: unknown) {
-      // Best-effort teardown.
-    }
+    // A browser policy may block construction. Keep the original canvas
+    // available for local rendering until we know we have a worker.
+    worker = new WorkerCtor(resolveScriptUrl(workerScriptUrl, { documentRef, globalRef }), { type: 'module' });
+    offscreen = canvas.transferControlToOffscreen();
+  } catch {
+    worker?.terminate();
     return null;
   }
 
-  function postMessage(message: unknown): void {
-    if (disposed || !worker) {
-      return;
-    }
+  function destroy() {
+    if (!worker) return;
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    worker.terminate();
+    worker = undefined;
+  }
+
+  function fail() {
+    if (!worker) return;
+    destroy();
+    // Transfer is irreversible. Even a synchronous post failure needs
+    // a fresh canvas after the current build or render call returns.
+    queueMicrotask(onFailure);
+  }
+
+  worker.onmessage = ({ data }) => {
+    if (!worker) return;
+    if (data?.type === 'error') fail();
+    else if (data?.type === 'ready') onBackend?.(String(data.backend || ''));
+  };
+  worker.onerror = event => {
+    event.preventDefault();
+    fail();
+  };
+  worker.onmessageerror = fail;
+
+  function postMessage(message: unknown, transfer?: Transferable[]): void {
     try {
-      worker.postMessage(message);
-    } catch (_err: unknown) {
-      // Ignore worker post failures.
+      worker?.postMessage(message, { transfer });
+    } catch {
+      fail();
     }
   }
+
+  postMessage({
+    type: 'init',
+    canvas: offscreen,
+    width: toPositiveInt(canvas.width, 800),
+    height: toPositiveInt(canvas.height, 600)
+  }, [offscreen]);
 
   return {
     render(renderList: RenderList, viewport: GraphViewport, palette: ThemePalette): void {
@@ -121,23 +130,6 @@ export function createSchematicRenderWorkerClient({
         height: toPositiveInt(pixelHeight, 1)
       });
     },
-    destroy(): void {
-      if (disposed) {
-        return;
-      }
-      disposed = true;
-      postMessage({ type: 'dispose' });
-      try {
-        if (worker) {
-          worker.onmessage = null;
-          worker.onerror = null;
-          worker.onmessageerror = null;
-          worker.terminate();
-        }
-      } catch (_err: unknown) {
-        // Ignore termination failures.
-      }
-      worker = null;
-    }
+    destroy
   };
 }

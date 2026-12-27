@@ -159,6 +159,7 @@ export function createExplorerGraphRuntimeService({
   let viewport: GraphViewport = { ...DEFAULT_GRAPH_VIEWPORT };
   let graphBuildVersion = 0;
   let graphBuildInFlight: InFlightGraphBuild | null = null;
+  let renderWorkerFailed = false;
 
   function toCssPixelSize(value: unknown, fallback: number): number {
     const numeric = Number(value);
@@ -398,10 +399,16 @@ export function createExplorerGraphRuntimeService({
       let legendCtx: CanvasRenderingContext2D | null = null;
       let showLegendOverlay = false;
 
-      const workerRenderer = createSchematicRenderWorkerClient({
+      const workerRenderer = renderWorkerFailed ? null : createSchematicRenderWorkerClient({
         canvas,
         documentRef: globalThis.document,
         globalRef: globalThis,
+        onFailure: () => {
+          if (token !== graphBuildVersion) return;
+          renderWorkerFailed = true;
+          destroyComponentGraph();
+          if (state.activeTab === 'componentGraphTab') rerender();
+        },
         onBackend: (backend) => {
           if (backend !== 'webgl' && backend !== 'canvas2d') {
             return;
