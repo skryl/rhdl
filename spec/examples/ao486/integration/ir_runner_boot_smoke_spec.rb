@@ -27,6 +27,41 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
   let(:freedos_path) { File.join(described_class::BIN_ROOT, 'fdboot.img') }
 
+  it 'regenerates the native CPU payload from the raised hierarchy' do
+    input = <<~MLIR
+      hw.module @ao486(in %a: i8, in %b: i8, out y: i1) {
+        %zero = hw.constant 0 : i8
+        %copy = comb.or %a, %zero : i8
+        %source_only_name = comb.icmp bin sge %copy, %b : i8
+        hw.output %source_only_name : i1
+      }
+    MLIR
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'cpu.mlir')
+      File.write(path, input)
+      result = double(normalized_core_mlir_path: path)
+      allow(RHDL::Examples::AO486::RuntimeDesign).to receive(:import).and_return(result)
+      allow(described_class).to receive(:runtime_cache).and_return({})
+
+      raised = RHDL::Codegen.raise_circt_components(input, namespace: Module.new, strict: true)
+      component = raised.components.fetch('ao486')
+      expected = component.to_mlir_hierarchy(top_name: 'ao486', fresh: true)
+      expect(expected).not_to include('source_only_name')
+      expect(expected).to include('hw.constant')
+      expect(described_class).to receive(:optimize_runtime_mlir).with(expected).and_call_original
+      bundle = described_class.runtime_bundle(backend: :compile)
+      expect(bundle.fetch(:input_format)).to eq(:mlir)
+      payload = bundle.fetch(:ir_payload)
+      expect(payload).to include('hw.module @ao486', 'comb.icmp')
+      expect(payload).not_to include('hw.constant')
+    end
+  end
+
+  it 'reports a failed CPU optimization instead of using a different artifact' do
+    expect { described_class.send(:optimize_runtime_mlir, 'invalid operation') }
+      .to raise_error(ArgumentError, /AO486.*circt-opt.*error/m)
+  end
+
   it 'rejects unsupported operations before running a raised AO486 design' do
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'cpu.mlir')

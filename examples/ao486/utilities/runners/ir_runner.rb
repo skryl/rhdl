@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'open3'
 require 'tmpdir'
 require 'thread'
 
@@ -165,6 +166,19 @@ module RHDL
             @mutex ||= Mutex.new
           end
 
+          def optimize_runtime_mlir(mlir)
+            # Re-elaborating the tree expands common address and decode
+            # expressions. Merging them exposes further folds in this CPU.
+            tool = RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
+            passes = %w[--canonicalize --cse --canonicalize --cse]
+            output, error, status = Open3.capture3(tool, '--mlir-disable-threading', *passes, stdin_data: mlir)
+            unless status.success? && !output.empty?
+              raise ArgumentError, "AO486 circt-opt failed: #{error.strip}"
+            end
+
+            output
+          end
+
           def build_runtime_bundle(backend:)
             import_result = RuntimeDesign.import
             cleaned_mlir = File.read(import_result.normalized_core_mlir_path)
@@ -179,13 +193,12 @@ module RHDL
             component = component_result.components.fetch('ao486') do
               raise "Raised AO486 component set did not define top component 'ao486'"
             end
-            regenerated_mlir = component.to_mlir_hierarchy(
-              top_name: 'ao486',
-              core_mlir_path: import_result.normalized_core_mlir_path
-            )
+            # Keep Verilator and Arcilator on the normalized source. The
+            # native runner must exercise the Ruby hierarchy and MLIR emitter.
+            regenerated_mlir = component.to_mlir_hierarchy(top_name: 'ao486', fresh: true)
             {
               backend: backend,
-              ir_payload: regenerated_mlir,
+              ir_payload: optimize_runtime_mlir(regenerated_mlir),
               input_format: :mlir,
               import_result: import_result
             }

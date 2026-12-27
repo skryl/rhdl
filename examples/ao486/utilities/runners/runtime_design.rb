@@ -7,8 +7,9 @@ require_relative '../import/cpu_importer'
 module RHDL
   module Examples
     module AO486
-      # Import one complete CPU per process. Verilator consumes its firtool
-      # output, and the native IR and Arcilator paths use the same core MLIR.
+      # Import one complete CPU per process. Arcilator uses its normalized
+      # MLIR, Verilator the firtool output, and the native runner a fresh
+      # elaboration of the Ruby components raised from the same MLIR.
       module RuntimeDesign
         @lock = Mutex.new
 
