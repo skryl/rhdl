@@ -269,6 +269,32 @@ std::vector<MlirOperation> modules(MlirOperation root) {
   return result;
 }
 
+// Parse a generated wrapper against declarations in its own symbol table.
+// Link only the definition to the original module, retaining file attributes,
+// source locations, unrelated roots and the actual imported implementations.
+void linkWrapper(MlirModule target, const string &source) {
+  auto ctx = mlirOperationGetContext(mlirModuleGetOperation(target));
+  auto package = mlirModuleCreateParse(ctx, stringRef(source));
+  if (mlirModuleIsNull(package))
+    throw std::runtime_error("Unable to verify generated wrapper");
+  MlirOperation found{nullptr};
+  for (auto op : modules(mlirModuleGetOperation(package))) {
+    if (kind(op) != "hw.module")
+      continue;
+    if (!mlirOperationIsNull(found)) {
+      mlirModuleDestroy(package);
+      throw std::runtime_error("Multiple wrapper definitions");
+    }
+    found = op;
+  }
+  if (mlirOperationIsNull(found)) {
+    mlirModuleDestroy(package);
+    throw std::runtime_error("Missing wrapper definition");
+  }
+  mlirBlockAppendOwnedOperation(mlirModuleGetBody(target), mlirOperationClone(found));
+  mlirModuleDestroy(package);
+}
+
 void inspect(MlirOperation root) {
   auto list = modules(root);
   field("RHDL-CAPI-4");
@@ -322,6 +348,16 @@ int main(int argc, char **argv) {
     mlirDialectHandleLoadDialect(d, ctx);
 
   string source(std::istreambuf_iterator<char>(std::cin), {});
+  string wrapper;
+  if (string(argv[1]) == "link-wrapper") {
+    if (argc != 3)
+      return 2;
+    auto length = std::stoull(argv[2]);
+    if (!length || length >= source.size())
+      return 2;
+    wrapper = source.substr(length);
+    source.resize(length);
+  }
   auto mod = mlirModuleCreateParse(ctx, stringRef(source));
   int status = 0;
   try {
@@ -330,7 +366,10 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
-    else if (string(argv[1]) == "resolve-signals")
+    else if (string(argv[1]) == "link-wrapper") {
+      linkWrapper(mod, wrapper);
+      project(root, 0, argv);
+    } else if (string(argv[1]) == "resolve-signals")
       resolveSignals(root, argc - 2, argv + 2);
     else if (string(argv[1]) == "synth-input")
       project(root, argc - 2, argv + 2, true);

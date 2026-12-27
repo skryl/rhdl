@@ -73,6 +73,10 @@ module RHDL
           run('resolve-signals', input.bytecode, *wired_or).force_encoding(Encoding::UTF_8).freeze
         end
 
+        def link_wrapper(bytecode, wrapper)
+          run('link-wrapper', bytecode + wrapper.b, bytecode.bytesize.to_s).force_encoding(Encoding::UTF_8).freeze
+        end
+
         def project(bytecode, names = [])
           run('project', bytecode, *names).force_encoding(Encoding::UTF_8).freeze
         end

@@ -74,11 +74,15 @@ module RHDL
             @processes = mod.processes + mod.sync_read_ports.map { |port| clocked_memory_read(port) }
           end
 
+          def declaration
+            header('hw.module.extern')
+          end
+
           def emit
             build_assign_map
             build_memory_map
             reserve_instance_outputs
-            emit_header
+            @lines << "#{header('hw.module')} {"
             emit_memories
             emit_reg_processes
             emit_instances
@@ -187,14 +191,14 @@ module RHDL
             end
           end
 
-          def emit_header
+          def header(kind)
             ports = @mod.ports.map do |port|
               direction = port.direction.to_s == 'out' ? 'out' : 'in'
               name = direction == 'out' ? sanitize(port.name) : "%#{sanitize(port.name)}"
               "#{direction} #{name}: #{iwidth(port.width)}"
             end
             module_params = module_params_suffix(@mod.parameters || {})
-            @lines << "hw.module @#{sanitize(@mod.name)}#{module_params}(#{ports.join(', ')}) {"
+            "#{kind} @#{sanitize(@mod.name)}#{module_params}(#{ports.join(', ')})"
           end
 
           def seed_known_widths

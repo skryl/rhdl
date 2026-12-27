@@ -10,6 +10,41 @@ module RHDL
       class ImportResult
         attr_reader :modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
 
+        # All executable data comes from the verified operation graph. The
+        # human-readable report also records offsets in the original input.
+        def self.from_design(design)
+          counts = Hash.new(0)
+          design.definitions.each_value do |definition|
+            counts[definition.kind] += 1
+            definition.operations.each { |op| counts[op.name] += 1 }
+          end
+          spans = report_spans(design.mlir)
+          new(modules: design.typed_modules, module_spans: spans, op_census: counts)
+        rescue TypedView::Unsupported => error
+          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.typed_view')
+          new(modules: [], diagnostics: [diagnostic], module_spans: spans, op_census: counts)
+        end
+
+        # This optional decoration is used only by CLI reports. A different
+        # assembly layout, or absent positions, cannot change a hardware view.
+        def self.report_spans(source)
+          result = {}
+          active = nil
+          source.each_line.with_index(1) do |line, index|
+            if (match = line.match(/\A(\s*)hw\.module\s+(?:private\s+)?@([\w.$-]+)/))
+              active = match
+              result[match[2]] = { start_line: index, end_line: nil }
+            end
+            next unless active
+            next unless line.start_with?(active[1] + '}') || (active == match && line.include?('hw.output') && line.include?('}'))
+
+            result[active[2]][:end_line] = index
+            active = nil
+          end
+          result
+        end
+        private_class_method :report_spans
+
         def initialize(modules:, diagnostics: [], module_spans: {}, op_census: {}, module_diagnostics: {})
           @modules = modules
           @diagnostics = diagnostics
@@ -77,6 +112,24 @@ module RHDL
             @element_width = element_width
             super(width: element_width.to_i)
           end
+        end
+
+        # Compatibility for partial CLI output. Older libraries can omit
+        # declarations, request a missing top, or contain independent roots.
+        # These reports never supply an executable Design. A real verifier
+        # error on a complete design must still be reported to the caller.
+        def partial_report(text, error:, strict:, top:, extern_modules:)
+          raise error if text.b.start_with?("ML\xefR".b)
+
+          result = from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
+          return result if error.message.match?(/Expected a single top|Unknown CIRCT top/)
+          return result if result.diagnostics.any? { |diag| diag.op == 'import.closure' }
+
+          names = result.modules.map { |mod| mod.name.to_s }
+          unresolved = result.modules.flat_map(&:instances).map { |inst| inst.module_name.to_s } - names
+          return result if unresolved.any? && (unresolved - extern_modules.map(&:to_s)).empty?
+
+          raise error
         end
 
         def from_mlir(text, strict: false, top: nil, extern_modules: [], resolve_forward_refs: true,

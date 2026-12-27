@@ -210,7 +210,7 @@ module RHDL
             )
           end
           emit_diagnostics(import_result.diagnostics)
-          top_name ||= design&.top&.name
+          top_name ||= design&.top_name
 
           runtime_json_path = emit_runtime_json_artifact!(
             design: design,
@@ -512,9 +512,7 @@ module RHDL
           return nil unless options[:emit_runtime_json]
           return nil unless design
 
-          # Explicit compatibility exports use the public projection of the
-          # same verified artifact, independent of how Ruby was raised.
-          design = RHDL::Codegen::CIRCT::Design.from_mlir(design.mlir, top: design.top_name)
+          # Export the same verified artifact used by the raising report.
           resolved_top = design.top_name
           runtime_json_path =
             if mixed_mode
