@@ -81,6 +81,26 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
       end
     end
 
+    it 'includes a bounded compiler diagnostic when make fails on a disposable worker' do
+      Dir.mktmpdir('rhdl_failed_make') do |dir|
+        builder = described_class.new(backend: :verilator, build_dir: dir, library_basename: 'cpu',
+                                      top_module: 'cpu', verilator_prefix: 'Vcpu')
+        allow(builder).to receive(:system) do |*args, **options|
+          next true if args.first == 'verilator'
+
+          expect(args).to include('make')
+          options.fetch(:err).write("old output\n" * 1200 + "fatal error compiling Vcpu.cpp\n")
+          false
+        end
+        expect do
+          builder.compile_backend(verilog_file: 'cpu.v', wrapper_file: 'wrapper.cpp')
+        end.to raise_error(RuntimeError, /Verilator make failed/) do |error|
+          expect(error.message).to include('fatal error compiling Vcpu.cpp')
+          expect(error.message.bytesize).to be < 1024
+        end
+      end
+    end
+
     [true, false].each do |success|
       it "preserves the published library throughout a #{success ? 'successful' : 'failed'} rebuild" do
         Dir.mktmpdir('rhdl_publish') do |dir|

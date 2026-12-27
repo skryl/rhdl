@@ -259,7 +259,9 @@ module RHDL
         end
 
         def object_compiler
-          command_available?('clang') ? 'clang' : 'llc'
+          # The CIRCT release ships llc matching the LLVM IR emitted by
+          # Arcilator. A system clang may predate its function attributes.
+          command_available?('llc') ? 'llc' : 'clang'
         end
 
         def linker

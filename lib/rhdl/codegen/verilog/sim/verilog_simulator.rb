@@ -187,17 +187,26 @@ module RHDL
 
           File.open(log_file, 'w') do |log|
             result = system(*verilate_cmd, chdir: verilog_dir, out: log, err: log)
-            raise "Verilator compilation failed. See #{log_file} for details." unless result
+            raise_build_error('Verilator compilation', log) unless result
 
             # Optimize evaluation and runtime code. Verilator puts symbol
             # tables and one-time initialization in its separate slow group.
             optimizations = cflags.match?(/(?:^|\s)-O/) ? [] : %w[OPT_FAST=-O3 OPT_GLOBAL=-O3 OPT_SLOW=-O0]
             result = system({ 'MAKEFLAGS' => '-j1' }, 'make', '-j1', '-f', makefile_name,
                             "CXX=#{cxx}", *optimizations, chdir: obj_dir, out: log, err: log)
-            raise "Verilator make failed. See #{log_file} for details." unless result
+            raise_build_error('Verilator make', log) unless result
           end
 
           ensure_verilator_library_fresh
+        end
+
+        # Include the end of the tool log when the build worker is ephemeral.
+        # Keep the read bounded even for a large generated model.
+        def raise_build_error(step, log)
+          log.flush
+          offset = [log.size - 8192, 0].max
+          tail = File.binread(log.path, 8192, offset).to_s.force_encoding(Encoding::UTF_8).scrub
+          raise "#{step} failed. See #{log.path} for details.\n#{tail.lines.last(18).join}"
         end
 
         # The build lock serializes writers. Other processes can still be

@@ -26,86 +26,88 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y llvm lld
-          bundle exec rspec spec/examples/8bit/utilities/runners/arcilator_gpu_runner_spec.rb --format documentation
+          bundle exec rspec spec/examples/8bit/utilities/runners/arcilator_gpu_runner_spec.rb spec/rhdl/codegen/verilog/sim/verilog_simulator_spec.rb --format documentation
       - name: Inspect state names after CIRCT inlining
         if: ${{ !cancelled() }}
         run: |
           bundle exec ruby -Ilib -rrhdl -r ./examples/8bit/utilities/runners/arcilator_gpu_runner -e 'puts RHDL::Examples::CPU8Bit::ArcilatorGpuRunner.allocate.send(:cpu_mlir)' > cpu.mlir
-          arcilator --async-resets-as-sync --state-file=cpu.json -o cpu.ll cpu.mlir
-          ruby -rjson -e 'puts JSON.parse(File.read("cpu.json")).flat_map { |mod| [mod["name"], mod["states"].map { |s| s["name"] }] }.flatten.inspect[0,1300]'
-  diagnose-jit:
+          arcilator --observe-registers --async-resets-as-sync --state-file=cpu.json -o cpu.ll cpu.mlir
+          ruby -rjson -e 'p JSON.parse(File.read("cpu.json")).flat_map{|m| m["states"]}.select{|s| s.to_s =~ /pc|prog|counter/i}; puts JSON.parse(File.read("cpu.json")).flat_map { |mod| [mod["name"], mod["states"].map { |s| s["name"] }] }.flatten.inspect[0,1300]'
+
+  integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/multicore_spec.rb --example 'on rhdl_verilog_verilator'
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-      - name: Install the pinned host
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
         run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: lib/rhdl/sim/native/ir/ir_jit -> target
-      - name: Record word eligibility and the operation inventory
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("lib/rhdl/sim/native/ir/ir_jit/src/word_jit.rs")
-          s=p.read_text()
-          info="""
-                  let widths = &self.widths;
-                  let mems = &self.mem_name_to_idx;
-                  let names = &self.name_to_idx;
-                  let mut ops = std::collections::BTreeMap::new();
-                  let mut large = std::collections::BTreeMap::new();
-                  for expr in &ir.exprs {
-                      let key = match expr {
-                          ExprDef::BinaryOp{op,..} | ExprDef::UnaryOp{op,..} => op,
-                          ExprDef::Slice{..} => "slice",
-                          ExprDef::MemRead{..} => "read",
-                          ExprDef::Concat{..} => "concat",
-                          ExprDef::Resize{..} => "resize",
-                          ExprDef::Mux{..} => "mux",
-                          _ => "other"
-                      };
-                      *ops.entry(key).or_insert(0usize)+=1;
-                      if expr.width()>64 {*large.entry((key,expr.width())).or_insert(0usize)+=1;}
-                  }
-                  eprintln!("NATIVE graph assigns={} exprs={} widths={} operations={:?} large={:?}", ir.assigns.len(), ir.exprs.len(), widths.len(), ops, large);
-                  eprintln!("NATIVE wide signals={:?}",names.iter().filter(|(_,i)|widths[**i]>64).take(15).collect::<Vec<_>>());
-                  eprintln!("NATIVE eligible 65536={} unlimited={}",ir.supports_word_ops(names,widths,mems,65536),ir.supports_word_ops(names,widths,mems,usize::MAX));
-          """
-          p.write_text(s.replace("        // Cranelift functions are monolithic.",info+"        // Cranelift functions are monolithic."))
-          p=Path("lib/rhdl/sim/native/ir/common/runtime_model.rs")
-          s=p.read_text().replace("            names.contains_key(target) && analysis.suitable(expr, false, &mut seen, &mut budget)","""            let acceptable = names.contains_key(target) && analysis.suitable(expr, false, &mut seen, &mut budget);
-                      if !acceptable {eprintln!("NATIVE first incompatible target={:?} remaining={}",target,budget);}
-                      acceptable""")
-          p.write_text(s)
-          PY
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
-      - name: Measure the cold JIT and 16k cycles at the xv6 entry point
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
-          bundle exec ruby -Ilib -rrhdl -rbenchmark <<'RUBY'
-          require_relative 'examples/riscv/hdl/ir_harness'
-          require_relative 'examples/riscv/hdl/pipeline/ir_harness'
-          kernel = File.binread("examples/riscv/software/bin/xv6_kernel.bin")
-          $stdout.sync = true
-          [RHDL::Examples::RISCV::CPU,RHDL::Examples::RISCV::Pipeline::CPU].each do |cpu|
-            design = cpu.to_circt_design
-            [false, true].each do |opt|
-              plan = RHDL::Sim::Native::IR.compiled_plan(design,backend: :jit,optimize: opt)
-              sim = nil
-              build = Benchmark.realtime {sim=RHDL::Sim::Native::IR::Simulator.new(plan, backend: :jit)}
-              sim.runner_load_memory(kernel.bytes,0x80000000)
-              sim.runner_set_reset_vector(0x80000000)
-              sim.reset
-              elapsed = Benchmark.realtime {sim.runner_run_cycles(16384)}
-              puts "GUEST #{cpu} opt=#{opt} bytes=#{plan.bytes.bytesize} cold=#{build} total=#{elapsed} cycles/s=#{16384/elapsed} pc=#{sim.peek('debug_pc').to_s(16)}"
-              sim.close
-            end
-          end
-          RUBY
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
+      - name: Inspect Verilator and compiler diagnostics
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          free -h
+          find examples/sparc64 -name '*build.log' -exec tail -n 10 {} \;
