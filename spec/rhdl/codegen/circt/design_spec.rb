@@ -124,6 +124,126 @@ RSpec.describe 'Verified CIRCT designs' do
     end
   end
 
+  describe 'explicit MLIR simulation tops' do
+    let(:hierarchy) do
+      <<~MLIR
+        #file = loc("other.sv":7:1)
+        module attributes {test.source = "core"} {
+          hw.module @Leaf(in %a : i8, out y : i8) {
+            %mask = hw.constant 42 : i8
+            %value = comb.xor %a, %mask : i8
+            hw.output %value : i8
+          }
+          hw.module @Selected(in %a : i8, out y : i8) {
+            %result = hw.instance "u" @Leaf(a: %a: i8) -> (y: i8)
+            hw.output %result : i8
+          }
+          hw.module @Parent(in %a : i8, out y : i8) {
+            %result = hw.instance "s" @Selected(a: %a: i8) -> (y: i8)
+            %value = comb.xor %a, %result : i8
+            hw.output %value : i8
+          }
+        }
+      MLIR
+    end
+
+    def simulate(design, expected)
+      %i[circt mlir].each do |format|
+        sim = simulator.new(design, input_format: format)
+        expect(sim.effective_input_format).to eq(format)
+        sim.poke('a', 73)
+        sim.evaluate
+        expect(sim.peek('y')).to eq(expected)
+        yield sim.ir_json if format == :mlir
+      ensure
+        sim&.close
+      end
+    end
+
+    it 'keeps the selected root when an independent module follows it' do
+      source = <<~MLIR
+        module {
+          hw.module @First(in %a : i8, out y : i8) {
+            hw.output %a : i8
+          }
+          hw.module @Other(in %a : i8, out y : i8) {
+            %v = hw.constant 0 : i8
+            hw.output %v : i8
+          }
+        }
+      MLIR
+      design = circt::Design.from_mlir(source, top: 'First')
+      simulate(design, 73) do |text|
+        expect(text).to include('@First')
+        expect(text).not_to include('@Other')
+      end
+      expect(design.mlir).to eq(source)
+    end
+
+    it 'keeps the exact child hierarchy when the selected module is itself instantiated' do
+      expect(circt::Verifier).to receive(:verify!).with(hierarchy).and_call_original
+      selected = hierarchy.partition('  hw.module @Parent').first + "}\n"
+      expect(circt::Verifier).to receive(:verify!).with(selected).and_call_original
+      design = circt::Design.from_mlir(hierarchy, top: 'Selected')
+      simulate(design, 99) { |text| expect(text).to eq(selected) }
+      expect(design.mlir).to eq(hierarchy)
+    end
+
+    it 'preserves file aliases for verification and handles locations on selected operations' do
+      source = %Q(#device = loc("core.sv":47:2)\n) + hierarchy.sub('42 : i8', '42 : i8 loc(#device)')
+      design = circt::Design.from_mlir(source, top: 'Selected')
+      simulate(design, 99) do |text|
+        expect(text).to include('@Leaf', '@Selected')
+        expect(text).not_to include('@Parent')
+      end
+      expect(design.mlir).to eq(source)
+    end
+
+    it 'can execute a single root with locations without changing its source or fingerprint' do
+      source = <<~MLIR
+        #device = loc("core.sv":47:2)
+        module {
+          hw.module @Leaf(in %a : i8, out y : i8) {
+            %mask = hw.constant 42 : i8 loc(#device)
+            %value = comb.xor %a, %mask : i8
+            hw.output %value : i8
+          }
+        }
+      MLIR
+      fingerprint = circt::Verifier.verify!(source)
+      design = circt::Design.from_mlir(source)
+      simulate(design, 99) { |text| expect(text).not_to include('loc(#device)') }
+      expect(design.mlir).to eq(source)
+      expect(design.fingerprint).to eq(fingerprint)
+    end
+
+    it 'keeps a generated wrapper and its descendants when a later root is present' do
+      interface = stub_const('Selected', Class.new(RHDL::Sim::Component))
+      interface.define_singleton_method(:verilog_module_name) { 'Selected' }
+      interface.input :a, width: 8
+      interface.output :y, width: 8
+      wrapper = stub_const('SelectedWrapper', Class.new(RHDL::Sim::Component))
+      wrapper.input :a, width: 8
+      wrapper.output :y, width: 8
+      wrapper.instance :selected, interface
+      wrapper.port :a => [:selected, :a]
+      wrapper.port [:selected, :y] => :y
+      design = circt::Design.from_mlir(hierarchy, top: 'Selected') do |imported|
+        wrapper.build_circt_module(children: { selected: imported.top })
+      end
+      simulate(design, 99) do |text|
+        expect(text).to include('@Leaf', '@Selected', '@selected_wrapper')
+        expect(text).not_to include('@Parent')
+      end
+      expect(design.mlir).to include('@Parent', '@selected_wrapper')
+    end
+
+    it 'reuses the verified assembly when the whole package is reachable' do
+      design = circt::Design.from_mlir(hierarchy, top: 'Parent')
+      simulate(design, 42) { |text| expect(text).to equal(design.mlir) }
+    end
+  end
+
   it 'binds a generated wrapper directly to the verified imported top' do
     source = <<~MLIR
       #device = loc("core.sv":47:2)

@@ -485,8 +485,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   covers the additional VBlank samples and timing differences.
 - [x] Rebuild and test the native libraries. All six cargo test commands
   passed, with 55 Rust tests and no ignored or failing tests.
-- [ ] Update and recheck the web binaries. With the new Game Boy and
+- [x] Update and recheck the web binaries. With the new Game Boy and
   SPARC64 code, `web:verify` rejected the previous checked-in artifacts.
+  Regeneration and `web:check` verified all 12 simulators and the
+  Game Boy assets. A fresh build from an archive of `6bdbfb93` reproduced
+  the 12 module hashes and the build stamp byte for byte. All 457 Bun
+  unit tests and 21 Chromium integration tests passed locally. The
+  [web runner report](2026_12_27_gameboy_web_runner_prd.md) includes
+  the toolchain, delivery checks and browser coverage.
 
 ### Sequential suite watchdog
 
@@ -603,6 +609,21 @@ drifting from their inputs. Check content hashes as well as actual simulation.
 
 ### Release checks from the documented entry points
 
+- [x] Respect the explicitly selected top in native MLIR execution.
+  A package with roots `First` and `Other` returned 73 from the CIRCT
+  payload but 0 from MLIR. Selecting a module also instantiated by its
+  parent returned 99 from the payload and 42 from MLIR. A location
+  on a constant also prevented the native parser reading its width.
+  `Design` now preserves the original verified package and fingerprint.
+  For simulation it retains the selected hierarchy, including generated
+  wrappers, and uses CIRCT's default printer to omit operation locations
+  when needed. It verifies changed assembly. Six regression tests passed
+  with the intended 73 and 99 results, exact selected source ranges and
+  an unchanged whole-package path. The 261 design, import, input-format
+  and hierarchy checks passed. A separate exhaustive check produced
+  12,288 matching outputs for four selectable tops, all 256 byte inputs,
+  both input formats, three native engines and two source variants with
+  and without operation locations.
 - [x] Compare combinational and clocked mux conditions on every export
   path. With a two-bit selector of 2 and data of 9, Ruby and native
   execution from the design and JSON produced 9. The MLIR runtime,

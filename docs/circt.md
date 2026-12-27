@@ -116,6 +116,14 @@ AO486 and SPARC64 runtime importers use strict mode. A construct can be valid
 CIRCT and still fail this check. For example, the native engines cannot
 execute arbitrary SystemVerilog in `sv.verbatim`.
 
+When a file contains several modules, pass the returned `Design` directly
+to the simulator to preserve the selected top. With `input_format: :mlir`
+the simulator uses `design.runtime_mlir`, which contains that module and
+its dependencies. CIRCT verifies any change to this assembly, including
+the removal of operation locations for the native parser. `design.mlir`
+and `design.fingerprint` still describe the complete translation unit.
+Raw MLIR text alone carries no separate top selection.
+
 A `seq.compreg` reset is synchronous. For `seq.firreg`, RHDL preserves
 `reset sync` and `reset async`. A synchronous reset may select a variable
 input on the clock edge. An asynchronous reset needs a constant reset

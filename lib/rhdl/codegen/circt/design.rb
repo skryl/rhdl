@@ -27,7 +27,7 @@ module RHDL
         private_class_method :new
 
         attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
-                    :external_state_modules
+                    :external_state_modules, :runtime_mlir
 
         # Public native consumers also accept typed nodes produced by imports
         # and by hand. Verify these once as a complete translation unit before
@@ -82,7 +82,7 @@ module RHDL
             span = result.module_spans.fetch(mod.name.to_s)
             [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
           end
-          design = new(entries) { source }
+          design = new(entries, lines: lines, spans: result.module_spans) { source }
           if block_given?
             wrapper = yield design
             unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == root.name.to_s }
@@ -93,8 +93,10 @@ module RHDL
             # symbol table. Extracting just the hw.module bodies would
             # drop the enclosing attributes and file-level MLIR aliases.
             after_top = result.module_spans.fetch(root.name.to_s).fetch(:end_line)
-            design = new(entries + [[wrapper, nil]]) do |body|
-              lines.insert(after_top, "\n#{body}\n").join
+            design = new(entries + [[wrapper, nil]], lines: lines, spans: result.module_spans) do |body|
+              # Preserve span indexes for modules after the wrapper.
+              lines[after_top - 1] += "\n#{body}\n"
+              lines.join
             end
           end
           [result, design]
@@ -167,7 +169,7 @@ module RHDL
         end
         private_class_method :graph_key
 
-        def initialize(entries)
+        def initialize(entries, lines: nil, spans: nil)
           @modules = entries.map(&:first)
           @top = @modules.last
           lookup = MLIR.build_module_lookup(@modules)
@@ -189,6 +191,7 @@ module RHDL
                     bodies.join("\n\n").freeze
                   end
           @fingerprint = Verifier.verify!(@mlir)
+          @runtime_mlir = spans ? project_runtime_mlir(lines, spans, lookup) : @mlir
           @source_map.freeze
           freeze_graph(@modules)
           @flat = {}
@@ -211,6 +214,38 @@ module RHDL
         end
 
         private
+
+        # Native MLIR execution infers the root. Keep the selected hierarchy
+        # and file-level declarations, omitting only unrelated module bodies.
+        # The full, verified translation unit remains available for export.
+        def selected_hierarchy(lines, spans, lookup)
+          return @mlir if spans.size == 1
+
+          omitted = spans.keys - Import.reachable_module_names(@top.name, lookup)
+          return @mlir if omitted.empty?
+
+          selected = lines.dup
+          omitted.each do |name|
+            span = spans.fetch(name)
+            selected.fill('', (span.fetch(:start_line) - 1)...span.fetch(:end_line))
+          end
+          selected.join
+        end
+
+        def project_runtime_mlir(lines, spans, lookup)
+          text = selected_hierarchy(lines, spans, lookup)
+          # The native parser cannot read operation locations. CIRCT's
+          # standard assembly printer omits them without running any passes.
+          if text.include?('loc(') && text.match?(/^[ \t]*[^#\s][^\n]*[ \t]loc\(/)
+            text, error, status = Open3.capture3(Verifier.require_tool!('circt-opt'), '--mlir-disable-threading',
+                                                 stdin_data: text)
+            raise ArgumentError, "CIRCT runtime MLIR projection failed\n#{error}" unless status.success?
+          end
+          return @mlir if text.equal?(@mlir)
+
+          Verifier.verify!(text)
+          text.freeze
+        end
 
         def project_flat(prefix)
           mod = if prefix.empty? && top.instances.empty?
