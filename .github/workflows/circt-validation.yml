@@ -9,13 +9,26 @@ permissions:
   contents: read
 
 jobs:
-  gameboy:
+
+  integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        source: [direct]
+        include:
+          - board: native
+            submodule: examples/gameboy/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/gameboy/import/gameplay_spec.rb --example 'boots the native design'
+          - board: library
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rake 'pspec:med[lib]'
+          - board: gates
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist spec/examples/apple2/integration/apple2_deadtest_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -23,7 +36,12 @@ jobs:
       OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - run: git submodule update --init --recursive examples/gameboy/reference
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -38,20 +56,36 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Run the complete LCD and input comparison
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
-          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
-            --example "boots the ${{ matrix.source }} design"
-      - name: Inspect any remaining LLHD after normalization
-        if: failure()
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
-          file=/tmp/gameboy_gameplay_direct_out/.mixed_import/gb.core.mlir
-          if test -f "$file"; then
-            grep -oE 'llhd\.[a-z_0-9]+' "$file" | sort | uniq -c || true
-            awk '/hw.module @/ {mod = $2} /llhd\./ { print mod, substr($0,1,150) }' "$file" | sed -n '1,48p'
-          fi
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}

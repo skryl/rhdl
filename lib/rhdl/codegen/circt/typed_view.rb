@@ -22,11 +22,12 @@ module RHDL
         class Unsupported < ArgumentError; end
 
         def self.lower(design)
-          new(design.hierarchy, design.top_name).build
+          new(design.hierarchy, design.top_name, probes: true).build
         end
 
-        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {})
+        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false)
           @local = local
+          @probes = probes
           @hierarchy = hierarchy
           @mod = hierarchy.fetch(name)
           @prefix = prefix
@@ -70,10 +71,35 @@ module RHDL
               op.results.each { |result| value(result.id) }
             end
           end
+          expose_probes if @probes
           @model
         end
 
         private
+
+        # The generated register can have a suffix to keep it distinct from
+        # its output port. Bind public probe names after resolving the circuit
+        # so they never affect how data, clocks or resets are connected.
+        def expose_probes
+          named = {}
+          @mod.operations.each do |op|
+            next unless op.results.one?
+
+            names = op.origins.map(&:name).uniq
+            next unless names.one? && names.first.match?(/\Arhdl\.[a-zA-Z_][a-zA-Z0-9_]*\z/)
+
+            label = names.first.delete_prefix('rhdl.')
+            next if @names.key?("#{@prefix}#{label}")
+
+            named[label] = named.key?(label) ? nil : @values[op.results.first.id]
+          end
+          named.each do |label, expr|
+            next unless expr.is_a?(IR::Expr)
+
+            target = net(label, expr.width)
+            drive(target.name, expr)
+          end
+        end
 
         def unsupported(op, reason = 'unsupported operation')
           raise Unsupported, "#{@mod.name} #{op.name} at #{op.location} (#{reason})"
@@ -151,7 +177,7 @@ module RHDL
                                                  module_name: child.name, connections: connections)
             return
           end
-          self.class.new(@hierarchy, child.name, prefix: path, model: @model).build
+          self.class.new(@hierarchy, child.name, prefix: path, model: @model, probes: @probes).build
           child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
             drive("#{path}#{port.name}", value(id))
           end
