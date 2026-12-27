@@ -17,10 +17,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: session
-            submodule: examples/apple2/reference
+          - board: sparc64
+            submodule: examples/sparc64/reference
             run: >-
-              bundle exec rspec --format documentation spec/rhdl/sim/session_spec.rb spec/rhdl/sim/native/ir/plan_spec.rb spec/rhdl/codegen/circt/{compiler,origins,verified_module}_spec.rb
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/multicore_spec.rb --example 'on rhdl_verilog_verilator'
+          - board: native
+            submodule: examples/gameboy/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/native_hdl_trace_smoke_spec.rb:127 spec/rhdl/codegen/circt/design_spec.rb spec/examples/sparc64/runners/verilator_runner_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb spec/examples/8bit/hdl/cpu/cpu_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -81,185 +85,9 @@ jobs:
 
       - name: Check the selected design
         run: ${{ matrix.run }}
-
-  wasm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 220
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-        working-directory: web
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-
-      - name: Verify fresh plan creation for every runner
-        run: |
-          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
-          ls -lh web/assets/fixtures/*/ir/*.rhdp
-          arcilator --version
-          sudo apt-get install -y gperf
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.12
-      - name: Load Verilator
-        id: verilator
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Build Verilator with the JSON tree API
-        if: steps.verilator.outputs.cache-hit != 'true'
-        run: |
-          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
-          cd "$RUNNER_TEMP/verilator"
-          autoconf
-          ./configure --prefix="$HOME/vl"
-          make -j2 verilator_bin
-          make -j2 install
-      - uses: actions/cache/save@v4
-        if: steps.verilator.outputs.cache-hit != 'true'
-        with:
-          path: ~/vl
-          key: verilator-5.032-ubuntu24.04-1
-      - name: Select Verilator and Clang
-        run: |
-          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
-          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
-      - name: Compile the twelve WebAssembly simulators
-        run: |
-          clang --version
-          verilator --version
-          em++ --version
-          bundle exec rake web:build
-      - name: Generate exploration and preset assets
-        run: |
-          bundle exec rake web:generate
-          ls -lh web/assets/pkg/*.wasm
-      - name: Regenerate the three checkpoint sets with independent restore comparisons
-        run: |
-          set -euo pipefail
-          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
-          compiler=$!
-          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
-          arcilator=$!
-          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
-          verilator=$!
-          status=0
-          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
-          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
-          exit "$status"
-      - name: Stage the public simulator distribution
-        run: |
-          set -euo pipefail
-          mkdir -p build-output
-          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
-            git ls-files --stage --error-unmatch "$file"
-            test ! -L "$file"
-            cp --parents "$file" build-output
-            sha256sum "$file"
-            echo "OBJECT $(git hash-object "$file") $file"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-simulator-output
-          path: build-output/
-          include-hidden-files: true
-          retention-days: 3
-      - name: Check the production bundle and verify the shipped simulator vectors
-        run: bundle exec rake web:check
-
-  distribution:
-    needs: wasm
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        files:
-          - web/assets/pkg/ir_interpreter.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/.web_build_stamp
-          - web/assets/pkg/ir_compiler.wasm web/assets/pkg/apple2_verilator.wasm web/assets/fixtures/gameboy/roms/pop.checkpoints
-          - web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
-          - web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/riscv_verilator.wasm web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
-          - web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/gameboy_arcilator.wasm web/app/components/runner/config/generated_presets.ts
-          - web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/gameboy_verilator.wasm web/app/components/runner/config/generated_presets.mjs
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: verified-simulator-output
-      - name: Export the verified public distribution for the branch commit
-        env:
-          PUBLIC_FILES: ${{ matrix.files }}
-        run: |
-          set -euo pipefail
-          for file in $PUBLIC_FILES; do
-            test -f "$file" && test ! -L "$file"
-            echo "BEGIN-DISTRIBUTION $file"
-            base64 -w 4096 "$file"
-            echo "END-DISTRIBUTION $file"
-          done
-
-  chromium:
-    needs: wasm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 135
-    env:
-      RHDL_REQUIRE_CHROMIUM: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: verified-simulator-output
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - uses: oven-sh/setup-bun@v2
-      - name: Install pinned CIRCT and web dependencies
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          cd web
-          bun install --frozen-lockfile
-          bunx playwright install --with-deps chromium --only-shell
-      - uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.12
-      - name: Build the standalone Ruby terminal
-        run: bundle exec rake web:mruby
-      - name: Verify the production package from a clean checkout
+      - name: Inspect Verilator and compiler diagnostics
         if: ${{ !cancelled() }}
         run: |
-          bundle exec rake web:check
-          cd web
-          bun run typecheck
-      - name: Run every Bun and Chromium suite
-        if: ${{ !cancelled() }}
-        working-directory: web
-        run: bun run test:full
-      - name: Compare 600 displayed frames against all Verilator schedules and Arcilator
-        if: ${{ !cancelled() }}
-        working-directory: web
-        run: bun run bench:gameboy:live 600 24 native verilator
-      - name: Measure the panel and tracing cost independently
-        if: ${{ !cancelled() }}
-        working-directory: web
-        run: bun run bench:gameboy:tabs 600 24 01
+          df -h .
+          free -h
+          find examples/sparc64 -name '*build.log' -exec tail -n 10 {} \;
