@@ -23,9 +23,7 @@ module RHDL
           end
           legal = cells ? AGGREGATES + ['comb.mux'] : AGGREGATES
           passes = ["--convert-comb-to-synth=additional-legal-ops=#{legal.join(',')}"]
-          passes << '--synth-lower-word-to-bits' unless cells
-          passes << '--synth-lower-variadic'
-          passes << '--synth-structural-hash' unless cells
+          passes.concat(%w[--synth-lower-word-to-bits --synth-lower-variadic --synth-structural-hash]) unless cells
           input = CIRCT::Host.run('synth-input', design.bytecode, *definitions.keys)
           tool = CIRCT::Verifier.require_tool!('circt-opt')
           bytes, err, status = Open3.capture3(tool, *passes, *CIRCT::Verifier::FLAGS, stdin_data: input, binmode: true)
@@ -60,7 +58,7 @@ module RHDL
         def expression(op)
           if op.name == 'synth.aig.and_inv'
             bits = op.attributes.fetch('inverted')
-            unless bits.length == op.operands.size && bits.size.between?(1, 2)
+            unless bits.length == op.operands.size && !bits.empty?
               unsupported(op, 'invalid AND-inverter fan-in')
             end
             return AndInverter.new(op.operands.map { |id| value(id) }, bits, op.results.first.width)

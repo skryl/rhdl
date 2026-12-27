@@ -338,7 +338,7 @@ module RHDL
                        invert.zero? ? bits : bits.map { |net| gate(:not, net) }
                      end
                      inputs.reduce do |a, b|
-                       a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: outputs&.[](i)) }
+                       a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: (outputs&.[](i) if inputs.size == 2)) }
                      end
                    when Ops::Signal then signal(expr.name)
                    when Ops::Literal then literal(expr.value, width)
