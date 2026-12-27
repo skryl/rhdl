@@ -12,7 +12,7 @@ use std::process::Command;
 #[cfg(not(feature = "aot"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::runtime_frontend::parse_module;
+use crate::runtime_frontend::load_module;
 pub use crate::runtime_frontend::model::*;
 
 use crate::runtime_value::RuntimeValue;
@@ -281,20 +281,32 @@ impl CoreSimulator {
     }
 
     pub fn design_id(json: &str) -> u64 {
+        Self::model_id(json.as_bytes())
+    }
+
+    pub fn model_id(payload: &[u8]) -> u64 {
         use std::hash::{DefaultHasher, Hasher};
         // Hash bytes directly so the host and wasm32 agree on lengths.
         let mut hash = DefaultHasher::new();
-        hash.write(json.trim().as_bytes());
+        if payload.starts_with(b"RHDP") {
+            hash.write(payload);
+        } else {
+            hash.write(payload.trim_ascii());
+        }
         hash.finish()
     }
 
     pub fn new(json: &str) -> Result<Self, String> {
+        Self::from_bytes(json.as_bytes())
+    }
+
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, String> {
         // AOT code indexes fixed buffers for one specific design.
         #[cfg(feature = "aot")]
-        if Self::design_id(json) != crate::aot_generated::DESIGN_ID {
+        if Self::model_id(payload) != crate::aot_generated::DESIGN_ID {
             return Err("AOT simulator does not match the supplied design. Rebuild the artifact or use the interpreter.".into());
         }
-        let mut ir: ModuleIR = parse_module(json)?;
+        let mut ir: ModuleIR = load_module(payload)?;
         let expr_count = ir.exprs.len();
 
         let mut signals = Vec::new();

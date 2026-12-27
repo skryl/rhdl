@@ -4,7 +4,7 @@
 //! any example-specific code. Extensions for Apple II and MOS6502
 //! are in separate modules.
 
-use crate::runtime_frontend::parse_module;
+use crate::runtime_frontend::load_module;
 pub use crate::runtime_frontend::model::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -94,7 +94,11 @@ include!("../../common/runtime_eval.rs");
 
 impl CoreSimulator {
     pub fn new(json: &str) -> Result<Self, String> {
-        let ir: ModuleIR = parse_module(json)?;
+        Self::from_bytes(json.as_bytes())
+    }
+
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, String> {
+        let ir: ModuleIR = load_module(payload)?;
         let expr_ref_use_counts = ir.expr_ref_use_counts();
         let expr_count = ir.exprs.len();
 

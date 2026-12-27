@@ -39,8 +39,8 @@ pub struct JitSimContext {
 }
 
 impl JitSimContext {
-    pub fn new(json: &str, sub_cycles: usize) -> Result<Self, String> {
-        let core = CoreSimulator::new(json)?;
+    pub fn new(payload: impl AsRef<[u8]>, sub_cycles: usize) -> Result<Self, String> {
+        let core = CoreSimulator::from_bytes(payload.as_ref())?;
 
         // Detect and create extensions based on signal names.
         // Prefer RISC-V when signatures overlap to avoid Apple II false-positives.
@@ -1208,26 +1208,18 @@ pub unsafe extern "C" fn runner_probe(ctx: *const JitSimContext, op: c_uint, arg
 // Core FFI Functions
 // ============================================================================
 
-/// Create a new JIT simulator from JSON
+/// Create a new JIT simulator from a plan or saved JSON
 unsafe fn ir_sim_create(
     json: *const c_char,
     json_len: usize,
     sub_cycles: c_uint,
     error_out: *mut *mut c_char,
 ) -> *mut JitSimContext {
-    let json_slice = slice::from_raw_parts(json as *const u8, json_len);
-    let json_str = match std::str::from_utf8(json_slice) {
-        Ok(s) => s,
-        Err(e) => {
-            if !error_out.is_null() {
-                let msg = CString::new(format!("Invalid UTF-8 in JSON: {}", e)).unwrap();
-                *error_out = msg.into_raw();
-            }
-            return ptr::null_mut();
-        }
-    };
-
-    match JitSimContext::new(json_str, sub_cycles as usize) {
+    if json.is_null() || json_len > isize::MAX as usize {
+        return ptr::null_mut();
+    }
+    let payload = slice::from_raw_parts(json as *const u8, json_len);
+    match JitSimContext::new(payload, sub_cycles as usize) {
         Ok(ctx) => Box::into_raw(Box::new(ctx)),
         Err(e) => {
             if !error_out.is_null() {

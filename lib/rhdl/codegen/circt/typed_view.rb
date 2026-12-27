@@ -1,0 +1,237 @@
+# frozen_string_literal: true
+
+require_relative 'ir'
+
+module RHDL
+  module Codegen
+    module CIRCT
+      # Resolve the verified SSA use-def graph by value identity. There are no
+      # SSA names to reconstruct from assembly. Registers and instance outputs
+      # bind before their operands, allowing legal feedback through state.
+      class TypedView
+        BINARY = {
+          'comb.add' => :+, 'comb.sub' => :-, 'comb.mul' => :*, 'comb.divu' => :/,
+          'comb.divs' => :divs, 'comb.modu' => :%, 'comb.mods' => :mods,
+          'comb.and' => :&, 'comb.or' => :|, 'comb.xor' => :^, 'comb.shl' => :<<,
+          'comb.shru' => :>>, 'comb.shrs' => :'>>>'
+        }.freeze
+        PREDICATES = %i[== != slt sle sgt sge < <= > >= == !=].freeze
+        REGISTERS = %w[seq.compreg seq.compreg.ce seq.firreg].freeze
+        class Unsupported < ArgumentError; end
+
+        def self.lower(design)
+          new(design.hierarchy, design.top_name).build
+        end
+
+        def initialize(hierarchy, name, prefix: '', model: nil)
+          @hierarchy = hierarchy
+          @mod = hierarchy.fetch(name)
+          @prefix = prefix
+          @model = model || IR::ModuleOp.new(name: name, ports: [], nets: [], regs: [], assigns: [],
+                                            processes: [], instances: [], memories: [], write_ports: [])
+          @values = {}
+          @producers = {}
+          @active = {}
+          @outputs = []
+          @names = {}
+          @children = {}
+          @mod.operations.each do |op|
+            op.results.each { |result| @producers[result.id] = op }
+          end
+        end
+
+        def build
+          declare_ports
+          @mod.operations.each { |op| declare(op) }
+          @mod.operations.each do |op|
+            case op.name
+            when *REGISTERS then register(op)
+            when 'hw.instance' then instance(op)
+            when 'hw.output'
+              @outputs.zip(op.operands).each { |signal, id| drive(signal.name, value(id)) }
+            when 'llhd.drv'
+              unsupported(op, 'conditional driver') unless op.operands.size == 3
+              drive(value(op.operands[0]).name, value(op.operands[1]))
+            when 'llhd.sig', 'llhd.constant_time' then next
+            else
+              unsupported(op) if op.results.empty?
+              op.results.each { |result| value(result.id) }
+            end
+          end
+          @model
+        end
+
+        private
+
+        def unsupported(op, reason = 'unsupported operation')
+          raise Unsupported, "#{@mod.name} #{op.name} at #{op.location} (#{reason})"
+        end
+
+        def declare_ports
+          input = 0
+          @mod.ports.each do |port|
+            name = unique(port.name)
+            raise Unsupported, "Unsupported port type #{port.type} on #{name}" if port.width.zero?
+
+            if @prefix.empty?
+              @model.ports << IR::Port.new(name: name, direction: port.direction, width: port.width)
+            else
+              @model.nets << IR::Net.new(name: name, width: port.width)
+            end
+            signal = IR::Signal.new(name: name, width: port.width)
+            if port.direction == :in
+              @values[input] = signal
+              input += 1
+            else
+              @outputs << signal
+            end
+          end
+        end
+
+        def unique(base)
+          name = "#{@prefix}#{base}"
+          suffix = 1
+          suffix += 1 while @names.key?(suffix == 1 ? name : "#{name}_#{suffix}")
+          name = "#{name}_#{suffix}" if suffix > 1
+          @names[name] = true
+          name
+        end
+
+        def declare(op)
+          result = op.results.first
+          case op.name
+          when *REGISTERS
+            name = op.attributes['name'].to_s
+            name = "reg_#{result.id}" if name.empty?
+            @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
+          when 'hw.instance'
+            child = @hierarchy.fetch(op.attributes.fetch('moduleName'))
+            path = "#{@prefix}#{op.attributes.fetch('instanceName')}__"
+            @children[op] = [child, path]
+            child.ports.select { |p| p.direction == :out }.zip(op.results).each do |port, output|
+              @values[output.id] = IR::Signal.new(name: "#{path}#{port.name}", width: port.width)
+            end
+          when 'llhd.sig'
+            signal = net(op.attributes['name'] || "sig_#{result.id}", value(op.operands.first).width)
+            @values[result.id] = signal
+          end
+        end
+
+        def instance(op)
+          child, path = @children.fetch(op)
+          self.class.new(@hierarchy, child.name, prefix: path, model: @model).build
+          child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
+            drive("#{path}#{port.name}", value(id))
+          end
+        end
+
+        def net(base, width)
+          name = unique(base)
+          @model.nets << IR::Net.new(name: name, width: width)
+          IR::Signal.new(name: name, width: width)
+        end
+
+        def drive(name, expr)
+          @model.assigns << IR::Assign.new(target: name, expr: expr)
+        end
+
+        def materialize(expr, base)
+          return expr.name if expr.is_a?(IR::Signal)
+
+          target = net(base, expr.width)
+          drive(target.name, expr)
+          target.name
+        end
+
+        def register(op)
+          target = @values.fetch(op.results.first.id)
+          ids = op.operands.dup
+          data = value(ids.shift)
+          clock = materialize(value(ids.shift), "#{target.name}_clock")
+          data = mux(value(ids.shift), data, target) if op.name == 'seq.compreg.ce'
+          unsupported(op, 'initial state operand') unless [0, 2].include?(ids.length)
+          kind = op.attributes.key?('isAsync') ? :async : :sync
+          reset = nil
+          low = false
+          reset_value = nil
+          if ids.any?
+            guard, literal = ids.map { |id| value(id) }
+            unsupported(op, 'nonconstant reset value') unless literal.is_a?(IR::Literal)
+            reset_value = literal.value
+            inverted = guard.inverted_bit_signal if guard.is_a?(IR::BinaryOp)
+            low = !inverted.nil?
+            reset = materialize(inverted || guard, "#{target.name}_reset")
+            data = mux(guard, literal, data)
+          end
+          initial = op.attributes['preset']
+          @model.regs << IR::Reg.new(name: target.name, width: target.width, reset_value: reset_value,
+                                     initial_value: initial && integer(initial, target.width))
+          stmt = IR::SeqAssign.new(target: target.name, expr: data)
+          @model.processes << IR::Process.new(name: target.name, clock: clock, clocked: true,
+                                              reset: reset, reset_kind: kind, reset_active_low: low,
+                                              reset_values: reset ? { target.name => reset_value } : {},
+                                              statements: [stmt])
+        end
+
+        def integer(attr, width = nil)
+          token = attr.split.first
+          n = case token
+              when 'true' then 1
+              when 'false' then 0
+              else Integer(token, 0)
+              end
+          width ? n & ((1 << width) - 1) : n
+        end
+
+        def value(id)
+          return @values[id] if @values.key?(id)
+
+          op = @producers.fetch(id)
+          unsupported(op, 'combinational cycle') if @active[id]
+
+          @active[id] = true
+          @values[id] = expression(op)
+          @active.delete(id)
+          @values.fetch(id)
+        end
+
+        def mux(condition, yes, no)
+          IR::Mux.new(condition: condition, when_true: yes, when_false: no, width: yes.width)
+        end
+
+        def expression(op)
+          unsupported(op, 'nested regions or multiple results') unless op.regions.zero? && op.results.size == 1
+
+          result = op.results.first
+          width = result.width
+          attrs = op.attributes
+          args = op.operands.map { |id| value(id) }
+          case op.name
+          when 'hw.constant'
+            IR::Literal.new(value: integer(attrs.fetch('value'), width), width: width)
+          when 'hw.wire'
+            wire = net(attrs['name'] || "wire_#{result.id}", width)
+            drive(wire.name, args.first)
+            wire
+          when 'seq.to_clock', 'seq.from_clock', 'llhd.prb' then args.first
+          when 'comb.mux' then mux(*args)
+          when 'comb.concat' then IR::Concat.new(parts: args, width: width)
+          when 'comb.replicate'
+            IR::Concat.new(parts: Array.new(width / args.first.width, args.first), width: width)
+          when 'comb.parity' then IR::UnaryOp.new(op: :reduce_xor, operand: args.first, width: 1)
+          when 'comb.extract'
+            low = integer(attrs.fetch('lowBit'))
+            IR::Slice.new(base: args.first, range: low..(low + width - 1), width: width)
+          when 'comb.icmp'
+            pred = PREDICATES[integer(attrs.fetch('predicate'))]
+            unsupported(op, 'unknown comparison predicate') unless pred
+            IR::BinaryOp.new(op: pred, left: args.first, right: args.last, width: 1)
+          when *BINARY.keys
+            args.reduce { |a, b| IR::BinaryOp.new(op: BINARY.fetch(op.name), left: a, right: b, width: width) }
+          else unsupported(op)
+          end
+        end
+      end
+    end
+  end
+end

@@ -14,6 +14,7 @@ require 'stringio'
 require 'fiddle'
 require 'fiddle/import'
 require 'rbconfig'
+require_relative 'plan'
 
 module RHDL
   module Sim
@@ -229,7 +230,7 @@ module RHDL
         }.freeze
 
         DEFAULT_INPUT_FORMAT = :auto
-        INPUT_FORMATS = %i[auto circt mlir].freeze
+        INPUT_FORMATS = %i[auto circt mlir plan].freeze
         BACKEND_INPUT_FORMAT_DEFAULTS = {
           interpreter: :auto,
           jit: :auto,
@@ -274,7 +275,11 @@ module RHDL
           end
 
           def detect_input_format(payload)
+            return :plan if payload.is_a?(Plan)
             return :circt unless payload.is_a?(String)
+            return :plan if payload.start_with?(Plan::MAGIC)
+            return :mlir if payload.byteslice(0, 4).b == "ML\xefR".b
+            return :mlir if !payload.lstrip.start_with?('{', '[') && looks_like_mlir?(payload)
 
             parsed = JSON.parse(payload, max_nesting: false)
             return :circt if valid_circt_runtime_payload?(parsed)
@@ -343,8 +348,8 @@ module RHDL
           @requested_backend = self.class.normalize_backend_name(backend)
           selected = select_backend(@requested_backend)
           @input_format = self.class.resolve_input_format(@requested_backend, input_format)
-          prepared = prepare_ir_json(ir_json, @input_format)
-          @ir_json = prepared[:json]
+          prepared = prepare_model(ir_json, @input_format, selected)
+          @ir_json = prepared[:source]
           @effective_input_format = prepared[:effective_format]
           @signal_widths_by_name = Hash.new do |widths, name|
             result = core_signal(SIM_SIGNAL_WIDTH, name: name)
@@ -355,7 +360,7 @@ module RHDL
           if selected
             configure_backend(selected)
             load_library
-            create_simulator
+            create_simulator(prepared.fetch(:bytes))
             compile if @backend == :compile
             release_batched_gameboy_state if trim_batched_gameboy_state
             @ir_json = nil unless retain_ir_json
@@ -1250,11 +1255,11 @@ module RHDL
           )
         end
 
-        def create_simulator
+        def create_simulator(bytes)
           error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
           error_ptr[0, Fiddle::SIZEOF_VOIDP] = [0].pack('Q')
 
-          @ctx = @fn_create.call(@ir_json, @ir_json.bytesize, @sub_cycles, error_ptr)
+          @ctx = @fn_create.call(bytes, bytes.bytesize, @sub_cycles, error_ptr)
 
           if @ctx.null?
             error_str_ptr = error_ptr[0, Fiddle::SIZEOF_VOIDP].unpack1('Q')
@@ -1277,30 +1282,31 @@ module RHDL
           nil
         end
 
-        def prepare_ir_json(ir_json, input_format)
-          if defined?(RHDL::Codegen::CIRCT::Design) && ir_json.is_a?(RHDL::Codegen::CIRCT::Design)
-            return { json: ir_json.runtime_mlir, effective_format: :mlir } if input_format == :mlir
-
-            return { json: ir_json.runtime_json(compact_exprs: true), effective_format: :circt }
+        def prepare_model(input, format, backend)
+          is_design = defined?(RHDL::Codegen::CIRCT::Design) && input.is_a?(RHDL::Codegen::CIRCT::Design)
+          if format == :auto
+            format = is_design ? :mlir : self.class.detect_input_format(input)
+            raise ArgumentError, 'Unable to autodetect IR input format; expected a Rust plan, CIRCT runtime JSON or hw/comb/seq MLIR text' unless format
           end
 
-          case input_format
-          when :auto
-            detected = self.class.detect_input_format(ir_json)
-            return prepare_ir_json(ir_json, detected) if detected
-
-            raise ArgumentError, 'Unable to autodetect IR input format; expected CIRCT runtime JSON or hw/comb/seq MLIR text'
+          case format
+          when :plan
+            plan = input.is_a?(Plan) ? input : Plan.load(input)
+            { bytes: plan.bytes, effective_format: :plan }
           when :circt
-            json = ir_json.is_a?(String) ? ir_json : JSON.generate(ir_json, max_nesting: false)
-            { json: json, effective_format: :circt }
+            input = input.runtime_json(compact_exprs: true) if is_design
+            json = input.is_a?(String) ? input : JSON.generate(input, max_nesting: false)
+            { bytes: json, source: json, effective_format: :circt }
           when :mlir
-            raise ArgumentError, 'MLIR input must be provided as text' unless ir_json.is_a?(String)
-
-            require_relative '../../../codegen/circt/verifier'
-            RHDL::Codegen::CIRCT::Verifier.verify!(ir_json)
-            { json: ir_json, effective_format: :mlir }
+            unless is_design || input.is_a?(String)
+              raise ArgumentError, 'MLIR input must be provided as text, bytecode or a CIRCT design'
+            end
+            require_relative '../../../codegen/circt/design'
+            design = is_design ? input : RHDL::Codegen::CIRCT::Design.from_mlir(input)
+            plan = Plan.compile(design, backend: backend)
+            { bytes: plan.bytes, source: design.runtime_mlir, effective_format: :mlir }
           else
-            raise ArgumentError, "Unsupported IR input format: #{input_format.inspect}. Valid: #{self.class::INPUT_FORMATS.map { |item| ":#{item}" }.join(', ')}"
+            raise ArgumentError, "Unsupported IR input format #{format.inspect}"
           end
         end
 

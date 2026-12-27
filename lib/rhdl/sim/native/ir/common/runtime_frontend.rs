@@ -121,7 +121,15 @@ use runtime_json::{array_field, value_to_string, value_to_usize};
 #[path = "runtime_model.rs"]
 pub mod model;
 
-/// Both input formats resolve to the same scheduled, typed operation graph.
+/// Compiled bytes load the typed graph directly. The compatibility decoder
+/// is only entered for a legacy text payload.
+pub fn load_module(payload: &[u8]) -> Result<model::ModuleIR, String> {
+    if payload.starts_with(b"RHDP") {
+        return model::ModuleIR::from_plan(payload);
+    }
+    parse_module(std::str::from_utf8(payload).map_err(|_| "Invalid UTF-8 in legacy model")?)
+}
+
 pub fn parse_module(payload: &str) -> Result<model::ModuleIR, String> {
     let mut normalized = if payload.trim_start().starts_with('{') || payload.trim_start().starts_with('[') {
         runtime_json::normalize(payload)

@@ -6,7 +6,7 @@ use ir_compiler::{Apple2Extension, CoreSimulator, GameBoyExtension, Mos6502Exten
 
 fn usage(program: &str) -> String {
     format!(
-        "Usage: {program} <ir_json_path> [out_rs_path]\n\
+        "Usage: {program} <model_path> [out_rs_path]\n\
          Example: {program} /path/to/repo/web/assets/fixtures/apple2/apple2.json src/aot_generated.rs"
     )
 }
@@ -118,8 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| "src/aot_generated.rs".to_string()),
     );
 
-    let ir_json = fs::read_to_string(&ir_path)?;
-    let core = CoreSimulator::new(&ir_json)
+    let model = fs::read(&ir_path)?;
+    let core = CoreSimulator::from_bytes(&model)
         .map_err(|e| format!("Failed to parse IR JSON {}: {}", ir_path.display(), e))?;
 
     let has_apple2 = Apple2Extension::is_apple2_ir(&core.name_to_idx);
@@ -148,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     code.push_str(&format!("pub const COMPILED_SAMPLE: Option<crate::core::CompiledSampleFn> = {sample};\n"));
     let tick = if needs_tick_helpers { "Some(tick)" } else { "None" };
-    code.push_str(&format!("pub const DESIGN_ID: u64 = {};\n", CoreSimulator::design_id(&ir_json)));
+    code.push_str(&format!("pub const DESIGN_ID: u64 = {};\n", CoreSimulator::model_id(&model)));
     code.push_str(&format!("pub const COMPILED_TICK: Option<crate::core::CompiledTickFn> = {tick};\n"));
 
     if has_apple2 {

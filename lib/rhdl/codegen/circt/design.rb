@@ -349,7 +349,10 @@ module RHDL
         end
 
         def project_flat(prefix)
-          mod = if prefix.empty? && top.instances.empty?
+          mod = if top.is_a?(Host::Definition) && prefix.empty?
+                  require_relative 'typed_view'
+                  TypedView.lower(self)
+                elsif prefix.empty? && top.instances.empty?
                   top
                 else
                   Flatten.to_flat_module(modules, top: top.name, prefix: prefix)

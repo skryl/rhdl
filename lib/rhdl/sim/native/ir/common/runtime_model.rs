@@ -3,6 +3,8 @@
 use crate::runtime_value::RuntimeValue;
 use crate::signal_value::{deserialize_integer_text, SignalValue};
 use serde::Deserialize;
+#[path = "runtime_plan.rs"]
+mod plan;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
