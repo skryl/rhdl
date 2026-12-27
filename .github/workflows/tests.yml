@@ -38,6 +38,10 @@ jobs:
           bundle exec rspec spec/rhdl/codegen/circt/{verified_module,origins}_spec.rb \
             spec/rhdl/cli/tasks/deps_task_spec.rb
 
+      - name: Verify the optional Synth backend on the Ruby lane simulator
+        run: |
+          bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb --example "executes CIRCT Synth"
+          bundle exec rspec spec/rhdl/sim/native/netlist/state_parity_spec.rb --example "with ruby"
       - name: Test compiled plans and tool-free replay
         run: |
           cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml model::plan::tests
@@ -141,6 +145,11 @@ jobs:
           bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
             spec/examples/gameboy/import/{headless_runtime_support,system_importer}_spec.rb \
             spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb
+
+      - name: Compare Synth state and memory across lane engines
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist/state_parity_spec.rb
 
       - name: Check the web simulator
         working-directory: web

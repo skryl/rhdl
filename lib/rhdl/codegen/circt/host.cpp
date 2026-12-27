@@ -14,6 +14,7 @@
 #include <mlir-c/IR.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
@@ -140,6 +141,12 @@ void attrs(MlirOperation op) {
       number(n);
       for (intptr_t j = 0; j < n; ++j)
         field(attribute(mlirArrayAttrGetElement(a.attribute, j)));
+    } else if (mlirAttributeIsADenseBoolArray(a.attribute)) {
+      number(2);
+      auto n = mlirDenseArrayGetNumElements(a.attribute);
+      number(n);
+      for (intptr_t j = 0; j < n; ++j)
+        number(mlirDenseBoolArrayGetElement(a.attribute, j) ? 1 : 0);
     } else if (mlirAttributeIsADenseI32Array(a.attribute)) {
       number(2);
       auto n = mlirDenseArrayGetNumElements(a.attribute);
@@ -253,17 +260,28 @@ void inspect(MlirOperation root) {
     ModuleView().write(op);
 }
 
-void project(MlirOperation root, int count, char **names) {
+#include "divider.h"
+
+void project(MlirOperation root, int count, char **names, bool synth = false) {
   std::unordered_set<string> keep(names, names + count);
   auto copy = mlirOperationClone(root);
   for (auto op : modules(copy)) {
     if (!keep.empty() && !keep.count(attribute(get(op, "sym_name")))) {
       mlirOperationRemoveFromParent(op);
       mlirOperationDestroy(op);
+    } else if (synth) {
+      prepareDividers(op);
     }
   }
   if (!mlirOperationVerify(copy))
     throw std::runtime_error("Invalid CIRCT projection");
+  if (synth) {
+    mlirOperationWriteBytecode(copy, [](MlirStringRef chunk, void *) {
+      std::cout.write(chunk.data, chunk.length);
+    }, nullptr);
+    mlirOperationDestroy(copy);
+    return;
+  }
   auto flags = mlirOpPrintingFlagsCreate();
   mlirOpPrintingFlagsEnableDebugInfo(flags, true, false);
   mlirOperationPrintWithFlags(copy, flags, [](MlirStringRef chunk, void *) {
@@ -294,6 +312,8 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "synth-input")
+      project(root, argc - 2, argv + 2, true);
     else if (string(argv[1]) == "project")
       project(root, argc - 2, argv + 2);
     else
