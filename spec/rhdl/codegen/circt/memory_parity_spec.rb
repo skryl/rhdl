@@ -28,6 +28,41 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     MLIR
   end
 
+  it 'lowers shared conditional array updates once and keeps last enabled write priority' do
+    # Each stage sees the previous array on both branches. Expanding this
+    # graph as a tree would generate a write port for every control path.
+    stages = (1..8).map do |n|
+      base = n == 1 ? '%words' : "%stage#{n - 1}"
+      <<~MLIR
+        %en#{n} = comb.extract %mask from #{n - 1} : (i8) -> i1
+        %d#{n} = hw.constant #{n} : i8
+        %write#{n} = hw.array_inject #{base}[%a], %d#{n} : !hw.array<2xi8>, i1
+        %stage#{n} = comb.mux %en#{n}, %write#{n}, #{base} : !hw.array<2xi8>
+      MLIR
+    end.join
+    source = <<~MLIR
+      hw.module @writes(in %clk: i1, in %a: i1, in %mask: i8, out q: i8, out preview: i8) {
+        %clock = seq.to_clock %clk
+        #{stages}
+        %words = seq.firreg %stage8 clock %clock : !hw.array<2xi8>
+        %q = hw.array_get %words[%a] : !hw.array<2xi8>, i1
+        %preview = hw.array_get %stage8[%a] : !hw.array<2xi8>, i1
+        hw.output %q, %preview : i8, i8
+      }
+    MLIR
+    unit = RHDL::Codegen::CIRCT::Design.from_mlir(source)
+    expect(unit.top.write_ports.size).to eq(8)
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      words = [0, 0]
+      [1, 0x15, 0xff, 0, 0x42, 0, 0, 4].each_with_index do |mask, i|
+        address = i & 1
+        sim.poke(:a, address).poke(:mask, mask).evaluate.expect(:q, words[address])
+        words[address] = mask.bit_length unless mask.zero?
+        sim.expect(:preview, words[address]).step(:clk).expect(:q, words[address])
+      end
+    end
+  end
+
   def feedback_trace(payload, backend)
     sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
     [[0, 1, 2, 0], [0, 1, 7, 2], [1, 0, 12, 0], [1, 1, 0, 2], [0, 1, 5, 0]].map do |reset, en, data, rd|
