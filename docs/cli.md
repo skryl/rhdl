@@ -14,8 +14,8 @@ bundle exec rhdl --help
 Prefix the examples below with `bundle exec`. Install the
 [pinned CIRCT tools](circt.md#install-the-compiler) to compile new designs
 for export, native simulation, schematics or gate synthesis. The Ruby
-reference simulator and compatible runtime JSON files can run without
-CIRCT. Native execution requires the selected Rust extension.
+reference simulator, saved models and compatible runtime JSON can run
+without CIRCT. Native execution requires the selected runtime.
 
 ```bash
 bundle exec rake native:build native:check
@@ -305,6 +305,8 @@ GHDL to synthesize VHDL entities before Verilog elaboration. For a mixed
 design the report identifies the staged Verilog tree, core MLIR, firtool
 output and normalized Verilog. Ruby raising and normalized Verilog share the
 same core MLIR. Use `--top` to select the root of a multi-module design.
+Use `--no-raise` to stop before generating Ruby. The [compiler API](circt.md#extending-the-toolchain)
+can compile external MLIR or bytecode directly into a model.
 
 ### Usage
 

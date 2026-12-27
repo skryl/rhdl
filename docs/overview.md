@@ -5,26 +5,52 @@ compile the same hardware into a verified [CIRCT design](circt.md).
 
 ## Architecture
 
-```text
-Ruby components (lib/rhdl/dsl and lib/rhdl/hdl)
-  ├── Ruby reference simulation (lib/rhdl/sim)
-  └── Elaborate the hierarchy and verify CIRCT MLIR (lib/rhdl/codegen/circt)
-        ├── firtool → Verilog
-        ├── runtime JSON → native IR simulator
-        ├── gate netlist → native netlist simulator
-        └── schematic → diagram
+The Ruby interpreter runs a component directly. Every compiled path starts
+with a verified, hierarchical module. The arrows show where the compiler,
+individual backends and interactive runtimes take over.
+
+```mermaid
+flowchart TD
+  Ruby[Ruby DSL] --> Pure[Dependency-free Ruby simulation]
+  Ruby --> Elab[Elaborate parameters and memories]
+  Elab --> HW
+  SV[SystemVerilog] --> SVTool[circt-verilog and LLHD normalization]
+  VHDL[Mixed VHDL and Verilog] --> GHDL[GHDL staging]
+  GHDL --> SVTool
+  SVTool --> HW
+  Other[External MLIR or bytecode emitter] --> HW
+  HW[Verified CIRCT HW, Comb, Seq module] --> Inspect[Hierarchy, locations and schematics]
+  HW --> Raise[Optional editable Ruby source]
+  Raise -->|fresh elaboration| Elab
+  HW --> Words[Rust binary plan]
+  HW --> ARC[Arcilator and LLVM]
+  HW --> RTL[firtool Verilog]
+  RTL --> VL[Verilator]
+  HW --> Gates[CIRCT Synth and state cells]
+  Gates --> Lanes[Gate netlist and lane simulation]
+  HW --> Custom[Registered backend]
+  Words --> Engines[Interpreter, JIT, compiler]
+  Engines --> Session[Native model and simulation session]
+  ARC --> Session
+  VL --> Session
+  Custom --> Session
+  Words --> WASM[Host-built WebAssembly models]
+  ARC --> WASM
+  VL --> WASM
+  WASM --> Worker[Simulation worker]
+  Worker --> UI[Display, inputs and debugging]
 ```
 
-The [import CLI](cli.md#import-command) also accepts Verilog, mixed-language
-sources or MLIR. Raising generates Ruby components. Compiling the raised
-classes with `fresh: true` regenerates the hierarchy from those components.
-The [Game Boy example](gameboy.md) shows how to compare handwritten and
-imported implementations.
+The [frontend and backend contracts](circt.md#extending-the-toolchain)
+use the same design for every source language. Raising is optional.
+The [Game Boy comparison](gameboy.md#prince-of-persia-gameplay) tests both
+direct import and a clean compile of the generated Ruby.
 
-Install the [pinned compiler](circt.md#install-the-compiler) before compiling
-a new design. The reference simulation examples below need only Ruby and
-the project gems. Reusing a compatible native runtime JSON file requires
-the matching native backend and no CIRCT tools.
+Install the [pinned compiler](circt.md#install-the-compiler) to build a new
+design. A saved model needs its matching runtime. To run a Ruby component
+without loading the compiler or project gems, use
+`RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib` from the source tree and
+require `rhdl` plus the component definition.
 
 ## Key Concepts
 

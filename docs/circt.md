@@ -1,12 +1,18 @@
 # Compiling with CIRCT
 
-RHDL uses CIRCT HW, Comb and Seq operations for design compilation.
-A Ruby component is elaborated with its parameters, input defaults and
-child instances. RHDL emits the complete hierarchy and verifies it with
-`circt-opt` before returning a compiled design. The verified design keeps
-the assembly and typed operations together. Flat simulation payloads,
-schematics and gate netlists are projections of those operations. Verilog
-export passes the hierarchy to `firtool`.
+Ruby, Verilog and mixed HDL frontends compile to the same hierarchical
+CIRCT module. An external frontend can also emit HW, Comb and Seq MLIR
+directly. The host reads text or compatible bytecode through the MLIR
+and CIRCT C APIs, verifies it and selects a top. A `Design` retains the
+verified bytecode, locations and original assembly. [Architecture](overview.md)
+shows where inspection, regeneration and simulation branch off.
+
+Each backend selects its own lowering. The Rust interpreter, JIT and compiler
+consume a compact, versioned execution plan (`.rhdp`). Arcilator lowers a
+copy to LLVM. Verilator compiles the SystemVerilog emitted by firtool.
+The optional [gate backend](gate_level_backend.md) runs CIRCT Synth passes.
+Elaborating a Ruby component captures its parameters, memory contents,
+input defaults and child instances before any of these choices.
 
 ## Install the compiler
 
@@ -26,17 +32,20 @@ tool, a mismatched release or invalid MLIR stops compilation. The
 GHDL for mixed VHDL designs. Arcilator is required for the Arcilator runners.
 Use `bundle exec rake deps:install` for the wider development toolchain.
 
-Pure Ruby simulation and running an existing runtime JSON payload need no
-CIRCT tools. To run a native engine, first build the extension with
-`bundle exec rake native:build native:check`. Loading MLIR text, including
-through the native simulator's Ruby API, requires the compiler.
+A C++ compiler and the matching CIRCT shared libraries are needed to build
+the host bridge on first use. Pure Ruby simulation and reopening a compatible
+saved model require no CIRCT installation. Build the native simulator
+extensions with `bundle exec rake native:build native:check` before using
+the Rust engines. Parsing a new design, including a bytecode file, requires
+the pinned compiler.
 
 ## Migrating from 1.x
 
 See the [API migration table](../CHANGELOG.md#circt-api-migration) for the earlier calls and their replacements.
 Use `component.to_ir` for MLIR text, `component.to_circt_nodes` for a
 typed module, `component.to_flat_circt_nodes` for flattened operations and
-`component.to_circt_runtime_json` for the native payload.
+`RHDL::Sim::Backends.default.build(design, backend: :interpreter)` for a
+reusable native model.
 `component.to_firrtl` exports FIRRTL and `component.to_verilog` calls
 firtool on the full hierarchy.
 
@@ -53,76 +62,138 @@ Load the next image into the instance and compile again to get a new design.
 
 ## Compile once and run
 
+The following example builds a five-bit inverter, tests it and saves its
+model directory for another Ruby process.
+
 ```ruby
 require 'rhdl'
-require 'rhdl/sim/native/ir/simulator'
+require 'rhdl/sim/session'
 
 design = RHDL::HDL::BitwiseNot.to_circt_design(top_name: 'invert', parameters: { width: 5 })
 File.write('invert.mlir', design.mlir)
-File.write('invert.json', design.runtime_json)
 File.write('invert.v', RHDL::Codegen.verilog(design))
+model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: 'build', debug: true)
+RHDL::Sim::Session.open(model) do |sim|
+  sim.poke('a', 2).evaluate.expect('y', 29)
+end
+File.write('invert.path', File.dirname(model.path))
+```
 
-sim = RHDL::Sim::Native::IR::Simulator.new(design, backend: :interpreter)
-begin
-  sim.poke('a', 2)
-  sim.evaluate
-  raise 'unexpected output' unless sim.peek('y') == 29
-ensure
-  sim.close
+The runtime only needs the appropriate simulator and the saved directory.
+Keep the manifest and the model together. Only open artifacts from trusted
+sources. Content hashes detect corruption and stale files.
+
+```ruby
+require 'rhdl/sim/session'
+
+model = RHDL::Sim::Model.load(File.read('invert.path'))
+RHDL::Sim::Session.open(model) do |sim|
+  sim.poke('a', 31).evaluate.expect('y', 0)
+  p model.origins('y')
 end
 ```
 
-`design.top` and `design.modules` expose the verified typed hierarchy.
-`design.flat` preserves the bound inputs of each child. Reuse the immutable
-design for several exports. A new call to `to_circt_design` rechecks the
-elaboration so that changed declarations and memory images invalidate
-reuse. The first compile in a process also checks the installed tool version.
+For a one-off test use `Session.open(design, backend: :verilator)` inside
+`RHDL::Sim`. A block closes the runtime even when an assertion fails.
+`step(:clk_a, :clk_b)` drives both low, settles the design, raises both clocks
+and commits their state together. Use `reset(:rst_n, clock: :clk, active_low: true)`
+for a synchronous active-low reset. Evaluate during an asynchronous pulse
+to observe it between clock edges. Check `sim.capabilities` before requesting
+optional features. Unsupported operations raise `RHDL::Sim::Unsupported`.
 
-Pass the same design to `RHDL::Codegen.mlir` for the complete translation
-unit, `RHDL::Codegen::Schematic.bundle(design: design)` for the hierarchy
-or `RHDL::Sim.gate_level(design, lanes: 1)` for gate-level execution.
-Gate-level port names start with the bound top symbol, such as `invert.a`
-and `invert.y`. Set the top name and parameters when compiling. Changing
-either requires a new design.
+The manifest records the selected top and port widths, source and model
+digests, backend, profile, tool versions, target, options and ABI. A second
+top in the same file gets a distinct model ID. The default cache lives
+under `$XDG_CACHE_HOME/rhdl/models` or `~/.cache/rhdl/models`.
 
-In another process, `RHDL::Sim::Native::IR::Simulator.new(File.read('invert.json'))`
-loads the existing payload without invoking CIRCT. When consuming this JSON
-outside RHDL, accept decimal strings for integer values beyond the range of
-a 64-bit JSON integer. This includes literals, reset values and initial memory
-words. Decode each word at its declared bit width.
+`design.top` and `design.modules` expose typed views. `design.flat` exposes
+a connected view for inspection. Use `RHDL::Codegen.mlir(design)` for the
+complete unit, `RHDL::Codegen::Schematic.bundle(design: design)` for
+schematics and `RHDL::Sim.gate_level(design, lanes: 1)` for gate simulation.
+Gate port names include the top symbol, such as `invert.a` and `invert.y`.
 
-A clocked process with an asynchronous reset also carries an
-`async_reset` object. Its `signal`, `active_low` and `values` fields tell
-the simulator which registers to clear when you call `evaluate` or `tick`
-between clock edges. Evaluate once while the pulse is asserted. Older
-payloads without this field still load. Recompile the design to capture
-pulses between edges.
+### Legacy payloads
 
-When comparing the Ruby reference simulator with a compiled design,
-drive the same inputs and clock levels, then call `propagate` on the
-Ruby top for each step. It settles combinational logic before sampling
-clocked registers and RAM ports across the hierarchy. A synchronous read
-on the same edge as a write sees the old word. An asynchronous read
-sees the new word after the update.
+Existing saved JSON can still be opened with
+`RHDL::Sim::Native::IR::Simulator.new(json, input_format: :circt)`.
+`design.runtime_json` and `component.to_circt_runtime_json` are explicit
+compatibility exports. Decimal strings represent integers too large for a
+64-bit JSON number. Older payloads can lack asynchronous reset metadata.
+Recompile from source to capture pulses between edges.
+
+## Extending the toolchain
+
+An emitter receives the input plus a `top:` keyword and any frontend options.
+It can return HW MLIR text, compatible bytecode or a
+`Compiler::Emission` with source files, provenance and hints.
+A backend registers a builder, supported profiles, targets and capabilities.
+The builder's `build` method returns a model. Its `open` method creates an
+independent runtime. Each registry is local to the caller.
+
+Try the [JavaScript adder](../examples/frontends/adder.mjs) with the
+[truth table backend](../examples/backends/truth_table.rb) from the checkout.
+
+```ruby
+require 'rhdl'
+require 'open3'
+require_relative 'examples/backends/truth_table'
+
+compiler = RHDL::Codegen::CIRCT::Compiler.new
+compiler.register(:js) do |bits, **|
+  mlir, status = Open3.capture2e('node', 'examples/frontends/adder.mjs', bits.to_s)
+  raise mlir unless status.success?
+  mlir
+end
+design = compiler.compile(3, frontend: :js)
+registry = RHDL::Sim::Backends.new
+registry.register(:table, TruthTable::Builder.new, capabilities: [:signals])
+RHDL::Sim::Session.open(design, backend: :table, registry: registry) do |sim|
+  sim.poke(:a, 7).poke(:b, 6).evaluate.expect(:sum, 13)
+end
+```
+
+The sample tabulates a small combinational circuit with the Rust interpreter
+at build time. Its saved model runs in Ruby. For larger designs choose a
+built-in backend from `:interpreter`, `:jit`, `:compiler`, `:arcilator` or
+`:verilator`. To reuse that same JS frontend, pass the same `design` to
+`RHDL::Sim::Session.open(design, backend: :interpreter)` with a block.
+
+### Operation source maps
+
+`design.debug_map.resolve('second__y')` follows an instance path to the
+source spans of its driving operation. `debug_map.to_h` returns version 1
+of the map. It includes the top symbol, unit fingerprint, file digests,
+operation IDs in the form `module/index`, kinds, operands, typed results,
+origins and a signal-to-operation index. Fused locations can carry several
+origins. Build with `debug: true` to store the map in `sources.json`.
+`model.origins(signal)` then works after reload. The older
+`design.source_map` tracks module sources and reuse during elaboration.
+
+To propose a wire name during raising, add a `hints` array to a copy of
+the map, for example `[{"operation":"Select/0","name":"selected_word"}]`.
+Pass the map as `hints:` to `Design.from_mlir`. The raiser currently accepts
+a single safe name for an exactly matching `comb.mux` with matching source
+digests. Stale or conflicting hints are ignored. Hints cannot rewrite the
+logic or execute source text.
 
 ## Import and regeneration
 
-Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a complete
-supported design. Use `RHDL::Codegen.import_circt_mlir` to inspect diagnostics
-when importing a library, a partial hierarchy or declared external modules.
-CIRCT verification checks the MLIR. RHDL's strict import also checks that the
-operations have supported semantics for raising and execution. The Game Boy,
-AO486 and SPARC64 runtime importers use strict mode. A construct can be valid
-CIRCT and still fail this check. For example, the native engines cannot
-execute arbitrary SystemVerilog in `sv.verbatim`.
+Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a
+complete unit. A file with several independent roots needs an explicit top.
+Pass the resulting design to each backend to preserve that selection.
+The compiler also accepts `:verilog`, `:systemverilog`, `:mixed`, `:vhdl`,
+`:mlir` and `:ruby` frontends. Use `RHDL::Codegen.import_circt_mlir` for
+diagnostics about partial libraries and external modules. Execution requires
+bound dependencies. Each backend reports unsupported operations separately.
 
-When a file contains several modules, pass the returned `Design` directly
-to the simulator to preserve the selected top. With `input_format: :mlir`
-the simulator uses `design.runtime_mlir`, which contains that module and
-its dependencies. CIRCT verifies any change to this assembly, including
-the removal of operation locations for the native parser. `design.mlir`
-and `design.fingerprint` still describe the complete translation unit.
-Raw MLIR text alone carries no separate top selection.
+Raising is optional. To test regeneration, use
+`RHDL::Codegen.raise_circt_components(design, strict: true)`, then compile
+the generated class with `to_circt_design(fresh: true)`. This forces new
+MLIR from the generated Ruby. The original design remains usable if raising
+fails. Compare the same stimulus in the standalone Ruby interpreter and
+compiled sessions. Call `propagate` on the Ruby top after each change of
+inputs or clock levels. A synchronous read concurrent with a write sees the
+old word. An asynchronous read sees the new word after the update.
 
 A `seq.compreg` reset is synchronous. For `seq.firreg`, RHDL preserves
 `reset sync` and `reset async`. A synchronous reset may select a variable
@@ -293,7 +364,7 @@ and regenerated Verilog. Enabling its other backends adds Arcilator and
 compiled IR to the runtime comparison. The separate
 [Prince of Persia regression](gameboy.md#prince-of-persia-gameplay)
 boots the game, plays part of Level 1 and compares LCD output on the
-raised, staged and handwritten designs. The handwritten board runs
+directly imported, freshly raised, staged and handwritten designs. The handwritten board runs
 both on Verilator and in the native compiler.
 
 In the [web simulator](web_simulator.md#game-boy-runner), the handwritten hierarchy
@@ -327,8 +398,8 @@ INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/sparc64/integration/raised_
 
 This test elaborates an isolated copy of the generated Ruby hierarchy
 and compares it with the actual Arcilator input and the MLIR sent to
-firtool. In the dual-core tests, `:imported_ir_compiler` runs the runtime
-JSON produced from the original CIRCT import. The separate
+firtool. In the dual-core tests, `:imported_ir_compiler` runs a Rust plan
+compiled from the original CIRCT import. The separate
 `:rhdl_ir_compiler` test copies only the generated Ruby files and
 compiles a fresh projection of the RHDL design. Both runs compare
 every acknowledged Wishbone transfer with staged Verilog on Verilator.
