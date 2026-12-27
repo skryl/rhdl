@@ -110,12 +110,16 @@ RSpec.describe RHDL::HDL::DFlipFlopAsync do
 
         process = fixture.to_flat_circt_nodes.processes.first
         expect(process.reset_active_low).to be(true)
-        process_if = process.statements.first
-        expect(process_if).to be_a(RHDL::Codegen::CIRCT::IR::If)
-        expect(process_if.condition).to be_a(RHDL::Codegen::CIRCT::IR::Signal)
-        expect(process_if.condition.name.to_s).to eq(reset_name.to_s)
-        expect(process_if.then_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
-        expect(process_if.else_statements.first).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
+        expect(process.reset.to_s).to eq(reset_name.to_s)
+        expect(process.reset_kind).to eq(:async)
+        statement = process.statements.fetch(0)
+        expect(statement).to be_a(RHDL::Codegen::CIRCT::IR::SeqAssign)
+        select = statement.expr
+        expect(select).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
+        expect(select.condition.inverted_bit_signal.name.to_s).to eq(reset_name.to_s)
+        expect(select.when_true.value).to eq(0)
+        expect(select.when_false.name.to_s).to eq('d')
+        expect(process.reset_values.fetch(statement.target.to_s)).to eq(0)
       end
     end
 
