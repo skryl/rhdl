@@ -5,7 +5,7 @@ and have different hardware implementations.
 
 | Source | How to use it | What it contains |
 | --- | --- | --- |
-| `examples/gameboy/hdl/` | Default source for the CLI | Handwritten RHDL with separate CPU, display, audio and memory components. Edit these files directly. |
+| `examples/gameboy/hdl/` | Default source for the CLI and the board used in the browser | Handwritten RHDL with separate CPU, display, audio and memory components. Edit these files directly. |
 | `examples/gameboy/import/` | [Import the reference design](#importing-the-reference-design) and select `--source examples/gameboy/import` | RHDL generated from MiSTer Verilog and VHDL through CIRCT, plus a board wrapper and build artifacts. Git ignores this directory. Regenerating the import replaces its contents. |
 
 The [runtime parity tests](#runtime-parity) check the imported design
@@ -15,6 +15,32 @@ These checks cover DMG boot, cartridge access, input and rendering on
 the tested route through Level 1.
 
 ## Quick Start
+
+### Play in the browser
+
+[Open Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy)
+or choose **Game Boy System Runner** and click **Load** in the web
+simulator. The **I/O** tab shows the live 160 × 144 LCD of the handwritten
+DMG board. The browser runs a precompiled WebAssembly model without a
+local toolchain or MiSTer import.
+
+The game starts at the **New game menu**. Hold **Right** to walk through
+the door, or choose **Level 1** under **Start from** to start in the
+first room. Hold **Down** to crouch. To see the opening sequence, choose
+**Title** and press **Start** on each screen. **DMG boot** runs the
+firmware from reset.
+
+Use the [keyboard controls](#joypad-input) or press the on-screen
+buttons with a mouse or touchscreen. **Pause** and **Resume** preserve
+the current state. **Restart** returns to the selected starting point
+and runs. The simulator's **Reset** returns there and pauses for stepping.
+
+The Game Boy preset defaults to Verilator. The Rust **Compiler (AOT)**
+and **Arcilator (CIRCT)** have their own checkpoints for the same three
+scenes. The Rust **Interpreter** starts from DMG boot. See the
+[web runner guide](web_simulator.md#game-boy-runner) for local setup,
+cartridge limits and debugging, and the [browser tests](web_simulator.md#game-boy-tests-and-benchmark)
+for repeatable checks.
 
 ### Running the Emulator
 
@@ -675,7 +701,13 @@ puts renderer.render_braille(framebuffer)
 
 ## Joypad Input
 
-In the terminal, use normal keyboard mode for gameplay. Escape toggles
+In the browser, keep the **I/O** tab active and click the LCD if a text
+field or button has focus. You can combine multiple touches and keys.
+The web runner extends short taps in simulated time while running so
+the game can sample them. Leaving the tab or losing focus releases the
+buttons.
+
+In the CLI terminal, use normal keyboard mode for gameplay. Escape toggles
 command mode when debugging is enabled. Ctrl+C exits. A keypress lasts
 0.1 seconds of wall time and repeats extend it. The `--speed` option
 sets the number of simulated clocks per terminal update.
@@ -685,16 +717,16 @@ For deterministic holds, call `board.runner.inject_key(index)` on a
 `board.run_steps(clocks)`, then call `board.runner.release_key(index)`.
 The game reads the selected group of four active-low inputs at `$FF00`.
 
-| Button | Terminal key | Runner index | Group | Bit at `$FF00` |
-| --- | --- | ---: | --- | ---: |
-| Right | Right arrow | 0 | Direction | 0 |
-| Left | Left arrow | 1 | Direction | 1 |
-| Up | Up arrow | 2 | Direction | 2 |
-| Down | Down arrow | 3 | Direction | 3 |
-| A | A or Z | 4 | Action | 0 |
-| B | S or X | 5 | Action | 1 |
-| Select | Backspace | 6 | Action | 2 |
-| Start | Enter | 7 | Action | 3 |
+| Button | Browser key | CLI key | Runner index | Group | Bit at `$FF00` |
+| --- | --- | --- | ---: | --- | ---: |
+| Right | Right arrow | Right arrow | 0 | Direction | 0 |
+| Left | Left arrow | Left arrow | 1 | Direction | 1 |
+| Up | Up arrow | Up arrow | 2 | Direction | 2 |
+| Down | Down arrow | Down arrow | 3 | Direction | 3 |
+| A | Z or A | A or Z | 4 | Action | 0 |
+| B | X or S | S or X | 5 | Action | 1 |
+| Select | Shift or Backspace | Backspace | 6 | Action | 2 |
+| Start | Enter or numpad Enter | Enter | 7 | Action | 3 |
 
 ## File Structure
 
@@ -765,6 +797,7 @@ such as borders, multiplayer and SNES audio.
 
 ## See Also
 
+- [Web Simulator](web_simulator.md#game-boy-runner) - Handwritten DMG board, checkpoints and local cartridges
 - [MOS 6502 CPU](mos6502_cpu.md) - 6502 implementation
 - [Apple II Emulation](apple2.md) - Apple II system
 - [Simulation Backends](simulation.md) - Performance options

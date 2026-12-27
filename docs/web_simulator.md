@@ -1,15 +1,19 @@
 # RHDL IR Web Simulator (p5.js + WASM)
 
-This app runs RHDL IR simulator backends in the browser via WebAssembly and renders live VCD waveforms with p5.js.
+This app runs RHDL designs in the browser via WebAssembly and renders live VCD waveforms with p5.js.
 
-Architecture details are included at the bottom of this page.
+[Open the simulator](https://skryl.github.io/rhdl/) for the default Apple II
+or [start Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy)
+on the [Game Boy runner](#game-boy-runner). The hosted app uses precompiled
+simulators. See [Build pipeline](#build-pipeline) to work from a checkout.
 
 ## Features
 
 - Load RHDL-generated IR JSON
-- Select backend (`interpreter`, `jit`, `compiler`)
-- Preconfigured runner presets (Generic, CPU, MOS 6502, Apple II, Game Boy)
+- Select a backend (Interpreter, Compiler (AOT), Arcilator or Verilator) for supported designs
+- Preconfigured runner presets (Generic, CPU, MOS 6502, Apple II, Game Boy, RISC-V xv6 and Linux)
 - One-click Apple II runner setup (IR + ROM load)
+- Game Boy LCD, keyboard and touch controls, local cartridges and Prince of Persia checkpoints
 - Step, run, pause, reset simulation
 - Clocked stepping (forced clock edge) or unclocked ticking
 - Tunable run pacing: `Cycles/Frame` and `UI Every` (cycles) to batch simulation and reduce UI/VCD overhead
@@ -22,10 +26,12 @@ Architecture details are included at the bottom of this page.
 - Panel components split into modules under `web/app/components/` and bundled by Bun
 - Built-in terminal command dispatcher for runner/backend switching, stepping, watches, breakpoints, and memory helpers
 - Tabbed workspace:
-  - `1. I/O`: Apple II display + `HIRES`, `COLOR`, `SOUND` toggles, keyboard input queue, debug registers
+  - `1. I/O`: Apple II screen and `HIRES`, `COLOR` and `SOUND` toggles, Game Boy LCD and joypad, RISC-V UART and runner debug registers
   - `2. VCD + Signals`: waveform canvas, watch table, event log
   - `3. Memory`: RAM browser + direct byte writes + memory dump loading
-  - `4. Components`: source-backed component details (`RHDL` + `Verilog`) when source bundles are present
+  - `4. Schematic`: interactive circuit hierarchy
+  - `5. Components`: source-backed component details (`RHDL` + `Verilog`) when source bundles are present
+  - `6. Editor`: source editor
 - Memory dump utilities:
   - `Save Dump` exports current Apple II RAM to `.bin` and stores it as "last saved"
   - `Download Snapshot` exports current Apple II RAM as a portable `.rhdlsnap` file (includes `startPc` when available)
@@ -35,7 +41,7 @@ Architecture details are included at the bottom of this page.
 
 ## Build pipeline
 
-The repository ships ten simulator binaries under `web/assets/pkg`.
+The repository ships twelve simulator binaries under `web/assets/pkg`.
 To use them locally, install [CIRCT](circt.md), then run the following from
 the checkout.
 
@@ -47,12 +53,15 @@ bundle exec rake web:check
 `web:verify` compiles all five designs and compares the inputs and binaries
 to `web/assets/pkg/.web_build_stamp`. It loads the interpreter and the matching
 ahead-of-time compiler for each design through the web runtime. It also
-exercises the Apple II and RISC-V Verilator and Arcilator backends. The
+exercises the Apple II, Game Boy and RISC-V Verilator and Arcilator backends.
+For Game Boy it checks boot, joypad input, LCD output, memory, reset and
+[checkpoint continuation](#game-boy-checkpoints). The
 verification task fails on missing or stale binaries. `web:generate` writes
 the runner inputs, source bundles, memory assets and schematics.
 `web:bundle:prod` packages them into `web/dist`. The `web:check` task runs
 all three steps, then checks each packaged simulator against the recorded
-SHA-256 digest. Pull requests and GitHub Pages builds use this same task.
+SHA-256 digest and compares the packaged Game Boy ROMs and checkpoints
+with the source assets. Pull requests and GitHub Pages builds use this same task.
 
 ### Refreshing binaries
 
@@ -60,12 +69,19 @@ To rebuild, install Rust with `wasm32-unknown-unknown`, the pinned CIRCT tools,
 Verilator, the LLVM tools and Emscripten. Activate Emscripten in the shell.
 
 ```bash
-bundle exec rake web:build web:verify
-git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,riscv_*}.wasm
+bundle exec rake web:build
+```
+
+If the Game Boy design or its saved state format changed, [refresh the
+checkpoints](#game-boy-checkpoints) before verifying the new binaries.
+
+```bash
+bundle exec rake web:check
+git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,gameboy_*,riscv_*}.wasm
 ```
 
 Commit the stamp and binaries with the inputs that changed. CI checks
-source hashes, regenerated runtime JSON, both auxiliary HDL hierarchies and
+source hashes, regenerated runtime JSON, the three auxiliary HDL hierarchies and
 each binary. The Pages workflow also checks the packaged file hashes.
 
 The checked-in builds used Rust 1.100.1, CIRCT `firtool-1.143.0`, Verilator
@@ -111,6 +127,81 @@ python3 -m http.server 8080
 
 Open [http://localhost:8080](http://localhost:8080).
 
+## Game Boy runner
+
+After [building the site](#build-pipeline), run `bundle exec rake web:start`
+and open [the local Game Boy runner](http://127.0.0.1:8080/?runner=gameboy).
+You can also select **Game Boy System Runner** under **Runners** and click
+**Load**. The [preset](../examples/gameboy/config.json) loads the 256-byte
+DMG firmware and Prince of Persia (`pop.gb`), opens **1. I/O** and runs
+from the **New game menu** when a matching checkpoint is available.
+
+Hold **Right** to enter the game or choose **Level 1** under **Start from**.
+Use the arrow keys, **Z** or **A** for A, **X** or **S** for B, **Enter**
+for Start and **Shift** or **Backspace** for Select. The on-screen buttons
+support the mouse and simultaneous touches. See [joypad input](gameboy.md#joypad-input)
+for key combinations and the active-low input bits. In the web terminal,
+`key right`, `key start` and `key a` send individual button presses.
+
+All backends run the [handwritten RHDL board](../examples/gameboy/hdl/gameboy.rb)
+in DMG mode. The [builder](../lib/rhdl/cli/tasks/utilities/web_gameboy_build.rb)
+exports one fresh RHDL MLIR hierarchy for Verilator and Arcilator. The Rust
+backends consume the flattened design. Each drives the same cartridge bus
+and renders the circuit's 160 × 144 four-shade LCD. The browser panel has
+no Game Boy audio output.
+
+| Backend | WebAssembly module | Prince of Persia start |
+| --- | --- | --- |
+| Verilator (Game Boy default) | `gameboy_verilator.wasm` | New game menu |
+| Compiler (AOT), Rust | `ir_compiler_gameboy.wasm` | New game menu |
+| Arcilator (CIRCT) | `gameboy_arcilator.wasm` | New game menu |
+| Interpreter, Rust | `ir_interpreter.wasm` | DMG boot |
+
+Changing **Backend** reloads the preset with its bundled cartridge.
+**Pause** and **Resume** retain the current simulation. **Restart**
+restores the selected starting point and runs. The global **Reset**
+restores it and pauses. One **Step** tick advances one DMG dot. Set
+the step count to `70224` for one ordinary LCD frame. Inspect `debug_pc`
+and `joystick` in Runner Debug. Use a Rust backend for VCD capture.
+
+**Open .gb** loads a local cartridge from DMG boot. Supply a complete
+ROM-only or MBC1 image (header types `0x00`–`0x03`) up to 2 MiB. The
+file must contain all banks declared by the header. Color-only games,
+other mappers and persistent cartridge saves are unsupported. Choose
+**Prince of Persia** to restore the bundled cartridge.
+
+**3. Memory** can follow the PC, inspect the selected cartridge banks
+and read or write VRAM, work RAM and high RAM. Other addresses outside
+the debugger map read as `0xFF`. The Apple II dump, snapshot and reset
+vector controls are disabled for Game Boy.
+
+### Game Boy checkpoints
+
+**Start from** offers **Title**, **New game menu**, **Level 1** and
+**DMG boot**. The first three restore actual hardware state captured
+during a cold replay. The loader checks the bundle checksum, the design
+and ROM hashes, the PC, frame, scanline, input levels and LCD digest.
+If the file is unavailable or rejected, the event log records the reason
+and the board boots from reset. Custom cartridges always use DMG boot.
+
+Each compiled backend has a separate state format. To regenerate the
+tracked bundles after `web:build`, run the [checkpoint generator](../web/tools/generate_gameboy_checkpoints.ts)
+from the repository root with the web dependencies installed.
+
+```bash
+bun web/tools/generate_gameboy_checkpoints.ts verilator
+bun web/tools/generate_gameboy_checkpoints.ts compiler
+bun web/tools/generate_gameboy_checkpoints.ts arcilator
+git add -u -- web/assets/fixtures/gameboy/roms/
+```
+
+The generator follows the [gameplay test](gameboy.md#prince-of-persia-gameplay)
+through Level 1, restores each scene into a second simulator and compares
+the resulting hardware state after 1,024 more dots. It writes
+`pop.verilator.checkpoints`, `pop.checkpoints` and `pop.arcilator.checkpoints`
+respectively. Run `bundle exec rake web:check` to verify the bundles
+and package them with the ROMs.
+
 ## Desktop app (Electrobun)
 
 Desktop builds package the same `web/dist/` output into `web/desktop/src/simulator` via
@@ -148,6 +239,7 @@ Current defaults:
 
 - Default runner preset: `apple2`
 - Default backend state: `compiler` (`Compiler (AOT)`)
+- Loading `gameboy` selects `verilator` and starts Prince of Persia automatically
 - Trace capture starts disabled on load for all presets (`traceEnabledOnLoad: false`)
 - To auto-enable trace at runner load, set `runner.traceEnabledOnLoad: true` (or legacy `runner.defaults.traceEnabled: true`) in the runner config JSON before `bundle exec rake web:generate`
 
@@ -224,20 +316,56 @@ Useful integration suites:
 - `web/test/integration/mos6502_compiler_backend.test.ts`
 - `web/test/integration/cpu8bit_default_bin_autoload.test.ts`
 - `web/test/integration/cpu8bit_programs.test.ts`
+- `web/test/integration/gameboy_runner.test.ts`
 - `web/test/integration/memory_dump_asset_tree.test.ts`
 - `web/test/integration/memory_follow_pc_highlight.test.ts`
 
 Run only state store tests:
 
 ```bash
-bun test web/test/state/store.test.ts
+bun test web/test/core/state/store.test.ts
 ```
+
+### Game Boy tests and benchmark
+
+Run the [Game Boy unit tests](../web/test/components/gameboy/) and the
+[browser scenarios](../web/test/integration/gameboy_runner.test.ts) from
+the repository root. Install the web dependencies before the Playwright
+Chromium headless shell. The browser tests use the production bundle.
+
+```bash
+(cd web && bun install --frozen-lockfile && bun test test/components/gameboy/)
+(cd web && bunx playwright install chromium --only-shell)
+bundle exec rake web:check
+(cd web && bun test test/integration/gameboy_runner.test.ts)
+```
+
+The browser scenarios cover direct links and preset selection, the three
+checkpoint backends, LCD pixels, button inputs, stepping, reset, cartridge
+replacement and switching runners. The [simulator checks](../web/tools/verify_simulators.ts)
+also verify that the game reads Start, Right and Down and that the
+resulting LCD images match the expected scenes.
+
+With the same dependencies and Chromium installed, run the
+[Game Boy benchmark](../web/bench/gameboy_wasm_bench.ts).
+
+```bash
+bundle exec rake 'bench:web[gameboy]'
+```
+
+The task generates and bundles the site, starts Chromium and compares
+Verilator, Arcilator and the Rust compiler on Level 1. It reports
+simulator and live UI frame rates separately and checks the PC, frame
+number and LCD digest at matching points. The optional second argument
+sets the sample count, for example `'bench:web[gameboy,5]'`. The
+[performance guide](performance.md#game-boy-in-chromium) explains how
+the benchmark measures each rate.
 
 ## Notes
 
 - The selected dropdown sample is loaded automatically on startup (default: `assets/fixtures/apple2/ir/apple2.json`).
 - Backend selection is in the left control panel.
-- `compiler` (AOT wasm) is the default backend state at startup.
+- The Apple II preset selects `compiler` (AOT WASM). The Game Boy preset selects `verilator`.
 - `compiler` in the web UI is `ir_compiler` AOT (precompiled wasm), not runtime `rustc` compilation in-browser.
 - Terminal command help is available in-app via `help` and includes runner/backend/theme/sim/watch/breakpoint/memory actions.
 - Apple II / CPU runner assets are included under `assets/fixtures/`:
@@ -329,7 +457,7 @@ This keeps startup deterministic and testable without browser globals.
 
 ### Schematic Renderer
 
-The component schematic tab (`5. Schematic`) renders interactive RTL schematics
+The component schematic tab (`4. Schematic`) renders interactive RTL schematics
 with hierarchical drill-down into sub-components.
 
 **Layout** is handled by [ELK.js](https://github.com/kieler/elkjs) (Eclipse Layout

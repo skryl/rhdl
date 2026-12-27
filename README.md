@@ -51,14 +51,15 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 | [Apple II](docs/apple2.md) | Apple II emulation |
 | [Game Boy](docs/gameboy.md) | DMG gameplay, hardware models and import workflow |
 | [RISC-V + Linux/xv6](docs/riscv.md) | RISC-V RV32I CPU implementation with Linux and xv6 build/boot workflows |
-| [Web Simulator](docs/web_simulator.md) | Browser simulator (WASM + VCD + Apple II runner) |
+| [Web Simulator](docs/web_simulator.md) | Browser simulator, VCD tracing, Apple II, Game Boy and RISC-V |
 
 ## Web Simulator
 
-RHDL includes a browser-based simulator with WASM backends, live VCD tracing, Apple II runner tooling, memory dump workflows, and component/source exploration.
+RHDL includes a browser-based simulator with WASM backends, live VCD tracing, interactive displays, memory tools and component/source exploration.
 
-- Demo: [https://skryl.github.io/rhdl](https://skryl.github.io/rhdl)
-- Docs: [Web Simulator Guide](docs/web_simulator.md)
+- [Open the simulator](https://skryl.github.io/rhdl/) with the default Apple II preset.
+- [Play Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy) on the handwritten Game Boy.
+- [Build and test the simulator](docs/web_simulator.md) from a checkout.
 
 ## Quick Start
 
@@ -368,6 +369,15 @@ and select it with `--source examples/gameboy/import`. The
 The [Prince of Persia test](docs/gameboy.md#prince-of-persia-gameplay) plays
 through the start of Level 1 with scripted controller input.
 
+To use the [Game Boy web runner](docs/web_simulator.md#game-boy-runner) locally, run
+`bundle exec rake web:check web:start` and open
+[Game Boy on localhost](http://localhost:8080/?runner=gameboy).
+The handwritten board runs Prince of Persia on Verilator by default.
+Use the on-screen pad or the arrow keys, **Z** and **X** for A and B,
+**Enter** for Start and **Shift** for Select. Hold **Right** at the New
+game menu, choose **Level 1** to start in the dungeon or choose **DMG boot**
+to run the firmware from reset.
+
 ```
 +-----------------------------------------------------------------------+
 |                          Game Boy System                              |
@@ -627,7 +637,9 @@ and Arcilator (`--mode circt`) runners.
 
 ## Performance Benchmarks
 
-RHDL includes benchmarking tasks to measure simulation performance across backends:
+RHDL includes benchmarking tasks to measure simulation performance across backends.
+The [Game Boy web benchmark](docs/performance.md#game-boy-in-chromium) requires
+the web dependencies and Playwright Chromium.
 
 ```bash
 rake bench:native[gates]             # Benchmark gate-level simulation
@@ -637,6 +649,7 @@ rake bench:native[apple2,cycles]     # Benchmark Apple II full system
 rake bench:native[gameboy,frames]    # Benchmark GameBoy with Prince of Persia
 rake bench:web[apple2,cycles] # Benchmark Apple II web WASM backends
 rake bench:web[riscv,cycles]  # Benchmark RISC-V web WASM backends
+rake 'bench:web[gameboy,3]'  # Compare Level 1 in Chromium, three samples per backend
 ```
 
 **Sample Results (1M cycles):**
@@ -680,6 +693,7 @@ bundle exec rake bench:native[gates]           # Benchmark gate-level simulation
 bundle exec rake bench:native[cpu8bit,5000000] # Benchmark 8-bit CPU compiler vs arcilator_gpu
 bundle exec rake bench:web[apple2]     # Benchmark Apple II web compiler vs arcilator vs verilator
 bundle exec rake bench:web[riscv]      # Benchmark RISC-V web compiler vs arcilator vs verilator
+bundle exec rake 'bench:web[gameboy]' # Compare Game Boy circuit and UI frame rates in Chromium
 
 # Dependency checks
 bundle exec rake deps:install           # Install missing tools, including CIRCT firtool-1.143.0 and its LLVM tools

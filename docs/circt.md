@@ -243,6 +243,14 @@ boots the game, plays part of Level 1 and compares LCD output on the
 raised, staged and handwritten designs. The handwritten board runs
 both on Verilator and in the native compiler.
 
+In the [web simulator](web_simulator.md#game-boy-runner), the handwritten hierarchy
+produces the Rust compiler input and both external models. Arcilator
+compiles the HW/Seq design. Verilator compiles its firtool Verilog export.
+All three share the Rust cartridge and LCD interface. `web:check` exercises
+each saved state, controller polling and subsequent LCD output. The
+[Chromium benchmark](performance.md#game-boy-in-chromium) compares
+the shipped backends under the same browser workload.
+
 The AO486 runners import one CPU per process. Verilator compiles
 firtool's output from the normalized core, and Arcilator compiles its
 MLIR. The native runner independently raises that MLIR into Ruby,

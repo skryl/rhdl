@@ -87,7 +87,7 @@ bundle exec rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
 
 ### Web WASM Backend Benchmarks
 
-Benchmarks browser-style WASM execution paths for compiler vs arcilator vs verilator backends:
+The Apple II and RISC-V tasks benchmark the Rust compiler, Arcilator and Verilator WASM modules with Bun.
 
 ```bash
 bundle exec rake bench:web[apple2]          # Apple II web WASM benchmark
@@ -95,6 +95,33 @@ bundle exec rake bench:web[apple2,5000000]  # Apple II custom cycle count
 bundle exec rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
 bundle exec rake bench:web[riscv,100000]    # RISC-V custom cycle count
 ```
+
+### Game Boy in Chromium
+
+The Game Boy benchmark uses the production web application in headless
+Chromium. Install the [build prerequisites](web_simulator.md#build-pipeline) first.
+
+```bash
+(cd web && bun install --frozen-lockfile && bunx playwright install chromium --only-shell)
+bundle exec rake 'bench:web[gameboy]'    # Three samples per backend
+bundle exec rake 'bench:web[gameboy,5]'  # Five samples per backend
+```
+
+The benchmark uses the handwritten Game Boy running Prince of Persia.
+Each backend restores its own Level 1 state. During warmup the game must
+sample Down and draw the expected image. A run fails if the PC, frame
+counter or SHA-256 of the complete 160 × 144 LCD diverges between backends
+at a comparison point.
+
+* `rawFps` is the median rate for six simulated frames per sample, with
+  70,224 dots per frame and up to 4,096 dots per call to the WASM runner.
+  The debugger and rendering are paused.
+* `uiFps` is the median rate of completed hardware frames with the normal
+  Run loop, display and debugger active. Each sample counts all hardware
+  frames completed by the first repaint after at least six frames.
+
+Use the same browser build and an idle machine when comparing changes.
+The output includes individual samples so scheduling delays are visible.
 
 ## Backend Selection Guide
 

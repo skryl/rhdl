@@ -32,6 +32,7 @@ These changes target the next major release. The current gem version remains unc
 ### Added
 
 - A verified `to_circt_design` result can supply MLIR, a native runtime payload, Verilog and a gate netlist from the same hierarchy. See the [compilation guide](docs/circt.md).
+- The [Game Boy web simulator](docs/web_simulator.md#game-boy-runner) runs the handwritten design with a live LCD, keyboard input and touch controls. It starts Prince of Persia on Verilator. Arcilator and the Rust compiler can resume the same scenes. The [Chromium benchmark](docs/performance.md#game-boy-in-chromium) compares simulation and display performance.
 - The [Game Boy replay](docs/gameboy.md#prince-of-persia-gameplay) exercises the staged reference, freshly raised RHDL and handwritten hardware with scripted inputs.
 - The [SPARC64 dual-core check](examples/sparc64/README.md) verifies guest results and communication through shared memory.
 - The [AO486 CLI](docs/cli.md#examples-ao486-command) runs the CPU-top import, bounded parity and DOS workflows.
