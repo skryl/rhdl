@@ -58,18 +58,6 @@ module RHDL
           self
         end
 
-        def load_images(boot_image:, program_image:)
-          reset!
-          load_flash(boot_image, base_addr: Integration::FLASH_BOOT_BASE)
-          # Match the staged-Verilog harness: the boot shim is mirrored into
-          # low DRAM as well as the 0x8000 boot-prom alias so early uncached
-          # startup fetches see the same bytes on both runner paths.
-          load_memory(boot_image, base_addr: 0)
-          load_memory(boot_image, base_addr: Integration::BOOT_PROM_ALIAS_BASE)
-          load_memory(program_image, base_addr: Integration::PROGRAM_BASE)
-          self
-        end
-
         def load_flash(bytes, base_addr: 0)
           @sim.runner_load_rom(bytes, base_addr.to_i)
         end
@@ -79,6 +67,10 @@ module RHDL
         end
 
         def read_memory(addr, length)
+          if Integration.canonical_bus_addr(addr) >= Integration::FLASH_BOOT_BASE
+            return @sim.runner_read_rom(addr.to_i, length.to_i)
+          end
+
           @sim.runner_read_memory(addr.to_i, length.to_i, mapped: false)
         end
 
@@ -165,6 +157,17 @@ module RHDL
         end
 
         private
+
+        # The native extension maps both PROM windows to one ROM. Always
+        # load through the existing ABI base. Sending a high physical offset
+        # to an older dense implementation could allocate nearly a terabyte.
+        def load_boot_prom(image)
+          load_flash(image, base_addr: Integration::FLASH_BOOT_BASE)
+          bytes = image.is_a?(String) ? image.bytes : image
+          return if read_memory(Integration::POWER_ON_PROM_BASE, bytes.size) == bytes
+
+          raise 'SPARC64 native runner lacks the W1 reset PROM mapping. Rebuild the native IR extension.'
+        end
 
         def build_simulator(component_class, backend)
           # :compile is compile-or-fail in the native API. Do not alter

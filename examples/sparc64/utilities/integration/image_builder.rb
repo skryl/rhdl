@@ -13,9 +13,6 @@ module RHDL
       module Integration
         class ProgramImageBuilder
           BOOT_PROGRAM_ENTRY = PROGRAM_BASE
-          BOOT_SHIM_REVISION = 'uncached_boot_prom_slot_branch_table_va_8000'.freeze
-          PROGRAM_ENTRY_PAD_REVISION = 'entry_pad_8_nops'.freeze
-          PROGRAM_ENTRY_LOCK_REVISION = 'program_entry_lock_ldstub_1010'.freeze
           PROGRAM_ENTRY_LOCK_ADDR = Integration::PROGRAM_ENTRY_LOCK_ADDR
 
           BuildResult = Struct.new(
@@ -47,8 +44,18 @@ module RHDL
           end
 
           def build(program)
-            FileUtils.mkdir_p(cache_root)
             build_dir = File.join(cache_root, build_key(program))
+            FileUtils.mkdir_p(build_dir)
+            # Different simulator backends can request the same image pair.
+            File.open(File.join(build_dir, '.build.lock'), 'a') do |lock|
+              lock.flock(File::LOCK_EX)
+              build_images(program, build_dir)
+            end
+          end
+
+          private
+
+          def build_images(program, build_dir)
             boot_source_path = File.join(build_dir, 'boot.s')
             boot_object_path = File.join(build_dir, 'boot.o')
             boot_elf_path = File.join(build_dir, 'boot.elf')
@@ -60,7 +67,7 @@ module RHDL
             boot_linker_path = File.join(build_dir, 'boot.ld')
             program_linker_path = File.join(build_dir, 'program.ld')
 
-            return BuildResult.new(
+            result = BuildResult.new(
               program: program,
               build_dir: build_dir,
               boot_source_path: boot_source_path,
@@ -71,10 +78,10 @@ module RHDL
               program_object_path: program_object_path,
               program_elf_path: program_elf_path,
               program_bin_path: program_bin_path
-            ) if File.file?(boot_bin_path) && File.file?(program_bin_path)
+            )
+            return result if File.size?(boot_bin_path) && File.size?(program_bin_path)
 
             assembler = Toolchain.llvm_mc
-            FileUtils.mkdir_p(build_dir)
 
             File.write(boot_source_path, boot_source(program))
             File.write(boot_linker_path, boot_linker_script)
@@ -88,34 +95,18 @@ module RHDL
             link_object(program_object_path, program_linker_path, program_elf_path)
             objcopy_binary(program_elf_path, program_bin_path)
 
-            BuildResult.new(
-              program: program,
-              build_dir: build_dir,
-              boot_source_path: boot_source_path,
-              boot_object_path: boot_object_path,
-              boot_elf_path: boot_elf_path,
-              boot_bin_path: boot_bin_path,
-              program_source_path: program_source_path,
-              program_object_path: program_object_path,
-              program_elf_path: program_elf_path,
-              program_bin_path: program_bin_path
-            )
+            result
           end
 
-          private
-
           def build_key(program)
+            # Include the generated prologue. The same guest body can be
+            # built with or without the single-entry lock and parking loop.
             Digest::SHA256.hexdigest([
-              FLASH_BOOT_BASE,
-              PROGRAM_BASE,
-              STACK_TOP,
-              MAILBOX_STATUS,
-              MAILBOX_VALUE,
-              BOOT_SHIM_REVISION,
-              PROGRAM_ENTRY_PAD_REVISION,
-              PROGRAM_ENTRY_LOCK_REVISION,
               program.name,
-              program.program_source
+              boot_source(program),
+              boot_linker_script,
+              program_source(program),
+              program_linker_script
             ].join("\n"))
           end
 
@@ -142,12 +133,16 @@ module RHDL
           end
 
           def objcopy_binary(elf_path, bin_path)
+            pending = "#{bin_path}.pending"
             run!(
               Toolchain.llvm_objcopy,
               '-O', 'binary',
               elf_path,
-              bin_path
+              pending
             )
+            File.rename(pending, bin_path)
+          ensure
+            FileUtils.rm_f(pending)
           end
 
           def run!(*cmd)
@@ -174,8 +169,11 @@ module RHDL
               nop
               nop
               nop
-              nop
-              nop
+
+              # Power-on reset reaches this slot in the high W1 PROM window.
+              # The low branch table above runs at a different virtual PC.
+              sethi %hi(program_entry), %g6
+              jmpl %g6 + %lo(program_entry), %g0
               nop
               nop
               nop
@@ -215,6 +213,27 @@ module RHDL
             LD
           end
 
+          def single_entry_prologue
+            <<~ASM
+              # Let both cores reach DRAM handoff, then park the loser here.
+              sethi %hi(PROGRAM_ENTRY_LOCK), %g6
+              or %g6, %lo(PROGRAM_ENTRY_LOCK), %g6
+              rd %asr26, %g5
+              ldstub [%g6], %g7
+              cmp %g7, 0
+              be benchmark_entry
+              nop
+              # The one-time delay-slot store witnesses entry into the loop.
+              ba benchmark_parking_loop
+              stx %g5, [%g6 + PARKED_ASR26 - PROGRAM_ENTRY_LOCK]
+            benchmark_parking_loop:
+              ba benchmark_parking_loop
+              nop
+            benchmark_entry:
+              stx %g5, [%g6 + ENTRY_OWNER_ASR26 - PROGRAM_ENTRY_LOCK]
+            ASM
+          end
+
           def program_source(program)
             <<~ASM
               .equ PROGRAM_BASE, #{format('0x%X', PROGRAM_BASE)}
@@ -222,29 +241,21 @@ module RHDL
               .equ MAILBOX_STATUS, #{format('0x%X', MAILBOX_STATUS)}
               .equ MAILBOX_VALUE, #{format('0x%X', MAILBOX_VALUE)}
               .equ PROGRAM_ENTRY_LOCK, #{format('0x%X', PROGRAM_ENTRY_LOCK_ADDR)}
+              .equ ENTRY_OWNER_ASR26, #{format('0x%X', ENTRY_OWNER_ASR26)}
+              .equ PARKED_ASR26, #{format('0x%X', PARKED_ASR26)}
+              .equ DUAL_CORE_SLOTS, #{format('0x%X', DUAL_CORE_SLOTS)}
 
               .section .text
-              nop
-              nop
-              nop
-              nop
-              nop
-              nop
-              nop
-              nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
+                nop
 
-              # Let both cores reach DRAM handoff, then park the loser here.
-              sethi %hi(PROGRAM_ENTRY_LOCK), %g6
-              or %g6, %lo(PROGRAM_ENTRY_LOCK), %g6
-              ldstub [%g6], %g7
-              cmp %g7, 0
-              be benchmark_entry
-              nop
-            benchmark_parking_loop:
-              ba benchmark_parking_loop
-              nop
-            benchmark_entry:
-
+              #{single_entry_prologue unless program.respond_to?(:cores) && program.cores == 2}
               #{program.program_source}
             ASM
           end

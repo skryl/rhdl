@@ -10,6 +10,10 @@ use serde::Serialize;
 
 const MAILBOX_STATUS: u64 = 0x1000;
 const FLASH_BOOT_BASE: u64 = 0x0000_0003_FFFF_C000;
+// The W1 Wishbone slave-1 decoder matches bits 63:23, leaving an 8 MiB
+// boot PROM window. Map it to the image loaded at the existing ROM ABI base.
+const POWER_ON_PROM_BASE: u64 = 0xff_f000_0000;
+const POWER_ON_PROM_SIZE: u64 = 1 << 23;
 const PHYSICAL_ADDR_MASK: u64 = (1u64 << 59) - 1;
 const FAST_DRAM_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -47,7 +51,7 @@ struct PendingResponse {
 }
 
 pub struct Sparc64Extension {
-    pub flash: Vec<u8>,
+    pub flash: HashMap<u64, u8>,
     pub memory: Vec<u8>,
     pub memory_sparse: HashMap<u64, u8>,
     pub trace: Vec<Sparc64WishboneTraceEvent>,
@@ -77,7 +81,7 @@ impl Sparc64Extension {
         let n = &core.name_to_idx;
 
         Self {
-            flash: Vec::new(),
+            flash: HashMap::new(),
             memory: Vec::new(),
             memory_sparse: HashMap::new(),
             trace: Vec::new(),
@@ -137,14 +141,12 @@ impl Sparc64Extension {
             return 0;
         }
         let base = canonical_bus_addr(offset as u64);
-        let Some(start) = self.flash_offset(base) else {
+        if !self.is_flash_addr(base) {
             return 0;
-        };
-        let end = start + data.len();
-        if self.flash.len() < end {
-            self.flash.resize(end, 0);
         }
-        self.flash[start..end].copy_from_slice(data);
+        for (index, byte) in data.iter().enumerate() {
+            self.flash.insert(flash_address(base + index as u64), *byte);
+        }
         data.len()
     }
 
@@ -460,15 +462,7 @@ impl Sparc64Extension {
     }
 
     fn read_flash_byte(&self, addr: u64) -> u8 {
-        self.flash_offset(addr)
-            .and_then(|index| self.flash.get(index).copied())
-            .unwrap_or(0)
-    }
-
-    fn flash_offset(&self, addr: u64) -> Option<usize> {
-        canonical_bus_addr(addr)
-            .checked_sub(FLASH_BOOT_BASE)
-            .map(|offset| offset as usize)
+        self.flash.get(&flash_address(addr)).copied().unwrap_or(0)
     }
 
     fn fast_dram_index(&self, addr: u64) -> Option<usize> {
@@ -507,6 +501,51 @@ fn lane_selected(sel: u8, lane: usize) -> bool {
     (sel & (0x80 >> lane)) != 0
 }
 
+fn flash_address(addr: u64) -> u64 {
+    let physical = canonical_bus_addr(addr);
+    if (POWER_ON_PROM_BASE..POWER_ON_PROM_BASE + POWER_ON_PROM_SIZE).contains(&physical) {
+        FLASH_BOOT_BASE + (physical - POWER_ON_PROM_BASE)
+    } else {
+        physical
+    }
+}
+
 fn canonical_bus_addr(addr: u64) -> u64 {
     addr & PHYSICAL_ADDR_MASK
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparc64_power_on_prom_is_a_read_only_alias_of_the_boot_rom() {
+        let core = CoreSimulator::new(
+            r#"{"circt_json_version":1,"modules":[{"name":"boot","ports":[],"nets":[],
+                "regs":[],"processes":[],"instances":[],"memories":[],"assigns":[]}]}"#,
+        )
+        .unwrap();
+        let mut sim = Sparc64Extension::new(&core);
+        let pc = 0xff_f000_0020;
+        let tagged_pc = (1 << 63) | pc;
+        let jump = 0x0d00_0040_81c1_a000_u64;
+        let image = jump.to_be_bytes();
+        assert_eq!(sim.load_rom(&image, (FLASH_BOOT_BASE + 0x20) as usize), 8);
+        assert_eq!(sim.read_wishbone_word(tagged_pc, 0xf0), (jump, true));
+        assert_eq!(sim.read_wishbone_word(pc, 0x0f), (jump, true));
+        assert!(!sim.write_wishbone_word(pc, 0, 0xff));
+        assert_eq!(sim.read_wishbone_word(pc, 0xff), (jump, true));
+        assert_eq!(sim.read_wishbone_word(pc + 8, 0xff), (0, true));
+        assert_eq!(sim.read_wishbone_word(pc, 0), (jump, false));
+        let mut bytes = [0; 8];
+        assert_eq!(sim.read_rom(pc as usize, &mut bytes), 8);
+        assert_eq!(bytes, image);
+        assert_eq!(sim.load_rom(&image, 0), 0);
+        // Flash outside the W1 PROM window must remain independent and sparse.
+        let other = pc + 0x80_0000;
+        assert_eq!(sim.load_rom(&[0x55], other as usize), 1);
+        assert_eq!(sim.read_wishbone_word(other, 0xff), (0x55 << 56, true));
+        assert_eq!(sim.read_wishbone_word(pc, 0xff), (jump, true));
+        assert_eq!(sim.flash.len(), 9);
+    }
 }

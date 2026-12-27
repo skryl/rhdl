@@ -15,7 +15,7 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
     end
   end
 
-  def write_import_tree(top: 's1_top', normalized: false)
+  def write_import_tree(top: 's1_top', normalized: true)
     import_dir = File.join(@tmp_dir, 'import')
     FileUtils.mkdir_p(File.join(import_dir, '.mixed_import'))
     mlir_path = File.join(import_dir, '.mixed_import', "#{top}.core.mlir")
@@ -34,6 +34,23 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
       )
     )
     [import_dir, mlir_path, normalized_path]
+  end
+
+  it 'serializes cache validation and loading for concurrent full-chip builds' do
+    import_dir, = write_import_tree
+    runner = described_class.new(import_dir: import_dir, build_dir: @tmp_dir, compile_now: false)
+    allow(runner).to receive(:check_tools_available!)
+    File.open(File.join(@tmp_dir, '.build.lock'), 'a') do |other|
+      expect(runner).to receive(:rebuild_required?) do
+        expect(other.flock(File::LOCK_EX | File::LOCK_NB)).to be(false)
+        false
+      end
+      expect(runner).to receive(:load_shared_library) do
+        expect(other.flock(File::LOCK_EX | File::LOCK_NB)).to be(false)
+      end
+      runner.send(:build_and_load)
+      expect(other.flock(File::LOCK_EX | File::LOCK_NB)).to eq(0)
+    end
   end
 
   let(:mock_sim) do
@@ -172,6 +189,32 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
     )
 
     expect(runner.instance_variable_get(:@core_mlir_path)).to eq(normalized_path)
+  end
+
+  it 'rejects a raw-only tree for the RHDL source with or without an import report' do
+    import_dir, = write_import_tree(normalized: false)
+    build = -> { described_class.new(import_dir: import_dir, source_kind: :rhdl_mlir, compile_now: false) }
+
+    expect(&build).to raise_error(ArgumentError, /raised.*MLIR.*reimport/i)
+    File.unlink(File.join(import_dir, 'import_report.json'))
+    expect(&build).to raise_error(ArgumentError, /raised.*MLIR.*reimport/i)
+  end
+
+  it 'rejects the raw file aliased as normalized MLIR' do
+    import_dir, raw, normalized = write_import_tree(normalized: false)
+    File.link(raw, normalized)
+
+    expect do
+      described_class.new(import_dir: import_dir, source_kind: :rhdl_mlir, compile_now: false)
+    end.to raise_error(ArgumentError, /raised.*MLIR.*reimport/i)
+  end
+
+  it 'uses the local raised MLIR when the report only names the raw file' do
+    import_dir, _, normalized = write_import_tree(normalized: false)
+    File.write(normalized, "hw.module @s1_top() { hw.output }\n")
+    runner = described_class.new(import_dir: import_dir, source_kind: :rhdl_mlir, compile_now: false)
+
+    expect(runner.send(:resolve_source_mlir_input!)).to eq(normalized)
   end
 
   it 'can be configured to use staged Verilog as the arcilator source artifact' do
@@ -327,7 +370,12 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
 
     runner.load_images(boot_image: [1, 2], program_image: [3, 4])
 
-    expect(mock_sim.rom_loads).to eq([[RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE, [1, 2]]])
+    expect(mock_sim.rom_loads).to eq(
+      [
+        [RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE, [1, 2]],
+        [0xFF_F000_0000, [1, 2]]
+      ]
+    )
     expect(mock_sim.memory_loads).to include(
       [0, [1, 2]],
       [RHDL::Examples::SPARC64::Integration::BOOT_PROM_ALIAS_BASE, [1, 2]],

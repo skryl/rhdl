@@ -17,6 +17,7 @@ require 'fileutils'
 require 'json'
 require 'rbconfig'
 require 'rhdl/codegen'
+require 'rhdl/codegen/atomic_file'
 require 'rhdl/sim/native/verilog/verilator/runtime'
 
 require_relative 'run_control'
@@ -167,15 +168,6 @@ module RHDL
           self
         end
 
-        def load_images(boot_image:, program_image:)
-          reset!
-          load_flash(boot_image, base_addr: Integration::FLASH_BOOT_BASE)
-          load_memory(boot_image, base_addr: 0)
-          load_memory(boot_image, base_addr: Integration::BOOT_PROM_ALIAS_BASE)
-          load_memory(program_image, base_addr: Integration::PROGRAM_BASE)
-          self
-        end
-
         def load_flash(bytes, base_addr: 0)
           @sim.runner_load_rom(bytes, base_addr.to_i)
         end
@@ -297,7 +289,8 @@ module RHDL
           source_dir = File.join(build_dir, 'source_inputs')
           top_file = File.join(source_dir, "#{sanitize_identifier(top_module)}.v")
           FileUtils.mkdir_p(source_dir)
-          write_file_if_changed(top_file, component_class.to_verilog_hierarchy(top_name: top_module))
+          design = component_class.to_circt_design(top_name: top_module, fresh: true)
+          write_file_if_changed(top_file, RHDL::Codegen.verilog(design))
           GeneratedSourceBundle.new(
             build_dir: build_dir,
             staged_root: source_dir,
@@ -464,7 +457,9 @@ module RHDL
         def write_file_if_changed(path, content)
           return if File.exist?(path) && File.read(path) == content
 
-          File.write(path, content)
+          # Source export precedes the simulator's build lock. Keep the last
+          # complete input visible to a compiler already reading this path.
+          RHDL::Codegen::AtomicFile.write(path) { |file| file.write(content) }
         end
 
         # ---- C++ wrapper generation ----
@@ -709,6 +704,7 @@ module RHDL
             }
 
             void clear_runtime_state(SimContext* ctx) {
+              ctx->mailbox_mmio.clear();
               ctx->trace.clear();
               ctx->faults.clear();
               ctx->pending_response = PendingResponse{};
@@ -880,6 +876,15 @@ module RHDL
 
             void sim_reset(void* sim) {
               SimContext* ctx = static_cast<SimContext*>(sim);
+              // The fast-boot pulse starts an otherwise unreset secondary.
+              // A warm DUT can retain its old PC and strand privilege state.
+              // Restore power-on state while preserving host-loaded memory.
+              if (ctx->cycles != 0) {
+                delete ctx->dut;
+                ctx->dut = new #{@verilator_prefix}();
+                drive_defaults(ctx);
+                ctx->dut->eval();
+              }
               clear_runtime_state(ctx);
               drive_defaults(ctx);
               ctx->dut->sys_reset_i = 1;

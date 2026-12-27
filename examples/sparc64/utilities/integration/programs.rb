@@ -14,26 +14,44 @@ module RHDL
             :expected_value,
             :max_cycles,
             :min_transactions,
+            :cores,
             keyword_init: true
-          )
+          ) do
+            def initialize(cores: 1, **fields)
+              raise ArgumentError, 'W1 supports one or two cores' unless [1, 2].include?(cores)
+
+              super(cores: cores, **fields)
+            end
+          end
 
           class << self
             # Programs publish the result before setting STATUS. A runner may
             # stop on the very cycle in which the completion store is visible.
-            def all
-              @all ||= [
-                prime_sieve,
-                mandelbrot,
-                game_of_life
-              ].freeze
+            def all(include_multicore: false)
+              @single_core ||= [prime_sieve, mandelbrot, game_of_life].freeze
+              return @single_core unless include_multicore
+
+              @all ||= [*@single_core, dual_core_sum_squares].freeze
             end
 
             def fetch(name)
-              all.find { |program| program.name == name.to_sym } ||
+              all(include_multicore: true).find { |program| program.name == name.to_sym } ||
                 raise(KeyError, "Unknown SPARC64 integration program: #{name}")
             end
 
             private
+
+            def dual_core_sum_squares
+              Program.new(
+                name: :dual_core_sum_squares,
+                description: 'Two physical cores exchange partial sums of squares and verify both reductions.',
+                cores: 2,
+                expected_value: 1027,
+                max_cycles: 20_000,
+                min_transactions: 32,
+                program_source: File.read(File.expand_path('../../firmware/dual_core_sum_squares.s', __dir__))
+              )
+            end
 
             def prime_sieve
               Program.new(

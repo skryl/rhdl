@@ -108,15 +108,6 @@ module RHDL
           self
         end
 
-        def load_images(boot_image:, program_image:)
-          reset!
-          load_flash(boot_image, base_addr: Integration::FLASH_BOOT_BASE)
-          load_memory(boot_image, base_addr: 0)
-          load_memory(boot_image, base_addr: Integration::BOOT_PROM_ALIAS_BASE)
-          load_memory(program_image, base_addr: Integration::PROGRAM_BASE)
-          self
-        end
-
         def load_flash(bytes, base_addr: 0)
           @sim.runner_load_rom(bytes, base_addr.to_i)
         end
@@ -236,27 +227,24 @@ module RHDL
 
         def resolve_core_mlir_path!
           report_path = File.join(@import_dir, 'import_report.json')
-          if File.file?(report_path)
-            report = JSON.parse(File.read(report_path))
-            # Prefer the normalized (RHDL-raised) MLIR over the raw import MLIR.
-            # The raised model correctly preserves the os2wb bridge timing
-            # that arcilator needs for cycle-accurate Wishbone simulation.
-            artifact_path = report.dig('artifacts', 'normalized_core_mlir_path') ||
-                            report.dig('artifacts', 'core_mlir_path')
-            if artifact_path && File.file?(artifact_path)
-              @top_module_name = report['top'].to_s unless report['top'].to_s.empty?
-              return artifact_path
-            end
+          report = File.file?(report_path) ? JSON.parse(File.read(report_path)) : {}
+          @top_module_name = report['top'].to_s unless report['top'].to_s.empty?
+
+          # A copied tree can have stale absolute paths in its report. Prefer
+          # the local export. Never silently compare the raw import to itself.
+          base = File.join(@import_dir, '.mixed_import', @top_module_name)
+          artifacts = report.fetch('artifacts', {})
+          normalized = artifacts['normalized_core_mlir_path']
+          raw = ["#{base}.core.mlir", artifacts['core_mlir_path']].compact
+          ["#{base}.normalized.core.mlir", normalized].compact.each do |candidate|
+            path = File.expand_path(candidate, @import_dir)
+            next unless File.file?(path) && File.size?(path)
+            next if raw.any? { |source| File.identical?(path, File.expand_path(source, @import_dir)) }
+
+            return path
           end
 
-          # Check filesystem for normalized MLIR even if not in report
-          normalized_fallback = File.join(@import_dir, '.mixed_import', "#{@top_module_name}.normalized.core.mlir")
-          return normalized_fallback if File.file?(normalized_fallback)
-
-          fallback = File.join(@import_dir, '.mixed_import', "#{@top_module_name}.core.mlir")
-          return fallback if File.file?(fallback)
-
-          raise ArgumentError, "SPARC64 core MLIR not found under #{@import_dir}"
+          raise ArgumentError, "Missing raised SPARC64 MLIR under #{@import_dir}. Reimport the S1 hierarchy."
         rescue JSON::ParserError => e
           raise ArgumentError, "Invalid SPARC64 import report: #{e.message}"
         end
@@ -286,6 +274,15 @@ module RHDL
         def build_and_load
           check_tools_available!
           FileUtils.mkdir_p(build_dir)
+          # Parallel parity jobs share the same state file, object and library.
+          # Recheck freshness only after the previous builder has finished.
+          File.open(File.join(build_dir, '.build.lock'), 'a') do |lock|
+            lock.flock(File::LOCK_EX)
+            build_and_load_locked
+          end
+        end
+
+        def build_and_load_locked
           arc_work_dir = File.join(build_dir, 'arc')
           FileUtils.mkdir_p(arc_work_dir)
           ll_path = llvm_ir_path
@@ -719,6 +716,7 @@ module RHDL
             }
 
             void clear_runtime_state(SimContext* ctx) {
+              ctx->mailbox_mmio.clear();
               ctx->trace.clear(); ctx->faults.clear();
               ctx->pending_response = PendingResponse{};
               ctx->deferred_request = PendingResponse{};
@@ -795,14 +793,7 @@ module RHDL
               return len;
             }
 
-            }  // namespace
-
-            extern "C" {
-
-            void* sim_create(const char* json, std::size_t json_len, unsigned int sub_cycles, char** err_out) {
-              (void)json; (void)json_len; (void)sub_cycles;
-              if (err_out) *err_out = nullptr;
-              SimContext* ctx = new SimContext();
+            void initialize_model(SimContext* ctx) {
               std::memset(ctx->state, 0, sizeof(ctx->state));
               // Extended reset: toggle clock for 100 cycles with reset held high
               // to fully initialize all internal pipeline stages.
@@ -817,6 +808,17 @@ module RHDL
               }
               drive_defaults(ctx);
               #{module_name}_eval(ctx->state);
+            }
+
+            }  // namespace
+
+            extern "C" {
+
+            void* sim_create(const char* json, std::size_t json_len, unsigned int sub_cycles, char** err_out) {
+              (void)json; (void)json_len; (void)sub_cycles;
+              if (err_out) *err_out = nullptr;
+              SimContext* ctx = new SimContext();
+              initialize_model(ctx);
               clear_runtime_state(ctx);
               return ctx;
             }
@@ -828,6 +830,8 @@ module RHDL
 
             void sim_reset(void* sim) {
               SimContext* ctx = static_cast<SimContext*>(sim);
+              // Recreate the initial model state for consecutive images.
+              if (ctx->cycles != 0) initialize_model(ctx);
               clear_runtime_state(ctx);
               drive_defaults(ctx);
               write_all_SYS_RESET_I(ctx->state, 1u);

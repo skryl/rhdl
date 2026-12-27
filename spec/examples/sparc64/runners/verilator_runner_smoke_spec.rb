@@ -7,14 +7,10 @@ require_relative '../../../../examples/sparc64/utilities/integration/programs'
 require_relative '../../../../examples/sparc64/utilities/integration/toolchain'
 require_relative '../../../../examples/sparc64/utilities/runners/verilator_runner'
 
-RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
+RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 3600 do
   let(:image_cache_root) { Dir.mktmpdir('sparc64_verilator_smoke_images') }
-  let(:bundle_cache_root) { Dir.mktmpdir('sparc64_verilator_smoke_bundle') }
 
-  after do
-    FileUtils.rm_rf(image_cache_root)
-    FileUtils.rm_rf(bundle_cache_root)
-  end
+  after { FileUtils.rm_rf(image_cache_root) }
 
   it 'builds the concrete Verilator harness, hands off to DRAM, and reaches mailbox completion' do
     %w[verilator llvm-mc ld.lld llvm-objcopy].each do |tool|
@@ -50,10 +46,9 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
       cache_root: image_cache_root
     ).build(program)
 
-    runner = described_class.new(
-      source_bundle_options: { cache_root: bundle_cache_root },
-      fast_boot: true
-    )
+    # Build on a cold cache and reuse the same staged RTL as parity tests.
+    # The firmware and simulator instance remain private to this example.
+    runner = described_class.new(fast_boot: true)
 
     runner.load_images(
       boot_image: images.boot_bytes,
@@ -61,6 +56,7 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
     )
 
     expect(runner.read_memory(0, images.boot_bytes.bytesize)).to eq(images.boot_bytes.bytes)
+    expect(runner.read_memory(0xFF_F000_0000, images.boot_bytes.bytesize)).to eq(images.boot_bytes.bytes)
     expect(
       runner.read_memory(
         RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE,
@@ -86,6 +82,10 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
     end
 
     expect(result[:completed]).to be(true)
+    expect(result[:single_entry_claimed]).to be(true)
+    reset_fetches = result[:wishbone_trace].select { |event| event.op == :read && event.addr == 0xFF_F000_0020 }
+    expect(reset_fetches.map(&:sel)).to eq([0xf0, 0x0f])
+    expect(reset_fetches.map(&:read_data).uniq).to eq([images.boot_bytes.byteslice(0x20, 8).unpack1('Q>')])
     expect(result[:timeout]).to be(false)
     expect(result[:mailbox_status]).to eq(1)
     expect(result[:mailbox_value]).to eq(0x55AA)
@@ -126,5 +126,7 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner, :slow, timeout: 1800 do
           event.write_data == 0x55AA
       end
     ).to be(true)
+  ensure
+    runner&.sim&.close
   end
 end

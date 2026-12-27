@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require 'fileutils'
+require 'tmpdir'
+
 module Sparc64IntegrationSupport
   MAILBOX_STATUS_ADDR = 0x0000_0000_0000_1000
   MAILBOX_VALUE_ADDR = 0x0000_0000_0000_1008
@@ -44,6 +47,7 @@ module Sparc64IntegrationSupport
     completed
     cycles
     boot_handoff_seen
+    single_entry_claimed
     secondary_core_parked
   ].freeze
 
@@ -110,6 +114,23 @@ module Sparc64IntegrationSupport
     EXPECTED_BENCHMARK_VALUES.fetch(name.to_sym)
   end
 
+  # Exclude the raw and normalized MLIR, staged Verilog and cached JSON
+  # physically. A stale import report cannot shortcut Ruby elaboration.
+  def with_raised_s1(import_dir)
+    Dir.mktmpdir('sparc64_raised') do |root|
+      Dir.glob('**/*.rb', base: import_dir).each do |name|
+        path = File.join(root, name)
+        FileUtils.mkdir_p(File.dirname(path))
+        FileUtils.cp(File.join(import_dir, name), path)
+      end
+
+      top = RHDL::Examples::SPARC64::Integration::ImportLoader.load_component_class(import_dir: root)
+      design = top.to_circt_design(top_name: 's1_top', fresh: true)
+      expect(design.source_map.values.uniq).to eq([:generated])
+      yield top, design
+    end
+  end
+
   def build_parity_runner(artifact:)
     case artifact.to_sym
     when :staged_verilog_verilator
@@ -122,6 +143,17 @@ module Sparc64IntegrationSupport
     when :imported_ir_compiler
       skip_unless_ir_compiler!
       build_headless_runner(mode: :ir, sim: :compile, compile_mode: :rustc)
+    when :rhdl_ir_compiler
+      skip_unless_ir_compiler!
+      skip_unless_circt_verilog!
+      require_relative '../../../examples/sparc64/utilities/runners/ir_runner'
+      dir = RHDL::Examples::SPARC64::Integration::ImportLoader.build_import_dir(fast_boot: true)
+      top, json = with_raised_s1(dir) do |component, design|
+        [component, RHDL::Sim::Native::IR.sim_json(design, backend: :compile)]
+      end
+      factory = -> { RHDL::Sim::Native::IR::Simulator.new(json, backend: :compile, retain_ir_json: false) }
+      runner = RHDL::Examples::SPARC64::IrRunner.new(component_class: top, sim_factory: factory)
+      build_headless_runner(mode: :ir, runner: runner)
     when :rhdl_mlir_arcilator
       skip_unless_arcilator!
       build_headless_runner(mode: :arcilator, sim: :compile, arcilator_source: :rhdl_mlir)
@@ -152,13 +184,24 @@ module Sparc64IntegrationSupport
     result = normalize_run_result(
       runner.run_until_complete(max_cycles: program.max_cycles, batch_cycles: 100_000)
     )
-    expect(result).to include(completed: true, boot_handoff_seen: true, secondary_core_parked: true)
+    expect(result.except(:wishbone_trace)).to include(
+      completed: true, timeout: false, boot_handoff_seen: true,
+      single_entry_claimed: true, secondary_core_parked: true
+    )
     expect(runner.mailbox_status).to eq(1)
     expect(runner.mailbox_value).to eq(expected_benchmark_value(program_name))
     expect(runner.unmapped_accesses).to be_empty
 
     trace = normalize_wishbone_trace(runner.wishbone_trace)
-    expect(trace.length).to be >= 8
+    expect(trace.length).to be >= program.min_transactions
+    # The two LDSTUBs must observe different lock states. Only strand 4
+    # reaches the store in the delay slot of the branch to the parking loop.
+    reads = trace.select { |event| event[:op] == :read && event[:addr] == 0x1010 }
+    expect(reads.map { |event| event[:read_data] >> 56 }).to eq([0, 0xff])
+    [0x1020, 0x1028].each_with_index do |addr, core|
+      witnesses = trace.select { |event| event[:op] == :write && event[:addr] == addr }
+      expect(witnesses.map { |event| event[:write_data] & 0x3f01 }).to eq([(core << 10) | 1])
+    end
     dram = PROGRAM_BASE...RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE
     expect(trace.any? { |event| dram.cover?(event[:addr]) }).to be(true)
     expect(trace.any? { |event| event[:addr] == MAILBOX_STATUS_ADDR }).to be(true)

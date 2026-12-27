@@ -69,11 +69,10 @@ RSpec.describe RHDL::Examples::SPARC64::HeadlessRunner do
   end
 
   let(:builder) do
+    result = Struct.new(:boot_bytes, :program_bytes, keyword_init: true)
     Class.new do
-      Result = Struct.new(:boot_bytes, :program_bytes, keyword_init: true)
-
-      def build(program)
-        Result.new(boot_bytes: [program.name.to_s.length], program_bytes: [program.expected_value & 0xFF])
+      define_method(:build) do |program|
+        result.new(boot_bytes: [program.name.to_s.length], program_bytes: [program.expected_value & 0xFF])
       end
     end.new
   end
@@ -143,6 +142,12 @@ RSpec.describe RHDL::Examples::SPARC64::HeadlessRunner do
     expect(runner.runner.loaded_images).to eq([[11], [0xA0]])
     expect(runner.mailbox_value).to eq(0xA0)
     expect(runner.debug_snapshot).to eq(reset: { cycle_counter: 0 }, bridge: { state: 7 })
+  end
+
+  it 'selects both cores per benchmark without changing subsequent single-entry loads' do
+    runner = described_class.new(ir_runner_class: fake_runner_class, builder: builder)
+    expect(runner.load_benchmark(:dual_core_sum_squares).cores).to eq(2)
+    expect(runner.load_benchmark(:prime_sieve).cores).to eq(1)
   end
 
   it 'creates a verilog-backed runner when requested' do

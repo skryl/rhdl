@@ -53,6 +53,12 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
         true
       end
 
+      def runner_read_rom(offset, length)
+        raise "unexpected ROM window" unless offset == 0xFF_F000_0000
+
+        @rom_loads.last.last.take(length)
+      end
+
       def runner_load_memory(data, offset, _is_rom)
         bytes = data.is_a?(String) ? data.bytes : Array(data)
         bytes.each_with_index { |byte, index| @memory[offset + index] = byte & 0xFF }
@@ -107,11 +113,21 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(sim.rom_loads).to eq([[RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE, [0xAA, 0xBB]]])
     expect(sim.memory_loads).to eq(
       [
+        [0x1000, Array.new(0x80, 0)],
         [0, [0xAA, 0xBB]],
         [RHDL::Examples::SPARC64::Integration::BOOT_PROM_ALIAS_BASE, [0xAA, 0xBB]],
         [RHDL::Examples::SPARC64::Integration::PROGRAM_BASE, [0x11, 0x22, 0x33]]
       ]
     )
+  end
+
+  it 'rejects a stale native ROM map without loading a high offset into the dense ABI' do
+    runner = described_class.new(component_class: double('component'), sim_factory: -> { sim })
+    allow(sim).to receive(:runner_read_rom).and_return([0, 0])
+
+    expect { runner.load_images(boot_image: [0xAA, 0xBB], program_image: [0]) }
+      .to raise_error(/Rebuild the native IR extension/)
+    expect(sim.rom_loads).to eq([[0x3_FFFF_C000, [0xAA, 0xBB]]])
   end
 
   it 'decodes mailbox values as big-endian 64-bit words' do
@@ -135,8 +151,8 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     expect(runner.mailbox_value).to eq(0xA0)
   end
 
-  it 'requires a single successful entry-lock claim before reporting a parked secondary core' do
-    lock = RHDL::Examples::SPARC64::Integration::ProgramImageBuilder::PROGRAM_ENTRY_LOCK_ADDR
+  it 'distinguishes a lone entry claimant from the other hardware strand entering the parking loop' do
+    lock = RHDL::Examples::SPARC64::Integration::PROGRAM_ENTRY_LOCK_ADDR
     events = [{ cycle: 4, op: :read, addr: tagged_program_addr, sel: 0xff, read_data: 1 }]
     runner = described_class.new(
       component_class: double('component'),
@@ -144,16 +160,28 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
       trace_reader: ->(_sim) { events },
       fault_reader: ->(_sim) { [] }
     )
-    check = -> { runner.run_until_complete(max_cycles: 8)[:secondary_core_parked] }
-
-    expect(check.call).to be(false)
+    check = -> { runner.run_until_complete(max_cycles: 16) }
+    expect(check.call).to include(single_entry_claimed: false, secondary_core_parked: false)
     events << { cycle: 5, op: :read, addr: lock, sel: 0xff, read_data: 0 }
-    expect(check.call).to be(false)
+    expect(check.call[:secondary_core_parked]).to be(false)
     events << { cycle: 6, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
-    expect(check.call).to be(true)
-    events << { cycle: 7, op: :read, addr: lock, sel: 0xff, read_data: 0 }
-    events << { cycle: 8, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
-    expect(check.call).to be(false)
+    expect(check.call).to include(single_entry_claimed: true, secondary_core_parked: false)
+    events << { cycle: 7, op: :write, addr: 0x1020, sel: 0xff, write_data: 0x1100_8000_0001 }
+    events << { cycle: 8, op: :read, addr: lock, sel: 0xff, read_data: 0xff00_0000_0000_0000 }
+    events << { cycle: 9, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
+    expect(check.call[:secondary_core_parked]).to be(false)
+    events << { cycle: 10, op: :write, addr: 0x1028, sel: 0xff, write_data: 0x1100_8000_0001 }
+    expect(check.call[:secondary_core_parked]).to be(false)
+    events.last[:write_data] = 0x1100_8000_0400
+    expect(check.call[:secondary_core_parked]).to be(false)
+    events.last[:write_data] = 0x1100_8000_0401
+    events.last[:sel] = 0x80
+    expect(check.call[:secondary_core_parked]).to be(false)
+    events.last[:sel] = 0xff
+    expect(check.call).to include(single_entry_claimed: true, secondary_core_parked: true)
+    events << { cycle: 11, op: :read, addr: lock, sel: 0xff, read_data: 0 }
+    events << { cycle: 12, op: :write, addr: lock, sel: 0x80, write_data: 0xff00_0000_0000_0000 }
+    expect(check.call).to include(single_entry_claimed: false, secondary_core_parked: false)
   end
 
   it 'does not infer a parked core just from a completed mailbox and a fault-free trace' do

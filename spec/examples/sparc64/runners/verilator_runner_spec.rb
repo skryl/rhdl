@@ -103,7 +103,12 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner do
     runner = build_runner_with_mock_sim(mock_sim)
     runner.load_images(boot_image: [0xAA], program_image: [0xBB, 0xCC])
 
-    expect(mock_sim.rom_loads).to eq([[RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE, [0xAA]]])
+    expect(mock_sim.rom_loads).to eq(
+      [
+        [RHDL::Examples::SPARC64::Integration::FLASH_BOOT_BASE, [0xAA]],
+        [0xFF_F000_0000, [0xAA]]
+      ]
+    )
     expect(mock_sim.memory_loads).to include(
       [0, [0xAA]],
       [RHDL::Examples::SPARC64::Integration::BOOT_PROM_ALIAS_BASE, [0xAA]],
@@ -116,16 +121,34 @@ RSpec.describe RHDL::Examples::SPARC64::VerilatorRunner do
     expect(runner.clock_count).to eq(12)
   end
 
+  it 'keeps a complete Verilog source visible to an active compiler during regeneration' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 's1_top.v')
+      previous = "module s1_top; wire old; endmodule\n"
+      generated = "module s1_top; wire current; endmodule\n"
+      runner = described_class.allocate
+      File.write(path, previous)
+      File.open(path) do |reader|
+        runner.send(:write_file_if_changed, path, generated)
+        expect(reader.read).to eq(previous)
+        expect(File.read(path)).to eq(generated)
+      end
+      File.open(path) do |reader|
+        runner.send(:write_file_if_changed, path, generated)
+        expect(File.stat(path).ino).to eq(reader.stat.ino)
+      end
+    end
+  end
+
   it 'can prepare RHDL-generated Verilog sources without compiling immediately' do
     component_class = Class.new do
       def self.verilog_module_name
         's1_top'
       end
-
-      def self.to_verilog_hierarchy(top_name: nil)
-        "module #{top_name || 's1_top'};\nendmodule\n"
-      end
     end
+    design = double('fresh CIRCT hierarchy')
+    expect(component_class).to receive(:to_circt_design).with(top_name: 's1_top', fresh: true).and_return(design)
+    expect(RHDL::Codegen).to receive(:verilog).with(design).and_return("module s1_top;\nendmodule\n")
 
     runner = described_class.new(
       source_kind: :rhdl_verilog,
