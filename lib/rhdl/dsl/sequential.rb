@@ -154,6 +154,45 @@ module RHDL
       SequentialAssign = Struct.new(:target, :expr)
       SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low, :reset_kind)
 
+      # All clocked blocks share one set of signal names and resolved widths
+      # per elaboration. Each block gets its own assignment context and locals.
+      class SynthesisSignals
+        attr_reader :readers
+
+        def initialize(component, parameters)
+          @definitions = {}
+          Behavior::BehaviorContext.each_signal(component, parameters) do |name, width, writable|
+            @definitions[name] = [width, writable]
+          end
+
+          @readers = Module.new
+          @definitions.each_key { |name| @readers.define_method(name) { @proxies[name] } }
+        end
+
+        def bind(context)
+          BlockProxies.new(@definitions, context)
+        end
+
+        class BlockProxies
+          def initialize(definitions, context)
+            @definitions = definitions
+            @context = context
+            @bound = {}
+          end
+
+          def key?(name)
+            @definitions.key?(name)
+          end
+
+          def [](name)
+            @bound[name] ||= begin
+              width, writable = @definitions.fetch(name) { return nil }
+              @context.build_proxy(name, width, writable)
+            end
+          end
+        end
+      end
+
       # Context for sequential evaluation
       class SequentialContext < Behavior::BehaviorContext
         attr_reader :registers
@@ -199,10 +238,14 @@ module RHDL
         end
 
         # For synthesis: generate always @(posedge clk) block IR
-        def to_sequential_ir(&block)
+        def to_sequential_ir(signals: nil, &block)
           synthesis_mode!
-          proxies = create_proxies
-          evaluator = SequentialEvaluator.new(self, proxies)
+          if signals
+            @proxies = signals.bind(self)
+            evaluator = SequentialEvaluator.new(self, @proxies, readers: signals.readers)
+          else
+            evaluator = SequentialEvaluator.new(self, create_proxies)
+          end
           evaluator.evaluate(&block)
           ir_cache = {}
 
@@ -572,7 +615,9 @@ module RHDL
           return nil unless sequential_defined?
 
           parameters = resolve_codegen_parameters(parameters) if parameters.empty? && !_parameter_defs.empty?
-          _sequential_blocks.map do |sequential_block|
+          blocks = _sequential_blocks
+          signals = SynthesisSignals.new(self, parameters) if blocks.length > 1
+          blocks.map do |sequential_block|
             context = SequentialContext.new(
               self,
               clock: sequential_block.clock,
@@ -582,7 +627,7 @@ module RHDL
               reset_values: sequential_block.resolved_reset_values(parameters),
               parameters: parameters
             )
-            context.to_sequential_ir(&sequential_block.block)
+            context.to_sequential_ir(signals: signals, &sequential_block.block)
           end
         end
       end

@@ -826,22 +826,25 @@ module RHDL
           @locals << local_var
         end
 
+        def self.each_signal(component, parameters)
+          component._ports(parameters).each { |port| yield port.name, port.width, port.direction == :out }
+          component._signals(parameters).each { |signal| yield signal.name, signal.width, true }
+        end
+
+        def build_proxy(name, width, writable)
+          if writable
+            BehaviorOutputProxy.new(name, width: width, context: self)
+          else
+            BehaviorSignalRef.new(name, width: width)
+          end
+        end
+
         # Create signal proxies for the behavior block
         def create_proxies
           @proxies = {}
-
-          @component_class._ports(@parameters).each do |port|
-            if port.direction == :out
-              @proxies[port.name] = BehaviorOutputProxy.new(port.name, width: port.width, context: self)
-            else
-              @proxies[port.name] = BehaviorSignalRef.new(port.name, width: port.width)
-            end
+          BehaviorContext.each_signal(@component_class, @parameters) do |name, width, writable|
+            @proxies[name] = build_proxy(name, width, writable)
           end
-
-          @component_class._signals(@parameters).each do |sig|
-            @proxies[sig.name] = BehaviorOutputProxy.new(sig.name, width: sig.width, context: self)
-          end
-
           @proxies
         end
 
@@ -1078,15 +1081,18 @@ module RHDL
 
       # Evaluator that provides the DSL context for behavior blocks
       class BehaviorEvaluator
-        def initialize(context, proxies)
+        def initialize(context, proxies, readers: nil)
           @context = context
           @proxies = proxies
           @locals = {}
           @context_wrapper = ContextWrapper.new(context, proxies)
 
-          # Define methods for each signal
-          @proxies.each do |name, proxy|
-            define_singleton_method(name) { proxy }
+          if readers
+            extend(readers)
+          else
+            @proxies.each do |name, proxy|
+              define_singleton_method(name) { proxy }
+            end
           end
         end
 

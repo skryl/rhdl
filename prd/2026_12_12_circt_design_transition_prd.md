@@ -645,12 +645,20 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   without a variant, a backend or an LLVM output. The matrix now
   rejects all three. Both profile tests also reject export exceptions
   while allowing an intentional sampling timeout.
-- [ ] Eliminate repeated signal setup across sequential blocks. The
+- [x] Eliminate repeated signal setup across sequential blocks. The
   first flattened W1 top has 5,519 blocks and 15,146 ports and signals.
   It allocated 83,590,774 proxies before lowering the assignments.
   Reproduce the cost on a small circuit. Resolve definitions once per
   elaboration, preserve per-block writes, locals and parameter widths,
   and check all four real exports before and after CIRCT optimization.
+  A 24-block regression counted 24 signal table builds and 576 output
+  proxies. It now sees one table and 24 proxies. All 289 focused
+  examples passed. The first flattened export fell from over 350 CPU
+  seconds to 30.55 seconds. The other flattened variant took 31.60
+  seconds. All four fresh MLIR exports and all four optimized files
+  matched their pre-change counterparts byte for byte. The 55-module
+  AO486 comparison also reproduced the exact 1,195,073 bytes supplied
+  to the native compiler for the FreeDOS run.
 
 ### Release checks from the documented entry points
 
