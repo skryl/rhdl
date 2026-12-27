@@ -29,6 +29,7 @@ namespace {
 using std::string;
 
 string str(MlirStringRef s) { return string(s.data, s.length); }
+MlirStringRef stringRef(const char *s) { return mlirStringRefCreateFromCString(s); }
 MlirStringRef stringRef(const string &s) { return mlirStringRefCreate(s.data(), s.size()); }
 
 void append(MlirStringRef chunk, void *data) {
