@@ -28,6 +28,8 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
         (left ^ right) & mask
       when :==
         left == right ? 1 : 0
+      when :!=
+        left != right ? 1 : 0
       when :<
         left < right ? 1 : 0
       else
@@ -102,16 +104,16 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
   # A clock-enable mux may legitimately hold the current register value
   # on its false arm. Verify reset and the entire tag sweep in both IRs.
   def expect_tag_sweep(mod)
-    state = find_seq_assign(mod, 'state_q').expr
-    address = find_seq_assign(mod, 'update_tag_addr_q').expr
-    env = { 'RESET' => 1, 'state_q' => 1, 'update_tag_addr_q' => 99 }
+    state = find_seq_assign(mod, 'state').expr
+    address = find_seq_assign(mod, 'update_tag_addr').expr
+    env = { 'RESET' => 1, 'state' => 1, 'update_tag_addr' => 99 }
     expect(eval_ir_expr(state, env)).to eq(0)
     expect(eval_ir_expr(address, env)).to eq(0)
 
     env['RESET'] = 0
-    env['state_q'] = 0
+    env['state'] = 0
     128.times do |index|
-      env['update_tag_addr_q'] = index
+      env['update_tag_addr'] = index
       expect(eval_ir_expr(state, env)).to eq(index == 127 ? 1 : 0)
       expect(eval_ir_expr(address, env)).to eq((index + 1) % 128)
     end
@@ -128,23 +130,23 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
     expect_tag_sweep(mod)
   end
 
-  it 'preserves l1_icache startup state updates in flattened imported IR for legacy runtime export', timeout: 480 do
+  it 'preserves l1_icache startup state updates after regenerating MLIR from Ruby', timeout: 480 do
     require_reference_tree!
     require_import_tool!
 
     session = described_class.current
-    mod = session.module_record('l1_icache').component_class.to_flat_circt_nodes(top_name: 'l1_icache')
+    mod = session.module_record('l1_icache').component_class.to_circt_design(top_name: 'l1_icache', fresh: true).flat
 
     expect_tag_sweep(mod)
   end
 
-  it 'preserves l1_icache CPU request hold startup logic in flattened imported IR for legacy runtime export', timeout: 480 do
+  it 'preserves l1_icache CPU request hold startup logic after regenerating MLIR from Ruby', timeout: 480 do
     require_reference_tree!
     require_import_tool!
 
     session = described_class.current
-    mod = session.module_record('l1_icache').component_class.to_flat_circt_nodes(top_name: 'l1_icache')
-    cpu_req_hold_assign = find_seq_assign(mod, 'CPU_REQ_hold_q')
+    mod = session.module_record('l1_icache').component_class.to_circt_design(top_name: 'l1_icache', fresh: true).flat
+    cpu_req_hold_assign = find_seq_assign(mod, 'CPU_REQ_hold')
 
     expect(cpu_req_hold_assign).not_to be_nil
 
@@ -153,25 +155,45 @@ RSpec.describe AO486UnitSupport::RuntimeImportSession do
       {
         'RESET' => 0,
         'CPU_REQ' => 1,
-        'CPU_REQ_hold_q' => 0,
-        'burstleft_q' => 0,
-        'state_q' => 0
+        'CPU_REQ_hold' => 0,
+        'burstleft' => 0,
+        'state' => 0
       }
     )
 
     expect(value).to eq(1)
   end
 
-  it 'keeps flattened instance output links for the l1_icache snoop fifo in legacy runtime export', timeout: 480 do
+  it 'keeps flattened instance output links for the l1_icache snoop fifo after regenerating MLIR from Ruby', timeout: 480 do
     require_reference_tree!
     require_import_tool!
 
     session = described_class.current
-    mod = session.module_record('l1_icache').component_class.to_flat_circt_nodes(top_name: 'l1_icache')
-    empty_assign = find_assign(mod, 'isimple_fifo_empty_1')
+    mod = session.module_record('l1_icache').component_class.to_circt_design(top_name: 'l1_icache', fresh: true).flat
+    empty_assign = find_assign(mod, 'isimple_fifo_empty')
 
     expect(empty_assign).not_to be_nil
     expect(empty_assign.expr).to be_a(RHDL::Codegen::CIRCT::IR::Signal)
     expect(empty_assign.expr.name.to_s).to eq('isimple_fifo__empty')
+    expect(find_assign(mod, 'isimple_fifo__empty').expr).to be_a(RHDL::Codegen::CIRCT::IR::BinaryOp)
+  end
+
+  it 'holds a one-cycle CPU request through the 128-clock cache initialization', timeout: 480 do
+    require_reference_tree!
+    require_import_tool!
+
+    cache = described_class.current.module_record('l1_icache').component_class
+    design = cache.to_circt_design(top_name: 'l1_icache', fresh: true)
+    RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+      sim.reset(:RESET, clock: :CLK)
+      sim.expect(:state, 0).expect(:update_tag_addr, 0).expect(:CPU_REQ_hold, 0)
+      128.times do |index|
+        sim.poke(:CPU_REQ, index.zero? ? 1 : 0).step(:CLK)
+        sim.expect(:state, index == 127 ? 1 : 0)
+        sim.expect(:update_tag_addr, (index + 1) % 128).expect(:CPU_REQ_hold, 1)
+      end
+      sim.reset(:RESET, clock: :CLK)
+      sim.expect(:state, 0).expect(:update_tag_addr, 0).expect(:CPU_REQ_hold, 0)
+    end
   end
 end

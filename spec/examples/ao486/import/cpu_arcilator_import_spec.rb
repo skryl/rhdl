@@ -44,11 +44,14 @@ RSpec.describe 'AO486 imported CPU Arcilator compile', slow: true do
         expect(File.exist?(prepared.fetch(:flattened_hwseq_mlir_path))).to be(true)
         expect(File.exist?(prepared.fetch(:flattened_cleaned_hwseq_mlir_path))).to be(true)
 
-        # Keep the RAM's asynchronous clear through import. Arcilator samples
-        # it on the clock edge while the host holds reset across both phases.
+        # Reset is represented by one invalidate bit per address. Every
+        # bit must be set on the asynchronous clear, including high entries.
         mlir_path = tooling.arcilator_input_path!(prepared)
-        async_clear = File.foreach(mlir_path).find { |line| line.match?(/seq\.firreg .* reset async .* : i512\b/) }
-        expect(async_clear).not_to be_nil, 'missing asynchronous clear on the imported 512-bit RAM'
+        clear_masks = File.foreach(mlir_path).filter_map do |line|
+          match = line.match(/%cleared = seq\.firreg .* reset async %aclr0?, %c-1_i(\d+) : i\1\b/)
+          match[1].to_i if match
+        end
+        expect(clear_masks).to contain_exactly(16, 16, 128, 128, 128, 1024)
 
         ll_path = File.join(out_dir, 'arc', 'ao486_cpu.ll')
         state_path = File.join(out_dir, 'arc', 'ao486_cpu.state.json')
