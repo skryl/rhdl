@@ -78,6 +78,34 @@ RSpec.describe 'CIRCT source origins' do
     expect((model.nets + model.regs).map { |n| n.name.to_s }).to include('count', 'incremented'), unit.mlir
   end
 
+  it 'relocates a raised Ruby tree without changing MLIR or losing file digests' do
+    require 'rhdl/codegen/source/component_tree'
+    body = <<~RUBY
+      class Cell < RHDL::Sim::Component
+        include RHDL::DSL::Behavior
+        input :a, width: 8
+        output :y, width: 8
+        behavior { y <= a ^ 3 }
+      end
+    RUBY
+    export = lambda do |dir|
+      FileUtils.mkdir_p(File.join(dir, 'units'))
+      File.write(File.join(dir, 'units/cell.rb'), body)
+      namespace = RHDL::Codegen::Source::ComponentTree.load(dir)
+      namespace.const_get(:Cell).to_circt_design(top_name: 'cell', fresh: true)
+    end
+    # Build once in the project and once in an unrelated checkout.
+    Dir.mktmpdir('origins-', Dir.pwd) do |inside|
+      Dir.mktmpdir('origins-') do |outside|
+        first, second = [inside, outside].map(&export)
+        expect(first.mlir).to eq(second.mlir)
+        expect(first.fingerprint).to eq(second.fingerprint)
+        expect(first.debug_map.resolve('y').map(&:file)).to include('units/cell.rb')
+        expect(first.debug_map.to_h.fetch('files').fetch('units/cell.rb')).to eq(Digest::SHA256.hexdigest(body))
+      end
+    end
+  end
+
   it 'links generated operations to Ruby assignments and a digest of their source file' do
     component = Class.new(RHDL::Sim::Component) do
       include RHDL::DSL::Behavior
