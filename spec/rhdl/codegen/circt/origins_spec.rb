@@ -1,0 +1,73 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rhdl'
+
+RSpec.describe 'CIRCT source origins' do
+  let(:circt) { RHDL::Codegen::CIRCT }
+  let(:pair) do
+    <<~MLIR
+      #one = loc("logic.sv":4:11)
+      #two = loc("logic.sv":8:5)
+      hw.module @Select(in %en: i1, in %a: i8, in %b: i8, out y: i8) {
+        %out = comb.mux %en, %a, %b : i8 loc(fused[#one, #two])
+        hw.output %out : i8
+      }
+      hw.module @Pair(in %s: i1, in %x: i8, in %z: i8, out left: i8, out right: i8) {
+        %p = hw.instance "first" @Select(en: %s: i1, a: %x: i8, b: %z: i8) -> (y: i8)
+        %q = hw.instance "second" @Select(en: %s: i1, a: %z: i8, b: %x: i8) -> (y: i8)
+        hw.output %p, %q : i8, i8
+      }
+    MLIR
+  end
+
+  it 'retains all fused locations, both instance paths and stable operation IDs' do
+    unit = circt::Design.from_mlir(pair)
+    index = unit.debug_map
+    expect(index.resolve('first__y').map { |s| [s.file, s.line, s.column] })
+      .to eq([['logic.sv', 4, 11], ['logic.sv', 8, 5]])
+    expect(index.resolve('second__y')).to eq(index.resolve('first__y'))
+    expect(index.resolve('left')).to eq(index.resolve('first__y'))
+    expect(index.resolve('unknown')).to be_empty
+    expect(index.to_h.fetch('version')).to eq(1)
+    expect(index.to_h.fetch('operations').keys).to include('Select/0', 'Pair/0')
+    expect(index.to_h.fetch('signals').keys).to include('first__y', 'second__y')
+    expect(circt::Design.from_mlir(unit.bytecode).debug_map.resolve('second__y')).to eq(index.resolve('first__y'))
+  end
+
+  it 'uses names only for exact operation matches and ignores stale, unsafe and conflicting hints' do
+    unit = circt::Design.from_mlir(pair, top: 'Select')
+    map = JSON.parse(JSON.generate(unit.debug_map.to_h))
+    map['hints'] = [{ 'operation' => 'Select/0', 'name' => 'selected_word' }]
+    sources = lambda do |hints|
+      design = circt::Design.from_mlir(pair, top: 'Select', hints: hints)
+      raised = circt::Raise.to_sources(design, strict: true)
+      expect(raised).to be_success
+      raised.sources.fetch('Select')
+    end
+    plain = sources.call(nil)
+    expect(sources.call(map)).to include('selected_word')
+    expect(sources.call(map.merge('fingerprint' => 'stale'))).to eq(plain)
+    expect(sources.call(map.merge('hints' => [*map['hints'], { 'operation' => 'Select/0', 'name' => 'other' }]))).to eq(plain)
+    expect(sources.call(map.merge('hints' => [{ 'operation' => 'Select/0', 'name' => 'raise "unsafe"' }]))).to eq(plain)
+    map.fetch('operations').fetch('Select/0')['operands'].reverse!
+    expect(sources.call(map)).to eq(plain)
+  end
+
+  it 'links generated operations to Ruby assignments and a digest of their source file' do
+    component = Class.new(RHDL::Sim::Component) do
+      include RHDL::DSL::Behavior
+      input :a, width: 8
+      output :y, width: 8
+      behavior do
+        y <= a ^ 3
+      end
+    end
+    stub_const('LocationExample', component)
+    unit = component.to_circt_design(fresh: true)
+    origin = unit.debug_map.resolve('y').find { |o| o.file.end_with?('origins_spec.rb') }
+    expect(File.readlines(__FILE__).fetch(origin.line - 1)).to include('y <= a ^ 3')
+    expect(unit.debug_map.to_h.fetch('files').fetch(origin.file)).to eq(Digest::SHA256.file(__FILE__).hexdigest)
+    expect(unit.source_map.values).to eq([:generated])
+  end
+end
