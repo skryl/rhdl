@@ -573,8 +573,8 @@ module RHDL
           )
         end
 
-        def lower_core_control_flow(input_path)
-          cmd = core_control_flow_command(input_path)
+        def lower_core_control_flow(input_path, passes: nil)
+          cmd = passes ? ['circt-opt', *passes, '--mlir-print-debuginfo', input_path.to_s] : core_control_flow_command(input_path)
           result = run_external_command(tool: 'circt-opt', cmd: cmd, out_path: '-')
           raise "CIRCT core normalization failed.\n#{result[:stderr]}" unless result[:success]
 

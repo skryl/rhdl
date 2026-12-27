@@ -21,6 +21,10 @@ module RHDL
           DEFAULT_REFERENCE_ROOT = File.expand_path('../../reference', __dir__)
           DEFAULT_QIP_PATH = File.join(DEFAULT_REFERENCE_ROOT, 'files.qip')
           DEFAULT_TOP = 'gb'
+          # The six stores drive mutually exclusive sprite data. The two-state
+          # frontend represents each inactive high-impedance arm as zero.
+          WIRED_OR = %w[spr_tile0 spr_tile1 spr_pal spr_prio spr_index spr_cgb_pal]
+                     .map { |pin| "sprites_extra.#{pin}".freeze }.freeze
           DEFAULT_TOP_FILE = File.join(DEFAULT_REFERENCE_ROOT, 'rtl', 'gb.v')
           DEFAULT_OUTPUT_DIR = File.expand_path('../../import', __dir__)
           DEFAULT_IMPORT_STRATEGY = :mixed
@@ -154,9 +158,7 @@ module RHDL
             manifest = write_manifest(workspace: workspace, resolved: resolved)
             design = RHDL::Codegen::CIRCT::Compiler.new.compile(
               manifest, frontend: :mixed, top: top, out_dir: output_dir,
-              # The six stores drive mutually exclusive sprite data. The
-              # two-state frontend represents their inactive Z arms as zero.
-              wired_or: %w[spr_tile0 spr_tile1 spr_pal spr_prio spr_index spr_cgb_pal].map { |pin| "sprites_extra.#{pin}" }
+              wired_or: WIRED_OR
             )
             core = File.join(output_dir, '.mixed_import', "#{top}.core.mlir")
             verilog = File.join(output_dir, '.mixed_import', "#{top}.normalized.v")
@@ -794,7 +796,8 @@ module RHDL
               raise_to_dsl: true,
               format_output: false,
               emit_runtime_json: emit_runtime_json,
-              stub_modules: effective_stub_modules
+              stub_modules: effective_stub_modules,
+              wired_or: WIRED_OR
             }
             options[:manifest] = manifest_path if manifest_path
             options[:input] = input_path if input_path

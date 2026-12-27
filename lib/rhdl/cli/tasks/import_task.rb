@@ -163,6 +163,7 @@ module RHDL
           ensure_dir(out_dir)
 
           unless raise_to_dsl?
+            RHDL::Codegen::CIRCT::Design.from_mlir(File.binread(input), top: options[:top])
             puts "CIRCT MLIR ready: #{input}"
             return
           end
@@ -541,6 +542,21 @@ module RHDL
             RHDL::Codegen::CIRCT::Verifier.verify!(text)
             puts 'Import step: Skip imported CIRCT core cleanup (no cleanup markers or stub modules requested)'
             return nil
+          end
+
+          # Standalone fragments with missing definitions or explicit stubs
+          # use the compatibility preprocessor before linkage and verification.
+          if requested_stub_module_names(stub_modules).empty? && Array(options[:extern_modules]).empty?
+            with_timed_step('Cleanup imported CIRCT core MLIR') do
+              clean, = RHDL::Codegen::CIRCT::Compiler.normalize(mlir_out, wired_or: Array(options[:wired_or]))
+              design = RHDL::Codegen::CIRCT::Design.from_mlir(clean, top: top_name)
+              design.typed_modules if raise_to_dsl?
+              File.write(mlir_out, clean)
+            rescue ArgumentError => error
+              raise RuntimeError, "Imported CIRCT core cleanup failed: #{error.message}"
+            end
+            puts "Wrote cleaned CIRCT MLIR: #{mlir_out}"
+            return
           end
 
           cleanup = with_timed_step('Cleanup imported CIRCT core MLIR') do

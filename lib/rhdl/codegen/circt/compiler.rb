@@ -50,6 +50,25 @@ module RHDL
           Design.from_mlir(result.mlir, top: top || result.top, emission: result)
         end
 
+        # CLI import and direct execution must observe the same CIRCT
+        # operations, including GHDL's conditional and multi-driver overlays.
+        # Resolve remaining zero-delay signals by SSA identity on the host.
+        def self.normalize(path, wired_or: [])
+          text = File.read(path)
+          return [text, []] unless text.include?('llhd.')
+
+          extra = %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
+          passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + extra
+          text = Tooling.lower_core_control_flow(path, passes: passes)
+          if text.include?('llhd.')
+            text = Host.normalize_signals(text, wired_or: wired_or)
+            passes += ['resolve-signals']
+          end
+          [text, passes]
+        rescue RuntimeError, ArgumentError => error
+          raise FrontendError, "CIRCT normalization failed\n#{error.message}"
+        end
+
         private
 
         def verilog(path, top:, tool_args: [], out_dir: nil, wired_or: [])
@@ -62,21 +81,7 @@ module RHDL
           result = Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: mlir, extra_args: args)
           raise FrontendError, "circt-verilog failed\n#{result[:stderr]}" unless result[:success]
 
-          text = File.read(mlir)
-          passes = []
-          if text.include?('llhd.')
-            # Hoisting exposes individual writes to packed fields. Recombine
-            # them before promoting the resulting whole-signal drives.
-            passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES +
-                     %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
-            text, err, status = Open3.capture3(Verifier.require_tool!('circt-opt'), *passes,
-                                               '--mlir-print-debuginfo', mlir)
-            raise FrontendError, "CIRCT normalization failed\n#{err}" unless status.success?
-            if text.include?('llhd.')
-              text = Host.normalize_signals(text, wired_or: wired_or)
-              passes += ['resolve-signals']
-            end
-          end
+          text, passes = self.class.normalize(mlir, wired_or: wired_or)
           Emission.new(mlir: text, top: top, files: [File.expand_path(path)],
                        provenance: { command: result[:command], passes: passes, wired_or: wired_or })
         end
