@@ -270,6 +270,33 @@ class ProcessLowering : private HostRewriter {
     mlirOperationSetAttributeByName(wait, stringRef("operandSegmentSizes"), mlirDenseI32ArrayGet(ctx, 4, sizes));
   }
 
+  // A narrow unsigned for-loop index is often zero-extended to the width
+  // of an unsized Verilog limit. LLHD's unroller requires the block argument
+  // itself on the left. Drop only leading zeroes and a lossless bound cast.
+  void narrowLoopBound(MlirOperation cmp) const {
+    constexpr int ult = 6; // comb::ICmpPredicate
+    auto lhs = operand(cmp, 0), rhs = operand(cmp, 1);
+    if (mlirIntegerAttrGetValueInt(get(cmp, "predicate")) != ult ||
+        !is(lhs, "comb.concat") || !is(rhs, "hw.constant") ||
+        mlirIntegerTypeGetWidth(mlirValueGetType(rhs)) > 64)
+      return;
+    auto concat = producer(lhs);
+    if (mlirOperationGetNumOperands(concat) != 2)
+      return;
+    auto pad = operand(concat, 0), index = operand(concat, 1);
+    if (!is(pad, "hw.constant") || mlirIntegerAttrGetValueUInt(get(producer(pad), "value")) != 0 ||
+        !mlirValueIsABlockArgument(index) ||
+        !mlirBlockEqual(mlirBlockArgumentGetOwner(index), mlirOperationGetBlock(cmp)))
+      return;
+    auto type = mlirValueGetType(index);
+    auto bound = mlirIntegerAttrGetValueUInt(get(producer(rhs), "value"));
+    if (bound >> mlirIntegerTypeGetWidth(type))
+      return;
+    auto limit = create("hw.constant", type, {}, {attr("value", mlirIntegerAttrGet(type, bound))});
+    mlirOperationSetOperand(cmp, 0, index);
+    mlirOperationSetOperand(cmp, 1, result(limit));
+  }
+
   // A multi-block initial region may read back its own signal during a
   // bit-by-bit initialization. It runs exactly once against the initial
   // image. Never substitute the live register or sample an external input.
@@ -322,6 +349,8 @@ public:
     for (auto b = entry; !mlirBlockIsNull(b); b = mlirBlockGetNextInRegion(b)) {
       for (auto op = mlirBlockGetFirstOperation(b); !mlirOperationIsNull(op); op = mlirOperationGetNextInBlock(op)) {
         auto k = kind(op);
+        if (k == "comb.icmp")
+          narrowLoopBound(op);
         if (k == "llhd.wait" || k == "llhd.halt") {
           if (!mlirOperationIsNull(wait) || !mlirOperationIsNull(halt))
             fail("multiple waits or exits");

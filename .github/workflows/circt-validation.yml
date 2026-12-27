@@ -59,75 +59,35 @@ jobs:
               for body in re.findall(r'llhd.combinational[^\n]*\n(.+?)(?=^    })',m,re.M|re.S)[:2]:
                   controls=[l.strip()[:240] for l in body.splitlines() if re.search(r'cf\.|icmp sl|icmp ul|^    \^bb|llhd\.',l)]
                   print(len(controls),'lines control')
+                  print('\n'.join(l.strip().split('loc(')[0][:140] for l in body.splitlines()[:54]))
                   print('\n'.join(controls[:24]),'...','\n'.join(controls[24:][-15:]))
           PY
-  memory-equivalence:
+  boundary:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
-          ref: 95adec1b9dd68870e8621f151cf5ca947263c116
-          path: baseline
-          sparse-checkout: examples/common/memories
-      - name: Compare half cycles and asynchronous reset pulses against the original models
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
         run: |
-          sudo apt-get update -qq
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build interpreter for projection parity
+        run: |
           sudo apt-get install -y iverilog
-          cat > tb.sv <<'SV'
-          module tb;
-            reg c=0, cb=0, reset=0, resetb=0, sr=0;
-            reg [10:0] a,b;
-            reg [63:0] data;
-            reg [7:0] en;
-            reg w, stall, stallb, rv, rvb, ce, ceb;
-            wire [63:0] dp, sa, sb, sc;
-            wire r=reset, s=sr, u=ce, v=ceb, x=stall, y=stallb, z=rvb;
-            altdpram #(.width(64),.widthad(11),.width_byteena(8)) pipe(
-              .inclock(c),.data(data),.rdaddress(b),.wraddress(a),.wren(w),.q(dp),
-              .aclr(r),.byteena(en),.inclocken(u),.outclocken(v),.rdaddressstall(y),
-              .rden(z),.sclr(s),.wraddressstall(x));
-            altsyncram #(.width_a(64),.width_b(64),.numwords_a(2048),.numwords_b(2048),
-              .widthad_a(11),.widthad_b(11),.width_byteena_a(8)) sync(
-              .clock0(c),.clock1(cb),.address_a(a),.address_b(b),
-              .clocken0(ce),.clocken1(ceb),.clocken2(ce),.clocken3(ceb),.aclr0(reset),.aclr1(resetb),
-              .addressstall_a(stall),.addressstall_b(stallb),.rden_a(rv),.rden_b(rvb),.byteena_a(en),
-              .data_a(data),.wren_a(w),.q_a(sa),.q_b(sb));
-            altsyncram #(.width_a(64),.width_b(64),.numwords_a(2048),.numwords_b(2048),
-              .widthad_a(11),.widthad_b(11),.width_byteena_a(8),.address_reg_b("CLOCK0")) other(
-              .clock0(c),.clock1(cb),.address_a(a),.address_b(b),
-              .clocken0(ce),.clocken1(ceb),.clocken2(ce),.clocken3(ceb),.aclr0(reset),.aclr1(resetb),
-              .addressstall_a(stall),.addressstall_b(stallb),.rden_a(rv),.rden_b(rvb),.byteena_a(en),
-              .data_a(data),.wren_a(w),.q_b(sc));
-            integer i;
-            task show;
-              begin #1; $display("%0d %h %h %h %h",i,dp,sa,sb,sc); end
-            endtask
-            initial begin
-              for (i=0;i<16384;i=i+1) begin
-                c=0; cb=0;
-                a=$urandom; b=$urandom;
-                data={$urandom,$urandom}; en=$urandom;
-                {w,stall,stallb,rv,rvb,ce,ceb}=$urandom;
-                if(i%3==0) b=a;
-                if(i%4==0) begin a=i>>2; b=a; w=1;stall=0;stallb=0;rv=1;rvb=1;ce=1;ceb=1; end
-                sr=i%113==1;
-                show;
-                reset=i%701==42 || i%307==92; resetb=i%401==57;
-                show;
-                if(i%701==42) reset=0;
-                c=1;
-                show;
-                cb=1;
-                show;
-              end
-            end
-          endmodule
-          SV
-          for path in baseline .; do
-            iverilog -g2012 -s tb -o ram.vvp "$path"/examples/common/memories/{altdpram,altsyncram}.v tb.sv
-            vvp ram.vvp > "$path/observations"
-          done
-          wc -l observations
-          test "$(wc -l < observations)" = 65536
-          diff -u baseline/observations observations | head -60
+          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check masked RAM reset after importing Verilog and fresh Ruby rebuilds
+        run: bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb --example 'high-address masked writes' --example 'forwards masked writes'
