@@ -183,6 +183,20 @@ export function createApple2MemoryController({
       return;
     }
 
+    // The worker will service the read after its current batch. Use the
+    // PC and bus signals from that same boundary to choose the window.
+    const generation = sim.generation;
+    const stale = () => sim !== runtime.sim || request !== revision || generation !== sim.generation ||
+      (state.activeTab && state.activeTab !== 'memoryTab');
+    if (sim.pendingAdvance) {
+      try {
+        await sim.pendingAdvance;
+      } catch {
+        // The clock owner handles shutdown and reports worker errors.
+        return;
+      }
+      if (stale()) return;
+    }
     const addrSpace = currentAddressSpace();
     const maxLength = Math.max(1, Math.min(addrSpace, MAX_MEMORY_VIEW_LENGTH));
     let start = Math.max(0, parseHexOrDec(dom.memoryStart?.value, 0)) % addrSpace;
@@ -204,8 +218,7 @@ export function createApple2MemoryController({
     const access = detectCurrentMemoryAccess();
     const window = readApple2MappedMemory(start, Math.max(8, length));
     const bytes = window instanceof Uint8Array ? window : await window;
-    if (sim !== runtime.sim || request !== revision) return;
-    if (state.activeTab && state.activeTab !== 'memoryTab') return;
+    if (stale()) return;
     const data = bytes.subarray(0, length);
     const readFromWindow = (address: number, count: number) => {
       const offset = (address - start + addrSpace) % addrSpace;

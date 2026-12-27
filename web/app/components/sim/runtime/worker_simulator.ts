@@ -17,8 +17,10 @@ export class WorkerSimulator {
   private input: number[] = [];
   private stopped = false;
   private resetEpoch = 0;
+  private advancing?: Promise<MachineResult>;
   get generation() { return this.resetEpoch; }
   get closed() { return this.stopped; }
+  get pendingAdvance() { return this.advancing; }
 
   constructor(source: SimulationSource, init: MachineInit, failed: (error: Error) => void) {
     this.channel = new WorkerChannel('./assets/pkg/simulation_worker.js', source, init, error => {
@@ -50,9 +52,14 @@ export class WorkerSimulator {
   }
 
   async advance(batch: Omit<Advance, 'type'>) {
-    const { execution } = await this.execute({ type: 'advance', ...batch });
-    if (!execution?.cycles_run) throw new Error('Simulation worker did not advance');
-    return execution;
+    const pending = this.advancing = this.execute({ type: 'advance', ...batch });
+    try {
+      const { execution } = await pending;
+      if (!execution?.cycles_run) throw new Error('Simulation worker did not advance');
+      return execution;
+    } finally {
+      if (this.advancing === pending) this.advancing = undefined;
+    }
   }
 
   async reset(releaseCycles?: number) {

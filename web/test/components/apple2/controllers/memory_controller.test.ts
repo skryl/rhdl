@@ -13,7 +13,7 @@ type MemoryRenderPayload = {
   [key: string]: unknown;
 };
 
-function createHarness() {
+function createHarness(enabled = false) {
   const renderCalls: MemoryRenderPayload[] = [];
   const statusMessages: string[] = [];
   const dom = {
@@ -34,7 +34,7 @@ function createHarness() {
     dom,
     state,
     runtime,
-    isApple2UiEnabled: () => false,
+    isApple2UiEnabled: () => enabled,
     parseHexOrDec,
     hexWord,
     hexByte,
@@ -55,6 +55,41 @@ test('readApple2MappedMemory returns empty without simulator', async () => {
   const { controller } = createHarness();
   const bytes = await controller.readApple2MappedMemory(0, 16);
   assert.equal(bytes.length, 0);
+});
+
+test('follow PC chooses its memory window at the same worker boundary as the read', async () => {
+  const { controller, state, runtime, renderCalls } = createHarness(true);
+  state.memory.followPc = true;
+  let pc = 0x0100;
+  const reads: number[] = [];
+  const pendingAdvance = Promise.resolve().then(() => { pc = 0x2100; });
+  runtime.sim = {
+    advance() {}, pendingAdvance,
+    has_signal: (name: string) => name === 'pc_debug',
+    peek: () => pc,
+    async memory_read(start: number, length: number) {
+      await pendingAdvance;
+      reads.push(start);
+      return new Uint8Array(length);
+    }
+  };
+  await controller.refreshMemoryView();
+  assert.deepEqual(reads, [0x20f0]);
+  assert.match(renderCalls[0].dumpText, />> 0*2100:/);
+});
+
+test('a stale clock reply cannot issue a memory read against the new runner', async () => {
+  const { controller, runtime, renderCalls } = createHarness(true);
+  let reads = 0;
+  runtime.sim = {
+    advance() {}, pendingAdvance: Promise.resolve(), has_signal: () => false,
+    async memory_read() { reads++; return new Uint8Array(32); }
+  };
+  const refresh = controller.refreshMemoryView();
+  runtime.sim = null;
+  await refresh;
+  assert.equal(reads, 0);
+  assert.equal(renderCalls.length, 0);
 });
 
 test('refreshMemoryView shows placeholder when simulator is missing', () => {
