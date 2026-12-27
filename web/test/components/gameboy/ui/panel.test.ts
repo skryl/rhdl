@@ -91,3 +91,36 @@ test('switching runners releases the LCD and invalidates reads even if the next 
   await old.finish();
   assert.deepEqual(inserted, []);
 });
+
+test('each live VBlank updates the LCD and frame counter without rebuilding controls', () => {
+  const board = makeBoard();
+  let frame = 998;
+  const readout = { textContent: '' };
+  const drawn: number[] = [];
+  const context = {
+    createImageData: () => ({ data: new Uint8ClampedArray(160 * 144 * 4) }),
+    putImageData: (image: ImageData) => drawn.push(image.data[1])
+  };
+  const screen = { getContext: () => context, focus() {} };
+  Object.assign(board.sim, {
+    runner_frame_count: () => frame,
+    runner_framebuffer: () => new Uint8Array(160 * 144).fill(frame & 3)
+  });
+  const panel = new GameBoyPanel();
+  Object.defineProperty(panel, 'renderRoot', {
+    value: { querySelector: (selector: string) => selector === 'canvas' ? screen : readout }
+  });
+  panel.sync(board, true, true);
+  panel['updated']();
+  let updates = 0;
+  panel.requestUpdate = () => { updates++; };
+  for (frame = 999; frame <= 1001; frame++) {
+    panel.sync(board, true, true);
+    panel.sync(board, true, true);
+  }
+  assert.equal(updates, 0);
+  assert.equal(readout.textContent, 'Frame 1,001');
+  assert.deepEqual(drawn, [111, 48, 237, 188]);
+  panel.sync(board, false, true);
+  assert(updates > 0);
+});

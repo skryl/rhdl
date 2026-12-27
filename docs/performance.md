@@ -132,10 +132,17 @@ production bundle and Chromium prerequisites above.
 ```bash
 bundle exec rake web:check
 (cd web && bun run bench:gameboy:live 180 24 30)
+(cd web && bun run bench:gameboy:live 600 24 native)
 ```
 
-This measures 180 complete frame periods following 24 warmup periods and
-requires 30 FPS. A fourth argument selects `verilator` (default),
+The first command measures 180 complete frame periods following 24 warmup
+periods and requires 30 FPS. The second checks at least 600 periods at
+native DMG pace. It requires at least 60 direct frames/s of clock headroom
+and a live time within one refresh of the physical DMG clock. At
+4,194,304 dots/s and 70,224 dots per frame this means 59.7275 Hz.
+The expected 600-frame interval lasts about 10.046 seconds.
+
+A fourth argument selects `verilator` (default),
 `arcilator` or `compiler`. Use zero for the target to keep correctness
 checks while reporting a slower result.
 
@@ -143,6 +150,11 @@ checks while reporting a slower result.
 * `submittedFps` counts distinct hardware frame IDs sent to the LCD canvas.
   `observedFps` counts IDs observed by animation callbacks. The first
   observed ID starts the timer. Idle screens may have unchanged pixels.
+* `simulatedMs` totals the actual WASM clock calls. `clockSpanMs` measures
+  elapsed time between those boundary clocks, including any worker stalls.
+  `workerDots` counts all published worker clocks, including warmup.
+* `idleCallbacks` counts animation callbacks with no new LCD image. This
+  is normal when the monitor refresh rate exceeds the hardware rate.
 * `p95FrameMs` and `longestFrameMs` measure intervals between observed IDs.
   A positive target also requires no omitted or duplicated presentations.
 * `latency` reports time from each test key event to a clock batch with

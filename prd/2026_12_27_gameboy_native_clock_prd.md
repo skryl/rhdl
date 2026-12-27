@@ -1,0 +1,187 @@
+# Real-time Game Boy clock and display
+
+Status — In Progress
+
+## Context and scope
+
+The [first browser performance pass](2026_12_27_gameboy_browser_performance_prd.md)
+increased Verilator's direct simulation rate. On a single EPYC core the
+browser still spent roughly 14 ms per LCD frame outside simulation, sharing
+time with the software compositor, debugger and event loop. DMG hardware
+only has 16.74 ms per frame.
+
+## Goal
+
+Clock 4,194,304 real DMG dots each second at 70,224 dots per frame, about
+59.7275 Hz. Verify on the production page from Level 1 with a changing
+joypad over at least 600 consecutive, distinct, complete hardware frames.
+A faster host must preserve DMG pacing. A slower host must never skip
+simulation or drop or duplicate a completed LCD submission. Preserve exact
+debug steps, visible status, breakpoints, controller taps, pause, reset,
+firmware, arbitrary supported cartridges and backend selection. Count
+only hardware that ran in this session. No recording, interpolation,
+cartridge-specific optimization or additional permissions.
+
+## Plan and exit criteria
+
+1. Reproduce the shortfall and profile live WASM versus browser work.
+   Record RAF interval buckets, callbacks without a fresh LCD, direct
+   WASM headroom and real controls. Exit on a repeatable red run.
+2. Separate simulation and presentation with a bounded asynchronous
+   transport for WASM. Keep machine-specific I/O and serialization in the
+   board adapter. Exit on tests for ordering, clock pacing and cancellation.
+3. Verify the active worker and the inline fallback against fresh stock
+   Verilator and Arcilator replays at the exact input dot offsets. Reject
+   differences in LCD bytes, frame ID, CPU PC and FF8B. Exercise controls
+   and lifecycle transitions on every Game Boy backend.
+4. Record measured hardware, paint and input timings on an identified host.
+   Validate the complete web suite and packaged assets. Document the
+   separation, pacing, debugger behavior, browser requirements and limits.
+
+## Risks and mitigations
+
+Bound both simulated work and outstanding messages to avoid buffering
+stale input. Discard unpublished work before edits, step, restart, browser
+visibility changes or switching boards. Never share native pointers or
+require cross-origin isolation. Continue on the same published state if
+the environment blocks worker startup. Keep updating the debugger on the
+configured batch schedule. Recheck wall time across both single-core and
+multi-core runs and retain negative results.
+
+## Acceptance criteria
+
+Require live, complete, correctly ordered hardware repaint IDs at native
+pace on a documented production Chromium configuration. Allow one refresh
+period at the timing boundaries over 600 or more frames and require at
+least 60 direct frames/s of clock headroom. Preserve zero missed and
+repeated frame IDs and exact hardware replay of display, PC and button
+reads via the standard circuit backends. Include slower configurations
+and any unresolved limitations in the report.
+
+## Implementation checklist
+
+- [x] Reproduce and explain the display shortfall
+- [x] Bounded worker transport and clock with lifecycle tests
+- [ ] Validate the complete live path under independent control replay
+- [ ] Document measurements and pass the integrated gates
+
+## Implementation and early verification
+
+Each worker receives the already selected WebAssembly module, firmware,
+cartridge and last published state. It runs the original backend on a
+private instance and transfers the results of each real hardware batch.
+The main thread synchronizes complete registers, cartridge controller,
+memories and LCD in order, on animation callbacks. It updates watches at
+the requested cycle cadence. The first VBlank ends that turn's publishing.
+The maximum lookahead is two hardware frame periods. The user can pause
+immediately at the last published batch without waiting for the worker.
+
+Pending controls use the active-low pin actually sampled by the worker.
+A failing tap regression showed that a queued frame under the old button
+state could prematurely expire a new tap. Count only samples in which
+that button reached the hardware. Tests also cover the release of long
+holds and independent keyboard and touch sources.
+
+A Chromium test without isolation headers caught two issues. Hiding the
+document suspended animation callbacks before cleanup, and Chromium did
+not fire an assigned `onmessageerror` property. Teardown now happens on
+the visibility event and an explicit listener catches message errors.
+The test verifies frozen state, resume, a debugger pin edit and a worker
+failure with continuous foreground recovery. Another test switches all
+three Game Boy backends, checks pause and compares the entire serialized
+hardware state against a direct replay on each backend.
+
+A preliminary short worker run under concurrent compilation matched all
+25 sampled images, PCs and guest control bytes on scheduled and ordinary
+Verilator and Arcilator. Its two heavily shared logical CPUs delivered
+13.42 FPS and 26.48 direct. This was a correctness smoke test.
+
+## Profiling and revisions
+
+The initial 600-frame comparison used headless Chromium 145 on two logical
+AMD EPYC 9V74 CPUs, after 24 warmup frames. The browser ran the production
+page with its normal debugger and received Right, Down and Right through
+the real keyboard handler. No CPU quota throttling occurred during either
+UI measurement. A fresh direct replay used the exact recorded joystick
+levels and dot offsets.
+
+| Revision | Visible FPS | Direct FPS | Live WASM seconds | Idle display callbacks |
+| --- | ---: | ---: | ---: | ---: |
+| Inline, first performance pass | 45.01 | 74.20 | 8.123 | 169 |
+| Worker sending each batch separately | 45.63 | 85.37 | 9.306 | 174 |
+
+The second run needed 13.148 seconds for 600 complete frames. It failed
+the native target by 3.103 seconds, even with CPU headroom. Each replay
+matched 601/601 display hashes, PCs, frame IDs and FF8B samples. The
+direct worker comparison measured 7.99 FPS under ordinary Verilator and
+3.95 FPS on Arcilator. The worker clocked every dot, but a reply and a new
+request between each of four batches left it waiting for the page. The
+display also shared CPU with layout, painting and hidden renderers. A
+Chrome trace in a separate run under load showed the render thread spending
+about 7.6 ms of CPU per delivered frame, plus about 2.8 ms on the software
+compositor and 1.6 ms rasterizing. These costs overlap with simulation.
+
+Scheduled clocks now send at most one frame period per worker packet and
+stop at the first VBlank. They still execute and publish each configured
+batch in order. A 20,000-dot batch produces at most four states per packet.
+Two packets can be outstanding, counting ready and in-flight work. For a
+short tap, the worker can only receive the next packet when the previous
+clock count is known. Small requested batches and slow backends keep
+adaptive slices. The foreground model copies the validated state before
+returning its transfer buffer to the worker. No native pointers cross the
+worker boundary.
+
+Pacing uses the browser's animation timestamp and preserves fractional
+phase. After a long stall it keeps half a period of credit so that the
+next 60 Hz refresh is usable. Every debugger interval still samples live
+signals. Status changes are published once per callback. VBlank updates
+the canvas and frame number without rebuilding the controls. New tests
+failed before these changes on missed tap counts, a lost timestamp, a
+second wait immediately after a stall, four redundant status writes and
+unnecessary control re-renders.
+
+## Circuit verification
+
+The scheduled path now emits the complete extended-opcode decoder by
+CPU phase. For a store it first proves that disabling the register
+write gates is equivalent to the no-write logic. Register effects or
+multiple simultaneous stores use the complete transition. A single byte
+store captures its address and data, then commits after all reads of the
+old memory. Guards proven unchanged on the fast edge can carry forward
+inside one batch. A full transition, reset, ordinary evaluation or settle
+invalidates that proof.
+
+The simulator verifier compares full serialized state between stock and
+scheduled execution across irregular batches. It includes RLC (HL), SWAP,
+all 256 CB opcodes and a store to every address page with a final marker.
+The four Game Boy simulator verifiers and 36 Ruby build tests passed.
+A clean web rebuild produced Verilator SHA-256 `149c397204e50ecd…` and
+Arcilator `13b05b4b4b4a2db1…`, matching independent cold builds. A fresh
+Verilator run through 57,332,728 dots from the unmodified firmware and
+cartridge reproduced the three-scene bundle byte for byte. Its SHA-256 was
+`815b8a124710a89a2de742d4040f6dc85bb15243c2ea74dac1c11c4c8d131888`.
+
+## Worker verification
+
+The first integrated worker revision also includes the
+[hidden-renderer correction](2026_12_27_web_renderer_visibility_prd.md).
+The following checks passed on this revision.
+
+* `bundle exec rake hygiene:check web:check` verified all twelve WASM
+  binaries and regenerated the static web assets. The desktop prebuild
+  copied the same worker script and both linked Game Boy models byte for
+  byte.
+* In `web/`, `bun run typecheck` and `bun run test` passed, including
+  476 tests. Transport tests exercise the exact selected WASM module,
+  one-time error handling, termination and rejection of stale responses.
+  The capture test also requires byte-identical contents in the reused
+  worker state buffer.
+* In `web/`, `RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/gameboy_runner.test.ts`
+  passed all five cases. A press and release of Start between callbacks
+  reached FF8B on the title screen. The active-low pin returned high
+  after at least 140,904 emulated dots and before another complete
+  20,000-dot batch elapsed.
+
+The interpreter initially has no portable state export. This revision
+uses the inline fallback for that backend. Adding and verifying safe
+live-state transfer for the interpreter is a separate follow-up.

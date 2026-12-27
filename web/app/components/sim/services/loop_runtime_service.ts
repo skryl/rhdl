@@ -69,7 +69,7 @@ function parsePositiveInt(raw: Unsafe, fallback: Unsafe) {
   return Math.max(1, parsed);
 }
 
-type Slice = () => void;
+type Slice = (timestamp?: number) => void;
 type Schedule = (run: Slice) => void;
 
 function queueClockTask(run: Slice) {
@@ -92,10 +92,10 @@ export function scheduleRunFrame(
     requestFrame(runFrame);
     return;
   }
-  const next = () => {
+  const next = (timestamp?: number) => {
     if (runtime.gameboy !== board || board.pendingSlice !== next) return;
     board.pendingSlice = undefined;
-    runFrame();
+    runFrame(timestamp);
   };
   board.pendingSlice = next;
   // Clock the next batch while the browser paints. If hardware reaches

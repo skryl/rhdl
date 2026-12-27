@@ -1,3 +1,4 @@
+import type { ClockSample } from '../../gameboy/lib/clock';
 import { gameBoySlice } from '../../gameboy/lib/controls';
 import {
   scheduleRunFrame,
@@ -253,11 +254,16 @@ export function createSimLoopRunnerService({
       return;
     }
 
+    return acceptRunnerResult(result, cyclesRun, captureTrace, stopAtFrame);
+  }
+
+  function acceptRunnerResult(result: Unsafe, cyclesRun: number, captureTrace: boolean,
+                              stopAtFrame: boolean, sampledButtons?: number) {
     const speakerToggles = Math.max(0, Number.parseInt(result.speaker_toggles, 10) || 0);
     state.apple2.lastCpuResult = result;
     state.apple2.lastSpeakerToggles = speakerToggles;
     state.cycle += cyclesRun;
-    runtime.gameboy?.pad.advance(cyclesRun);
+    runtime.gameboy?.pad.advance(cyclesRun, sampledButtons);
     if (speakerToggles > 0) {
       updateApple2SpeakerAudio(speakerToggles, Math.max(1, cyclesRun));
     }
@@ -286,6 +292,7 @@ export function createSimLoopRunnerService({
     const ticks = parseStepTickCount(dom.stepTicks?.value);
     const board = runtime.gameboy;
     const generation = board?.generation;
+    board?.stopClock?.();
     if (board && state.running) {
       setRunningState(false);
       refreshStatus();
@@ -339,8 +346,9 @@ export function createSimLoopRunnerService({
     refreshStatus();
   }
 
-  function runFrame() {
+  function runFrame(timestamp?: number) {
     if (!state.running || !runtime.sim) {
+      runtime.gameboy?.stopClock?.();
       refreshStatus();
       return;
     }
@@ -357,6 +365,33 @@ export function createSimLoopRunnerService({
       if (isApple2UiEnabled()) {
         const before = state.cycle;
         const board = runtime.gameboy;
+        if (board && globalThis.document?.hidden) {
+          board.stopClock?.();
+          scheduleRunFrame(runtime, requestFrame, runFrame, requestFrame);
+          return;
+        }
+        if (board?.runWorker && !state.breakpoints?.length && !isTraceFollowEnabled()) {
+          let refresh = false;
+          // Pace against the display clock. A busy UI can invoke the
+          // callback several milliseconds after this refresh started.
+          const active = board.runWorker(batch, timestamp ?? nowMs(), (sample: ClockSample) => {
+            const dots = sample.result.cycles_run;
+            const frame = acceptRunnerResult(sample.result, dots, false, true, sample.joystick ^ 255);
+            // Keep all requested watch samples, but a packet has only one
+            // visible status and at most one completed frame.
+            if (finishBatch(null, dots, uiEvery, frame, true)) refresh = true;
+          });
+          if (active) {
+            if (refresh) {
+              lastStatus = nowMs();
+              refreshStatus();
+            }
+            scheduleRunFrame(runtime, requestFrame, runFrame, requestFrame);
+            return;
+          }
+        } else {
+          board?.stopClock?.();
+        }
         const start = board ? nowMs() : 0;
         const count = board ? Math.min(board.slice, batch) : batch;
         if (board && state.breakpoints?.length) {
@@ -393,6 +428,10 @@ export function createSimLoopRunnerService({
       log(`Run error: ${err instanceof Error ? err.message : String(err)}`);
     }
 
+    finishBatch(hit, cyclesRan, uiEvery, present, false);
+  }
+
+  function finishBatch(hit: Unsafe, cyclesRan: number, uiEvery: number, present: boolean, worker: boolean) {
     setUiCyclesPendingState(Math.max(0, state.uiCyclesPending + cyclesRan));
     const traceFollowEnabled = isTraceFollowEnabled();
     const shouldRefreshUi = shouldRefreshUiAfterRun({
@@ -424,7 +463,9 @@ export function createSimLoopRunnerService({
       lastStatus = now;
       refreshStatus();
     }
-    if (present && state.running) {
+    if (worker) {
+      return present || updateDebug || now - lastStatus >= 100;
+    } else if (present && state.running) {
       scheduleRunFrame(runtime, requestFrame, runFrame, undefined, updateStatus);
     } else {
       if (!runtime.gameboy || updateDebug || now - lastStatus >= 100) updateStatus();

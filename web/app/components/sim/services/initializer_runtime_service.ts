@@ -819,6 +819,7 @@ export function resetSimulatorSession({
   setMemoryDumpStatus,
   setMemoryResetVectorInput
 }: Unsafe = {}) {
+  runtime.gameboy?.stopClock?.();
   runtime.gameboy?.pad.clear();
   runtime.gameboy = null;
   if (runtime.sim) {

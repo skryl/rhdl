@@ -165,12 +165,30 @@ no Game Boy audio output.
 uses the same Verilator input, registers and memories as the ordinary
 model. At each dot it selects a path through the hardware expressions
 using the current clock enables and CPU decoder. It evaluates the full
-transition for events such as writes and DMA, then settles the ordinary
+transition for events such as I/O writes and DMA, then settles the ordinary
 model for debugger access at every batch boundary. The Ruby generator
 rejects unrecognized clock and memory layouts during the build.
 Uncheck **Scheduled Verilator** to use Verilator's ordinary `eval()` on
 every edge. The switch preserves the exact current board state. Single-dot
 steps and reset use ordinary evaluation in both modes.
+
+During continuous play the browser runs the circuit in a dedicated worker.
+The page handles input, the debugger and the LCD. Each batch transfers the
+current hardware state and the LCD in order. At each animation callback
+the page can present one new hardware frame. It follows the DMG clock at
+4,194,304 dots/s, or about 59.73 Hz for 70,224 dots per frame. The simulation
+slows down on machines that cannot keep up. A higher display refresh rate
+does not speed up the guest.
+
+The worker can run at most two frame periods ahead. New button levels
+reach the next queued request. Tap timing counts only clocks when the
+guest received the requested input. Hiding the tab suspends execution.
+Pausing discards unpublished work and leaves the most recent complete
+batch immediately available to the debugger. Edits, cartridge changes,
+resets and backend switches invalidate queued work. If the browser blocks
+worker creation, the page continues on the published state in the main
+thread. Explicit stepping, active breakpoints and tracing also use the
+synchronous debugger path.
 
 Changing **Backend** reloads the preset with its bundled cartridge.
 **Pause** and **Resume** retain the current simulation. **Restart**
@@ -189,6 +207,19 @@ other mappers and persistent cartridge saves are unsupported. Choose
 and read or write VRAM, work RAM and high RAM. Other addresses outside
 the debugger map read as `0xFF`. The Apple II dump, snapshot and reset
 vector controls are disabled for Game Boy.
+
+### Maintaining the worker
+
+The [simulation worker transport](../web/app/components/sim/runtime/simulation_worker.ts)
+pairs a loaded WebAssembly instance with its compiled module. The
+[worker host](../web/app/components/sim/workers/simulation_host.ts)
+instantiates a private copy, then handles typed commands in order.
+It needs neither shared WebAssembly memory nor cross-origin isolation.
+The [Game Boy adapter](../web/app/components/gameboy/lib/clock.ts) owns
+the hardware batches, input levels and pace. Only the adapter publishes
+a returned sample to the foreground model. Destroying the transport
+terminates pending calls and rejects late results. Reinitialize from
+the foreground state before resuming after a debugger edit.
 
 ### Game Boy checkpoints
 

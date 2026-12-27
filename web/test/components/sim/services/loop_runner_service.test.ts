@@ -283,3 +283,26 @@ test('Game Boy presents every completed LCD frame even between debugger refreshe
   assert.equal(calls.filter(call => call === 'refreshStatus').length, 2);
   assert(!calls.includes('refreshWatchTable'));
 });
+
+test('a Game Boy worker packet samples each debugger boundary but presents only the final status', () => {
+  const { controller, runtime, state, calls } = createHarness({ runBatch: 20000, uiUpdateCycles: 20000 });
+  const inputs: number[] = [];
+  Object.assign(runtime, { gameboy: {
+    pad: { advance: (_dots: number, mask: number) => inputs.push(mask) },
+    runWorker(_batch: number, _now: number, consume: (sample: object) => void) {
+      for (const dots of [20000, 20000, 20000, 10224]) {
+        consume({ joystick: dots === 10224 ? 255 : 254, result: {
+          cycles_run: dots, frames_completed: dots === 10224 ? 1 : 0
+        } });
+      }
+      return true;
+    }
+  } });
+  controller.runFrame();
+  assert.equal(state.cycle, 70224);
+  assert.equal(state.uiCyclesPending, 10224);
+  assert.deepEqual(inputs, [1, 1, 1, 0]);
+  assert.equal(calls.filter(name => name === 'refreshWatchTable').length, 3);
+  assert.equal(calls.filter(name => name === 'refreshStatus').length, 1);
+  assert.equal(calls.filter(name => name === 'requestFrame').length, 1);
+});

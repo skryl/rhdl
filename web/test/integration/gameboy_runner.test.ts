@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import type { Page } from 'playwright';
+import type { GameBoySession } from '../../app/components/gameboy/lib/session';
+import type { Locator, Page } from 'playwright';
 import { scenes } from '../../app/components/gameboy/lib/checkpoints';
 import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
@@ -150,6 +151,58 @@ test('Game Boy automatically runs Prince of Persia and renders each restored har
     assert.deepEqual(errors, []);
   });
 
+
+type Panel = HTMLElement & { board: GameBoySession };
+
+async function checkWorkerSession(panel: Locator) {
+  return panel.evaluate(async element => {
+    const { board, shadowRoot } = element as Panel;
+    const { sim } = board;
+    const toggle = shadowRoot!.querySelector<HTMLButtonElement>('.toggle')!;
+    const canvas = shadowRoot!.querySelector('canvas')!;
+    const polls = board.runWorker.bind(board);
+    const samples: { dots: number; joystick: number }[] = [];
+    board.runWorker = (batch, now, consume) => polls(batch, now, sample => {
+      samples.push({ dots: sample.result.cycles_run, joystick: sample.joystick });
+      consume(sample);
+    });
+    const snapshot = () => sim.runnerMemRead(11, 0, 262144);
+    const unchanged = (saved: Uint8Array) => {
+      const current = snapshot();
+      return saved.length === current.length && saved.every((v, i) => current[i] === v);
+    };
+    canvas.focus();
+    canvas.dispatchEvent(new KeyboardEvent('keydown',
+      { code: 'ArrowRight', key: 'ArrowRight', bubbles: true, composed: true }));
+    toggle.click();
+    const start = performance.now();
+    while (samples.length < 3) {
+      await new Promise(requestAnimationFrame);
+      if (performance.now() - start > 30000) throw new Error('No live worker batches arrived');
+    }
+    const usedWorker = board.workerActive;
+    toggle.click();
+    const paused = snapshot();
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    const frozen = !board.workerActive && unchanged(paused);
+    board.runWorker = polls;
+    // Compare all registers, pins, mapper bytes, memories and the LCD against
+    // the same backend executing the same real clock batches directly.
+    board.restart('menu');
+    for (const { joystick, dots } of samples) {
+      sim.poke('joystick', joystick);
+      if (sim.runner_run_cycles(dots, 0, false, true)?.cycles_run !== dots) {
+        throw new Error('Inline comparison stopped early');
+      }
+    }
+    sim.poke('joystick', 0xff);
+    return {
+      usedWorker, frozen, input: samples[0].joystick,
+      matchingState: paused.length > 23040 && unchanged(paused)
+    };
+  });
+}
+
 test('Switching Game Boy backends restores matching hardware and accepts the joypad',
   { timeout: 240000 }, async t => {
     const session = await startBrowserTest(t);
@@ -169,6 +222,10 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
       await page.click('#resetBtn');
       await panel.getByRole('button', { name: 'Resume' }).waitFor();
       assert.equal(await lcdHash(page), scenes.menu.lcd, backend);
+      assert.deepEqual(await checkWorkerSession(panel), {
+        usedWorker: true, frozen: true, input: 0xfe, matchingState: true
+      }, backend);
+      await page.click('#resetBtn');
       await panel.locator('canvas').focus();
       await page.keyboard.down('ArrowDown');
       assert.equal(await readJoystick(page), 0xf7, backend);
@@ -176,4 +233,134 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
       assert.equal(await readJoystick(page), 0xff, backend);
     }
     assert.deepEqual(errors, []);
+  });
+
+test('a hidden tab, debugger edit and worker failure preserve the published Game Boy state',
+  { timeout: 180000 }, async t => {
+    const session = await startBrowserTest(t);
+    if (!session) return;
+    const page = await session.browser.newPage({ serviceWorkers: 'block' });
+    const errors: string[] = [];
+    page.on('pageerror', err => errors.push(err.message));
+    // GitHub Pages and LAN environments can serve without isolation headers.
+    await page.route('**/index.html?runner=gameboy', async route => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      delete headers['cross-origin-opener-policy'];
+      delete headers['cross-origin-embedder-policy'];
+      await route.fulfill({ response, headers });
+    });
+    await page.addInitScript(() => {
+      const Original = Worker;
+      globalThis.Worker = class extends Original {
+        constructor(entry: string | URL, options?: WorkerOptions) {
+          super(entry, options);
+          if (String(entry).endsWith('gameboy_worker.js')) Reflect.set(window, 'clockWorker', this);
+        }
+      };
+    });
+    const panel = await loadGameBoy(page, session.baseUrl, true);
+    const result = await panel.evaluate(async element => {
+      const { board, shadowRoot } = element as Panel;
+      const sim = board.sim;
+      const wait = async (condition: () => boolean) => {
+        const start = performance.now();
+        while (!condition()) {
+          await new Promise(requestAnimationFrame);
+          if (performance.now() - start > 30000) throw new Error('Game Boy failed to advance');
+        }
+      };
+      const frame = () => sim.runner_frame_count();
+      const next = (last = frame()) => wait(() => frame() > last);
+      const snapshot = () => sim.runnerMemRead(11, 0, 262144);
+      const unchanged = (state: Uint8Array) => {
+        const current = snapshot();
+        return state.every((v, i) => current[i] === v);
+      };
+      await next();
+      const canvas = shadowRoot!.querySelector('canvas')!;
+      canvas.dispatchEvent(new KeyboardEvent('keydown',
+        { code: 'ArrowRight', key: 'ArrowRight', bubbles: true, composed: true }));
+      const live = board.workerActive && sim.peek('joystick') === 0xfe;
+      let hidden = true;
+      Object.defineProperty(document, 'hidden', { get: () => hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+      const stopped = !board.workerActive && sim.peek('joystick') === 0xff;
+      const saved = snapshot();
+      for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame);
+      const frozen = unchanged(saved);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await next();
+      const resumed = board.workerActive;
+      sim.poke('is_sgb', 1);
+      await next();
+      const edited = sim.peek('is_sgb') === 1 && board.workerActive;
+      sim.poke('is_sgb', 0);
+      await next();
+      const before = snapshot();
+      const worker = Reflect.get(window, 'clockWorker') as Worker;
+      worker.dispatchEvent(new MessageEvent('messageerror'));
+      const retained = unchanged(before);
+      await next();
+      return { isolated: crossOriginIsolated, live, stopped, frozen, resumed, edited, retained, fallback: !board.workerActive };
+    });
+    assert.deepEqual(result, {
+      isolated: false, live: true, stopped: true, frozen: true, resumed: true,
+      edited: true, retained: true, fallback: true
+    });
+    assert.match(await page.innerText('#eventLog'), /continuing on the main thread/i);
+    assert.deepEqual(errors, []);
+  });
+
+test('a Start tap between worker frames reaches the guest and releases on the simulated clock',
+  { timeout: 120000 }, async t => {
+    const session = await startBrowserTest(t);
+    if (!session) return;
+    const page = await session.browser.newPage();
+    const panel = await loadGameBoy(page, session.baseUrl, true);
+    await panel.locator('select').selectOption('title');
+    await page.click('#resetBtn');
+    await panel.getByRole('button', { name: 'Resume', exact: true }).waitFor();
+    const result = await panel.evaluate(async el => {
+      const { board, shadowRoot } = el as Panel;
+      const canvas = shadowRoot!.querySelector('canvas')!;
+      const toggle = shadowRoot!.querySelector<HTMLButtonElement>('.toggle')!;
+      const original = board.runWorker.bind(board);
+      let idle = 0;
+      let pressed = 0;
+      let released = false;
+      let guest = false;
+      board.runWorker = (batch, now, consume) => original(batch, now, sample => {
+        const dots = sample.result.cycles_run;
+        if (sample.joystick === 0x7f) pressed += dots;
+        else if (pressed) released = true;
+        else idle += dots;
+        if (board.sim.runner_read_zpram(11) === 8) guest = true;
+        consume(sample);
+      });
+      canvas.focus();
+      toggle.click();
+      const start = performance.now();
+      const wait = async (done: () => boolean) => {
+        while (!done()) {
+          await new Promise(requestAnimationFrame);
+          if (performance.now() - start > 30000) throw new Error('Game Boy worker tap timed out');
+        }
+      };
+      await wait(() => idle > 0);
+      for (const type of ['keydown', 'keyup']) {
+        canvas.dispatchEvent(new KeyboardEvent(type, {
+          code: 'Enter', key: 'Enter', bubbles: true, composed: true, cancelable: true
+        }));
+      }
+      await wait(() => released);
+      const pin = board.sim.peek('joystick');
+      toggle.click();
+      return { pressed, guest, pin };
+    });
+    const minimum = 2 * 70224 + 456;
+    assert(result.pressed >= minimum && result.pressed < minimum + 20000);
+    assert(result.guest);
+    assert.equal(result.pin, 0xff);
   });

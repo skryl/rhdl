@@ -159,3 +159,12 @@ test('Changing Game Boy boards cancels deferred LCD work as well as outstanding 
   while (tasks.length) tasks.shift()!();
   assert.equal(count, 1);
 });
+
+test('the Game Boy worker receives the browser presentation timestamp despite a late callback', () => {
+  const frames: Array<(timestamp: number) => void> = [];
+  const schedule = (callback: (timestamp: number) => void) => frames.push(callback);
+  let seen: number | undefined;
+  scheduleRunFrame({ gameboy: {} }, schedule, timestamp => { seen = timestamp; }, schedule);
+  frames[0](16.667);
+  assert.equal(seen, 16.667);
+});

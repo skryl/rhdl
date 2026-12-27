@@ -1,5 +1,5 @@
 // From web/, after a production build, run bun run bench:gameboy:live.
-// Positional arguments are frame periods, warmup periods, target FPS and backend.
+// Positional arguments are frame periods, warmup periods, target FPS (or native) and backend.
 import assert from 'node:assert/strict';
 import { cpus, loadavg } from 'node:os';
 import { chromium, type Locator } from 'playwright';
@@ -7,14 +7,16 @@ import { scenes } from '../app/components/gameboy/lib/checkpoints';
 import { paintGameBoyLcd } from '../app/components/gameboy/lib/lcd';
 import type { GameBoySession } from '../app/components/gameboy/lib/session';
 import { createStaticServer, serverBaseUrl } from '../test/integration/browser_test_harness';
-import { dotsPerFrame, frameMetrics, type HardwareFrame } from './gameboy_frame_metrics';
+import { dotsPerFrame, frameMetrics, nativeTiming, type HardwareFrame } from './gameboy_frame_metrics';
 
 const frames = Number(process.argv[2] ?? 180);
 const warmup = Number(process.argv[3] ?? 24);
-const target = Number(process.argv[4] ?? 30);
+const native = process.argv[4] === 'native';
+const target = native ? 4194304 / dotsPerFrame : Number(process.argv[4] ?? 30);
 const backend = process.argv[5] ?? 'verilator';
 const reference = backend === 'verilator' ? 'arcilator' : 'verilator';
 assert(Number.isInteger(frames) && frames >= 12);
+if (native) assert(frames >= 600, 'Native cadence verification needs at least 600 frame periods');
 assert(Number.isInteger(warmup) && warmup >= 1);
 assert(Number.isFinite(target) && target >= 0);
 assert(['verilator', 'arcilator', 'compiler'].includes(backend));
@@ -23,6 +25,7 @@ interface Submission extends HardwareFrame {
   pc: number;
   buttons: number;
   runMs: number;
+  clockAt: number;
   lcd: string;
 }
 
@@ -38,6 +41,7 @@ async function measure(panel: Locator) {
     const toggle = shadowRoot!.querySelector<HTMLButtonElement>('.toggle')!;
     const ctx = canvas.getContext('2d')!;
     const run = sim.runner_run_cycles.bind(sim);
+    const poll = board.runWorker.bind(board);
     const paint = ctx.putImageData.bind(ctx);
     const shots: Submission[] = [];
     const inputs: { dots: number, value: number, at: number }[] = [];
@@ -46,6 +50,8 @@ async function measure(panel: Locator) {
     const initial = sim.runner_frame_count();
     let dots = 0;
     let runMs = 0;
+    let workerDots = 0;
+    let clockAt = 0;
     let start = -1;
 
     // Observe actual completed batches. Full timers and breakpoints stay enabled.
@@ -54,16 +60,30 @@ async function measure(panel: Locator) {
       if (value !== inputs.at(-1)?.value) inputs.push({ dots, value, at: performance.now() });
       const begin = performance.now();
       const result = run(...args);
-      runMs += performance.now() - begin;
+      clockAt = performance.now();
+      runMs += clockAt - begin;
       if (!result?.cycles_run) throw new Error('Hardware stopped advancing');
       dots += result.cycles_run;
       return result;
     };
+    // Count fresh hardware samples only when the page accepts them. The
+    // worker reports physical input levels at the start of each WASM call.
+    board.runWorker = (batch, now, consume) => poll(batch, now, sample => {
+      const value = sample.joystick;
+      if (value !== inputs.at(-1)?.value) {
+        inputs.push({ dots, value, at: sample.at - performance.timeOrigin });
+      }
+      clockAt = sample.at - performance.timeOrigin + sample.ms;
+      runMs += sample.ms;
+      dots += sample.result.cycles_run;
+      workerDots += sample.result.cycles_run;
+      consume(sample);
+    });
     ctx.putImageData = (image, x, y) => {
       paint(image, x, y);
       const frame = sim.runner_frame_count();
       if (frame < initial + options.warmup) return;
-      shots.push({ frame, dots, runMs, pc: sim.peek('debug_pc'), buttons: sim.runner_read_zpram(11), observedAt: null, lcd: '' });
+      shots.push({ frame, dots, runMs, clockAt, pc: sim.peek('debug_pc'), buttons: sim.runner_read_zpram(11), observedAt: null, lcd: '' });
       if (x || y || image.width !== 160 || image.height !== 144) throw new Error('Unexpected partial canvas paint');
       // Record the RGBA bytes actually submitted to the context. Reading back
       // the GPU texture here forces synchronous rasterization on every frame.
@@ -116,6 +136,7 @@ async function measure(panel: Locator) {
       }
     } finally {
       sim.runner_run_cycles = run;
+      board.runWorker = poll;
       ctx.putImageData = paint;
       press('');
       toggle.click();
@@ -143,7 +164,7 @@ async function measure(panel: Locator) {
       if (!first || !guest) throw new Error('Missing timed joypad response ' + i);
       return { toClockMs: first.at - at, toGuestFrameMs: guest.observedAt! - at };
     });
-    return { shots: shots.slice(start), idleCallbacks, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency };
+    return { shots: shots.slice(start), idleCallbacks, workerDots, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency };
   }, { frames, warmup, rgba: Array.from(palette) });
 }
 
@@ -214,13 +235,17 @@ try {
     const data = await measure(panel);
     const stats = frameMetrics(data.shots);
     const simulatedMs = data.shots.at(-1)!.runMs - data.shots[0].runMs;
-    console.log(JSON.stringify({ stats, simulatedMs, idleCallbacks: data.idleCallbacks, inputs: data.inputs, latency: data.latency }));
+    const clockSpanMs = data.shots.at(-1)!.clockAt - data.shots[0].clockAt;
+    const timing = nativeTiming(stats);
+    console.log(JSON.stringify({ stats, timing, simulatedMs, clockSpanMs, idleCallbacks: data.idleCallbacks,
+      workerDots: data.workerDots, inputs: data.inputs, latency: data.latency }));
     assert.equal(data.initial, scenes.level1.frame);
     assert.deepEqual(data.inputs.filter(x => x.value !== 255).map(x => x.value), [254, 247, 254]);
     assert(data.shots.some(s => s.buttons === 0x10), 'Guest did not read Right');
     assert(data.shots.some(s => s.buttons === 0x80), 'Guest did not read Down');
     assert(new Set(data.shots.map(s => s.lcd)).size > 1, 'LCD stayed static throughout movement');
 
+    let measuredRawFps = 0;
     const checks = backend === 'verilator' ? [backend, 'verilator-plain', reference] : [backend, reference];
     for (const id of checks) {
       if (id === reference) await prepare(id);
@@ -228,14 +253,22 @@ try {
       for (const [index, { frame, pc, buttons, lcd }] of data.shots.entries()) {
         assert.deepEqual(output[index], { frame, pc, buttons, lcd }, id + ' mismatch at frame ' + frame);
       }
-      console.log(JSON.stringify({ backend: id, directFps: stats.dots * 1000 / dotsPerFrame / ms, verified: output.length }));
+      const directFps = stats.dots * 1000 / dotsPerFrame / ms;
+      console.log(JSON.stringify({ backend: id, directFps, verified: output.length }));
+      if (id === backend) measuredRawFps = directFps;
     }
     assert.deepEqual(errors, []);
     if (target > 0) {
+      assert.equal(data.workerDots, data.shots.at(-1)!.dots, 'Clock did not run entirely in the worker');
       assert.equal(stats.missing, 0, 'Hardware frames missing at presentation');
       assert.equal(stats.repeated, 0, 'Repeated presentation of a hardware frame');
       if (backend !== 'compiler') assert.equal(stats.dots, stats.completed * dotsPerFrame, 'Partial scanout');
-      assert(stats.observedFps >= target && stats.modelFps >= target, 'Sustained FPS target missed');
+      if (native) {
+        assert(measuredRawFps >= 60, 'Insufficient direct simulation headroom');
+        assert(timing.onTime, 'Playback drift exceeds one native LCD refresh');
+      } else {
+        assert(stats.observedFps >= target && stats.modelFps >= target, 'Sustained FPS target missed');
+      }
     }
   } finally {
     await browser.close();

@@ -106,6 +106,7 @@ export function bindSimBindings({
   });
 
   listeners.on(dom.pauseBtn, 'click', () => {
+    runtime.gameboy?.stopClock?.();
     store.setRunningState(false);
     apple2.updateSpeakerAudio(0, 0);
     sim.drainTrace();

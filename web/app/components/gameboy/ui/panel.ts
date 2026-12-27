@@ -5,6 +5,8 @@ import { paintGameBoyLcd } from '../lib/lcd';
 import type { GameBoySession, GameBoyStart } from '../lib/session';
 import { gameBoyStyles } from './styles';
 
+const frameNumber = new Intl.NumberFormat('en-US');
+
 const STARTS: Record<GameBoyStart, string> = {
   boot: 'DMG boot',
   title: 'Title',
@@ -85,8 +87,12 @@ export class GameBoyPanel extends LitElement {
     const frame = board.sim.runner_frame_count();
     if (started || statusChanged || frame !== this.frame || !running) {
       this.frame = frame;
-      this.redraw = true;
-      this.requestUpdate();
+      // While playing, only the canvas and its counter change at the
+      // LCD clock. Re-render the controls on actual UI changes.
+      if (started || statusChanged || !running || !this.paintLcd()) {
+        this.redraw = true;
+        this.requestUpdate();
+      }
     }
     const now = performance.now();
     if (started || statusChanged || now - this.lastReadout > 500) {
@@ -96,21 +102,25 @@ export class GameBoyPanel extends LitElement {
     }
   }
 
+  private paintLcd() {
+    const screen = this.renderRoot?.querySelector('canvas');
+    if (!screen || !this.board) return false;
+    const ctx = screen.getContext('2d', { alpha: false });
+    if (!ctx) return false;
+    this.image ??= ctx.createImageData(160, 144);
+    paintGameBoyLcd(readGameBoyFrame(this.board.sim), this.image.data);
+    ctx.putImageData(this.image, 0, 0);
+    const readout = this.renderRoot.querySelector('.frame');
+    if (readout) readout.textContent = `Frame ${frameNumber.format(this.frame)}`;
+    this.redraw = false;
+    return true;
+  }
+
   protected updated() {
     if (!this.board || !this.active) return;
-    const screen = this.renderRoot.querySelector('canvas');
-    if (!screen) return;
-    if (this.redraw) {
-      const ctx = screen.getContext('2d', { alpha: false });
-      if (ctx) {
-        this.image ??= ctx.createImageData(160, 144);
-        paintGameBoyLcd(readGameBoyFrame(this.board.sim), this.image.data);
-        ctx.putImageData(this.image, 0, 0);
-      }
-      this.redraw = false;
-    }
+    if (this.redraw) this.paintLcd();
     if (this.focusScreen) {
-      screen.focus({ preventScroll: true });
+      this.renderRoot.querySelector('canvas')?.focus({ preventScroll: true });
       this.focusScreen = false;
     }
   }
@@ -146,6 +156,7 @@ export class GameBoyPanel extends LitElement {
 
   private release = () => {
     if (!this.board) return;
+    if (globalThis.document?.hidden) this.board.stopClock();
     this.board.pad.clear();
     this.requestUpdate();
   };
@@ -227,7 +238,7 @@ export class GameBoyPanel extends LitElement {
             </div>
             <div class="readout">
               <span class=${this.running ? 'live' : ''}>${this.running ? 'Running' : 'Paused'}</span>
-              <span>Frame ${this.frame.toLocaleString('en-US')}</span>
+              <span class="frame"></span>
               <span>${this.running ? (this.hz / 1000).toFixed(1) + ' kHz' : 'SM83'}</span>
             </div>
           </div>

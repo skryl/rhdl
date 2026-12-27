@@ -35,6 +35,12 @@ buttons with a mouse or touchscreen. **Pause** and **Resume** preserve
 the current state. **Restart** returns to the selected starting point
 and runs. The simulator's **Reset** returns there and pauses for stepping.
 
+The browser clocks the circuit in a Web Worker during continuous play.
+The display follows the original 59.73 Hz DMG refresh rate when the host
+is fast enough. Slower hosts keep all hardware frames. Use the
+[Chromium benchmark](performance.md#checking-live-game-boy-presentation)
+to measure simulation throughput and actual LCD updates separately.
+
 The Game Boy preset defaults to **Scheduled Verilator**. Turning the
 checkbox off keeps the current board, cartridge and controls and switches
 to Verilator’s ordinary evaluation loop. Both modes can start from cold

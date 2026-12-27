@@ -273,7 +273,9 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
     initializeGameBoy(sim, diagnostic, cartridge);
     restoreState(sim, before);
     assert.equal(sim.runner_run_cycles(512)?.cycles_run, 512);
-    assert.deepEqual(captureState(sim), continued);
+    const buffer = before.slice();
+    assert(captureState(sim, buffer) === buffer, backend + ' allocated an extra worker state buffer');
+    assert.deepEqual(buffer, continued);
     // A malformed header, LCD cursor, mapper bank or pixel must not partially
     // overwrite the current board, even if all preceding fields were valid.
     for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [before.length - 1, 4]]) {

@@ -140,8 +140,11 @@ if (!mirbWorkerResult.success) {
   process.exit(1);
 }
 
-const schematicWorkerResult = await Bun.build({
-  entrypoints: [resolve(webRoot, "app/components/explorer/workers/schematic_render_worker.ts")],
+const moduleWorkers = await Bun.build({
+  entrypoints: [
+    resolve(webRoot, "app/components/explorer/workers/schematic_render_worker.ts"),
+    resolve(webRoot, "app/components/gameboy/workers/gameboy_worker.ts"),
+  ],
   outdir: resolve(distDir, "assets/pkg"),
   target: "browser",
   format: "esm",
@@ -151,9 +154,9 @@ const schematicWorkerResult = await Bun.build({
   sourcemap: "none"
 });
 
-if (!schematicWorkerResult.success) {
-  console.error("schematic render worker build failed:");
-  for (const log of schematicWorkerResult.logs) {
+if (!moduleWorkers.success) {
+  console.error("Module worker build failed:");
+  for (const log of moduleWorkers.logs) {
     console.error(log);
   }
   process.exit(1);

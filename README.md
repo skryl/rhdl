@@ -373,6 +373,9 @@ To use the [Game Boy web runner](docs/web_simulator.md#game-boy-runner) locally,
 `bundle exec rake web:check web:start` and open
 [Game Boy on localhost](http://localhost:8080/?runner=gameboy).
 The handwritten board runs Prince of Persia on Verilator by default.
+A Web Worker clocks the live circuit while the browser handles controls
+and presents each completed LCD frame. Faster hosts keep the original
+DMG display cadence of about 59.73 Hz.
 **Scheduled Verilator** optimizes DMG clock batches. Uncheck it to switch
 to ordinary Verilator evaluation while keeping the same game state.
 Use the on-screen pad or the arrow keys, **Z** and **X** for A and B,

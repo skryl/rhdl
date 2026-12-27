@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameMetrics } from '../../../../bench/gameboy_frame_metrics';
+import { frameMetrics, nativeTiming } from '../../../../bench/gameboy_frame_metrics';
 
 const sample = (frame: number, time: number | null, dots = (frame - 800) * 70224) => ({
   frame, dots, observedAt: time
@@ -43,4 +43,16 @@ test('presentation latency includes time spent without a submitted image', () =>
 test('frame intervals include rendering stalls in the observed interval buckets', () => {
   const frames = [0, 16.6, 40.6, 74, 116, 190].map((time, i) => sample(801 + i, time));
   assert.deepEqual(frameMetrics(frames).intervalsMs, { below24: 1, from24To42: 2, atLeast42: 2 });
+});
+
+
+test('native pacing reports drift from DMG time and rejects both fast and slow playback', () => {
+  const periods = 600;
+  const duration = periods * 70224 * 1000 / 4194304;
+  const check = (elapsedMs: number) => nativeTiming({ elapsedMs, dots: periods * 70224 });
+  assert(check(duration + 15).onTime);
+  assert(check(duration - 15).onTime);
+  assert(!check(duration + 20).onTime);
+  assert(!check(duration - 20).onTime);
+  assert(!check(10000).onTime, 'exactly 60 Hz is faster than DMG hardware');
 });

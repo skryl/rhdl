@@ -41,8 +41,8 @@ export function checkScene(sim: WasmIrSimulator, name: GameBoyCheckpoint): void 
   }
 }
 
-export function captureState(sim: WasmIrSimulator): Uint8Array {
-  const bytes = sim.runnerMemRead(stateSpace, 0, maxState);
+export function captureState(sim: WasmIrSimulator, reuse?: Uint8Array): Uint8Array {
+  const bytes = sim.runnerMemRead(stateSpace, 0, maxState, 0, reuse);
   if (!bytes.length) throw new Error('This Game Boy backend cannot save checkpoints');
   return bytes;
 }

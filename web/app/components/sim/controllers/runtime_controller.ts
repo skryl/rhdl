@@ -1,3 +1,5 @@
+import { registerSimulationModule } from '../runtime/simulation_worker';
+
 export function createWasmImportObject() {
   const returnZero = () => 0;
 
@@ -150,7 +152,7 @@ export function createSimRuntimeController({
               try {
                 const streamResponse = typeof response.clone === 'function' ? response.clone() : response;
                 const result = await webAssemblyApi.instantiateStreaming(streamResponse, importObject);
-                return result.instance;
+                return registerSimulationModule(result);
               } catch (_err) {
                 // Fall back to instantiate(bytes) for this successful fetch.
               }
@@ -158,7 +160,7 @@ export function createSimRuntimeController({
 
             const bytes = await response.arrayBuffer();
             const result = await webAssemblyApi.instantiate(bytes, importObject);
-            return result.instance;
+            return registerSimulationModule(result);
           } catch (err: unknown) {
             failures.push(`${url} -> ${err instanceof Error ? err.message : String(err)}`);
             lastResponse = response;

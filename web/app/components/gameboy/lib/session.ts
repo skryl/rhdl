@@ -2,6 +2,8 @@ import type { WasmIrSimulator } from '../../sim/runtime/wasm_ir_simulator';
 import {
   initializeGameBoy, restoreGameBoyCheckpoint, setGameBoyButtons, type GameBoyCheckpoint
 } from './board';
+import { captureState } from './checkpoints';
+import { GameBoyClock, type ClockSample } from './clock';
 import { GameBoyPad } from './controls';
 
 export type GameBoyStart = GameBoyCheckpoint | 'boot';
@@ -53,6 +55,9 @@ export class GameBoySession {
   readonly pad: GameBoyPad;
   readonly canSchedule: boolean;
   private scheduled: boolean;
+  private clock?: GameBoyClock;
+  private mediaRevision = 0;
+  private workerBlocked = false;
   private custom: { name: string; bytes: Uint8Array } | null = null;
   start: GameBoyStart = 'boot';
   startDots = 0;
@@ -67,13 +72,54 @@ export class GameBoySession {
   ) {
     this.canSchedule = sim.runner_set_gameboy_schedule?.(true) === true;
     this.scheduled = this.canSchedule;
-    this.pad = new GameBoyPad(pressed => setGameBoyButtons(sim, pressed));
+    this.pad = new GameBoyPad(pressed => {
+      const previous = sim.revision;
+      setGameBoyButtons(sim, pressed);
+      this.clock?.input(previous);
+    });
     this.useDefault();
+  }
+
+  get workerActive() { return !!this.clock; }
+
+  stopClock() {
+    this.clock?.destroy();
+    this.clock = undefined;
+  }
+
+  private workerFailed(error: Error) {
+    this.stopClock();
+    this.workerBlocked = true;
+    this.log('Game Boy continuing on the main thread. ' + error.message);
+  }
+
+  runWorker(batch: number, now: number, publish: (sample: ClockSample) => void) {
+    if (this.clock && (this.clock.batch !== batch || this.clock.edited)) this.stopClock();
+    if (this.workerBlocked || this.sim.mediaRevision !== this.mediaRevision ||
+        typeof Worker === 'undefined') return false;
+    if (!this.clock) {
+      // Use the same published state for resume and any intervening debugger
+      // changes. The worker can only affect the page through poll().
+      try {
+        this.clock = new GameBoyClock(this.sim, this.pad, this.assets.ir, {
+          boot: this.assets.boot,
+          cartridge: this.custom?.bytes ?? this.assets.cartridge,
+          state: captureState(this.sim),
+          scheduled: this.scheduled
+        }, batch, error => this.workerFailed(error));
+      } catch (error) {
+        this.workerFailed(error instanceof Error ? error : new Error(String(error)));
+        return false;
+      }
+    }
+    this.clock.poll(now, publish);
+    return true;
   }
 
   get usesSchedule() { return this.scheduled; }
 
   setSchedule(enabled: boolean) {
+    this.stopClock();
     if (!this.sim.runner_set_gameboy_schedule(enabled)) throw new Error('Game Boy clock schedule unavailable');
     this.scheduled = enabled;
   }
@@ -95,6 +141,7 @@ export class GameBoySession {
   }
 
   restart(start: GameBoyStart = this.start) {
+    this.stopClock();
     this.pad.clear();
     this.slice = 128;
     this.generation++;
@@ -102,6 +149,7 @@ export class GameBoySession {
     if (this.isDefault && start !== 'boot' && checkpoints) {
       try {
         this.startDots = restoreGameBoyCheckpoint(this.sim, boot, cartridge, ir, checkpoints, start);
+        this.mediaRevision = this.sim.mediaRevision;
         this.start = start;
         this.log(`Restored ${this.name} at dot ${this.startDots} (${start})`);
         return;
@@ -111,6 +159,7 @@ export class GameBoySession {
       }
     }
     initializeGameBoy(this.sim, boot, this.custom?.bytes ?? cartridge);
+    this.mediaRevision = this.sim.mediaRevision;
     this.start = 'boot';
     this.startDots = 0;
     this.log(`Game Boy cold boot with ${this.name}`);

@@ -56,3 +56,11 @@ export function frameMetrics(samples: HardwareFrame[]) {
     observedFps: observed * perSecond
   };
 }
+
+// A 60 Hz display and the physical 59.7275 Hz LCD drift relative to one
+// another. Allow one LCD refresh for the measured RAF boundary positions.
+export function nativeTiming({ elapsedMs, dots }: { elapsedMs: number; dots: number }) {
+  const expectedMs = dots * 1000 / 4194304;
+  const driftMs = elapsedMs - expectedMs;
+  return { expectedMs, driftMs, onTime: Math.abs(driftMs) <= dotsPerFrame * 1000 / 4194304 };
+}

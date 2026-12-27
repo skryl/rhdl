@@ -100,6 +100,11 @@ const RUNNER_PROBE_RISCV_UART_TX_LEN = 17;
 const RUNNER_CONTROL_CLEAR_UART_TX = 6;
 
 export class WasmIrSimulator {
+  // Board adapters use these stamps to reject unpublished worker results
+  // after an intervening debugger write, reset, explicit step or ROM load.
+  revision = 0;
+  mediaRevision = 0;
+
   [key: string]: Unsafe;
 
   constructor(instance: Unsafe, irJson: Unsafe, backend = 'interpreter', subCycles = 14) {
@@ -319,6 +324,7 @@ export class WasmIrSimulator {
   }
 
   simSignal(op: Unsafe, { name = null, idx = 0, value = 0 }: Unsafe = {}) {
+    if (op === SIM_SIGNAL_POKE || op === SIM_SIGNAL_POKE_INDEX) this.revision++;
     const invoke = (namePtr: Unsafe) => {
       const outPtr = this.alloc(8);
       try {
@@ -345,6 +351,7 @@ export class WasmIrSimulator {
   }
 
   simExec(op: Unsafe, arg0 = 0, arg1 = 0, errorOutPtr = 0) {
+    if (op <= SIM_EXEC_RUN_TICKS && op !== SIM_EXEC_GET_CLOCK_LIST_IDX) this.revision++;
     const outPtr = this.alloc(8);
     try {
       this.u8().fill(0, outPtr, outPtr + 8);
@@ -774,6 +781,10 @@ export class WasmIrSimulator {
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
       return 0;
     }
+    if (op !== RUNNER_MEM_OP_READ) {
+      this.revision++;
+      if (space === RUNNER_MEM_SPACE_ROM || space === RUNNER_MEM_SPACE_BOOT_ROM) this.mediaRevision++;
+    }
     return this.withAllocatedBytes(bytes, (ptr: Unsafe, len: Unsafe) => (
       this.e.runner_mem(
         this.ctx,
@@ -787,7 +798,7 @@ export class WasmIrSimulator {
     ));
   }
 
-  runnerMemRead(space: Unsafe, offset: Unsafe, length: Unsafe, flags = 0) {
+  runnerMemRead(space: Unsafe, offset: Unsafe, length: Unsafe, flags = 0, reuse?: Uint8Array) {
     if (!this.hasExport('runner_mem')) {
       return new Uint8Array(0);
     }
@@ -806,6 +817,12 @@ export class WasmIrSimulator {
         len,
         Number(flags) >>> 0
       ) >>> 0;
+      // A worker may return its previous transfer buffer. Native memory
+      // still stays private, only the reported bytes leave the instance.
+      if (reuse && reuse.byteLength === readLen) {
+        reuse.set(this.u8().subarray(ptr, ptr + readLen));
+        return reuse;
+      }
       return new Uint8Array(this.memoryBuffer().slice(ptr, ptr + readLen));
     } finally {
       this.dealloc(ptr, len);
@@ -892,6 +909,7 @@ export class WasmIrSimulator {
     if (!this.hasExport('runner_run')) {
       return null;
     }
+    this.revision++;
     const resultSize = 20;
     const resultPtr = this.alloc(resultSize);
     try {
@@ -927,6 +945,7 @@ export class WasmIrSimulator {
     if (!this.hasExport('runner_run')) {
       return { cycles_run: 0, frames_completed: 0 };
     }
+    this.revision++;
     const resultSize = 20;
     const resultPtr = this.alloc(resultSize);
     try {
@@ -1090,6 +1109,7 @@ export class WasmIrSimulator {
   }
 
   runner_reset_lcd() {
+    this.revision++;
     if (this.hasExport('runner_control')) {
       this.e.runner_control(this.ctx, RUNNER_CONTROL_RESET_LCD, 0, 0);
     }
