@@ -564,6 +564,23 @@ impl CoreSimulator {
         expr: &ExprDef,
         runtime_signals: &HashSet<usize>,
     ) -> bool {
+        self.requires_runtime(expr, runtime_signals, &mut HashSet::new())
+    }
+
+    // Eligibility is an OR over the reachable nodes. Once a reference
+    // succeeds the query ends. A second visit can only repeat a false
+    // result. Keep the set local because runtime_signals changes by pass.
+    fn requires_runtime(
+        &self,
+        expr: &ExprDef,
+        runtime_signals: &HashSet<usize>,
+        seen: &mut HashSet<usize>,
+    ) -> bool {
+        if let ExprDef::ExprRef { id, .. } = expr {
+            if !seen.insert(*id) {
+                return false;
+            }
+        }
         match self.resolve_expr(expr) {
             ExprDef::Signal { name, width } => {
                 if *width > 256 {
@@ -581,7 +598,7 @@ impl CoreSimulator {
             ExprDef::ExprRef { .. } => false,
             ExprDef::UnaryOp { op, operand, width } => {
                 *width > 256 || (operand.width() > 128 && !matches!(op.as_str(), "~" | "not"))
-                    || self.expr_requires_runtime_eval(operand, runtime_signals)
+                    || self.requires_runtime(operand, runtime_signals, seen)
             }
             ExprDef::BinaryOp {
                 op,
@@ -595,12 +612,12 @@ impl CoreSimulator {
                 }
                 if Self::supports_compiled_wide_width(*width) {
                     !matches!(op.as_str(), "|" | "&" | "^" | "<<" | ">>")
-                        || self.expr_requires_runtime_eval(left, runtime_signals)
-                        || self.expr_requires_runtime_eval(right, runtime_signals)
+                        || self.requires_runtime(left, runtime_signals, seen)
+                        || self.requires_runtime(right, runtime_signals, seen)
                 } else {
                     left.width() > 128 || right.width() > 128
-                        || self.expr_requires_runtime_eval(left, runtime_signals)
-                        || self.expr_requires_runtime_eval(right, runtime_signals)
+                        || self.requires_runtime(left, runtime_signals, seen)
+                        || self.requires_runtime(right, runtime_signals, seen)
                 }
             }
             ExprDef::Mux {
@@ -610,9 +627,9 @@ impl CoreSimulator {
                 width,
             } => {
                 *width > 256
-                    || self.expr_requires_runtime_eval(condition, runtime_signals)
-                    || self.expr_requires_runtime_eval(when_true, runtime_signals)
-                    || self.expr_requires_runtime_eval(when_false, runtime_signals)
+                    || self.requires_runtime(condition, runtime_signals, seen)
+                    || self.requires_runtime(when_true, runtime_signals, seen)
+                    || self.requires_runtime(when_false, runtime_signals, seen)
             }
             ExprDef::Slice { base, width, .. } => {
                 if *width > 256 {
@@ -625,7 +642,7 @@ impl CoreSimulator {
                     {
                         false
                     }
-                    _ => self.expr_requires_runtime_eval(base, runtime_signals),
+                    _ => self.requires_runtime(base, runtime_signals, seen),
                     }
                 }
             }
@@ -633,10 +650,10 @@ impl CoreSimulator {
                 *width > 256
                     || parts
                         .iter()
-                        .any(|part| self.expr_requires_runtime_eval(part, runtime_signals))
+                        .any(|part| self.requires_runtime(part, runtime_signals, seen))
             }
             ExprDef::Resize { expr, width } => {
-                *width > 256 || self.expr_requires_runtime_eval(expr, runtime_signals)
+                *width > 256 || self.requires_runtime(expr, runtime_signals, seen)
             }
             ExprDef::MemRead {
                 memory,
@@ -650,7 +667,7 @@ impl CoreSimulator {
                         .and_then(|&idx| self.ir.memories.get(idx))
                         .map(|memory| memory.width > 128)
                         .unwrap_or(false)
-                    || self.expr_requires_runtime_eval(addr, runtime_signals)
+                    || self.requires_runtime(addr, runtime_signals, seen)
             }
         }
     }
@@ -1487,11 +1504,21 @@ impl CoreSimulator {
     /// Extract signal indices that an expression depends on
     pub fn expr_dependencies(&self, expr: &ExprDef) -> HashSet<usize> {
         let mut deps = HashSet::new();
-        self.collect_expr_deps(expr, &mut deps);
+        self.collect_expr_deps(expr, &mut deps, &mut HashSet::new());
         deps
     }
 
-    fn collect_expr_deps(&self, expr: &ExprDef, deps: &mut HashSet<usize>) {
+    fn collect_expr_deps(
+        &self,
+        expr: &ExprDef,
+        deps: &mut HashSet<usize>,
+        seen: &mut HashSet<usize>,
+    ) {
+        if let ExprDef::ExprRef { id, .. } = expr {
+            if !seen.insert(*id) {
+                return;
+            }
+        }
         match self.resolve_expr(expr) {
             ExprDef::Signal { name, .. } => {
                 if let Some(&idx) = self.name_to_idx.get(name) {
@@ -1504,30 +1531,30 @@ impl CoreSimulator {
             ExprDef::Literal { .. } => {}
             ExprDef::ExprRef { .. } => {}
             ExprDef::UnaryOp { operand, .. } => {
-                self.collect_expr_deps(operand, deps);
+                self.collect_expr_deps(operand, deps, seen);
             }
             ExprDef::BinaryOp { left, right, .. } => {
-                self.collect_expr_deps(left, deps);
-                self.collect_expr_deps(right, deps);
+                self.collect_expr_deps(left, deps, seen);
+                self.collect_expr_deps(right, deps, seen);
             }
             ExprDef::Mux { condition, when_true, when_false, .. } => {
-                self.collect_expr_deps(condition, deps);
-                self.collect_expr_deps(when_true, deps);
-                self.collect_expr_deps(when_false, deps);
+                self.collect_expr_deps(condition, deps, seen);
+                self.collect_expr_deps(when_true, deps, seen);
+                self.collect_expr_deps(when_false, deps, seen);
             }
             ExprDef::Slice { base, .. } => {
-                self.collect_expr_deps(base, deps);
+                self.collect_expr_deps(base, deps, seen);
             }
             ExprDef::Concat { parts, .. } => {
                 for part in parts {
-                    self.collect_expr_deps(part, deps);
+                    self.collect_expr_deps(part, deps, seen);
                 }
             }
             ExprDef::Resize { expr, .. } => {
-                self.collect_expr_deps(expr, deps);
+                self.collect_expr_deps(expr, deps, seen);
             }
             ExprDef::MemRead { addr, .. } => {
-                self.collect_expr_deps(addr, deps);
+                self.collect_expr_deps(addr, deps, seen);
             }
         }
     }
