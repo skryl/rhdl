@@ -206,11 +206,12 @@ RSpec.describe 'GameBoy Link Port' do
         code = [
           0x3E, 0xAB,  # LD A, 0xAB
           0xE0, 0x01,  # LDH (FF01), A  - write SB
+          0xAF,        # XOR A, so a skipped load cannot leave the expected byte
           0xF0, 0x01,  # LDH A, (FF01)  - read SB
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        expect(state[:a]).to eq(0xAB)
+        expect(state).to include(halted: true, pc: 0x0108, a: 0xAB)
       end
     end
 
@@ -219,12 +220,13 @@ RSpec.describe 'GameBoy Link Port' do
         code = [
           0x3E, 0x01,  # LD A, 0x01 (internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - write SC
+          0xAF,        # XOR A
           0xF0, 0x02,  # LDH A, (FF02)  - read SC
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        # SC bit 0 should be set
-        expect(state[:a] & 0x01).to eq(0x01)
+        # DMG reads unused SC bits high. Internal clock selected, transfer idle.
+        expect(state).to include(halted: true, pc: 0x0108, a: 0x7F)
       end
 
       it 'SC bit 7 starts transfer' do
@@ -233,12 +235,13 @@ RSpec.describe 'GameBoy Link Port' do
           0xE0, 0x01,  # LDH (FF01), A  - SB = 0x55
           0x3E, 0x81,  # LD A, 0x81 (start, internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - start transfer
+          0xAF,        # XOR A
           0xF0, 0x02,  # LDH A, (FF02)  - read SC
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        # Transfer should have started (bit 7 may be 1 or 0 depending on timing)
-        expect(state[:a]).to be_a(Integer)
+        # SC was read well before the first 512-clock shift.
+        expect(state).to include(halted: true, pc: 0x010C, a: 0xFF)
       end
     end
 
@@ -250,7 +253,7 @@ RSpec.describe 'GameBoy Link Port' do
           0x3E, 0x81,  # LD A, 0x81 (start, internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - start transfer
           # Wait for transfer to complete (8 bits at 8192 Hz takes ~4096 cycles)
-          0x01, 0x00, 0x01, # LD BC, 256 (roughly 7,168 clocks before the SC read)
+          0x01, 0x00, 0x01, # LD BC, 256
           0x0B,        # DEC BC
           0x78,        # LD A, B
           0xB1,        # OR C
@@ -259,10 +262,12 @@ RSpec.describe 'GameBoy Link Port' do
           0xF0, 0x02,  # LDH A, (FF02)
           0x76         # HALT
         ]
-        state = run_test_code(code, cycles: 100000)
-        # Verify that the CPU reached HALT and A is the SC read, not the loop counter.
-        expect(state[:pc]).to be_between(0x0112, 0x0113)
-        expect(state[:a] & 0x80).to eq(0x00)
+        # Setup takes 52 clocks. The last JR falls through four clocks
+        # earlier than a taken branch. LDH then takes another 12 clocks.
+        state = run_test_code(code, cycles: 52 + 256 * 28 - 4 + 12)
+        expect(state).to include(halted: false, pc: 0x0112, a: 0x7F)
+        @runner.run_steps(4)
+        expect(@runner.cpu_state).to include(halted: true, pc: 0x0113, a: 0x7F)
       end
     end
   end

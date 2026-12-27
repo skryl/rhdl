@@ -114,21 +114,34 @@ module RHDL
       # @param hdl_dir [String, nil] Optional HDL directory override.
       # @param top [String, nil] Imported top component/module override for imported HDL trees.
       # @param retain_ir_json [Boolean] Keep the compiled input available after loading.
-      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true)
+      # @param ir_json [String, nil] Precompiled handwritten board. Reuses only
+      #   the immutable program, never simulation state or a selected import.
+      def initialize(backend: :interpret, hdl_dir: nil, top: nil, retain_ir_json: true, ir_json: nil)
         require 'rhdl/codegen'
         require 'rhdl/sim/native/ir/simulator'
-        @component_class = resolve_component_class(hdl_dir: hdl_dir, top: top&.to_s)
+        unless ir_json.nil?
+          raise ArgumentError, 'ir_json cannot be combined with hdl_dir or top' unless hdl_dir.nil? && top.nil?
+          raise ArgumentError, 'ir_json must be a runtime JSON string' unless ir_json.is_a?(String)
+        end
 
         backend_names = { interpret: "Interpreter", jit: "JIT", compile: "Compiler" }
         log "Initializing Game Boy IR simulation [#{backend_names[backend]}]..."
         start_time = Time.now
 
         @backend = backend
+        payload = if ir_json
+                    ir_json.frozen? ? ir_json : ir_json.dup.freeze
+                  else
+                    component_class = resolve_component_class(hdl_dir: hdl_dir, top: top&.to_s)
+                    GameBoyIr.ir_json(component_class: component_class, backend: backend)
+                  end
         @sim = RHDL::Sim::Native::IR::Simulator.new(
-          GameBoyIr.ir_json(component_class: @component_class, backend: backend),
-          backend: backend,
-          retain_ir_json: retain_ir_json
+          payload, backend: backend, input_format: ir_json ? :circt : nil, retain_ir_json: retain_ir_json
         )
+        if ir_json && !(@sim.gameboy_mode? && input_names.include?('speedup'))
+          @sim.close
+          raise ArgumentError, 'ir_json must contain the handwritten Game Boy board'
+        end
 
         elapsed = Time.now - start_time
         log "  IR loaded in #{elapsed.round(2)}s"

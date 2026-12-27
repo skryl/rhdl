@@ -47,12 +47,52 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
     headless&.close
   end
 
-  it 'retains the simulator payload for callers requesting a runner directly' do
-    runner = described_class.new(backend: :interpret)
-    expect(runner.ir_json).to be_a(String)
-    expect(runner.ir_json).to equal(runner.sim.ir_json)
-    expect(runner.input_names).to match_array(runner.sim.input_names)
-  ensure
-    runner&.close
+  describe 'precompiled handwritten board' do
+    it 'rejects a payload combined with any explicit source selector' do
+      [{ hdl_dir: 'examples/gameboy/import' }, { top: 'Gameboy' }].each do |selector|
+        expect { described_class.new(ir_json: '{}', **selector) }
+          .to raise_error(ArgumentError, /ir_json.*hdl_dir.*top/)
+      end
+    end
+
+    it 'rejects a runtime payload for a different design' do
+      payload = RHDL::HDL::FullAdder.to_circt_runtime_json.freeze
+      expect { described_class.new(ir_json: payload) }.to raise_error(ArgumentError, /Game Boy/)
+    end
+
+    context 'with a complete runtime payload' do
+      before(:context) { @compiled = described_class.new(backend: :interpret) }
+      after(:context) { @compiled&.close }
+
+      it 'retains the simulator payload for callers requesting a runner directly' do
+        expect(@compiled.ir_json).to be_a(String)
+        expect(@compiled.ir_json).to equal(@compiled.sim.ir_json)
+        expect(@compiled.input_names).to match_array(@compiled.sim.input_names)
+      end
+
+      it 'runs without the compiler and gives each simulator its own state' do
+        path = ENV['PATH']
+        payload = @compiled.ir_json.freeze
+        ENV['PATH'] = ''
+        expect { RHDL::Codegen::CIRCT::Verifier.identity }.to raise_error(RuntimeError, /circt-opt/)
+        first = described_class.new(ir_json: payload)
+        second = described_class.new(ir_json: payload, retain_ir_json: false)
+        expect(first.ir_json).to equal(payload)
+        expect(second.ir_json).to be_nil
+
+        # LD A,$5A / LDH [$FF80],A / HALT. The second board has seen no writes.
+        first.load_boot_rom([0x3e, 0x5a, 0xe0, 0x80, 0x76].pack('C*').ljust(256, "\0"))
+        first.reset
+        first.run_steps(28)
+        expect(first.cpu_state).to include(a: 0x5a, halted: true)
+        expect(first.read(0xff80)).to eq(0x5a)
+        expect(second.read(0xff80)).to eq(0)
+        expect(second.cycle_count).to eq(0)
+      ensure
+        ENV['PATH'] = path
+        first&.close
+        second&.close
+      end
+    end
   end
 end
