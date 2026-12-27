@@ -3616,6 +3616,11 @@ module RHDL
             return
           end
 
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.wire\s+(#{SSA_TOKEN_PATTERN})(?:\s+name\s+"[^"]*")?\s*:\s*i(\d+)\z/o))
+            value_map[m[1]] = lookup_value(value_map, m[2], width: m[3].to_i)
+            return
+          end
+
           if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.bitcast\s+(.+)\s*:\s*\((.+)\)\s*->\s*(.+)\z/o))
             source_token = normalize_value_token(strip_trailing_attr_dict(m[2].strip))
             from_type = m[3].strip

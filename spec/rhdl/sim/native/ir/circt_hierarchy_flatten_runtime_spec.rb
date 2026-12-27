@@ -186,14 +186,16 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     it "does not duplicate hierarchical sequential output bridges for #{label}" do
       skip "#{label} unavailable" unless RHDL::Sim::Native::IR.const_get(availability_const)
 
-      flat = HierarchicalSequentialTop.to_flat_circt_nodes(top_name: "hierarchical_seq_top_#{backend}")
+      design = HierarchicalSequentialTop.to_circt_design(top_name: "hierarchical_seq_top_#{backend}")
+      expect(design.top_mlir).to match(/hw\.wire .* name "child_y" : i30/)
+      flat = design.flat
       bridge_targets = flat.assigns.map { |assign| assign.target.to_s }
 
       expect(bridge_targets.count('child_y')).to eq(1)
       expect(bridge_targets.count('u__y')).to eq(1)
 
       sim = RHDL::Sim::Native::IR::Simulator.new(
-        RHDL::Sim::Native::IR.sim_json(flat, backend: backend),
+        RHDL::Sim::Native::IR.compiled_plan(design, backend: backend),
         backend: backend
       )
 

@@ -86,6 +86,7 @@ module RHDL
             emit_memories
             emit_reg_processes
             emit_instances
+            emit_instance_probes
             emit_internal_assign_drivers
             emit_memory_write_ports
             emit_async_memory_updates
@@ -419,18 +420,32 @@ module RHDL
             line << " @#{sanitize(instance.module_name)}#{instance_params_suffix(instance.parameters || {}, module_parameters: (target_mod&.parameters || {}))}"
             line << "(#{input_entries.join(', ')})"
             line << " -> (#{output_entries.join(', ')})"
-            # Result SSA spellings are discarded by bytecode. Keep only
-            # the names that connect instance outputs to parent probes.
-            bindings = if target_mod
-                         output_ports.map { |port| conn_by_port[port.name.to_s]&.signal }
-                       else
-                         output_conns.map(&:signal)
-                       end
-            unless bindings.empty?
-              labels = bindings.map { |value| mlir_string(value.is_a?(IR::Signal) ? value.name : value) }
-              line << " {rhdl.bindings = [#{labels.join(', ')}]}"
-            end
             @lines << line
+          end
+
+          # Bytecode has no SSA spellings. Use HW's named wire operation for
+          # observable, same-width aliases of an instance result, including
+          # fanout to several local nets. A child's own port is already named.
+          def emit_instance_probes
+            return if @instance_output_tokens.empty?
+
+            names = @mod.ports.map { |port| port.name.to_s }.to_set
+            scopes = @mod.instances.map { |inst| inst.name.to_s }.to_set
+            aliases = @instance_output_tokens.dup
+            @assigns_by_target.each do |target, exprs|
+              next unless exprs.one? && exprs.first.is_a?(IR::Signal)
+              token = @instance_output_tokens[exprs.first.name.to_s]
+              aliases[target] = token if token && find_width(target) == find_value_width(token)
+            end
+            aliases.each do |name, token|
+              next if names.include?(name)
+              next if name.include?('__') && scopes.include?(name.rpartition('__').first)
+
+              width = find_value_width(token)
+              wire = fresh(width)
+              @lines << "  #{wire} = hw.wire #{token} name #{mlir_string(name)} : #{iwidth(width)}"
+              @values[name] = wire
+            end
           end
 
           def resolve_instance_module(module_name)
