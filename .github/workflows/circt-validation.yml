@@ -9,82 +9,37 @@ permissions:
   contents: read
 
 jobs:
-  profile:
+  boundary:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-      - name: Install the pinned host
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
         run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
-      - name: Identify the cost of shared logic and probe visibility
+
+      - name: Build interpreter for projection parity
         run: |
-          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
-          taskset -c "$cpu" bundle exec ruby -Ilib <<'RUBY'
-          require_relative 'script/benchmark_circt'
-          require 'rhdl/codegen/circt/typed_view'
-          require 'rhdl/sim/native/ir/plan_encoder'
-          IR = RHDL::Sim::Native::IR
-          C = RHDL::Codegen::CIRCT
-          def sample(unit, passes, probes, pins)
-            view = C::TypedView.new(unit.hierarchy, unit.top_name, probes: probes).build
-            names = (view.ports + view.regs + view.nets).map(&:name).sort
-            codec = IR.const_get(:PlanEncoder).new
-            payload = codec.encode(view)
-            header = 'RHDP'.b + [1, payload.bytesize].pack('V2') + [unit.fingerprint].pack('H*')
-            plan = IR::Plan.load(header + Digest::SHA256.digest(header + payload) + payload)
-            sim = nil
-            first = CIRCTBenchmark.median(1) { sim = IR::Simulator.new(plan, backend: :compiler) }
-            ticks = CIRCTBenchmark.median(9) { sim.reset; sim.run_ticks(100_000) }
-            p mode: passes, probes: probes, assignments: view.assigns.size, pins: sim.signal_count, nodes: codec.instance_variable_get(:@records).size, absent: pins ? (pins - names).size : 0, first: first, ticks: ticks
-            sim.close
-            names
-          end
-          %w[cpu8 mos6502].each do |name|
-            puts name
-            original = CIRCTBenchmark.component(name).to_circt_design
-            pins = sample(original, 'unmodified', true, nil)
-            sample(original, 'unmodified', false, pins)
-            [%w[--cse], %w[--canonicalize --cse], RHDL::Sim::Backends::Rust::COMPACT].each do |passes|
-              src, err, status = Open3.capture3('circt-opt', '--mlir-disable-threading', '--mlir-print-debuginfo', *passes, stdin_data: original.mlir)
-              raise err unless status.success?
-              unit = C::Design.from_mlir(src, top: original.top_name)
-              sample(unit, passes, true, pins)
-            end
-          end
-          RUBY
-  projection:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
+          sudo apt-get install -y iverilog
+          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+      - name: Check zero-delay LLHD memory and reset drive recovery
         run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect LLHD initialization in two small exported designs
-        run: |
-          bundle exec ruby -Ilib -rrhdl <<'RUBY'
-          require 'tmpdir'
-          Dir.mktmpdir do |tmp|
-            [RHDL::HDL::Counter, RHDL::HDL::StackPointer].each do |klass|
-              path = File.join(tmp, 'capture.v')
-              out = File.join(tmp, 'capture.mlir')
-              File.write(path, RHDL::Codegen.verilog(klass.to_circt_design(top_name: 'capture')))
-              result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
-              raise result[:stderr] unless result[:success]
-              puts File.read(out)
-            end
-          end
-          RUBY
-      - run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "model capabilities" --example "saved model manifest"
+          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
+            --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
+      - name: Check preservation of named outputs during sharing
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb

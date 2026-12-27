@@ -141,4 +141,28 @@ RSpec.describe 'Native binary plans' do
     end
   end
 
+  it 'stores equivalent computations once while retaining both probe paths' do
+    source = <<~MLIR
+      hw.module @pair(in %x: i8, out a: i8, out b: i8) {
+        %left = comb.add %x, %x : i8
+        %right = comb.add %x, %x : i8
+        %a = hw.wire %left name "probe_a" : i8
+        %b = hw.wire %right name "probe_b" : i8
+        hw.output %a, %b : i8, i8
+      }
+    MLIR
+    shared = source.sub(/ *%right = .*\n/, '').sub('wire %right', 'wire %left')
+    a, b = [source, shared].map do |text|
+      plan = native::Plan.compile(circt::Design.from_mlir(text), backend: :interpreter)
+      sim = native::Simulator.new(plan, backend: :interpreter)
+      sim.poke('x', 132)
+      sim.evaluate
+      expect(%w[a b probe_a probe_b].map { |pin| sim.peek(pin) }).to eq([8] * 4)
+      plan.bytes.byteslice(native::Plan::HEADER_SIZE..)
+    ensure
+      sim&.close
+    end
+    expect(a).to eq(b)
+  end
+
 end
