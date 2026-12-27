@@ -203,6 +203,36 @@ class SignalResolver {
            mlirAttributeEqual(get(producer(clear), "value"), mlirIntegerAttrGet(type, -1));
   }
 
+  // Only fold a one-shot process if it has no effects and its actual
+  // result is constant. The drive's value and its enable are independent.
+  bool constantInitializer(MlirOperation drive) {
+    auto enable = operand(drive, 3);
+    if (!is(enable, "llhd.process"))
+      return false;
+    auto block = mlirRegionGetFirstBlock(mlirOperationGetRegion(producer(enable), 0));
+    if (mlirBlockIsNull(block) || !mlirBlockIsNull(mlirBlockGetNextInRegion(block)))
+      return false;
+    auto halt = mlirBlockGetTerminator(block);
+    auto index = mlirOpResultGetResultNumber(enable);
+    if (mlirOperationIsNull(halt) || kind(halt) != "llhd.halt" || index >= mlirOperationGetNumOperands(halt))
+      return false;
+    for (auto op = mlirBlockGetFirstOperation(block); !mlirOperationIsNull(op);
+         op = mlirOperationGetNextInBlock(op))
+      if (kind(op) != "hw.constant" && kind(op) != "llhd.halt")
+        return false;
+    auto predicate = operand(halt, index);
+    if (!is(predicate, "hw.constant"))
+      return false;
+    auto value = get(producer(predicate), "value");
+    if (mlirAttributeEqual(value, mlirIntegerAttrGet(mlirValueGetType(predicate), 0)))
+      return true;
+    auto data = operand(drive, 1);
+    if (!is(data, "hw.constant") || drivers.size() != 1 || !is(drivers.front(), "seq.firreg"))
+      return false;
+    drivers.push_back(data);
+    return true;
+  }
+
   MlirValue scalar(MlirType type, bool wired) {
     if (drivers.empty())
       return operand(anchor, 0);
@@ -264,8 +294,8 @@ public:
     if (drivers.size() + conditional.size() != drives.size())
       fail("unexpected nested driver");
     for (auto op : conditional)
-      if (!redundantReset(op))
-        fail("unsupported conditional LLHD driver");
+      if (!redundantReset(op) && !constantInitializer(op))
+        fail("unsupported conditional LLHD driver (Nonconstant LLHD initial drive enable or unmatched reset)");
     for (auto op : drives)
       erase(op);
     auto type = mlirValueGetType(operand(sig, 0));

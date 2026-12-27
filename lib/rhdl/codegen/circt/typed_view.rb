@@ -267,7 +267,7 @@ module RHDL
               low = !inverted.nil?
               reset = materialize(inverted || guard, "#{target.name}_reset")
             elsif kind == :async
-              unsupported(op, 'nonconstant asynchronous reset value')
+              unsupported(op, 'asynchronous reset requires a constant value')
             end
             data = mux(guard, literal, data)
           end
