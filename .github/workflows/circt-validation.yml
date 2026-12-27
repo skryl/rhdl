@@ -28,53 +28,31 @@ jobs:
           git submodule update --init --recursive examples/sparc64/reference
           bundle exec ruby -Ilib <<'RUBY'
           require_relative 'examples/sparc64/utilities/integration/import_loader'
-          p Dir.glob(File.expand_path('~/.local/lib/libMLIRCAPI*.so')).map { |path| File.basename(path) }
-          p Dir.glob(File.expand_path('~/.local/include/mlir-c/Dialect/*.h')).map { |path| File.basename(path) }
           c = RHDL::Codegen::CIRCT
           loader = RHDL::Examples::SPARC64::Integration::ImportLoader
           begin
             dir = loader.build_import_dir(fast_boot: true)
           ensure
             file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
-            if file
-              if $!
-                warn $!.message
-                passes = c::Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
-                text = c::Tooling.lower_core_control_flow(file, passes: passes)
-                File.write('s1.debug.mlir', text)
-                exit 1
+            if file && !$!
+              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
+              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
+              issues = []
+              unit.definitions.each_key do |name|
+                begin
+                  c::TypedView.new(unit.definitions, name, local: true).build
+                rescue StandardError => error
+                  issues << error.message.lines.first[0..175]
+                end
               end
-              puts 'S1 build succeeded'
+              p invalid: issues.size
+              puts issues.uniq.first(30)
             end
           end
+          top = loader.load_component_class(import_dir: dir)
+          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
+          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
           RUBY
-      - name: Characterize remaining typed process bodies
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          test -f s1.debug.mlir || exit 0
-          circt-opt --help | grep -Ei 'llhd-|convert-.*llhd'
-          circt-opt s1.debug.mlir --llhd-unroll-loops --canonicalize --llhd-lower-processes --llhd-remove-control-flow --canonicalize --llhd-deseq --llhd-remove-control-flow --canonicalize --llhd-combine-drives --llhd-sig2reg --canonicalize -o s1.clean.mlir || cp s1.debug.mlir s1.clean.mlir
-          circt-opt s1.clean.mlir --mlir-print-op-generic | grep -E '("llhd.wait"|"llhd.process")' | cut -c1-420 | sed -n '1,12p' || true
-          python3 - <<'PY'
-          import collections, re
-          text = open("s1.clean.mlir").read()
-          for mod in re.split(r'(?=^  hw.module )',text,flags=re.M):
-              name=re.search(r'@([\w.$]+)',mod)
-              if not name: continue
-              name=name.group(1)
-              if name not in ('pcx_fifo','os2wb_dual','bw_r_scm','l1ddir','bw_r_tlb_fpga','bw_r_rf16x32','bw_r_icd'):continue
-              print('MODULE',name)
-              for l in mod.splitlines():
-                  if re.search(r'(%25 = |rstn|rst_n|%1 = |llhd.constant_time|%idcv_ary_0000|%stb_ramc_d|%payload0)',l) and len(l)<300: print(l)
-              for m in re.finditer(r'^    (%\w+)(?::\d+)? = llhd.process .*?\n    }',mod, re.S|re.M):
-                  lines=m.group(0).splitlines()
-                  print(lines[0][:64])
-                  for l in lines[3:15]:
-                      print(l[:120],l[-102:] if len(l)>120 else '')
-                  print(lines[-3][:130])
-                  print('\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l and m.group(1)+'#' in l)[:360])
-          PY
   boundary:
     runs-on: ubuntu-24.04
     steps:
@@ -118,3 +96,64 @@ jobs:
       - name: Import complete designs through the host
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api}_spec.rb
+  gbimports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [raised]
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --recursive examples/gameboy/reference
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Require every reference module to raise and emit fresh MLIR
+        run: |
+          bundle exec ruby -Ilib -rrhdl <<'RUBY'
+          require_relative 'examples/gameboy/utilities/import/system_importer'
+          require_relative 'examples/gameboy/utilities/hdl_loader'
+          c = RHDL::Codegen::CIRCT
+          importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(output_dir: 'tmp/gb_raised', keep_workspace: true)
+          result = importer.run
+          abort 'Loaded the compatibility parser during Game Boy import' if $LOADED_FEATURES.grep(%r{rhdl/codegen/circt/import\.rb$}).any?
+          path = 'tmp/gb_raised/.mixed_import/gb.core.mlir'
+          if File.file?(path)
+            unit = c::Design.from_mlir(File.binread(path), top: 'gb')
+            mods = unit.execution_hierarchy
+            p mods.values.flat_map { |mod| mod.operations.map(&:name) }.tally
+            mods.each_key do |name|
+              begin
+                c::TypedView.new(mods, name, local: true).build
+              rescue StandardError => error
+                p invalid: name, message: error.message[0..255]
+              end
+            end
+          end
+          raise result.diagnostics.inspect unless result.success?
+          top = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: File.expand_path('tmp/gb_raised'), top: 'Gameboy')
+          fresh = top.to_circt_design(fresh: true)
+          p modules: fresh.hierarchy.size, fingerprint: fresh.fingerprint
+          RUBY

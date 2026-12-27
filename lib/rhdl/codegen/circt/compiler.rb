@@ -60,6 +60,16 @@ module RHDL
           extra = %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
           passes = Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + extra
           text = Tooling.lower_core_control_flow(path, passes: passes)
+          if text.include?('llhd.process')
+            flow = %w[--llhd-lower-processes --llhd-unroll-loops --canonicalize --llhd-remove-control-flow
+                      --canonicalize --cse --llhd-sig2reg --canonicalize]
+            text = Dir.mktmpdir('rhdl-process') do |dir|
+              input = File.join(dir, 'specialized.mlir')
+              File.write(input, Host.lower_processes(text))
+              Tooling.lower_core_control_flow(input, passes: flow)
+            end
+            passes += ['lower-processes', *flow]
+          end
           if text.include?('llhd.')
             text = Host.normalize_signals(text, wired_or: wired_or)
             passes += ['resolve-signals']

@@ -308,7 +308,9 @@ void inspect(MlirOperation root) {
 #include "divider.h"
 
 void project(MlirOperation root, int count, char **names, bool synth = false) {
-  std::unordered_set<string> keep(names, names + count);
+  std::unordered_set<string> keep;
+  for (int i = 0; i < count; ++i)
+    keep.insert(names[i]);
   auto copy = mlirOperationClone(root);
   for (auto op : modules(copy)) {
     if (!keep.empty() && !keep.count(attribute(get(op, "sym_name")))) {
@@ -336,6 +338,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOperationDestroy(copy);
 }
 #include "rewrite.h"
+#include "lower_processes.h"
 #include "resolve_signals.h"
 } // namespace
 
@@ -373,7 +376,9 @@ int main(int argc, char **argv) {
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);
-    } else if (string(argv[1]) == "resolve-signals")
+    } else if (string(argv[1]) == "lower-processes")
+      lowerProcesses(root);
+    else if (string(argv[1]) == "resolve-signals")
       resolveSignals(root, argc - 2, argv + 2);
     else if (string(argv[1]) == "synth-input")
       project(root, argc - 2, argv + 2, true);
