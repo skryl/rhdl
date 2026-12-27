@@ -55,3 +55,96 @@ jobs:
             grep -oE 'llhd\.[a-z_0-9]+' "$file" | sort | uniq -c || true
             awk '/hw.module @/ {mod = $2} /llhd\./ { print mod, substr($0,1,150) }' "$file" | sed -n '1,48p'
           fi
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: native
+            submodule: examples/gameboy/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/gameboy/import/gameplay_spec.rb --example 'boots the native design'
+          - board: gates
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist spec/examples/apple2/integration/apple2_deadtest_spec.rb
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/{raised_source,multicore}_spec.rb
+          - board: ao486
+            submodule: examples/ao486/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb
+          - board: riscv
+            submodule: examples/riscv/software/xv6
+            run: >-
+              bundle exec rspec --format documentation spec/examples/riscv/xv6_shell_io_spec.rb
+          - board: library
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rake 'pspec:med[lib]'
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: circt-native
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}
