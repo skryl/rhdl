@@ -179,12 +179,31 @@ logic or execute source text.
 ## Import and regeneration
 
 Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a
-complete unit. A file with several independent roots needs an explicit top.
-Pass the resulting design to each backend to preserve that selection.
+complete unit. Pass the resulting design to each backend to preserve its
+top selection. To inspect or raise a library with multiple independent
+roots, use `RHDL::Codegen.import_circt_mlir(bytes)` or
+`RHDL::Codegen.raise_circt_sources(bytes)`. Both accept verified MLIR text
+and bytecode. Select an explicit top before compiling a model.
 The compiler also accepts `:verilog`, `:systemverilog`, `:mixed`, `:vhdl`,
 `:mlir` and `:ruby` frontends. Use `RHDL::Codegen.import_circt_mlir` for
 diagnostics about partial libraries and external modules. Execution requires
 bound dependencies. Each backend reports unsupported operations separately.
+
+The Verilog, SystemVerilog and mixed-language paths share a normalization
+step with CLI import and Arcilator preparation. CIRCT resolves signals,
+recognizes registers, unrolls bounded loops and converts branches to muxes.
+For remaining LLHD processes the host matches the observed signals and
+their prior values by SSA identity. It keeps an asynchronous reset only on
+the registers assigned in the reset arm. For a direct input sampled on
+both edges of one clock, it uses two edge-triggered registers and a mux.
+
+The supported profile models settled two-state hardware. Real delays,
+unmatched event controls and unresolved multiple drivers produce errors.
+Use `wired_or: ['module_name.bus_name']` only when the source establishes
+wired OR semantics. The Game Boy importer lists the six sprite buses for
+which inactive drivers reduce to zero. The compatibility reader remains
+available for historical arrow signatures, explicitly requested fragment
+cleanup and diagnostics on incomplete translation units.
 
 Raising is optional. To test regeneration, use
 `RHDL::Codegen.raise_circt_components(design, strict: true)`, then compile

@@ -185,6 +185,14 @@ The eight-stage conditional write regression now produces eight ports.
 Expanding the shared update tree had produced 255. S1's parse and import
 step went from over 330 seconds to 4.24 seconds.
 
+[Run 52182236252](https://github.com/skryl/rhdl/actions/runs/52182236252)
+at `76135323` passed 110 frontend, CLI and tool tests and 19 focused
+boundary checks. The S1 import accepted all 490 typed module definitions
+and regenerated 490 modules from Ruby. This run used the same native LLHD
+normalization for direct import, CLI raising and ARC preparation. The
+timing tests cover falling-edge writes, selective asynchronous reset,
+dual-edge input sampling and incomplete sensitivity lists.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace
