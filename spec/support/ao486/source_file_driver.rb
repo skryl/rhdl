@@ -248,7 +248,7 @@ module RHDL
             )
             raise "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}" unless result[:success]
 
-            File.read(core_mlir_path)
+            RHDL::Codegen::CIRCT::Compiler.normalize(core_mlir_path).first
           end
 
           def normalize_verilog_source_for_semantic_compare(source)
@@ -307,17 +307,10 @@ module RHDL
 
           def normalized_semantic_signature_from_mlir(mlir, module_names: nil)
             selected = Array(module_names).map(&:to_s)
-            # Verilog elaboration needs the full dependency closure. The
-            # comparison only inspects the requested module definitions.
-            if selected.one?
-              cleanup = RHDL::Codegen::CIRCT::ImportCleanup
-              package = cleanup.split_top_level_package(mlir)
-              entries = package.fetch(:entries).select do |entry|
-                selected.include?(cleanup.module_name_for_entry(entry))
-              end
-              mlir = entries.join("\n")
-            end
-            import_result = RHDL::Codegen.import_circt_mlir(mlir)
+            # Verify the complete symbol table before selecting individual
+            # module signatures. Slicing assembly can detach child instances.
+            top = selected.first if selected.one?
+            import_result = RHDL::Codegen.import_circt_mlir(mlir, top: top, strict: true)
             unless import_result.success?
               raise "CIRCT import failed:\n#{Sparc64ParityHelper.diagnostic_messages(import_result.diagnostics).join("\n")}"
             end
@@ -407,7 +400,7 @@ module RHDL
 
           def raised_component_signature(component_class, module_name)
             emitted_mlir = if component_class.respond_to?(:to_ir_hierarchy)
-                             component_class.to_ir_hierarchy(top_name: module_name)
+                             component_class.to_ir_hierarchy(top_name: module_name, fresh: true)
                            else
                              component_class.to_ir(top_name: module_name)
                            end
