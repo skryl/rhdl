@@ -23,7 +23,7 @@ module RHDL
         BUILD_DIR = File.expand_path('../../.arcilator_gpu_build', __dir__)
 
         REQUIRED_TOOLS = %w[circt-opt arcilator mlir-opt spirv-cross].freeze
-        ARC_FLAGS = %w[--async-resets-as-sync].freeze
+        ARC_FLAGS = %w[--async-resets-as-sync --observe-registers].freeze
         GPU_OPTION_PATTERNS = [
           '--arc-to-gpu',
           '--lowering=arc-to-gpu',
@@ -347,6 +347,13 @@ module RHDL
             widths[name] = entry.fetch('numBits', 32).to_i
           end
 
+          # HW inlining keeps the instance path and the register SSA name.
+          # Bind the harness's existing PC probe to the storage, not pc_out.
+          pc = states.find { |entry| entry['type'] == 'register' && entry['name'] == 'pc_reg/q_q' }
+          raise LoadError, 'Missing 16-bit program counter register' unless pc && pc['numBits'] == 16
+
+          offsets['pc_reg__q'] = pc.fetch('offset')
+          widths['pc_reg__q'] = 16
           missing = REQUIRED_SIGNAL_NAMES.reject { |name| offsets.key?(name) }
           raise LoadError, "Missing required CPU8bit signals in arcilator state: #{missing.join(', ')}" unless missing.empty?
 

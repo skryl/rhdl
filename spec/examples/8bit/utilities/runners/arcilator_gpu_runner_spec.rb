@@ -48,6 +48,10 @@ RSpec.describe RHDL::Examples::CPU8Bit::ArcilatorGpuRunner do
 
       runner.send(:load_library, model)
       runner.reset
+      runner.poke('pc_reg__q', 0x120)
+      runner.evaluate
+      expect(runner.peek('pc_out')).to eq(0x120)
+      runner.reset
       # LDI 0x55, STA 0x40, HLT
       expect(runner.runner_load_memory([0xa0, 0x55, 0x21, 0x40, 0xf0])).to be(true)
       runner.runner_run_cycles(300)

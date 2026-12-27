@@ -205,7 +205,7 @@ module RHDL
         def raise_build_error(step, log)
           log.flush
           offset = [log.size - 8192, 0].max
-          tail = File.binread(log.path, 8192, offset).to_s.force_encoding(Encoding::UTF_8).scrub
+          tail = File.binread(log.path, 8192, offset).to_s.dup.force_encoding(Encoding::UTF_8).scrub
           raise "#{step} failed. See #{log.path} for details.\n#{tail.lines.last(18).join}"
         end
 
