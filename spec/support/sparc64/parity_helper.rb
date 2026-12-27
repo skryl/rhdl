@@ -80,7 +80,7 @@ module Sparc64ParityHelper
 
   module_function
 
-  LARGE_VECTOR_DESIGN_BYTES = 8 * 1024 * 1024
+  LARGE_VECTOR_DESIGN_BYTES = 1024 * 1024
   # The complete S1 with real SRAMs takes about 100s to flatten and export.
   COMPILER_RUNTIME_EXPORT_TIMEOUT = ENV.fetch('SPARC64_COMPILER_RUNTIME_EXPORT_TIMEOUT', 240).to_f
 
@@ -200,8 +200,8 @@ module Sparc64ParityHelper
       unless component_class.respond_to?(:verilog_module_name)
         issues << "#{component_class} does not expose `verilog_module_name`"
       end
-      unless component_class.respond_to?(:to_circt_runtime_json)
-        issues << "#{component_class} does not expose `to_circt_runtime_json`"
+      unless component_class.respond_to?(:to_circt_design)
+        issues << "#{component_class} does not expose `to_circt_design`"
       end
       if component_class.respond_to?(:verilog_module_name) && component_class.verilog_module_name.to_s != module_name.to_s
         issues << "component class verilog_module_name=#{component_class.verilog_module_name.inspect} does not match #{module_name.inspect}"
@@ -251,9 +251,9 @@ module Sparc64ParityHelper
       return { success: false, error: "IR compiler runtime export failed: #{runtime_probe[:error]}" }
     end
 
-    backend = ir_runtime_backend(component_class: component_class, runtime_json: runtime_probe.fetch(:runtime_json))
+    backend = runtime_probe.fetch(:backend)
     sim = RHDL::Sim::Native::IR::Simulator.new(
-      runtime_probe.fetch(:runtime_json),
+      runtime_probe.fetch(:plan),
       backend: backend,
       sub_cycles: 0
     )
@@ -298,6 +298,8 @@ module Sparc64ParityHelper
       end
 
     { success: false, error: "#{backend_label} execution failed: #{e.message}", fallback_allowed: false }
+  ensure
+    sim&.close
   end
 
   def ruby_runtime_report(component_class:, vector_plan:)
@@ -522,11 +524,10 @@ module Sparc64ParityHelper
     "IR native parity runtime export is not available for #{component_class}: #{probe[:error]}"
   end
 
-  def ir_runtime_backend(component_class:, runtime_json:)
+  def ir_runtime_backend(mlir_bytes:)
     # Each unit runs just a handful of vectors. Avoid a several-minute rustc
     # build for full CPUs. Long program comparisons exercise the compiler.
-    if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE && runtime_json.is_a?(String) &&
-       runtime_json.bytesize >= LARGE_VECTOR_DESIGN_BYTES
+    if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE && mlir_bytes >= LARGE_VECTOR_DESIGN_BYTES
       return :interpreter
     end
     return :compiler if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
@@ -534,23 +535,6 @@ module Sparc64ParityHelper
     return :interpreter if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
     :backend_unavailable
-  end
-
-  def first_runtime_module(runtime_json)
-    payload =
-      if runtime_json.is_a?(String)
-        JSON.parse(runtime_json, max_nesting: false)
-      else
-        runtime_json
-      end
-
-    modules =
-      if payload.is_a?(Hash)
-        payload['modules'] || payload[:modules]
-      else
-        []
-      end
-    Array(modules).first || {}
   end
 
   def sequential_component?(component_class, seen = Set.new)
@@ -843,7 +827,7 @@ module Sparc64ParityHelper
     )
     raise "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}" unless result[:success]
 
-    File.read(core_mlir_path)
+    RHDL::Codegen::CIRCT::Compiler.normalize(core_mlir_path).first
   end
 
   def convert_verilog_path_to_mlir(verilog_path, base_dir:, stem:, normalized_source: nil, extra_verilog_paths: [],
@@ -885,7 +869,7 @@ module Sparc64ParityHelper
     )
     raise "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}" unless result[:success]
 
-    File.read(core_mlir_path)
+    RHDL::Codegen::CIRCT::Compiler.normalize(core_mlir_path).first
   end
 
   def normalized_semantic_signature_from_mlir(mlir, module_names: nil)
@@ -1439,23 +1423,16 @@ module Sparc64ParityHelper
   def compiler_runtime_probe(component_class)
     compiler_runtime_probe_mutex.synchronize do
       compiler_runtime_probe_cache[component_class] ||= begin
-        runtime_json =
-          if COMPILER_RUNTIME_EXPORT_TIMEOUT.positive?
-            Timeout.timeout(
-              COMPILER_RUNTIME_EXPORT_TIMEOUT,
-              Timeout::Error,
-              "compiler runtime export exceeded #{COMPILER_RUNTIME_EXPORT_TIMEOUT} second timeout"
-            ) do
-              serialize_compiler_runtime_payload(component_class)
-            end
-          else
-            serialize_compiler_runtime_payload(component_class)
-          end
-
-        {
-          success: true,
-          runtime_json: runtime_json
-        }
+        Timeout.timeout(
+          COMPILER_RUNTIME_EXPORT_TIMEOUT.positive? ? COMPILER_RUNTIME_EXPORT_TIMEOUT : nil,
+          Timeout::Error,
+          "compiler runtime export exceeded #{COMPILER_RUNTIME_EXPORT_TIMEOUT} second timeout"
+        ) do
+          design = component_class.to_circt_design(fresh: true)
+          backend = ir_runtime_backend(mlir_bytes: design.mlir.bytesize)
+          plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend)
+          { success: true, backend: backend, plan: plan }
+        end
       rescue StandardError => e
         {
           success: false,
@@ -1463,11 +1440,6 @@ module Sparc64ParityHelper
         }
       end
     end
-  end
-
-  def serialize_compiler_runtime_payload(component_class)
-    flat_nodes = component_class.to_flat_circt_nodes
-    RHDL::Sim::Native::IR.sim_json(flat_nodes, backend: :compiler)
   end
 
   def normalized_verilog_for_semantic_compare(verilog_source, source_path:)

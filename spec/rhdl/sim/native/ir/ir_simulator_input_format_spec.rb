@@ -352,6 +352,21 @@ RSpec.describe 'IR simulator input formats' do
   end
 
   describe 'circt runtime json generation and backend parity' do
+    it 'replays a legacy v1 JSON expression deeper than the default Ruby nesting limit' do
+      skip 'IR interpreter unavailable' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+
+      expr = { kind: 'literal', width: 1, value: 1 }
+      101.times { expr = { kind: 'slice', width: 1, base: expr, range_begin: 0, range_end: 0 } }
+      unit = { name: 'historical', ports: [{ name: 'y', direction: 'out', width: 1 }],
+               assigns: [{ target: 'y', expr: expr }] }
+      payload = JSON.generate({ circt_json_version: 1, modules: [unit] }, max_nesting: false)
+      sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter, input_format: :circt)
+      sim.evaluate
+      expect(sim.peek('y')).to eq(1)
+    ensure
+      sim&.close
+    end
+
     it 'produces CIRCT runtime JSON with expected module payload shape' do
       ir = counter_ir
 
