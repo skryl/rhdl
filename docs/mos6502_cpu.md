@@ -457,36 +457,37 @@ bundle exec rake bench:native[mos6502]
 
 ## Debugging
 
-### Status String Format
-
-```
-A:42 X:00 Y:00 SP:FD PC:8006 P:30 [nv-BdIzc]
-```
-
-**Flag Display:**
-- Uppercase = set (1)
-- Lowercase = clear (0)
-- `-` = unused bit (always 1)
-
 ### Disassembly
 
-```ruby
-cpu.disassemble(0x8000, 10)  # Disassemble 10 instructions from $8000
-```
+The Ruby harness can disassemble memory without stepping the CPU.
+Load the same three instructions as in the [CPU example](#cpu-hdlcpurb).
 
-**Output:**
-```
-$8000: A9 42     LDA #$42
-$8002: 85 00     STA $00
-$8004: 00        BRK
+```ruby
+require 'rhdl'
+require_relative 'examples/mos6502/hdl/harness'
+
+cpu = RHDL::Examples::MOS6502::Harness.new
+cpu.load_program([0xa9, 0x42, 0x85, 0x00, 0x00], 0x8000)
+puts cpu.disassemble(0x8000, 3)
 ```
 
 ### Breakpoints
 
+Continue with that harness. `run` checks the program counter after
+each instruction. Stop before BRK and inspect the accumulator, flags,
+program counter and cycle count with `status_string`. Uppercase flags
+are set.
+
 ```ruby
-cpu.set_breakpoint(0x8004)  # Break at BRK
-cpu.run                      # Stops at breakpoint
-cpu.clear_breakpoint(0x8004)
+cpu.add_breakpoint(0x8004)
+begin
+  cpu.run(3)
+  raise 'Missed the breakpoint' unless cpu.pc == 0x8004
+  puts cpu.status_string
+  p cpu.read_mem(0)  # => 66
+ensure
+  cpu.remove_breakpoint(0x8004)
+end
 ```
 
 ## References
