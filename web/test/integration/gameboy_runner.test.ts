@@ -129,6 +129,12 @@ test('Game Boy automatically runs Prince of Persia and renders each restored har
       assert.equal(Number.parseInt(await pc.locator('td').last().innerText(), 16), scenes[id].pc);
     }
 
+    const scheduled = panel.getByRole('checkbox', { name: 'Scheduled Verilator' });
+    assert.equal(await scheduled.count(), 1);
+    assert(await scheduled.isChecked());
+    await scheduled.uncheck();
+    assert.equal(await lcdHash(page), scenes.title.lcd, 'changing schedule must preserve the current board');
+    assert.equal(await scheduled.isChecked(), false);
     // Hold Start for one full hardware frame. The game must change its LCD
     // after the next frame, matching the independent gameplay replay.
     await page.fill('#stepTicks', String(456 * 154));
@@ -137,6 +143,7 @@ test('Game Boy automatically runs Prince of Persia and renders each restored har
     await page.evaluate(() => document.querySelector<HTMLButtonElement>('#stepBtn')!.click());
     await panel.getByText(`Frame ${scenes.title.frame + 1}`, { exact: true }).waitFor({ timeout: 120000 });
     await page.keyboard.up('Enter');
+    await scheduled.check();
     await page.click('#stepBtn');
     await panel.getByText(`Frame ${scenes.title.frame + 2}`, { exact: true }).waitFor({ timeout: 120000 });
     assert.equal(await lcdHash(page), '23236359e79a1622a96bf445e6dfee299b7fc8556b242a59700e3bba28ef0678');
@@ -157,6 +164,8 @@ test('Switching Game Boy backends restores matching hardware and accepts the joy
       await panel.getByRole('button', { name: 'Pause', exact: true }).waitFor();
       assert.equal((await page.textContent('#backendStatus'))?.split(' (')[0].trim(), `Backend: ${backend}`);
       assert.equal(await panel.locator('select').inputValue(), 'menu');
+      assert.equal(await panel.getByRole('checkbox', { name: 'Scheduled Verilator' }).count(),
+        backend === 'verilator' ? 1 : 0);
       await page.click('#resetBtn');
       await panel.getByRole('button', { name: 'Resume' }).waitFor();
       assert.equal(await lcdHash(page), scenes.menu.lcd, backend);

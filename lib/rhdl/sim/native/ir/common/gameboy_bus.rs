@@ -210,11 +210,25 @@ impl GbBus<'_> {
 
     #[inline(always)]
     pub fn run<M: GbModel>(&mut self, model: &mut M, ports: &GbPorts, n: usize) -> GbCycleResult {
+        self.run_batch(model, ports, n, false)
+    }
+
+    // Live display can consume a frame at the leading edge of VBlank. Keep
+    // exact stepping (and all native callers) independent of the LCD period.
+    #[inline(always)]
+    pub fn run_batch<M: GbModel>(
+        &mut self,
+        model: &mut M,
+        ports: &GbPorts,
+        n: usize,
+        stop_at_frame: bool,
+    ) -> GbCycleResult {
         let Some(clock) = ports.clk else {
             return GbCycleResult::default();
         };
         let start = self.state.lcd.frame_count;
-        for _ in 0..n {
+        let mut cycles_run = n;
+        for dot in 0..n {
             let signals = model.signals();
             signals[clock] = M::Word::from(0);
             drive(signals, ports.speedup, 1);
@@ -234,6 +248,10 @@ impl GbBus<'_> {
             model.signals()[clock] = M::Word::from(1);
             model.edge();
             self.sample_lcd(model.signals(), ports);
+            if stop_at_frame && self.state.lcd.frame_count != start {
+                cycles_run = dot + 1;
+                break;
+            }
         }
         // Expose the current address response to probes between batches.
         // Never clock a second write while settling the external data pins.
@@ -242,7 +260,7 @@ impl GbBus<'_> {
             model.settle();
         }
         GbCycleResult {
-            cycles_run: n,
+            cycles_run,
             frames_completed: (self.state.lcd.frame_count - start) as u32,
         }
     }

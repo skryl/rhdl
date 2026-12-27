@@ -83,8 +83,9 @@ function queueClockTask(run: Slice) {
 // Clocks can run faster than repaints. Give input handlers a chance between
 // bounded WASM calls and preserve requestAnimationFrame throttling when hidden.
 export function scheduleRunFrame(
-  runtime: { gameboy?: { pendingSlice?: Slice } | null }, requestFrame: Schedule, runFrame: Slice,
-  queueTask: Schedule = globalThis.document?.hidden === false ? queueClockTask : requestFrame
+  runtime: { gameboy?: { pendingSlice?: Slice; paintPending?: boolean } | null }, requestFrame: Schedule, runFrame: Slice,
+  queueTask: Schedule = globalThis.document?.hidden === false ? queueClockTask : requestFrame,
+  present?: Slice
 ) {
   const board = runtime.gameboy;
   if (!board) {
@@ -97,7 +98,25 @@ export function scheduleRunFrame(
     runFrame();
   };
   board.pendingSlice = next;
-  queueTask(next);
+  // Clock the next batch while the browser paints. If hardware reaches
+  // VBlank again first, keep that frame on the board until the previous
+  // canvas update has had a paint opportunity. Queue work outside RAF.
+  const submit = () => {
+    if (runtime.gameboy !== board || board.pendingSlice !== next) return;
+    if (present) {
+      present();
+      if (queueTask !== requestFrame) {
+        board.paintPending = true;
+        requestFrame(() => { board.paintPending = false; });
+      }
+    }
+    queueTask(next);
+  };
+  if (present && board.paintPending && queueTask !== requestFrame) {
+    requestFrame(() => queueTask(submit));
+  } else {
+    submit();
+  }
 }
 
 // Autoload runs before the DOM bindings exist. Use the same transition for

@@ -123,6 +123,43 @@ at a comparison point.
 Use the same browser build and an idle machine when comparing changes.
 The output includes individual samples so scheduling delays are visible.
 
+#### Checking live Game Boy presentation
+
+The [live benchmark](../web/bench/gameboy_live_bench.ts) drives the focused
+Game Boy canvas with Right, Down and Right from Level 1. Include the
+production bundle and Chromium prerequisites above.
+
+```bash
+bundle exec rake web:check
+(cd web && bun run bench:gameboy:live 180 24 30)
+```
+
+This measures 180 complete frame periods following 24 warmup periods and
+requires 30 FPS. A fourth argument selects `verilator` (default),
+`arcilator` or `compiler`. Use zero for the target to keep correctness
+checks while reporting a slower result.
+
+* `modelFps` divides the actual dot count by 70,224 and elapsed wall time.
+* `submittedFps` counts distinct hardware frame IDs sent to the LCD canvas.
+  `observedFps` counts IDs observed by animation callbacks. The first
+  observed ID starts the timer. Idle screens may have unchanged pixels.
+* `p95FrameMs` and `longestFrameMs` measure intervals between observed IDs.
+  A positive target also requires no omitted or duplicated presentations.
+* `latency` reports time from each test key event to a clock batch with
+  the new pin levels and to the first sampled guest response at FF8B.
+* `directFps` times a separate replay of those exact controls and clock
+  offsets. Each comparison includes the full 160 × 144 image. Restoring the
+  initial state, hashing pixels and running comparison engines are outside
+  the live timing interval.
+
+The first scheduled Verilator implementation, with simulation and input
+on the main thread, delivered 45.01 visible FPS over 600 periods in
+Chromium 145 on two reserved AMD EPYC 9V74 logical CPUs. Direct replay
+reached 74.20 FPS. Limiting the browser to a single CPU on the shared
+host gave 29.57 visible FPS in a separate 600-period run. Both presented
+every hardware frame. See the [measurement report](../prd/2026_12_27_gameboy_browser_performance_prd.md)
+for timing, clock counts and host conditions.
+
 ## Backend Selection Guide
 
 ### When to Use Each Backend

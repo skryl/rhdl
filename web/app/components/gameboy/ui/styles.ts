@@ -86,6 +86,8 @@ export const gameBoyStyles = css`
     width: 100%;
     aspect-ratio: 10 / 9;
     image-rendering: pixelated;
+    /* Scale the tiny LCD on a separate layer from the console and controls. */
+    transform: translateZ(0);
     background: #ddeda7;
     box-shadow: 0 0 0 3px #112421, 0 2px 0 3px #637269;
   }
@@ -116,6 +118,8 @@ export const gameBoyStyles = css`
   }
   .launch { display: grid; gap: 10px; }
   .launch label { color: var(--dim); }
+  .clock { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+  .clock input { accent-color: var(--light); }
   .row > button { flex: 1; }
 
   .joypad {

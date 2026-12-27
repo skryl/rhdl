@@ -76,10 +76,12 @@ const RUNNER_MEM_FLAG_MAPPED = 1;
 
 const RUNNER_RUN_MODE_BASIC = 0;
 const RUNNER_RUN_MODE_FULL = 1;
+const RUNNER_RUN_MODE_GAMEBOY_FRAME = 2;
 
 const RUNNER_CONTROL_SET_RESET_VECTOR = 0;
 const RUNNER_CONTROL_RESET_SPEAKER_TOGGLES = 1;
 const RUNNER_CONTROL_RESET_LCD = 2;
+const RUNNER_CONTROL_GAMEBOY_SCHEDULE = 7;
 
 const RUNNER_PROBE_KIND = 0;
 const RUNNER_PROBE_IS_MODE = 1;
@@ -880,7 +882,13 @@ export class WasmIrSimulator {
     ) !== 0;
   }
 
-  runner_run_cycles(cycles: Unsafe, keyData = 0, keyReady = false) {
+  runner_set_gameboy_schedule(enabled: boolean): boolean {
+    return this.backend.id === 'verilator' && this.hasExport('runner_control')
+      && this.runner_kind() === 'gameboy'
+      && this.e.runner_control(this.ctx, RUNNER_CONTROL_GAMEBOY_SCHEDULE, enabled ? 1 : 0, 0) !== 0;
+  }
+
+  runner_run_cycles(cycles: Unsafe, keyData = 0, keyReady = false, stopAtGameBoyFrame = false) {
     if (!this.hasExport('runner_run')) {
       return null;
     }
@@ -893,7 +901,9 @@ export class WasmIrSimulator {
         Math.max(0, Number.parseInt(cycles, 10) || 0),
         Number(keyData) & 0xFF,
         keyReady ? 1 : 0,
-        RUNNER_RUN_MODE_BASIC,
+        stopAtGameBoyFrame && (this.backend.id === 'verilator' || this.backend.id === 'arcilator')
+          ? RUNNER_RUN_MODE_GAMEBOY_FRAME
+          : RUNNER_RUN_MODE_BASIC,
         resultPtr
       );
       if (ok === 0) {
@@ -905,7 +915,8 @@ export class WasmIrSimulator {
         text_dirty: result.text_dirty,
         key_cleared: result.key_cleared,
         cycles_run: result.cycles_run,
-        speaker_toggles: result.speaker_toggles
+        speaker_toggles: result.speaker_toggles,
+        ...(stopAtGameBoyFrame ? { frames_completed: result.frames_completed } : {})
       };
     } finally {
       this.dealloc(resultPtr, resultSize);

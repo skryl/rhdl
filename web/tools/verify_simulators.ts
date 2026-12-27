@@ -58,6 +58,60 @@ const examples = join(import.meta.dir, '..', '..', 'examples');
 // A tap lasts exactly one simulated frame. Prince of Persia stores FF00's two
 // groups in FF8B with directions in the high nibble. On release, wait for the
 // game's normal animation and compare the full LCD with the Verilator replay.
+// Compare Verilator's complete field stream, all four RAMs, pins, LCD,
+// cartridge mapper and clock phase across two schedules of the same model.
+function compareVerilatorClocks(sim: WasmIrSimulator, exercise: () => Uint8Array[]) {
+  const initial = captureState(sim);
+  assert(sim.runner_set_gameboy_schedule(false), 'Plain Verilator unavailable');
+  const reference = exercise();
+  restoreState(sim, initial);
+  assert(sim.runner_set_gameboy_schedule(true), 'Scheduled Verilator unavailable');
+  const actual = exercise();
+  assert.equal(actual.length, reference.length);
+  for (const [i, bytes] of reference.entries()) {
+    assert.equal(actual[i].length, bytes.length);
+    const offset = bytes.findIndex((value, pos) => value !== actual[i][pos]);
+    assert.equal(offset, -1, 'Verilator state differs at sample ' + i + ', byte ' + offset);
+  }
+}
+
+function verifyVerilatorBus(sim: WasmIrSimulator) {
+  const cartridge = new Uint8Array(0x10000);
+  cartridge[0x147] = 1;
+  cartridge[0x148] = 1;
+  cartridge[0x8000] = 0x42;
+  const boot = new Uint8Array(256);
+  boot.set([
+    0x3e, 0x02, 0xea, 0x00, 0x20, // map MBC1 bank 2
+    0xfa, 0x00, 0x40,             // A = first byte of bank 2
+    0xe0, 0x80, 0xea, 0x00, 0xc0, // save in HRAM and WRAM
+    0xea, 0x00, 0x80,             // save in VRAM with LCD off
+    0x18, 0xfe
+  ]);
+  initializeGameBoy(sim, boot, cartridge);
+  compareVerilatorClocks(sim, () => {
+    const snapshots = [];
+    for (const n of [2, 7, 1, 13, 33, 8, 95]) {
+      assert.equal(sim.runner_run_cycles(n)?.cycles_run, n);
+      snapshots.push(captureState(sim));
+    }
+    assert.equal(sim.runner_read_zpram(0), 0x42);
+    assert.equal(sim.runner_read_wram(0), 0x42);
+    assert.equal(sim.runner_read_vram(0), 0x42);
+    sim.runner_write_wram(7, 0x87);
+    sim.runner_write_vram(11, 0x53);
+    sim.runner_write_zpram(13, 0x45);
+    for (const pin of ['is_sgb', 'is_gbc', 'reset']) {
+      for (const level of [1, 0]) {
+        sim.poke(pin, level);
+        assert.equal(sim.runner_run_cycles(23)?.cycles_run, 23);
+        snapshots.push(captureState(sim));
+      }
+    }
+    return snapshots;
+  });
+}
+
 function exerciseGameBoyCheckpoints(
   sim: WasmIrSimulator, backend: string, json: string, boot: Uint8Array, cartridge: Uint8Array
 ) {
@@ -72,6 +126,37 @@ function exerciseGameBoyCheckpoints(
     const dots = restoreGameBoyCheckpoint(sim, boot, cartridge, json, bundle, name === 'menu' ? undefined : name);
     assert.equal(dots, scenes[name].dots);
     const frame = 456 * 154;
+    if (name === 'level1' && (backend === 'verilator' || backend === 'arcilator')) {
+      // The live clock stops at the first VBlank even if a requested batch
+      // spans multiple frames. Exact steps never acquire this limit.
+      const resumed = captureState(sim);
+      const first = sim.runner_run_cycles(frame * 2, 0, false, true);
+      assert(first && first.cycles_run > 0 && first.cycles_run <= frame, backend + ' missed VBlank');
+      assert.equal(first.frames_completed, 1);
+      const second = sim.runner_run_cycles(frame * 2, 0, false, true);
+      assert.equal(second?.cycles_run, frame);
+      assert.equal(second?.frames_completed, 1);
+      const atVBlank = captureState(sim);
+      restoreState(sim, resumed);
+      assert.equal(sim.runner_run_cycles(first.cycles_run + frame)?.cycles_run, first.cycles_run + frame);
+      assert.deepEqual(captureState(sim), atVBlank, backend + ' LCD boundary changed board state');
+      restoreState(sim, resumed);
+    }
+    if (backend === 'verilator' && name === 'level1') {
+      const resumed = captureState(sim);
+      compareVerilatorClocks(sim, () => {
+        const samples = [];
+        for (const mask of [1, 0, 8, 0x90]) {
+          setGameBoyButtons(sim, mask);
+          for (const n of [1, 7, 3999, 12001, 54731]) {
+            assert.equal(sim.runner_run_cycles(n)?.cycles_run, n);
+            samples.push(captureState(sim));
+          }
+        }
+        return samples;
+      });
+      restoreState(sim, resumed);
+    }
     setGameBoyButtons(sim, button);
     assert.equal(sim.runner_run_cycles(frame)?.cycles_run, frame);
     assert.equal(sim.runner_read_zpram(0x0b), pressed, name + ' FF8B');
@@ -139,6 +224,7 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
     assert.throws(() => restoreState(sim, before.slice(1)), /checkpoint/);
     assert.deepEqual(captureState(sim), continued, 'Failed restore must leave the running board untouched');
     exerciseGameBoyCheckpoints(sim, backend, json, boot, cartridge);
+    if (backend === 'verilator') verifyVerilatorBus(sim);
   }
 
   // A smaller cartridge cannot inherit stale banks, memory or LCD data.

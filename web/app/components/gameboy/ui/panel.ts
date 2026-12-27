@@ -216,7 +216,7 @@ export class GameBoyPanel extends LitElement {
             <small>Game Boy · ${Math.ceil(board.size / 1024)} KiB</small>
           </div>
           ${board.isDefault ? nothing : html`<button @click=${() => this.send({ kind: 'default' })}>Prince of Persia</button>`}
-          <button @click=${() => this.renderRoot.querySelector('input')?.click()}>Open .gb</button>
+          <button @click=${() => this.renderRoot.querySelector<HTMLInputElement>('input[type=file]')?.click()}>Open .gb</button>
           <input type="file" accept=".gb,application/octet-stream" hidden @change=${this.openFile} />
         </header>
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
@@ -246,6 +246,14 @@ export class GameBoyPanel extends LitElement {
                 <button @click=${() => this.send({ kind: 'restart' })}>Restart</button>
               </div>
               <small>${HINTS[board.start]}</small>
+              ${board.canSchedule ? html`
+                <label class="clock" title="Use the optimized DMG clock schedule. Uncheck to run the ordinary Verilator model.">
+                  <input type="checkbox" .checked=${board.usesSchedule} @change=${(e: Event) => {
+                    board.setSchedule((e.target as HTMLInputElement).checked);
+                    this.renderRoot.querySelector('canvas')?.focus({ preventScroll: true });
+                  }} />
+                  Scheduled Verilator
+                </label>` : nothing}
             </div>
             <div class="joypad" role="group" aria-label="Game Boy controls">
               <div class="dpad">

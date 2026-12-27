@@ -115,6 +115,7 @@ module RHDL
           generate_compat_source
           Dir.mktmpdir('obj-', BUILD_DIR) do |dir|
             generate_verilator_cpp(dir)
+            generate_clock_schedule(dir)
             header = +<<~CPP
               #include "Vgameboy.h"
               #include "Vgameboy___024root.h"
@@ -133,6 +134,20 @@ module RHDL
             compile_cpp_to_obj(File.join(resolved_verilator_root, 'include/verilated_save.cpp'), save)
             link_model(dir, dest_dir, 'verilator', ports, [*objects, save])
           end
+        end
+
+        # Use the same source, top, Verilator and elaboration flags as --cc.
+        # Only regenerating the model needs JSON support in the build tools.
+        def self.generate_clock_schedule(dir)
+          require_relative 'gameboy_schedule/scheduler'
+
+          run_verilator(dir, '--json-only', '--flatten')
+          tree = JSON.parse(File.read(File.join(dir, "#{VERILATOR_PREFIX}.tree.json")), max_nesting: false)
+          header = File.read(File.join(dir, "#{VERILATOR_PREFIX}___024root.h"))
+          design = GameBoySchedule::Design.new(tree, header)
+          File.write(File.join(dir, 'clock.hpp'), GameBoySchedule::Scheduler.new(design).generate)
+        rescue StandardError => e
+          raise "Cannot schedule Game Boy model (requires Verilator 5.032 --json-only): #{e.message}"
         end
 
         def self.accessors(ports, ram)
@@ -180,6 +195,12 @@ module RHDL
             const SIGNALS: &[(&str, u32, bool)] = &[#{signals.join(",\n")}];
             const INPUTS: &str = "#{names.call('input')}";
             const OUTPUTS: &str = "#{names.call('output')}";
+            const SCHEDULE_AVAILABLE: bool = #{backend == 'verilator'};
+            const CLOCK: usize = #{index.fetch('clk_sys')};
+            fn schedule_inputs(pins: &[u32]) -> bool {
+                // GbBus drives speedup high on the first (ordinary) low edge.
+                pins[#{index.fetch('reset')}] == 0 && pins[#{index.fetch('is_gbc')}] == 0 && pins[#{index.fetch('is_sgb')}] == 0
+            }
             const LY: usize = #{index.fetch(LY)};
             const LCD_ON: usize = #{index.fetch('lcd_on')};
             const PORTS: GbPorts = GbPorts {

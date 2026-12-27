@@ -258,3 +258,28 @@ test('a restart at the same dot cancels any step in progress and can resume the 
   await stepping;
   assert.equal(state.cycle, 512);
 });
+
+test('Game Boy presents every completed LCD frame even between debugger refreshes', () => {
+  const { controller, runtime, state, calls } = createHarness({
+    runBatch: 20000,
+    uiUpdateCycles: 1000000,
+    nowSequence: [1, 5, 5, 6, 8, 8]
+  });
+  const stops: boolean[] = [];
+  let dots = 0;
+  Object.assign(runtime, { gameboy: { slice: 8192, pad: { advance: (n: number) => { dots += n; } } } });
+  Object.assign(runtime.sim, {
+    runner_run_cycles(_n: number, _key: number, _ready: boolean, stopAtFrame: boolean) {
+      stops.push(stopAtFrame);
+      return { cycles_run: stops.length === 1 ? 8192 : 37, frames_completed: stops.length - 1 };
+    }
+  });
+  controller.runFrame();
+  controller.runFrame();
+  assert.deepEqual(stops, [true, true]);
+  assert.equal(dots, 8229);
+  assert.equal(Reflect.get(runtime, 'gameboy').slice, 16384, 'A short VBlank remainder must not reduce the next batch');
+  assert.equal(state.uiCyclesPending, 8229);
+  assert.equal(calls.filter(call => call === 'refreshStatus').length, 2);
+  assert(!calls.includes('refreshWatchTable'));
+});

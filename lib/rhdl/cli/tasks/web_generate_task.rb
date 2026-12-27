@@ -177,6 +177,7 @@ module RHDL
           end
           wrappers = ['lib/rhdl/cli/tasks/web_generate_task.rb',
                       'lib/rhdl/cli/tasks/utilities/web_*_build.rb',
+                      'lib/rhdl/cli/tasks/utilities/gameboy_schedule/*.rb',
                       'lib/rhdl/codegen/circt/{tooling,arcilator_presets}.rb',
                       'examples/riscv/utilities/runners/hdl_*.h']
           Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|

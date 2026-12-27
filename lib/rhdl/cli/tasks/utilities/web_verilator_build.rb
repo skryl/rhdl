@@ -19,9 +19,13 @@ module RHDL
 
         def generate_verilator_cpp(obj_dir)
           puts '  Generating Verilator C++ model...'
+          run_verilator(obj_dir, '--cc')
+        end
+
+        def run_verilator(obj_dir, *mode)
           run_tool!(
             'verilator',
-            '--cc', File.basename(self::VERILOG_FILE),
+            *mode, File.basename(self::VERILOG_FILE),
             '--top-module', self::TOP_MODULE,
             '--Mdir', obj_dir,
             '--prefix', self::VERILATOR_PREFIX,

@@ -67,6 +67,9 @@ with the source assets. Pull requests and GitHub Pages builds use this same task
 
 To rebuild, install Rust with `wasm32-unknown-unknown`, the pinned CIRCT tools,
 Verilator, the LLVM tools and Emscripten. Activate Emscripten in the shell.
+Use Verilator 5.032 for the Game Boy build. Its `--json-only --flatten`
+tree and generated C++ fields drive the optimized clock schedule. Checking
+or using the shipped binaries does not require Verilator's JSON exporter.
 
 ```bash
 bundle exec rake web:build
@@ -156,6 +159,18 @@ no Game Boy audio output.
 | Compiler (AOT), Rust | `ir_compiler_gameboy.wasm` | New game menu |
 | Arcilator (CIRCT) | `gameboy_arcilator.wasm` | New game menu |
 | Interpreter, Rust | `ir_interpreter.wasm` | DMG boot |
+
+**Scheduled Verilator** is enabled by default. The
+[clock generator](../lib/rhdl/cli/tasks/utilities/gameboy_schedule/scheduler.rb)
+uses the same Verilator input, registers and memories as the ordinary
+model. At each dot it selects a path through the hardware expressions
+using the current clock enables and CPU decoder. It evaluates the full
+transition for events such as writes and DMA, then settles the ordinary
+model for debugger access at every batch boundary. The Ruby generator
+rejects unrecognized clock and memory layouts during the build.
+Uncheck **Scheduled Verilator** to use Verilator's ordinary `eval()` on
+every edge. The switch preserves the exact current board state. Single-dot
+steps and reset use ordinary evaluation in both modes.
 
 Changing **Backend** reloads the preset with its bundled cartridge.
 **Pause** and **Resume** retain the current simulation. **Restart**
@@ -360,6 +375,21 @@ number and LCD digest at matching points. The optional second argument
 sets the sample count, for example `'bench:web[gameboy,5]'`. The
 [performance guide](performance.md#game-boy-in-chromium) explains how
 the benchmark measures each rate.
+
+To measure frames presented during a real control sequence, first build
+the production bundle with `bundle exec rake web:check`. Then run this
+from the repository root.
+
+```bash
+(cd web && bun run bench:gameboy:live 180 24 30)
+```
+
+The arguments select measured frames, warmup frames and the minimum
+acceptable FPS. Use zero for the minimum when reporting slower hosts.
+The [live benchmark](../web/bench/gameboy_live_bench.ts) checks each
+submitted LCD image, the PC, the frame counter and the game's joypad
+byte against direct replay, ordinary Verilator and Arcilator. The
+independent replays take longer than the timed UI run.
 
 ## Notes
 

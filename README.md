@@ -373,6 +373,8 @@ To use the [Game Boy web runner](docs/web_simulator.md#game-boy-runner) locally,
 `bundle exec rake web:check web:start` and open
 [Game Boy on localhost](http://localhost:8080/?runner=gameboy).
 The handwritten board runs Prince of Persia on Verilator by default.
+**Scheduled Verilator** optimizes DMG clock batches. Uncheck it to switch
+to ordinary Verilator evaluation while keeping the same game state.
 Use the on-screen pad or the arrow keys, **Z** and **X** for A and B,
 **Enter** for Start and **Shift** for Select. Hold **Right** at the New
 game menu, choose **Level 1** to start in the dungeon or choose **DMG boot**

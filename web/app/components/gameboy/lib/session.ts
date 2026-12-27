@@ -51,6 +51,8 @@ export function validateGameBoyCartridge(bytes: Uint8Array) {
 
 export class GameBoySession {
   readonly pad: GameBoyPad;
+  readonly canSchedule: boolean;
+  private scheduled: boolean;
   private custom: { name: string; bytes: Uint8Array } | null = null;
   start: GameBoyStart = 'boot';
   startDots = 0;
@@ -63,8 +65,17 @@ export class GameBoySession {
     private readonly assets: Assets,
     private readonly log: (message: string) => void
   ) {
+    this.canSchedule = sim.runner_set_gameboy_schedule?.(true) === true;
+    this.scheduled = this.canSchedule;
     this.pad = new GameBoyPad(pressed => setGameBoyButtons(sim, pressed));
     this.useDefault();
+  }
+
+  get usesSchedule() { return this.scheduled; }
+
+  setSchedule(enabled: boolean) {
+    if (!this.sim.runner_set_gameboy_schedule(enabled)) throw new Error('Game Boy clock schedule unavailable');
+    this.scheduled = enabled;
   }
 
   get name() { return this.custom?.name ?? 'Prince of Persia'; }

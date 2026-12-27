@@ -217,7 +217,7 @@ export function createSimLoopRunnerService({
     refreshStatus();
   }
 
-  function runApple2Cycles(cycles: Unsafe, captureTrace = true) {
+  function runApple2Cycles(cycles: Unsafe, captureTrace = true, stopAtFrame = false) {
     if (!runtime.sim || !isApple2UiEnabled()) {
       return;
     }
@@ -230,7 +230,9 @@ export function createSimLoopRunnerService({
     const key = state.apple2.keyQueue[0];
     const keyReady = state.apple2.keyQueue.length > 0;
     const requestedCycles = Math.max(0, Number.parseInt(cycles, 10) || 0);
-    const result = runtime.sim.runner_run_cycles(cycles, key || 0, keyReady);
+    const result = stopAtFrame
+      ? runtime.sim.runner_run_cycles(cycles, key || 0, keyReady, true)
+      : runtime.sim.runner_run_cycles(cycles, key || 0, keyReady);
     if (!result) {
       runGenericCycles(cycles);
       return;
@@ -263,6 +265,7 @@ export function createSimLoopRunnerService({
     if (captureTrace && runtime.sim.trace_enabled()) {
       runtime.sim.trace_capture();
     }
+    return stopAtFrame && result.frames_completed > 0;
   }
 
   function isTraceFollowEnabled() {
@@ -348,6 +351,7 @@ export function createSimLoopRunnerService({
     });
     let hit = null;
     let cyclesRan = 0;
+    let present = false;
 
     try {
       if (isApple2UiEnabled()) {
@@ -358,15 +362,15 @@ export function createSimLoopRunnerService({
         if (board && state.breakpoints?.length) {
           // A batched call cannot expose an intermediate PC or input level.
           for (let dot = 0; dot < count; dot++) {
-            runApple2Cycles(1);
+            present = !!runApple2Cycles(1, true, true);
             hit = checkBreakpoints();
-            if (hit) break;
+            if (hit || present) break;
           }
         } else {
-          runApple2Cycles(count);
+          present = !!runApple2Cycles(count, true, !!board);
         }
         cyclesRan = Math.max(0, state.cycle - before);
-        if (board) board.slice = gameBoySlice(cyclesRan, nowMs() - start, batch);
+        if (board && !present) board.slice = gameBoySlice(cyclesRan, nowMs() - start, batch);
       } else {
         const genericRunResult = executeGenericRunBatch({
           runtime,
@@ -416,12 +420,15 @@ export function createSimLoopRunnerService({
 
     updateThroughputSampling();
     const now = nowMs();
-    if (!runtime.gameboy || updateDebug || now - lastStatus >= 100) {
+    function updateStatus() {
       lastStatus = now;
       refreshStatus();
     }
-    if (state.running) {
-      scheduleRunFrame(runtime, requestFrame, runFrame);
+    if (present && state.running) {
+      scheduleRunFrame(runtime, requestFrame, runFrame, undefined, updateStatus);
+    } else {
+      if (!runtime.gameboy || updateDebug || now - lastStatus >= 100) updateStatus();
+      if (state.running) scheduleRunFrame(runtime, requestFrame, runFrame);
     }
   }
 

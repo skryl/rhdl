@@ -9,7 +9,7 @@ use core::{
 };
 #[path = "../common/gameboy_bus.rs"]
 mod bus;
-use bus::{GbBus, GbLcdState, GbModel, GbPorts, GbState};
+use bus::{GbBus, GbCycleResult, GbLcdState, GbModel, GbPorts, GbState};
 include!("../common/gameboy_checkpoint.rs");
 include!("../common/gameboy_address.rs");
 
@@ -21,6 +21,8 @@ const RUNNER_MEM_SPACE_VRAM: c_uint = 3;
 const RUNNER_MEM_SPACE_ZPRAM: c_uint = 4;
 const RUNNER_MEM_SPACE_WRAM: c_uint = 5;
 const LCD_SIZE: usize = 160 * 144;
+const RUN_TO_FRAME: u32 = 2;
+const SET_SCHEDULE: u32 = 7;
 const KIND: u32 = 3;
 const CHECKPOINT: u32 = 11;
 
@@ -34,7 +36,7 @@ extern "C" {
     fn free(ptr: *mut c_void);
     fn model_create() -> *mut c_void;
     fn model_destroy(model: *mut c_void);
-    fn model_eval(model: *mut c_void, pins: *mut u32);
+    fn model_eval(model: *mut c_void, pins: *mut u32, phase: u32);
     fn model_observe(model: *mut c_void, pins: *mut u32);
     fn model_ram(model: *mut c_void, bank: u32) -> *mut u8;
     fn model_save(model: *mut c_void, out: *mut u8, capacity: usize) -> usize;
@@ -44,6 +46,15 @@ extern "C" {
 struct Circuit {
     model: *mut c_void,
     pins: [u32; SIGNALS.len()],
+    scheduled: bool,
+    in_batch: bool,
+}
+
+impl Circuit {
+    #[inline]
+    fn eval(&mut self, phase: u32) {
+        unsafe { model_eval(self.model, self.pins.as_mut_ptr(), phase) }
+    }
 }
 
 impl GbModel for Circuit {
@@ -52,10 +63,22 @@ impl GbModel for Circuit {
         &mut self.pins
     }
     fn settle(&mut self) {
-        unsafe { model_eval(self.model, self.pins.as_mut_ptr()) }
+        // Re-enter the ordinary model with coherent probes at every batch
+        // boundary. Explicit debugger evaluation never executes a fast edge.
+        self.eval(if self.in_batch { 2 } else { 0 });
+        self.in_batch = false;
     }
     fn edge(&mut self) {
-        self.settle();
+        if !self.in_batch {
+            // The first low edge settles all inputs, including changes by
+            // the debugger. The bus owns the input pins until settle().
+            self.eval(0);
+            self.in_batch = self.scheduled;
+        } else if self.pins[CLOCK] != 0 {
+            // This board's generated schedule only accepts positive edges.
+            // The bus still observes every low phase and cartridge response.
+            self.eval(1);
+        }
     }
 }
 
@@ -63,6 +86,8 @@ impl GbModel for Circuit {
 // two-megabyte cartridge on the WASM stack.
 pub struct Board {
     circuit: Circuit,
+    // Execution policy belongs to the client, never to a saved game.
+    plain: bool,
     state: GbState,
     boot: [u8; 256],
     rom: [u8; 2 * 1024 * 1024],
@@ -70,7 +95,7 @@ pub struct Board {
 }
 
 impl Board {
-    fn run(&mut self, dots: usize) -> u32 {
+    fn run(&mut self, dots: usize, stop_at_frame: bool) -> GbCycleResult {
         let mut bus = GbBus {
             rom: &self.rom,
             boot_rom: &self.boot,
@@ -81,10 +106,18 @@ impl Board {
             wram: &mut [],
             zpram: &mut [],
         };
-        let result = bus.run(&mut self.circuit, &PORTS, dots);
+        self.circuit.scheduled = SCHEDULE_AVAILABLE
+            && !self.plain
+            && dots > 1
+            && schedule_inputs(&self.circuit.pins);
+        let result = if stop_at_frame {
+            bus.run_batch(&mut self.circuit, &PORTS, dots, true)
+        } else {
+            bus.run(&mut self.circuit, &PORTS, dots)
+        };
         // Sample debugger-only outputs once, outside the dot loop.
         unsafe { model_observe(self.circuit.model, self.circuit.pins.as_mut_ptr()) }
-        result.frames_completed
+        result
     }
 
     fn checkpoint(&mut self, op: u32, data: &mut [u8]) -> usize {
@@ -265,7 +298,7 @@ pub unsafe extern "C" fn sim_exec(
             0
         }
         6 => {
-            board.run(count);
+            board.run(count, false);
             count as u32
         }
         7 => SIGNALS.len() as u32,
@@ -373,15 +406,20 @@ pub extern "C" fn runner_run(
     dots: usize,
     _: u32,
     _: u32,
-    _: u32,
+    mode: u32,
     result: &mut [u32; 5],
 ) -> u32 {
-    *result = [0, 0, dots as u32, 0, board.run(dots)];
+    let run = board.run(dots, mode == RUN_TO_FRAME);
+    *result = [0, 0, run.cycles_run as u32, 0, run.frames_completed];
     1
 }
 
 #[no_mangle]
-pub extern "C" fn runner_control(board: &mut Board, op: u32, _: u32, _: u32) -> u32 {
+pub extern "C" fn runner_control(board: &mut Board, op: u32, value: u32, _: u32) -> u32 {
+    if op == SET_SCHEDULE && SCHEDULE_AVAILABLE && value <= 1 {
+        board.plain = value == 0;
+        return 1;
+    }
     if op != 2 {
         return 0;
     }

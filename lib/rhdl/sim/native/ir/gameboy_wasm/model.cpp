@@ -3,13 +3,24 @@
 #include <cstdint>
 #include <cstring>
 #include "model.hpp"
+#ifndef RHDL_ARC
+#include "clock.hpp"
+#endif
 
 extern "C" {
 Model* model_create() { return new Model(); }
 void model_destroy(Model* model) { delete model; }
 
-void model_eval(Model* model, uint32_t* pins) {
+void model_eval(Model* model, uint32_t* pins, uint32_t phase) {
     drive_inputs(*model, pins);
+#ifndef RHDL_ARC
+    if (phase == 1) {
+        fast_dot(*model->rootp);
+        sample_bus(*model, pins);
+        return;
+    }
+    if (phase == 2) synchronize_verilator(*model->rootp);
+#endif
     model->eval();
     sample_bus(*model, pins);
 }

@@ -119,3 +119,43 @@ test('Game Boy schedules one visible task and drops callbacks from a previous ru
   assert.equal(ticks, 1);
   assert.equal(frames.length, 0);
 });
+
+test('Game Boy clocks can overlap a paint without overwriting an unseen LCD frame', () => {
+  const tasks: Array<() => void> = [];
+  const frames: Array<() => void> = [];
+  const runtime = { gameboy: {} };
+  const events: string[] = [];
+  const present = () => scheduleRunFrame(runtime, cb => frames.push(cb),
+    () => events.push('clock'), cb => tasks.push(cb), () => events.push('paint'));
+  present();
+  assert.deepEqual(events, ['paint']);
+  tasks.shift()!();
+  // Hardware finishes another frame before the first animation callback.
+  present();
+  assert.deepEqual(events, ['paint', 'clock']);
+  assert.equal(tasks.length, 0);
+  for (const frame of frames.splice(0)) frame();
+  tasks.shift()!();
+  assert.deepEqual(events, ['paint', 'clock', 'paint']);
+  tasks.shift()!();
+  for (const frame of frames.splice(0)) frame();
+  // A slower board that already had a paint opportunity doesn't wait.
+  present();
+  assert.deepEqual(events, ['paint', 'clock', 'paint', 'clock', 'paint']);
+});
+
+test('Changing Game Boy boards cancels deferred LCD work as well as outstanding clocks', () => {
+  const tasks: Array<() => void> = [];
+  const frames: Array<() => void> = [];
+  const runtime = { gameboy: {} };
+  let count = 0;
+  const present = () => scheduleRunFrame(runtime, cb => frames.push(cb), () => {},
+    cb => tasks.push(cb), () => count++);
+  present();
+  tasks.shift()!();
+  present();
+  runtime.gameboy = {};
+  for (const frame of frames.splice(0)) frame();
+  while (tasks.length) tasks.shift()!();
+  assert.equal(count, 1);
+});

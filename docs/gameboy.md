@@ -35,7 +35,10 @@ buttons with a mouse or touchscreen. **Pause** and **Resume** preserve
 the current state. **Restart** returns to the selected starting point
 and runs. The simulator's **Reset** returns there and pauses for stepping.
 
-The Game Boy preset defaults to Verilator. The Rust **Compiler (AOT)**
+The Game Boy preset defaults to **Scheduled Verilator**. Turning the
+checkbox off keeps the current board, cartridge and controls and switches
+to Verilator’s ordinary evaluation loop. Both modes can start from cold
+boot or the same saved states. The Rust **Compiler (AOT)**
 and **Arcilator (CIRCT)** have their own checkpoints for the same three
 scenes. The Rust **Interpreter** starts from DMG boot. See the
 [web runner guide](web_simulator.md#game-boy-runner) for local setup,
