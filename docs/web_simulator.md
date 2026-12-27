@@ -322,8 +322,8 @@ and package them with the ROMs.
 ## Desktop app (Electrobun)
 
 The [desktop prebuild](../web/desktop/scripts/prebuild.ts) copies
-`web/dist/` to `web/desktop/src/simulator`. It checks for both simulator
-workers and the schematic rendering worker, then verifies every simulator
+`web/dist/` to `web/desktop/src/simulator`. It checks for both simulation
+workers and the schematic layout and drawing workers, then verifies every simulator
 binary against the checked-in build stamp. If files are missing or stale,
 it rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
 binary mismatch. The desktop package includes the Ruby terminal.
@@ -539,6 +539,8 @@ flowchart LR
     Page -->|controls and accepted state| GB
     GB -->|hardware checkpoint and LCD| Page
     Page -->|visible panel only| Render["Display, debugger and waveforms"]
+    Page -->|nodes, pins and nets| Layout["ELK layout worker"]
+    Layout -->|positions and wire routes| Page
     Page -->|geometry and wire activity| Graph["Schematic drawing worker"]
     Graph --> Canvas["Schematic canvas"]
 ```
@@ -625,10 +627,11 @@ renders, and checks that switching back restores live updates.
 The component schematic tab (`4. Schematic`) renders interactive RTL schematics
 with hierarchical drill-down into sub-components.
 
-**Layout** uses the bundled [ELK.js](https://github.com/kieler/elkjs) (Eclipse
-Layout Kernel), a port-aware hierarchical layout engine. An adapter
-converts the internal render list into an ELK graph, runs the layout, and maps
-computed positions back onto the schematic primitives (symbols, pins, nets, wires).
+**Layout** loads [ELK.js](https://github.com/kieler/elkjs) (Eclipse Layout
+Kernel) when the first diagram opens. A worker computes symbol and pin
+positions and routes the wires. Selecting another diagram cancels a pending
+layout. Zooming, panning and tracing reuse the existing geometry. When worker
+startup is blocked, the page loads the same layout engine locally.
 
 **Rendering** uses a dedicated drawing worker where OffscreenCanvas is
 available. WebGL 2 draws all routed wire segments in one instanced pass
@@ -674,6 +677,7 @@ RHDL_REQUIRE_CHROMIUM=1 bun test \
   test/integration/simulation_worker.test.ts \
   test/integration/gameboy_runner.test.ts \
   test/integration/renderer_visibility.test.ts \
+  test/integration/schematic_zoom_pan.test.ts \
   test/integration/schematic_webgl_wires.test.ts
 ```
 

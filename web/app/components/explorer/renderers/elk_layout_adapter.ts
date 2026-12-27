@@ -1,31 +1,13 @@
 // ELK layout adapter for the RenderList.
 // Builds an ELK graph from the RenderList, runs layout, and applies positions back.
 
+import ELK, { type ElkNode, type ElkPort, type ElkExtendedEdge } from 'elkjs/lib/elk-api';
 import {
   asRecord,
   type RenderList,
   type RenderPin,
-  type RenderWire,
-  type UnknownRecord
+  type RenderWire
 } from '../lib/types';
-
-interface ElkPort {
-  id: string;
-  width: number;
-  height: number;
-  x?: number;
-  y?: number;
-  layoutOptions?: Record<string, string>;
-}
-
-interface ElkNode {
-  id: string;
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  ports?: ElkPort[];
-}
 
 interface ElkSectionPoint {
   x: number;
@@ -48,7 +30,7 @@ interface ElkEdge {
 interface ElkGraph {
   id: string;
   children: ElkNode[];
-  edges: ElkEdge[];
+  edges: ElkExtendedEdge[];
   layoutOptions: ReturnType<typeof elkPortLayoutOptions>;
 }
 
@@ -57,10 +39,6 @@ interface ElkResult {
   edges?: ElkEdge[];
 }
 
-type ElkCtor = new () => {
-  layout: (graph: ElkGraph) => Promise<ElkResult>;
-};
-
 export function elkPortLayoutOptions() {
   return {
     algorithm: 'layered',
@@ -68,14 +46,14 @@ export function elkPortLayoutOptions() {
     'elk.edgeRouting': 'ORTHOGONAL',
     'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
     'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-    'elk.layered.nodePlacement.favorStraightEdges': true,
+    'elk.layered.nodePlacement.favorStraightEdges': 'true',
     'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-    'elk.layered.spacing.nodeNodeBetweenLayers': 170,
-    'elk.spacing.nodeNode': 96,
-    'elk.spacing.edgeNode': 64,
-    'elk.spacing.edgeEdge': 30,
+    'elk.layered.spacing.nodeNodeBetweenLayers': '170',
+    'elk.spacing.nodeNode': '96',
+    'elk.spacing.edgeNode': '64',
+    'elk.spacing.edgeEdge': '30',
     'elk.padding': '[left=90,top=60,right=90,bottom=60]',
-    'elk.separateConnectedComponents': true
+    'elk.separateConnectedComponents': 'true'
   };
 }
 
@@ -121,7 +99,7 @@ export function buildElkGraph(renderList: RenderList): ElkGraph {
       layoutOptions: {
         'elk.portConstraints': 'FIXED_SIDE'
       }
-    } as ElkNode & UnknownRecord);
+    });
   }
 
   for (const net of renderList.nets) {
@@ -132,7 +110,7 @@ export function buildElkGraph(renderList: RenderList): ElkGraph {
     });
   }
 
-  const edges: ElkEdge[] = [];
+  const edges: ElkExtendedEdge[] = [];
   for (const wire of renderList.wires) {
     if (!wire.sourceId || !wire.targetId) {
       continue;
@@ -261,24 +239,44 @@ export function applyElkResult(renderList: RenderList, elkResult: ElkResult): vo
   }
 }
 
-export async function runElkLayout(
-  renderList: RenderList,
-  ELK: ElkCtor | unknown
-): Promise<{ engine: 'missing' | 'none' | 'elk' | 'error' }> {
-  if (!renderList || typeof ELK !== 'function') {
-    return { engine: 'missing' };
+async function layoutInWorker(url: string, graph: ElkNode, signal: AbortSignal) {
+  let worker: Worker;
+  try {
+    worker = new Worker(url, { type: 'module' });
+  } catch {
+    return null;
   }
 
+  // ELK owns onmessage and rejects invalid graphs, but its promises do
+  // not settle if the script fails to load or the graph is replaced.
+  let stop!: () => void;
+  const stopped = new Promise<null>(resolve => {
+    stop = () => resolve(null);
+    signal.addEventListener('abort', stop, { once: true });
+    worker.onerror = event => { event.preventDefault(); stop(); };
+    worker.onmessageerror = stop;
+  });
   try {
-    const graph = buildElkGraph(renderList);
-    const elk = new (ELK as ElkCtor)();
-    const result = await elk.layout(graph);
-    if (!result || !Array.isArray(result.children)) {
-      return { engine: 'none' };
-    }
-    applyElkResult(renderList, result);
-    return { engine: 'elk' };
-  } catch {
-    return { engine: 'error' };
+    const elk = new ELK({ workerFactory: () => worker });
+    return await Promise.race([elk.layout(graph), stopped]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+    worker.terminate();
   }
+}
+
+export async function runElkLayout(renderList: RenderList, signal: AbortSignal) {
+  if (signal.aborted) return;
+  const url = new URL('./assets/pkg/elk-worker.min.js', document.baseURI).href;
+  const graph = buildElkGraph(renderList);
+  let result = await layoutInWorker(url, graph, signal);
+  if (!result && !signal.aborted) {
+    const { default: local } = await import(url) as { default: { Worker: new () => Worker } };
+    if (signal.aborted) return;
+    const elk = new ELK({ workerFactory: () => new local.Worker() });
+    result = await elk.layout(graph);
+  }
+  if (signal.aborted) return;
+  if (!result?.children) throw new Error('ELK returned no nodes');
+  applyElkResult(renderList, result);
 }

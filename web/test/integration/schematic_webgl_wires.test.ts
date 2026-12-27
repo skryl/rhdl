@@ -19,7 +19,7 @@ type UxState = {
     graphRenderBackend?: string;
     graph?: {
       renderList?: {
-        wires?: unknown[];
+        wires?: { bendPoints?: unknown[] }[];
       };
     };
   };
@@ -66,6 +66,13 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
       duplicateLegends: 0
     };
     (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__ = probe;
+    // Simulate a page where policy blocks creation of layout workers.
+    globalThis.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        if (String(url).endsWith('/elk-worker.min.js')) throw new Error('layout worker blocked');
+        super(url, options);
+      }
+    };
 
     const seen = new WeakMap<HTMLCanvasElement, string>();
     const clear = CanvasRenderingContext2D.prototype.clearRect;
@@ -151,7 +158,7 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
     const state = (window as WindowWithProbeState).__RHDL_UX_STATE__;
     const graph = state?.components?.graph;
     const renderList = graph?.renderList;
-    if (!renderList || !Array.isArray(renderList.wires) || renderList.wires.length === 0) {
+    if (!renderList?.wires?.some(wire => (wire.bendPoints?.length ?? 0) >= 2)) {
       return false;
     }
     // The provisional graph can report WebGL before the worker answers.
@@ -162,6 +169,7 @@ test('schematic webgl renderer draws all wires with instanced segments and per-v
   await page.click('#componentGraphZoomInBtn');
   await page.click('#componentGraphZoomOutBtn');
   assert.equal(attempts, 1, 'must try the rendering worker once');
+  assert.match(await page.innerText('#backendStatus'), /worker/, 'simulation should remain in its worker');
   const countLegends = () => page.evaluate(() =>
     (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!.legendPaints);
   const beforeTheme = await countLegends();

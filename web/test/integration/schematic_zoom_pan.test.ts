@@ -15,6 +15,7 @@ type UxState = {
     graph?: {
       canvas?: unknown;
       viewport?: GraphViewport;
+      renderList?: { wires: { bendPoints?: unknown[] }[] };
     };
   };
 };
@@ -60,6 +61,10 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  let layouts = 0;
+  page.on('worker', worker => {
+    if (worker.url().endsWith('/elk-worker.min.js')) layouts++;
+  });
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
@@ -78,6 +83,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
 
   await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
   await waitForApple2Startup(page);
+  assert.equal(layouts, 0, 'loading the board alone should not start the layout engine');
 
   let point: CanvasPoint | null = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -90,7 +96,8 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
     await page.waitForFunction(() => {
       const graph = (window as WindowWithUxState).__RHDL_UX_STATE__?.components?.graph;
       const viewport = graph?.viewport;
-      return !!graph?.canvas && !!viewport && Number.isFinite(Number(viewport.scale));
+      return !!graph?.canvas && !!viewport && Number.isFinite(Number(viewport.scale))
+        && graph.renderList?.wires.some(wire => (wire.bendPoints?.length ?? 0) >= 2);
     }, null, { timeout: 120000 });
 
     point = await page.evaluate(() => {
@@ -118,6 +125,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   }
 
   assert.ok(point && point.width > 30 && point.height > 30, 'schematic canvas should be present');
+  assert.equal(layouts, 1, 'compute the initial diagram in a dedicated ELK worker');
   assert.equal(point.onScreen, true, 'schematic interaction point should be on screen');
   assert.equal(point.targetIsCanvas, true, 'schematic interaction point should target the canvas');
 
@@ -202,6 +210,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   }, null, { timeout: 120000 });
   const deepZoomOutViewport = await readGraphViewport(page);
   assert.ok(deepZoomOutViewport && deepZoomOutViewport.scale < 0.2, 'zoom-out button should support scales below previous floor');
+  assert.equal(layouts, 1, 'viewport changes should reuse the routed geometry');
 
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join(' | ')}`);

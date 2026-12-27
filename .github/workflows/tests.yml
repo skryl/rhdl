@@ -99,6 +99,7 @@ jobs:
             test/integration/simulation_worker.test.ts \
             test/integration/gameboy_runner.test.ts \
             test/integration/renderer_visibility.test.ts \
+            test/integration/schematic_zoom_pan.test.ts \
             test/integration/schematic_webgl_wires.test.ts
 
       - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test

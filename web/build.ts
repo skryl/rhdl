@@ -142,6 +142,9 @@ if (!mirbWorkerResult.success) {
 
 const moduleWorkers = await Bun.build({
   entrypoints: [
+    // This ELK entry installs its dispatcher in a worker. The same
+    // module exposes the local dispatcher for browsers blocking workers.
+    resolve(webRoot, "node_modules/elkjs/lib/elk-worker.min.js"),
     resolve(webRoot, "app/components/explorer/workers/schematic_render_worker.ts"),
     resolve(webRoot, "app/components/gameboy/workers/gameboy_worker.ts"),
     resolve(webRoot, "app/components/sim/workers/simulation_worker.ts"),

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildElkGraph, applyElkResult, elkPortLayoutOptions, toElkPortSide } from '../../../../app/components/explorer/renderers/elk_layout_adapter';
+import { buildElkGraph, applyElkResult, elkPortLayoutOptions, runElkLayout, toElkPortSide } from '../../../../app/components/explorer/renderers/elk_layout_adapter';
 
 type BendableWire = { id: string; bendPoints?: Array<{ x: number; y: number }> };
 
@@ -31,6 +31,32 @@ test('elkPortLayoutOptions returns expected algorithm and direction', () => {
   assert.equal(opts.algorithm, 'layered');
   assert.equal(opts['elk.direction'], 'RIGHT');
   assert.equal(opts['elk.edgeRouting'], 'ORTHOGONAL');
+});
+
+test('replacing the schematic cancels its pending layout without starting a local layout', async t => {
+  const previousWorker = globalThis.Worker;
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    globalThis.Worker = previousWorker;
+    globalThis.document = previousDocument;
+  });
+  globalThis.document = { baseURI: 'https://example.com/rhdl/' } as Document;
+  const calls: string[] = [];
+  globalThis.Worker = class {
+    constructor(url: string) { calls.push(url); }
+    postMessage(message: { cmd: string }) { calls.push(message.cmd); }
+    terminate() { calls.push('terminate'); }
+  } as unknown as typeof Worker;
+  const list = makeRenderList();
+  const abort = new AbortController();
+  const layout = runElkLayout(list, abort.signal);
+  abort.abort();
+  await layout;
+  await runElkLayout(list, abort.signal);
+  assert.deepEqual(calls, [
+    'https://example.com/rhdl/assets/pkg/elk-worker.min.js', 'register', 'layout', 'terminate'
+  ]);
+  assert.deepEqual(list, makeRenderList());
 });
 
 test('toElkPortSide maps sides correctly', () => {

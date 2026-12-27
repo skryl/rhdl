@@ -1,13 +1,12 @@
 import { toBigInt } from '../../../core/lib/numeric_utils';
 import { nodeDisplayPath } from '../lib/model_utils';
-import ELK from 'elkjs/lib/elk.bundled';
 
 import { buildRenderList } from '../renderers/schematic_data_model';
 import { createCanvasRenderer } from '../renderers/canvas_renderer';
 import { createWebGLRenderer } from '../renderers/webgl_renderer';
 import { buildSpatialIndex } from '../renderers/spatial_index';
 import { bindD3Interactions } from '../renderers/interactions';
-import { buildElkGraph, applyElkResult } from '../renderers/elk_layout_adapter';
+import { runElkLayout } from '../renderers/elk_layout_adapter';
 import { updateRenderActivity } from '../renderers/render_activity';
 import { getThemePalette, drawLegend } from '../renderers/themes';
 import { createSchematicRenderWorkerClient } from './schematic_render_worker_client';
@@ -101,12 +100,6 @@ interface PanelDescription {
   topDisabled: boolean;
   upDisabled: boolean;
 }
-
-type ElkInstance = {
-  layout: (graph: ReturnType<typeof buildElkGraph>) => Promise<unknown>;
-};
-
-type ElkConstructor = new () => ElkInstance;
 
 function requireFn(name: string, fn: unknown): void {
   if (typeof fn !== 'function') {
@@ -475,7 +468,9 @@ export function createExplorerGraphRuntimeService({
         return;
       }
 
-      let spatialIndex = buildSpatialIndex(renderList);
+      // The index holds references to the same pins, nets and symbols
+      // whose coordinates are updated in place after layout.
+      const spatialIndex = buildSpatialIndex(renderList);
 
       const interactions = bindD3Interactions({
         canvas,
@@ -492,6 +487,7 @@ export function createExplorerGraphRuntimeService({
         }
       });
 
+      const layout = new AbortController();
       graphHandle = {
         type: 'd3',
         renderer,
@@ -505,6 +501,7 @@ export function createExplorerGraphRuntimeService({
         containerCssWidth: cssWidth,
         containerCssHeight: cssHeight,
         destroy() {
+          layout.abort();
           renderer.destroy();
           interactions.destroy();
         }
@@ -541,43 +538,16 @@ export function createExplorerGraphRuntimeService({
         destroyComponentGraph();
         return;
       }
-      const elkAvailable = typeof ELK === 'function';
-      if (!elkAvailable) {
-        state.components.graphLayoutEngine = 'missing';
-        rerender();
-        return;
+      try {
+        await runElkLayout(renderList, layout.signal);
+        if (layout.signal.aborted || state.components.graph !== graphHandle) return;
+        state.components.graphLayoutEngine = 'elk';
+        state.components.graphElkAvailable = true;
+      } catch {
+        if (layout.signal.aborted || state.components.graph !== graphHandle) return;
+        state.components.graphLayoutEngine = 'error';
       }
-
-      const elkGraph = buildElkGraph(renderList);
-      const ElkCtor = ELK as unknown as ElkConstructor;
-      const elk = new ElkCtor();
-      state.components.graphLayoutEngine = 'elk';
-
-      void elk.layout(elkGraph)
-        .then((result) => {
-          if (state.components.graph !== graphHandle || state.components.graphKey !== graphKey) {
-            return;
-          }
-          const resultRecord = result && typeof result === 'object' ? result : null;
-          const children = resultRecord && Array.isArray((resultRecord as { children?: unknown }).children)
-            ? (resultRecord as { children: unknown[] }).children
-            : null;
-          if (!children) {
-            return;
-          }
-
-          applyElkResult(renderList, result as Parameters<typeof applyElkResult>[1]);
-          spatialIndex = buildSpatialIndex(renderList);
-          graphHandle.spatialIndex = spatialIndex;
-          // Publish the final layout and its status even when tracing is off.
-          if (state.activeTab === 'componentGraphTab') rerender();
-        })
-        .catch(() => {
-          if (state.components.graph === graphHandle && state.components.graphKey === graphKey) {
-            state.components.graphLayoutEngine = 'error';
-            if (state.activeTab === 'componentGraphTab') rerender();
-          }
-        });
+      if (state.activeTab === 'componentGraphTab') rerender();
     } catch {
       if (isBuildCurrent(token, graphKey)) {
         graphBuildInFlight = null;
@@ -603,13 +573,11 @@ export function createExplorerGraphRuntimeService({
     const schematicKey = state.components.schematicBundle
       ? String(state.components.schematicBundle.generated_at || state.components.schematicBundle.runner || 'schem')
       : 'none';
-    const elkAvailable = typeof ELK === 'function';
-    state.components.graphElkAvailable = elkAvailable;
 
     const graphKey =
       `${state.components.sourceKey}:d3:${state.theme}:`
       + `${schematicKey}:${focusNode.id}:${showChildren ? 1 : 0}:`
-      + `${focusNode.children.length}:${focusNode.signals.length}:${elkAvailable ? 1 : 0}`;
+      + `${focusNode.children.length}:${focusNode.signals.length}`;
 
     if (hasRenderableGraph(state.components.graph) && state.components.graphKey === graphKey) {
       return state.components.graph;
@@ -658,11 +626,7 @@ export function createExplorerGraphRuntimeService({
         }
         return { ok: false, reason: 'graph-loading' };
       }
-      if (state.components.graphLayoutEngine === 'missing') {
-        dom.componentVisual.textContent = 'ELK layout engine unavailable.';
-      } else {
-        dom.componentVisual.textContent = 'Unable to render component schematic.';
-      }
+      dom.componentVisual.textContent = 'Unable to render component schematic.';
       return { ok: false, reason: 'graph-unavailable' };
     }
 
@@ -707,7 +671,7 @@ export function createExplorerGraphRuntimeService({
 
     const mode = state.components.graphShowChildren ? 'schematic view' : 'symbol view';
     const layout = state.components.graphLayoutEngine || 'none';
-    const elk = state.components.graphElkAvailable ? 'ready' : 'missing';
+    const elk = state.components.graphElkAvailable ? 'ready' : layout === 'loading' ? 'loading' : 'missing';
     const model = state.components.model;
     return {
       title: nodeDisplayPath(focusNode),

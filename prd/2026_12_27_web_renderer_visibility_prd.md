@@ -86,6 +86,13 @@ This work complements the separate simulator worker plan in
   **Green** Retain a usable page canvas or rebuild it once on failure.
   Ignore stale errors and avoid starting hidden views. Exit when the worker
   client tests and the Chromium WebGL, zoom and visibility checks pass.
+- [x] 13. Keep graph layout off the display thread.
+  **Red** Measure the first real schematic layout on Apple II and Game
+  Boy. Check how much time the page spends in a single task. Require an
+  actual background layout and routed wires. **Green** Load the ELK
+  engine only for diagrams, cancel superseded work and keep a fallback
+  for blocked workers. Check the desktop copy, interaction, visibility,
+  real layout output and the cost of opening both diagrams.
 
 ## Results
 
@@ -223,6 +230,23 @@ After a transfer failure, the active graph can rebuild on the page
 using a fresh canvas. Three unit tests cover both cases, failed posts
 and stale replies. Chromium passed the WebGL test with the injected
 failure, the normal zoom and pan test and the panel visibility test.
+
+### Diagram layout
+
+ELK's bundled dispatcher queued a task on the page for each layout.
+Opening the Apple II and Game Boy diagrams took 1,802 and 1,915 ms in
+one page task in Chromium. The layout now runs in the ELK worker.
+The production application bundle fell from 2,995 to 1,531 KiB. The
+layout module is loaded separately on demand.
+
+In a second comparison with both browser runs pinned to one CPU, the
+longest page tasks were 2,066 and 1,980 ms before the change and 131
+and 354 ms afterward. These are measurements of page responsiveness.
+Total time until layout finished varied with contention and included
+worker startup. All coordinates and sizes of symbols, pins and nets and
+all bend points matched byte for byte, covering 252 Apple II wires and
+256 Game Boy wires. The desktop prebuild copied all four worker modules,
+the main bundle and every WASM file unchanged.
 
 ## Acceptance criteria
 
