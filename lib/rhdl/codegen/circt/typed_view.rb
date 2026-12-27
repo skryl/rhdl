@@ -297,19 +297,27 @@ module RHDL
           op = @producers.fetch(id)
           if @active[id]
             path = @active.keys.drop_while { |key| key != id }
-            # A feedback edge through mux data keeps the previously settled
-            # value. Never treat an arithmetic or select-input loop as state.
+            # A mux can hold its previous data. FIRRTL and Verilog folding
+            # also express a one-bit SR latch as (q | set) & !reset. With
+            # stable controls, positive AND/OR feedback is monotone. A
+            # selector or inversion on the cycle breaks that guarantee.
             hold = false
+            scalar = path.all? { |key| @producers.fetch(key).results.first.width == 1 }
+            gates = []
             path.each_with_index do |key, index|
               edge = @producers.fetch(key)
               case edge.name
               when 'comb.mux'
                 unsupported(edge, 'combinational cycle through selector') if edge.operands.first == path[(index + 1) % path.size]
                 hold = true
+              when 'comb.and', 'comb.or'
+                unsupported(edge, 'combinational cycle') unless scalar
+                gates << edge.name
               when 'comb.concat', 'comb.extract', 'hw.wire' then next
               else unsupported(edge, 'combinational cycle')
               end
             end
+            hold ||= gates.include?('comb.and') && gates.include?('comb.or')
             unsupported(op, 'combinational cycle') unless hold
 
             return @holds[id] ||= net("hold_#{id}", op.results.first.width)
