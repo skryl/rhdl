@@ -32,7 +32,10 @@ async function installProbe(page: Page) {
         const root = this.canvas.getRootNode();
         const host = root instanceof ShadowRoot ? root.host : this.canvas;
         const panel = host.closest('.tab-panel, #terminalPanel');
-        if (panel) count(panel.id);
+        if (panel?.id === 'componentGraphTab' && (host as HTMLElement).style.position === 'absolute') {
+          count('componentGraphTab:legend');
+        } else if (panel) count(panel.id);
+        if (panel?.id === 'vcdTab' && name === 'stroke') count('vcdTab:strokes');
         return Reflect.apply(method, this, args);
       });
     }
@@ -124,6 +127,13 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   await page.waitForFunction(() => document.querySelector('#traceStatus')?.textContent?.includes('Trace enabled'));
   const tracing = await samplePanel(page);
   const signals = await samplePanel(page, 'vcdTab');
+  const watchCount = await page.evaluate(() =>
+    (window as Window & { __RHDL_UX_STATE__?: { watchRows: unknown[] } }).__RHDL_UX_STATE__?.watchRows.length);
+  assert.ok(watchCount);
+  // Each refresh draws one axis plus a grid line and a trace per row.
+  const maxStrokes = 15 * (1 + 2 * watchCount);
+  assert.ok(signals['vcdTab:strokes'] > 0 && signals['vcdTab:strokes'] <= maxStrokes,
+    `drew ${signals['vcdTab:strokes']} strokes for ${watchCount} signals in 15 refreshes`);
   await page.click('#pauseBtn');
   const paused = await samplePanel(page, 'vcdTab');
   assert.equal(paused.vcdTab || 0, 0, 'unchanged paused waveform should not repaint');
@@ -151,6 +161,7 @@ test('hidden panels stop rendering during live simulation and resume on demand',
   assert.equal(inspector['componentTab:dom'] || 0, 0, 'rewrote static component details');
   assert.ok(graph['componentGraphTab:render:componentLiveSignals'] > 0, 'live graph values');
   assert.ok(graph.componentGraphTab > 0, 'traced wires');
+  assert.equal(graph['componentGraphTab:legend'] || 0, 0, 'repainted static legend');
   assert.equal(graph['componentGraphTab:render:componentConnectionBody'] || 0, 0, 'rebuilt static connections');
   assert.ok(signals['vcdTab:render:watchTableBody'] > 0);
   assert.ok(signals.vcdTab > 0);

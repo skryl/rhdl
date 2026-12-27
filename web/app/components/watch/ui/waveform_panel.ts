@@ -1,6 +1,7 @@
 // @ts-expect-error no @types/p5
 import p5 from 'p5';
 import { observeWaveformChanges } from '../lib/waveform_updates';
+import { strokeWaveform } from '../lib/waveform_path';
 import { observeRenderVisibility } from '../../../core/lib/render_visibility';
 
 function requireFn(name: Unsafe, fn: Unsafe) {
@@ -145,34 +146,9 @@ export function setupWaveformP5({
         const fallback = runtime.parser.value(row.name);
         const initial = fallback == null ? Number(row.value) : fallback;
 
-        let prevT = startT;
-        let prevV = initial;
-
-        for (const sample of series) {
-          if (sample.t < startT) {
-            prevT = startT;
-            prevV = sample.v;
-            continue;
-          }
-
-          const x0 = xFor(prevT);
-          const x1 = xFor(sample.t);
-          const y0 = yFor(top, rowH, prevV, row.width);
-          const y1 = yFor(top, rowH, sample.v, row.width);
-
-          p.stroke(...palette.trace);
-          p.line(x0, y0, x1, y0);
-          p.line(x1, y0, x1, y1);
-
-          prevT = sample.t;
-          prevV = sample.v;
-        }
-
-        const xTail = xFor(prevT);
-        const xEnd = xFor(latest);
-        const yTail = yFor(top, rowH, prevV, row.width);
         p.stroke(...palette.trace);
-        p.line(xTail, yTail, xEnd, yTail);
+        strokeWaveform(p.drawingContext, series, startT, latest, initial, xFor,
+          value => yFor(top, rowH, value, row.width));
 
         p.noStroke();
         p.fill(...palette.value);
