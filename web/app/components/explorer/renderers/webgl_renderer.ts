@@ -1,5 +1,5 @@
 // WebGL 2.0 renderer for RTL schematic RenderList.
-// Uses instanced rendering for symbols/pins/nets and thick-line quads for wires.
+// Draws rects and thick wire segments in two instanced passes.
 
 import { RECT_VERTEX, RECT_FRAGMENT, LINE_VERTEX, LINE_FRAGMENT } from './webgl_shaders';
 import { resolveElementColors } from './themes';
@@ -126,13 +126,16 @@ function buildRectInstanceData(elements: RectLike[], palette: ThemePalette): Flo
   return data;
 }
 
+// One start/end pair, color and width per segment. The shader expands
+// these to four corners using the same static strip for every instance.
+const LINE_FLOATS = 9;
+
 function buildLineData(
   wires: RenderWire[],
   renderList: RenderList,
   palette: ThemePalette,
   viewportScale = 1
 ): Float32Array {
-  const LINE_VERTEX_FLOATS = 10;
 
   let totalSegments = 0;
   for (const wire of wires) {
@@ -143,8 +146,18 @@ function buildLineData(
     }
   }
 
-  const vertexData = new Float32Array(totalSegments * 4 * LINE_VERTEX_FLOATS);
-  let vOffset = 0;
+  const data = new Float32Array(totalSegments * LINE_FLOATS);
+  let offset = 0;
+
+  function segment(x0: number, y0: number, x1: number, y1: number, color: number[], width: number) {
+    data[offset++] = x0;
+    data[offset++] = y0;
+    data[offset++] = x1;
+    data[offset++] = y1;
+    data.set(color, offset);
+    offset += 4;
+    data[offset++] = width;
+  }
 
   for (const wire of wires) {
     const colors = resolveElementColors({ ...wire, type: 'wire' }, palette, { viewportScale });
@@ -155,18 +168,7 @@ function buildLineData(
       for (let segmentIndex = 0; segmentIndex < wire.bendPoints.length - 1; segmentIndex += 1) {
         const p0 = wire.bendPoints[segmentIndex];
         const p1 = wire.bendPoints[segmentIndex + 1];
-        for (let vi = 0; vi < 4; vi += 1) {
-          vertexData[vOffset++] = p0.x;
-          vertexData[vOffset++] = p0.y;
-          vertexData[vOffset++] = p1.x;
-          vertexData[vOffset++] = p1.y;
-          vertexData[vOffset++] = col[0];
-          vertexData[vOffset++] = col[1];
-          vertexData[vOffset++] = col[2];
-          vertexData[vOffset++] = col[3];
-          vertexData[vOffset++] = width;
-          vertexData[vOffset++] = vi;
-        }
+        segment(p0.x, p0.y, p1.x, p1.y, col, width);
       }
       continue;
     }
@@ -177,21 +179,10 @@ function buildLineData(
       continue;
     }
 
-    for (let vi = 0; vi < 4; vi += 1) {
-      vertexData[vOffset++] = src.x;
-      vertexData[vOffset++] = src.y;
-      vertexData[vOffset++] = tgt.x;
-      vertexData[vOffset++] = tgt.y;
-      vertexData[vOffset++] = col[0];
-      vertexData[vOffset++] = col[1];
-      vertexData[vOffset++] = col[2];
-      vertexData[vOffset++] = col[3];
-      vertexData[vOffset++] = width;
-      vertexData[vOffset++] = vi;
-    }
+    segment(src.x, src.y, tgt.x, tgt.y, col, width);
   }
 
-  return vertexData.subarray(0, vOffset);
+  return data.subarray(0, offset);
 }
 
 export function createWebGLRenderer(canvas: WebGLCanvasLike) {
@@ -215,12 +206,16 @@ export function createWebGLRenderer(canvas: WebGLCanvasLike) {
   }
 
   const rectInstanceBuffer = gl.createBuffer();
-  const lineVertexBuffer = gl.createBuffer();
+  const lineInstanceBuffer = gl.createBuffer();
+  const lineCornerBuffer = gl.createBuffer();
+  if (lineCornerBuffer) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineCornerBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, Float32Array.of(0, 1, 2, 3), gl.STATIC_DRAW);
+  }
 
   let destroyed = false;
 
   const RECT_FLOATS = 14;
-  const LINE_VERTEX_FLOATS = 10;
 
   function render(renderList: RenderList, viewport: GraphViewport, palette: ThemePalette): void {
     if (destroyed) {
@@ -244,7 +239,7 @@ export function createWebGLRenderer(canvas: WebGLCanvasLike) {
     ]);
 
     // Draw wires.
-    if (lineProgram && lineVertexBuffer && renderList.wires.length > 0) {
+    if (lineProgram && lineInstanceBuffer && lineCornerBuffer && renderList.wires.length > 0) {
       gl.useProgram(lineProgram);
 
       const uView = gl.getUniformLocation(lineProgram, 'u_viewMatrix');
@@ -253,34 +248,34 @@ export function createWebGLRenderer(canvas: WebGLCanvasLike) {
       gl.uniform2f(uRes, width, height);
 
       const lineData = buildLineData(renderList.wires, renderList, palette, resolvedViewport.scale);
-      gl.bindBuffer(gl.ARRAY_BUFFER, lineVertexBuffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineInstanceBuffer);
       gl.bufferData(gl.ARRAY_BUFFER, lineData, gl.DYNAMIC_DRAW);
 
-      const stride = LINE_VERTEX_FLOATS * 4;
+      const stride = LINE_FLOATS * 4;
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
-      gl.vertexAttribDivisor(0, 0);
+      gl.vertexAttribDivisor(0, 1);
 
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 8);
-      gl.vertexAttribDivisor(1, 0);
+      gl.vertexAttribDivisor(1, 1);
 
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
-      gl.vertexAttribDivisor(2, 0);
+      gl.vertexAttribDivisor(2, 1);
 
       gl.enableVertexAttribArray(3);
       gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 32);
-      gl.vertexAttribDivisor(3, 0);
+      gl.vertexAttribDivisor(3, 1);
 
+      // Attribute 4 is per vertex here and per instance on rectangles.
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineCornerBuffer);
       gl.enableVertexAttribArray(4);
-      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 36);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(4, 0);
 
-      const lineQuadCount = lineData.length / (4 * LINE_VERTEX_FLOATS);
-      for (let index = 0; index < lineQuadCount; index += 1) {
-        gl.drawArrays(gl.TRIANGLE_STRIP, index * 4, 4);
-      }
+      const segments = lineData.length / LINE_FLOATS;
+      if (segments) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segments);
     }
 
     // Draw rects (symbols, nets, pins).
@@ -345,7 +340,8 @@ export function createWebGLRenderer(canvas: WebGLCanvasLike) {
     if (lineProgram) gl.deleteProgram(lineProgram);
     if (quadBuffer) gl.deleteBuffer(quadBuffer);
     if (rectInstanceBuffer) gl.deleteBuffer(rectInstanceBuffer);
-    if (lineVertexBuffer) gl.deleteBuffer(lineVertexBuffer);
+    if (lineInstanceBuffer) gl.deleteBuffer(lineInstanceBuffer);
+    if (lineCornerBuffer) gl.deleteBuffer(lineCornerBuffer);
   }
 
   return { render, destroy };

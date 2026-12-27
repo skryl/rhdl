@@ -8,7 +8,10 @@ const WEBGL_LAUNCH_ARGS = ['--use-angle=swiftshader', '--enable-webgl', '--ignor
 type WireProbe = {
   wrappedContexts: number;
   lineDrawCalls: number;
-  lineDivisorZeroCalls: number;
+  maxSegments: number;
+  invalidWireDraws: number;
+  legendPaints: number;
+  duplicateLegends: number;
 };
 
 type UxState = {
@@ -31,7 +34,7 @@ type ProbeableWebGL2Context = WebGL2RenderingContext & {
   __rhdlWireProbeWrapped?: boolean;
 };
 
-test('schematic webgl renderer emits wire draws with line divisor resets', { timeout: 180000 }, async (t) => {
+test('schematic webgl renderer draws all wires with instanced segments and per-vertex corners', { timeout: 180000 }, async (t) => {
   const session = await startBrowserTest(t, { args: WEBGL_LAUNCH_ARGS });
   if (!session) return;
   const { browser, baseUrl } = session;
@@ -47,9 +50,26 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
     const probe: WireProbe = {
       wrappedContexts: 0,
       lineDrawCalls: 0,
-      lineDivisorZeroCalls: 0
+      maxSegments: 0,
+      invalidWireDraws: 0,
+      legendPaints: 0,
+      duplicateLegends: 0
     };
     (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__ = probe;
+
+    const seen = new WeakMap<HTMLCanvasElement, string>();
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function(...args) {
+      const canvas = this.canvas;
+      if (canvas.closest('#componentVisual') && canvas.style.position === 'absolute') {
+        const theme = document.querySelector<HTMLSelectElement>('#themeSelect')?.value;
+        const key = [canvas.width, canvas.height, theme].join('/');
+        if (seen.get(canvas) === key) probe.duplicateLegends++;
+        seen.set(canvas, key);
+        probe.legendPaints++;
+      }
+      clear.apply(this, args);
+    };
 
     const proto = globalThis.HTMLCanvasElement?.prototype;
     if (!proto || typeof proto.getContext !== 'function') {
@@ -79,29 +99,18 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
       ctx.__rhdlWireProbeWrapped = true;
       probe.wrappedContexts += 1;
 
-      const originalDivisor = typeof ctx.vertexAttribDivisor === 'function'
-        ? ctx.vertexAttribDivisor.bind(ctx)
-        : null;
-      if (originalDivisor) {
-        ctx.vertexAttribDivisor = function patchedDivisor(index: number, divisor: number) {
-          if (index >= 0 && index <= 4 && divisor === 0) {
-            probe.lineDivisorZeroCalls += 1;
-          }
-          return originalDivisor(index, divisor);
-        };
-      }
-
-      const originalDrawArrays = typeof ctx.drawArrays === 'function'
-        ? ctx.drawArrays.bind(ctx)
-        : null;
-      if (originalDrawArrays) {
-        ctx.drawArrays = function patchedDrawArrays(mode: number, first: number, count: number) {
-          if (mode === ctx.TRIANGLE_STRIP && count === 4) {
-            probe.lineDrawCalls += 1;
-          }
-          return originalDrawArrays(mode, first, count);
-        };
-      }
+      const draw = ctx.drawArraysInstanced.bind(ctx);
+      ctx.drawArraysInstanced = function drawInstances(mode, first, count, instances) {
+        draw(mode, first, count, instances);
+        if (mode !== ctx.TRIANGLE_STRIP) return;
+        probe.lineDrawCalls++;
+        probe.maxSegments = Math.max(probe.maxSegments, instances);
+        const valid = [1, 1, 1, 1, 0].every((value, index) =>
+          ctx.getVertexAttrib(index, ctx.VERTEX_ATTRIB_ARRAY_DIVISOR) === value);
+        if (!valid || first !== 0 || count !== 4 || ctx.getError() !== ctx.NO_ERROR) {
+          probe.invalidWireDraws++;
+        }
+      };
 
       return context as ReturnType<typeof originalGetContext>;
     } as typeof proto.getContext;
@@ -143,6 +152,18 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
 
   await page.click('#componentGraphZoomInBtn');
   await page.click('#componentGraphZoomOutBtn');
+  const countLegends = () => page.evaluate(() =>
+    (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!.legendPaints);
+  const beforeTheme = await countLegends();
+  assert.ok(beforeTheme > 0);
+  const theme = await page.inputValue('#themeSelect');
+  await page.selectOption('#themeSelect', theme === 'original' ? 'shenzhen' : 'original');
+  await page.click('#componentGraphZoomInBtn');
+  const afterTheme = await countLegends();
+  assert.ok(afterTheme > beforeTheme, 'a new theme must recolor the overlay');
+  await page.setViewportSize({ width: 1440, height: 1080 });
+  await page.click('#componentGraphZoomOutBtn');
+  assert.ok(await countLegends() > afterTheme, 'resizing must reposition the legend');
 
   const probeState = await page.evaluate(() => {
     const state = (window as WindowWithProbeState).__RHDL_UX_STATE__;
@@ -154,7 +175,9 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
       wireCount,
       wrappedContexts: Number(probe?.wrappedContexts || 0),
       lineDrawCalls: Number(probe?.lineDrawCalls || 0),
-      lineDivisorZeroCalls: Number(probe?.lineDivisorZeroCalls || 0)
+      maxSegments: Number(probe?.maxSegments || 0),
+      duplicateLegends: Number(probe?.duplicateLegends || 0),
+      invalidWireDraws: Number(probe?.invalidWireDraws || 0)
     };
   });
 
@@ -162,10 +185,9 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
   assert.ok(probeState.wireCount > 0, 'schematic should include wire elements');
   assert.ok(probeState.wrappedContexts > 0, 'probe should wrap at least one WebGL context');
   assert.ok(probeState.lineDrawCalls > 0, 'wire pass should emit TRIANGLE_STRIP line draws');
-  assert.ok(
-    probeState.lineDivisorZeroCalls >= 5,
-    `expected line attribute divisor resets, got ${probeState.lineDivisorZeroCalls}`
-  );
+  assert.ok(probeState.maxSegments >= probeState.wireCount, 'a single pass should cover all routed wires');
+  assert.equal(probeState.invalidWireDraws, 0, 'invalid WebGL status or wire attributes');
+  assert.equal(probeState.duplicateLegends, 0, 'zoom or signal updates repainted the static legend');
 
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join(' | ')}`);

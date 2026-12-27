@@ -446,12 +446,18 @@ export function createExplorerGraphRuntimeService({
         legendCtx = legendCanvas.getContext('2d');
       }
 
+      // The overlay is independent of pan, zoom and changing wire activity.
+      let drawnLegend: { width: number; height: number; theme?: string } | undefined;
       const renderLegendOverlay = (palette: ThemePalette) => {
         if (!showLegendOverlay || !legendCtx || !legendCanvas) {
           return;
         }
-        legendCtx.clearRect(0, 0, legendCanvas.width, legendCanvas.height);
-        drawLegend(legendCtx, legendCanvas.width, legendCanvas.height, palette);
+        const { width, height } = legendCanvas;
+        const theme = state.theme;
+        if (drawnLegend?.width === width && drawnLegend.height === height && drawnLegend.theme === theme) return;
+        legendCtx.clearRect(0, 0, width, height);
+        drawLegend(legendCtx, width, height, palette);
+        drawnLegend = { width, height, theme };
       };
 
       await yieldToBrowser();
