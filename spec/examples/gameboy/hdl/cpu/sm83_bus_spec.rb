@@ -9,7 +9,7 @@ RSpec.describe RHDL::Examples::GameBoy::SM83 do
   before(:context) { @mlir = described_class.to_mlir_hierarchy(fresh: true) }
 
   def with_cpu(ruby: true, backend: :interpreter)
-    GameboyComponentClock.run(described_class, mlir: @mlir, clock: :clk, reset: :reset_n, ruby: ruby, backend: backend,
+    GameboyComponentClock.run(described_class, program: @mlir, clock: :clk, reset: :reset_n, ruby: ruby, backend: backend,
                              clken: 1, wait_n: 1, int_n: 1, nmi_n: 1, busrq_n: 1) do |driver|
       @cpu = driver
       yield

@@ -5,8 +5,13 @@ require_relative '../component_clock'
 require_relative '../../../../../examples/gameboy/hdl/gameboy'
 
 RSpec.describe RHDL::Examples::GameBoy::Video do
-  # Reuse only the compiled text. Each scenario receives fresh registers and RAM.
-  before(:context) { @mlir = described_class.to_mlir_hierarchy(fresh: true) }
+  # Reuse only the program. Each scenario receives fresh registers and RAM.
+  # The row and frame scans also exercise the native MLIR reader directly.
+  before(:context) do
+    @mlir = described_class.to_mlir_hierarchy(fresh: true).freeze
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(@mlir)
+    @program = design.runtime_json(compact_exprs: true).freeze
+  end
 
   # The board's two VRAM ports return the previously requested byte.
   # Drive both banks with that same latency while counting LCD dots.
@@ -39,9 +44,9 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
     @video[:cpu_do]
   end
 
-  def with_lcd(color: false, ruby: true, backend: :interpreter, regs: {})
+  def with_lcd(color: false, ruby: true, backend: :interpreter, regs: {}, program: @program)
     cgb = color ? 1 : 0
-    GameboyComponentClock.run(described_class, mlir: @mlir, clock: :clk, ce: 0, ce_cpu: 1,
+    GameboyComponentClock.run(described_class, program: program, clock: :clk, ce: 0, ce_cpu: 1,
                              is_gbc: cgb, isGBC_mode: cgb, ruby: ruby, backend: backend) do |driver|
       @video = driver
       @banks = [Array.new(8192, 0), Array.new(8192, 0)]
@@ -65,22 +70,23 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
         @video.tick(7, ce: 0, vram_data: @banks[0][@bus], vram1_data: @banks[1][@bus])
         @bus = @video[:vram_addr]
       end
-      @video.drive(ce: 1, vram_data: @banks[0][@bus], vram1_data: @banks[1][@bus])
-      yield dot if block_given?
-      @bus = @video[:vram_addr]
-      @modes << @video[:mode]
-      if @video[:lcd_clkena] == 1
-        @dots << dot
-        @pixels << @video[:lcd_data_gb]
-        @colors << @video[:lcd_data]
+      # Sample after VRAM settles on clock low, before the rising edge.
+      @video.tick(ce: 1, vram_data: @banks[0][@bus], vram1_data: @banks[1][@bus]) do
+        yield dot if block_given?
+        @bus = @video[:vram_addr]
+        @modes << @video[:mode]
+        if @video[:lcd_clkena] == 1
+          @dots << dot
+          @pixels << @video[:lcd_data_gb]
+          @colors << @video[:lcd_data]
+        end
       end
-      @video.tick
     end
     @video.drive(ce: 0)
   end
 
   it 'emits a full 160-dot row with both background bitplanes and one tile per eight pixels', timeout: 120 do
-    with_lcd do
+    with_lcd(program: @mlir) do
       @banks[0][0, 2] = [0x55, 0xff]
       @banks[0][0x1801] = 1
       @banks[0][16, 2] = [0xff, 0x33]
@@ -311,7 +317,7 @@ RSpec.describe RHDL::Examples::GameBoy::Video do
   end
 
   it 'clocks 154 lines through VBlank and the one-dot DMG STAT transition', timeout: 180 do
-    with_lcd(ruby: false, backend: :compiler, regs: { 0x41 => 0x30 }) do
+    with_lcd(ruby: false, backend: :compiler, regs: { 0x41 => 0x30 }, program: @mlir) do
       write_reg(0x40, 0x91)
       @video.drive(ce: 1)
       144.times do |line|
