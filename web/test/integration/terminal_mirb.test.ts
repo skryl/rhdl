@@ -11,7 +11,7 @@ type TerminalTextElement = Element & {
 
 async function ensureTerminalOpen(page: Page): Promise<void> {
   await page.waitForSelector('#terminalPanel', { state: 'attached', timeout: 20000 });
-  await page.waitForSelector('#terminalToggleBtn', { state: 'attached', timeout: 20000 });
+  await page.waitForSelector('#terminalToggleBtn:enabled', { timeout: 20000 });
   const hidden = await page.$eval('#terminalPanel', (panel) => (panel as HTMLElement).hidden);
   if (hidden) {
     await page.click('#terminalToggleBtn');
@@ -83,7 +83,6 @@ test('terminal mirb supports one-shot and session flows', { timeout: 300000 }, a
   });
 
   await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#simStatus', { timeout: 20000 });
   await ensureTerminalOpen(page);
 
   await runTerminalCommand(page, 'irb 6 * 7', '=> 42');

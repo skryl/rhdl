@@ -68,6 +68,13 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   the CI browser cases. Document ownership, troubleshooting and actual
   test coverage. Exit when the supported presets are exercised in Chromium
   and the CI job includes worker checks.
+- [x] 6. Keep view controls in sync with first startup.
+  **Red** Hold the initial Apple II worker response and check which
+  navigation and runner controls are clickable before their handlers
+  exist. Reproduce the terminal timeout in the full browser suite.
+  **Green** Enable those controls when their bindings are installed.
+  Verify delayed startup, tab changes, both terminal modes and runner
+  selection, including the fallback path.
 
 ## Verification record
 
@@ -114,6 +121,12 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   schematic and both simulation workers. The incomplete copy failed
   the new check and the restored copy passed. A unit test also checks
   for a stale binary and missing workers.
+- The full Chromium run passed both xv6 boots and 27 other cases but
+  timed out opening the terminal. Delaying the first Apple II worker
+  reproduced the clickable terminal button before its listener existed.
+  The runner selectors, Load, tabs and toolbar now enable when their
+  handlers are ready. Eleven focused browser and binding tests passed,
+  including the delayed startup, editor and interactive terminal.
 
 ## Acceptance criteria
 

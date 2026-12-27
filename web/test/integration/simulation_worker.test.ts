@@ -114,8 +114,26 @@ test('Apple II initializes and clocks its WASM only in a simulation worker', { t
   const errors: string[] = [];
   page.on('pageerror', err => errors.push(err.message));
   await observeClocks(page);
-  await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
+  // Pause real loading after the controls exist, before startup can
+  // finish registering their handlers.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/simulation_worker.js', async route => {
+    await held;
+    await route.continue();
+  });
+  const controls = page.locator('#terminalToggleBtn, #sidebarToggleBtn, .tab-btn, #runnerSelect, #backendSelect, #loadRunnerBtn');
+  const request = page.waitForRequest('**/simulation_worker.js');
+  try {
+    await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
+    await request;
+    assert.ok(await page.locator('#terminalToggleBtn').isDisabled(), 'terminal toggle accepted an unhandled click');
+    assert.ok(await controls.evaluateAll(elements => elements.every(element => element.matches(':disabled'))));
+  } finally {
+    release();
+  }
   await waitForApple2Startup(page);
+  assert.ok(await controls.evaluateAll(elements => elements.every(element => element.matches(':enabled'))));
   await step(page, 127);
   assert.equal(await page.evaluate(() => window.clockProbe.reads), 0, 'hidden memory view fetched data');
   await page.click('[data-tab="memoryTab"]');

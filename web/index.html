@@ -71,8 +71,8 @@ rhdl-app-shell {
         <section>
           <h2>Runners</h2>
           <div class="row">
-            <select id="runnerSelect"></select>
-            <button id="loadRunnerBtn">Load</button>
+            <select id="runnerSelect" disabled></select>
+            <button id="loadRunnerBtn" disabled>Load</button>
           </div>
           <p id="runnerStatus" class="status">Runner not initialized</p>
         </section>
@@ -80,7 +80,7 @@ rhdl-app-shell {
         <section>
           <h2>Backend</h2>
           <div class="row">
-            <select id="backendSelect">
+            <select id="backendSelect" disabled>
               <option value="interpreter" selected>Interpreter (WASM)</option>
               <option value="jit">JIT (WASM)</option>
               <option value="compiler">Compiler AOT (WASM)</option>
@@ -154,16 +154,16 @@ rhdl-app-shell {
       <main class="panel viewer">
         <div class="viewer-header">
           <nav class="tabs" aria-label="Runner views">
-            <button class="tab-btn active" data-tab="ioTab" aria-selected="true">1. I/O</button>
-            <button class="tab-btn" data-tab="vcdTab" aria-selected="false">2. VCD + Signals</button>
-            <button class="tab-btn" data-tab="memoryTab" aria-selected="false">3. Memory</button>
-            <button class="tab-btn" data-tab="componentGraphTab" aria-selected="false">4. Schematic</button>
-            <button class="tab-btn" data-tab="componentTab" aria-selected="false">5. Components</button>
-            <button class="tab-btn" data-tab="editorTab" aria-selected="false">6. Editor</button>
+            <button disabled class="tab-btn active" data-tab="ioTab" aria-selected="true">1. I/O</button>
+            <button disabled class="tab-btn" data-tab="vcdTab" aria-selected="false">2. VCD + Signals</button>
+            <button disabled class="tab-btn" data-tab="memoryTab" aria-selected="false">3. Memory</button>
+            <button disabled class="tab-btn" data-tab="componentGraphTab" aria-selected="false">4. Schematic</button>
+            <button disabled class="tab-btn" data-tab="componentTab" aria-selected="false">5. Components</button>
+            <button disabled class="tab-btn" data-tab="editorTab" aria-selected="false">6. Editor</button>
           </nav>
           <div class="viewer-toolbar">
             <button
-              id="sidebarToggleBtn"
+              id="sidebarToggleBtn" disabled
               class="toolbar-icon-btn"
               type="button"
               aria-expanded="true"
@@ -171,7 +171,7 @@ rhdl-app-shell {
               title="Hide Config"
             >&#9881;</button>
             <button
-              id="terminalToggleBtn"
+              id="terminalToggleBtn" disabled
               class="toolbar-icon-btn"
               type="button"
               aria-expanded="false"

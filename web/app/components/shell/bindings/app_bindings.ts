@@ -358,6 +358,13 @@ export function bindCoreBindings({
     });
   }
 
+  // The page can be visible while the initial worker is still loading.
+  // Accept navigation and runner changes only once we can handle them.
+  setRunnerLoading(false);
+  for (const button of [dom.sidebarToggleBtn, dom.terminalToggleBtn, ...tabButtons]) {
+    if (button) button.disabled = false;
+  }
+
   return () => {
     stopTerminalResize();
     listeners.dispose();
