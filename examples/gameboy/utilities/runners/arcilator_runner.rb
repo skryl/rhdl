@@ -14,6 +14,7 @@ require_relative '../hdl_loader'
 require_relative '../output/speaker'
 require_relative '../renderers/lcd_renderer'
 require_relative '../import/verilog_wrapper'
+require_relative '../import/system_importer'
 require_relative '../import/cpu_probes'
 
 module RHDL
@@ -861,7 +862,9 @@ module RHDL
 
         def runner_source_digest
           @runner_source_digest ||= Digest::SHA1.hexdigest(
-            [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb')]
+            [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb'),
+             File.join(__dir__, '../import/system_importer.rb'), *RHDL::Codegen::CIRCT::Host::SOURCES,
+             *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/**/*.rb', __dir__)].sort]
               .map { |path| Digest::SHA1.file(path).hexdigest }.join
           )[0, 12]
         end
@@ -932,13 +935,8 @@ module RHDL
           lib_path = shared_lib_path
           jit_bc_path = linked_bitcode_path
 
-          # The selected HDL, wrapper and runner are hashed in build_artifact_stem.
-          deps = Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
-
-          needs_rebuild =
-            !File.exist?(jit_mode? ? jit_bc_path : lib_path) ||
-            !File.exist?(state_path) ||
-            deps.any? { |path| File.mtime(path) > File.mtime(jit_mode? ? jit_bc_path : lib_path) }
+          # The HDL, runner and compiler sources are hashed in build_artifact_stem.
+          needs_rebuild = !File.exist?(jit_mode? ? jit_bc_path : lib_path) || !File.exist?(state_path)
 
           if needs_rebuild
             mlir_input_path =
@@ -1012,16 +1010,16 @@ module RHDL
           VERILOG
           File.write(verilog_path, source_text)
 
-          result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
-            verilog_path: verilog_path,
-            out_path: mlir_path,
-            extra_args: ["--top=#{top_name}"]
+          # Normalize the same sprite buses as the importer before adding
+          # any backend-specific arc.tap operations to the debug copy.
+          design = RHDL::Codegen::CIRCT::Compiler.new.compile(
+            verilog_path, frontend: :verilog, top: top_name, wired_or: Import::SystemImporter::WIRED_OR
           )
-          existing_log = File.file?(log_path) ? File.read(log_path) : ''
-          File.write(log_path, existing_log + result.fetch(:stdout, '') + result.fetch(:stderr, ''))
-          return mlir_path if result[:success]
-
-          raise "Imported Verilog -> MLIR conversion failed:\n#{result[:stdout]}\n#{result[:stderr]}"
+          File.binwrite(mlir_path, design.mlir)
+          mlir_path
+        rescue RHDL::Codegen::CIRCT::FrontendError => e
+          File.open(log_path, 'a') { |file| file.puts(e.message) }
+          raise
         end
 
         # The cartridge and boot ROM attach to the generated wrapper.

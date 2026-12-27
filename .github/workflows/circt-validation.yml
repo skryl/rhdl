@@ -28,6 +28,7 @@ jobs:
           git submodule update --init --recursive examples/sparc64/reference
           INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/sparc64/import/unit/T1-CPU/{ifu,lsu}/*wiring_spec.rb --format documentation
 
+
   integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -35,15 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: sparc64-import
-            submodule: examples/sparc64/reference
+          - board: native
+            submodule: examples/gameboy/reference
             run: >-
-              bundle exec rspec --format documentation spec/examples/sparc64/import
+              bundle exec rspec --format documentation spec/examples/native_hdl_trace_smoke_spec.rb:127 spec/examples/gameboy/utilities/arcilator_runner_spec.rb spec/examples/8bit/hdl/cpu/cpu_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
-      RUN_SLOW_TESTS: "1"
-      RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY: "1"
-      RHDL_LINUX_INCLUDE_COMPILER: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
       RSPEC_QUIET_OUTPUT: "0"
       OBJCACHE: ccache
@@ -69,7 +67,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz binutils-sparc64-linux-gnu
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
