@@ -38,6 +38,8 @@ async function measure(panel: Locator) {
   return panel.evaluate(async (element, options) => {
     const { board, shadowRoot } = element as Panel;
     const sim = board.sim;
+    const tracingAtStart = sim.trace_enabled();
+    const initialChanges = sim.trace_change_count();
     const canvas = shadowRoot!.querySelector('canvas')!;
     const toggle = shadowRoot!.querySelector<HTMLButtonElement>('.toggle')!;
     const ctx = canvas.getContext('2d')!;
@@ -149,6 +151,8 @@ async function measure(panel: Locator) {
       toggle.click();
     }
 
+    const signalTracing = { start: tracingAtStart, end: sim.trace_enabled(),
+      changes: sim.trace_change_count() - initialChanges };
     // No hashing, canvas conversion or replay in the timed path.
     const colors = new Uint32Array(Uint8Array.from(options.rgba).buffer);
     for (const [i, sample] of shots.entries()) {
@@ -171,7 +175,7 @@ async function measure(panel: Locator) {
       if (!first || !guest) throw new Error('Missing timed joypad response ' + i);
       return { toClockMs: first.at - at, toGuestFrameMs: guest.observedAt! - at };
     });
-    return { shots: shots.slice(start), refreshes, idleCallbacks, workerDots, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency };
+    return { shots: shots.slice(start), refreshes, idleCallbacks, workerDots, inputs: inputs.map(({ dots, value }) => ({ dots, value })), initial, latency, signalTracing };
   }, { frames, warmup, rgba: Array.from(palette) });
 }
 
@@ -247,8 +251,10 @@ try {
     const idle: IdleCallback[] | undefined = process.env.RHDL_GAMEBOY_IDLE_TRACE === '1' ? [] : undefined;
     const display = refreshMetrics(data.shots, data.refreshes, idle);
     console.log(JSON.stringify({ stats, timing, simulatedMs, clockSpanMs, idleCallbacks: data.idleCallbacks,
-      workerDots: data.workerDots, inputs: data.inputs, latency: data.latency, display }));
+      workerDots: data.workerDots, inputs: data.inputs, latency: data.latency, display, signalTracing: data.signalTracing }));
     if (idle) console.log(JSON.stringify({ idle }));
+    assert.deepEqual(data.signalTracing, { start: false, end: false, changes: 0 },
+      'Live playback expects signal tracing off. Use bench:gameboy:tabs to measure tracing.');
     assert.equal(display.waitingForClock + display.afterClock, data.idleCallbacks);
     assert.equal(data.initial, scenes.level1.frame);
     assert.deepEqual(data.inputs.filter(x => x.value !== 255).map(x => x.value), [254, 247, 254]);
