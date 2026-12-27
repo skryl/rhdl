@@ -19,7 +19,15 @@ module RHDL
             definition.operations.each { |op| counts[op.name] += 1 }
           end
           spans = report_spans(design.mlir)
-          new(modules: design.typed_modules, module_spans: spans, op_census: counts)
+          # A mixed HDL inventory can contain submodules that are not
+          # reachable from the simulation top. Raise each definition once.
+          selected = design.typed_modules.to_h { |mod| [mod.name.to_s, mod] }
+          modules = design.definitions.values.reject(&:external?).map do |definition|
+            selected.fetch(definition.name) do
+              TypedView.new(design.definitions, definition.name, local: true).build
+            end
+          end
+          new(modules: modules, module_spans: spans, op_census: counts)
         rescue TypedView::Unsupported => error
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.typed_view')
           new(modules: [], diagnostics: [diagnostic], module_spans: spans, op_census: counts)
@@ -3609,7 +3617,7 @@ module RHDL
           end
 
           if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.bitcast\s+(.+)\s*:\s*\((.+)\)\s*->\s*(.+)\z/o))
-            source_token = normalize_value_token(m[2])
+            source_token = normalize_value_token(strip_trailing_attr_dict(m[2].strip))
             from_type = m[3].strip
             to_type = m[4].strip
 

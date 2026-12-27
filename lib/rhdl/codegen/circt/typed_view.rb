@@ -196,6 +196,18 @@ module RHDL
             return
           end
           self.class.new(@hierarchy, child.name, prefix: path, model: @model, probes: @probes).build
+          # The instance result is represented by the child's output. Its
+          # optional parent label aliases that value without becoming a driver.
+          bindings = op.attributes['rhdl.bindings']
+          if @probes && bindings.is_a?(Array) && bindings.size == op.results.size
+            bindings.zip(op.results).each do |label, result|
+              next unless label.match?(/\A[\w.$-]+\z/)
+              next if @names.key?("#{@prefix}#{label}")
+              next if @children.values.any? { |_, scope| "#{@prefix}#{label}".start_with?(scope) }
+
+              drive(net(label, result.width).name, value(result.id))
+            end
+          end
           child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
             drive("#{path}#{port.name}", value(id))
           end

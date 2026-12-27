@@ -15,7 +15,7 @@ module RHDL
         def memory(op, words: nil)
           result = op.results.first
           unsupported(op, 'expected a one-dimensional integer memory') if result.element_width.zero?
-          name = op.attributes['name'].to_s
+          name = (op.attributes['rhdl.memory'] || op.attributes['name']).to_s
           name = "mem_#{result.id}" if name.empty?
           mem = IR::Memory.new(name: unique(name), width: result.element_width, depth: result.depth,
                                initial_data: words)

@@ -419,6 +419,17 @@ module RHDL
             line << " @#{sanitize(instance.module_name)}#{instance_params_suffix(instance.parameters || {}, module_parameters: (target_mod&.parameters || {}))}"
             line << "(#{input_entries.join(', ')})"
             line << " -> (#{output_entries.join(', ')})"
+            # Result SSA spellings are discarded by bytecode. Keep only
+            # the names that connect instance outputs to parent probes.
+            bindings = if target_mod
+                         output_ports.map { |port| conn_by_port[port.name.to_s]&.signal }
+                       else
+                         output_conns.map(&:signal)
+                       end
+            unless bindings.empty?
+              labels = bindings.map { |value| mlir_string(value.is_a?(IR::Signal) ? value.name : value) }
+              line << " {rhdl.bindings = [#{labels.join(', ')}]}"
+            end
             @lines << line
           end
 
@@ -747,7 +758,8 @@ module RHDL
             bits = fresh(total_width)
             array_value = memory_token(memory.name)
             @lines << "  #{bits} = hw.constant #{memory_image(memory) || 0} : #{iwidth(total_width)}"
-            @lines << "  #{array_value} = hw.bitcast #{bits} : (#{iwidth(total_width)}) -> #{hw_array_type(memory.depth, memory.width)}"
+            @lines << "  #{array_value} = hw.bitcast #{bits} {rhdl.memory = #{mlir_string(memory.name)}} : " \
+                      "(#{iwidth(total_width)}) -> #{hw_array_type(memory.depth, memory.width)}"
             array_value
           end
 
