@@ -597,6 +597,9 @@ a resize or a theme change. Pausing with an unchanged trace stops those
 draws. Opening **I/O** refreshes its display and debug values.
 
 **Components** updates live signal values independently of trace capture.
+The resident worker returns the current signal values in one array per
+batch. With tracing off, it still supplies those values to the debugger.
+Only an enabled trace records the changes over time.
 **Schematic** colors active wires when tracing is enabled. Zooming or
 changing a signal leaves the legend in place. A resize or theme change
 repaints it. When Game Boy supplies several batches in one display

@@ -100,6 +100,13 @@ const RUNNER_PROBE_RISCV_UART_TX_LEN = 17;
 
 const RUNNER_CONTROL_CLEAR_UART_TX = 6;
 
+// Apple II Arcilator aligns each allocation to eight bytes and can
+// rewind only the last block. Include padding in both calls so nested
+// allocations leave no gap between a signal name and its result.
+function allocationSize(bytes: number) {
+  return Math.max(1, Math.ceil(bytes / 8)) * 8;
+}
+
 export class WasmIrSimulator {
   // Board adapters use these stamps to reject unpublished worker results
   // after an intervening debugger write, reset, explicit step or ROM load.
@@ -134,9 +141,10 @@ export class WasmIrSimulator {
 
     const jsonBytes = this.encoder.encode(irJson);
     const jsonPtr = this.alloc(jsonBytes.length);
-    const errOutPtr = this.alloc(4);
+    let errOutPtr = 0;
 
     try {
+      errOutPtr = this.alloc(4);
       this.u8().set(jsonBytes, jsonPtr);
       this.u32().set([0], errOutPtr >>> 2);
 
@@ -177,8 +185,8 @@ export class WasmIrSimulator {
         }
       }
     } finally {
-      this.dealloc(jsonPtr, jsonBytes.length);
       this.dealloc(errOutPtr, 4);
+      this.dealloc(jsonPtr, jsonBytes.length);
     }
   }
 
@@ -259,13 +267,15 @@ export class WasmIrSimulator {
     return new Uint32Array(this.memoryBuffer());
   }
 
-  alloc(size: Unsafe) {
-    return this.e.sim_wasm_alloc(Math.max(1, size));
+  alloc(size: number) {
+    const ptr = this.e.sim_wasm_alloc(allocationSize(size));
+    if (!ptr) throw new Error(`Simulator could not allocate ${size} bytes in WASM memory`);
+    return ptr;
   }
 
   dealloc(ptr: Unsafe, size: Unsafe) {
     if (ptr) {
-      this.e.sim_wasm_dealloc(ptr, Math.max(1, size));
+      this.e.sim_wasm_dealloc(ptr, allocationSize(size));
     }
   }
 
@@ -477,6 +487,32 @@ export class WasmIrSimulator {
 
   peek_by_idx(idx: Unsafe) {
     return this.simSignal(SIM_SIGNAL_PEEK_INDEX, { idx }).value;
+  }
+
+  // The same ABI as peek_by_idx, with one result slot per signal and a
+  // single allocation for the whole batch. Only the copied values leave
+  // the worker. Some backends expose additional signals by name alone.
+  peekSignals(names: string[], indices: number[]) {
+    const signals = new Uint32Array(indices.length);
+    if (!indices.length) return signals;
+    const bytes = indices.length * 8;
+    const ptr = this.alloc(bytes);
+    try {
+      this.u8().fill(0, ptr, ptr + bytes);
+      for (let i = 0; i < indices.length; i++) {
+        const index = indices[i];
+        if (index < 0) signals[i] = this.peek(names[i]);
+        else this.e.sim_signal(this.ctx, SIM_SIGNAL_PEEK_INDEX, 0, index, 0, ptr + 8 * i);
+      }
+      // Calls above can grow WASM memory, invalidating existing views.
+      const values = new DataView(this.memoryBuffer(), ptr, bytes);
+      for (let i = 0; i < indices.length; i++) {
+        if (indices[i] >= 0) signals[i] = values.getUint32(8 * i, true);
+      }
+      return signals;
+    } finally {
+      this.dealloc(ptr, bytes);
+    }
   }
 
   tick_forced() {

@@ -73,10 +73,7 @@ export function createMachine(sim: WasmIrSimulator, init: MachineInit) {
 
   function snapshot(): Snapshot {
     const enabled = sim.trace_enabled();
-    const signals = new Uint32Array(indices.length);
-    for (let i = 0; i < signals.length; i++) {
-      signals[i] = indices[i] < 0 ? sim.peek(names[i]) : sim.peek_by_idx(indices[i]);
-    }
+    const signals = sim.peekSignals(names, indices);
     const frame: Snapshot = {
       signals,
       trace: {

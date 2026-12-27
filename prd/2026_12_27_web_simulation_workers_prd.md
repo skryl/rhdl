@@ -75,6 +75,13 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   **Green** Enable those controls when their bindings are installed.
   Verify delayed startup, tab changes, both terminal modes and runner
   selection, including the fallback path.
+- [x] 7. Bound temporary memory for signal reads.
+  **Red** Count allocations for an indexed snapshot and track Apple II
+  Arcilator's free space across creation and repeated breakpoint lookups.
+  **Green** Reuse one allocation within each snapshot, keep named reads
+  available and free temporary buffers in stack order. Check memory growth
+  and failures. Compare signals from the old and new paths on real WASM,
+  then rerun the browser tests for all supported presets.
 
 ## Verification record
 
@@ -127,6 +134,24 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   The runner selectors, Load, tabs and toolbar now enable when their
   handlers are ready. Eleven focused browser and binding tests passed,
   including the delayed startup, editor and interactive terminal.
+- Arcilator's fixed Apple II staging heap lost 65,536 bytes over 4,096
+  lookups of the same CPU signal. Padding nested blocks to the allocator's
+  eight-byte alignment and releasing the startup buffers in reverse
+  order recovered the entire allocation. A test with the shipped WASM
+  checks the available space at startup and after repeated lookups.
+- The Apple II compiler worker allocated and freed 363 result buffers
+  per snapshot and the RISC-V compiler allocated 1,218. Both now use a
+  single allocation. Unit tests cover named reads, WASM memory growth
+  and cleanup on error. Chromium 145 compared every value at 30
+  successive boundaries on all 16 preset and backend combinations.
+  All 205,860 samples matched the original individual reads. In four
+  alternating measurements the median time per snapshot dropped from
+  82 to 10 microseconds for Apple II and from 308 to 25 microseconds
+  for RISC-V. These are the costs of gathering signals in a worker,
+  excluding clock execution and rendering.
+- The shipped binary check now compares snapshot slots to reads by name.
+  It passed on all 12 simulators. TypeScript, 519 unit tests and 15
+  focused Chromium cases passed with the shared buffer implementation.
 
 ## Acceptance criteria
 

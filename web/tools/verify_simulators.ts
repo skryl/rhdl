@@ -324,6 +324,18 @@ function verifyPinTrace(sim: WasmIrSimulator, json: string, path: string) {
   }
 }
 
+function verifySignalSnapshot(sim: WasmIrSimulator, json: string, path: string) {
+  // Compare the worker's slot order with independent name-based reads.
+  // HDL engines may expose only board pins, while Rust also has internal nets.
+  const available = new Set<string>([...parseIrMeta(json).names, ...sim.input_names(), ...sim.output_names()]);
+  const names = Array.from(available).filter(name => sim.has_signal(name));
+  assert.ok(names.length > 0, basename(path) + ' has no readable signals');
+  const values = sim.peekSignals(names, names.map(name => sim.get_signal_idx(name)));
+  for (const [slot, name] of names.entries()) {
+    assert.equal(values[slot], sim.peek(name) >>> 0, basename(path) + ' snapshot of ' + name);
+  }
+}
+
 function exerciseRunner(json: string, path: string, backend: string, runner: string) {
   const instance = new WebAssembly.Instance(loadSimulator(path), createWasmImportObject());
   const sim = new WasmIrSimulator(instance, json, backend);
@@ -357,6 +369,7 @@ function exerciseRunner(json: string, path: string, backend: string, runner: str
       assert.deepEqual(Array.from(sim.runner_read_memory(0x400, 2)), Array.from(bytes));
       assert.equal(sim.runner_run_cycles(16)?.cycles_run, 16);
     }
+    verifySignalSnapshot(sim, json, path);
     if (backend === 'arcilator' || backend === 'verilator') verifyPinTrace(sim, json, path);
   } finally {
     sim.destroy();
