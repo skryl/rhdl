@@ -54,6 +54,30 @@ RSpec.describe 'CIRCT source origins' do
     expect(sources.call(map)).to eq(plain)
   end
 
+  it 'retains the user-facing state and internal probes after a bytecode round trip' do
+    component = Class.new(RHDL::Sim::SequentialComponent) do
+      include RHDL::DSL::Behavior
+      include RHDL::DSL::Sequential
+      input :clk
+      input :d, width: 8
+      output :q, width: 8
+      wire :count, width: 8
+      wire :incremented, width: 8
+      behavior do
+        incremented <= d + 1
+        q <= count
+      end
+      sequential clock: :clk do
+        count <= incremented
+      end
+    end
+    stub_const('LocationRegister', component)
+    unit = circt::Design.from_mlir(component.to_circt_design(fresh: true).bytecode)
+    require 'rhdl/codegen/circt/typed_view'
+    model = circt::TypedView.lower(unit)
+    expect((model.nets + model.regs).map { |n| n.name.to_s }).to include('count', 'incremented'), unit.mlir
+  end
+
   it 'links generated operations to Ruby assignments and a digest of their source file' do
     component = Class.new(RHDL::Sim::Component) do
       include RHDL::DSL::Behavior
