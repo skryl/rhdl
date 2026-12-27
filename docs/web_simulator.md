@@ -403,26 +403,41 @@ RISC-V web preset status:
 
 ## Run Tests
 
-Run the unit tests from the checkout. They do not require a production build.
+Start with a focused file in `web/`, such as
+`bun test test/core/runtime/test_levels.test.ts`. The short level runs
+all unit tests without a production build. `bun run test` remains an alias
+for the same tests.
 
 ```bash
-(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test)
+(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
 ```
 
-For all browser scenarios, install Emscripten and activate it in the
+The med level adds Chromium tests for the workers, display, inputs,
+panels and other ordinary flows. It omits both long xv6 shell boots.
+It includes editor execution and the Ruby terminal when the mruby
+assets are present.
+
+```bash
+bundle exec rake web:check
+(cd web && bunx playwright install chromium && bun run test:med)
+```
+
+The full level runs all unit and browser tests including both xv6
+shells. Install Emscripten and activate it in the
 current shell. Build the optional Ruby terminal before packaging the
 site. The tests serve the production bundle with the isolation headers
 needed by the terminal worker.
 
 ```bash
 bundle exec rake web:mruby web:check
-(cd web && bunx playwright install chromium && bun run test:integration)
+(cd web && bunx playwright install chromium && bun run test:full)
 ```
 
-For a simulator-only build, omit `web:mruby`. The two mruby scenarios
-are skipped when their assets are absent. A missing browser or xv6
-image also produces explicit skips. Check the skip count when verifying
-a complete build.
+Both med and full require Chromium and a production bundle. Full also
+checks for mruby and xv6 before running. The older `bun run test:integration`
+command runs only browser scenarios and permits missing dependencies to
+skip those cases. Set `RHDL_REQUIRE_CHROMIUM=1` to require Chromium for
+an individual browser test.
 
 Useful integration suites:
 

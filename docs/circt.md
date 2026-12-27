@@ -213,16 +213,62 @@ The Apple II diagnostic ROM is distributed separately. Download
 and set `RHDL_APPLE2_DEADTEST_ROM` to its absolute path. The netlist
 test verifies the digest before executing it.
 
-To repeat the default CI checks locally, run the following from the repository root.
+### Test levels
+
+Pick the smallest command that exercises the changed behavior. If a
+change affects one example, pass its file or line to RSpec directly.
+For example, `bundle exec rspec spec/rhdl/cli/rakefile_interface_spec.rb`
+checks the Rake interface. If the relevant example is slow, use its
+documented flags and target it directly. There is no need to start a
+whole level just to run that example.
+
+| Level | Scope | Example |
+| --- | --- | --- |
+| `short` | Fast DSL, primitive, compiler, CLI and component tests | `bundle exec rake 'spec:short[gameboy]'` |
+| `med` | Short plus ordinary integration, backend and CPU tests | `bundle exec rake 'pspec:med[riscv]'` |
+| `full` | All files, slow tests, full-chip builds, firmware and long parity checks | `bundle exec rake 'pspec:full[sparc64]'` |
+
+Omit the bracketed scope to run a level across the repository. The
+available scopes are `all`, `lib`, `hdl`, `ao486`, `gameboy`, `mos6502`,
+`apple2`, `riscv` and `sparc64`. Each level supports `spec` for a single
+process and `pspec` for parallel workers. Bare `bundle exec rake`,
+`bundle exec rake spec` and `bundle exec rake pspec` default to short.
+The [browser suite](web_simulator.md#run-tests) uses the same level names.
+
+The [file groups](../spec/support/spec_levels.rb) use observed runtimes
+and cold setup costs. Selection happens before RSpec loads the files.
+The short suite took about 53 seconds on one host CPU and six seconds
+for Game Boy alone. The med examples used about 11 minutes of cumulative
+worker time in a previous run. Full took about 3.5 hours on two workers.
+Parallelism, cached hardware builds and the host affect these estimates.
+The groups are checked in so that a clean checkout gets the same coverage.
+New files default to med outside matching path groups. Keep very
+expensive examples tagged `:slow` and put files with heavy setup in
+`FULL_ONLY`. Use `SPEC_OPTS=--dry-run bundle exec rake spec:full` to check
+discovery without executing the examples.
+
+An explicit scope without a level, such as `'pspec[all]'`, keeps the
+original non-slow coverage including expensive builds. The unqualified
+`spec` and `pspec` tasks also preserve the explicit
+`INCLUDE_SLOW_TESTS=1` opt-in. Named short and med runs clear inherited
+slow-test options. Full sets all four portable opt-ins, including
+non-Verilator Game Boy parity and the Linux compiler cases.
+
+### Continuous integration
+
+To repeat the standard CI checks locally, run the following from the repository root.
 
 ```bash
 for engine in ir_interpreter ir_jit ir_compiler; do
   cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$engine/Cargo.toml" || exit 1
 done
-(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test)
+(cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
 bundle exec rake hygiene:check web:check
-bundle exec rake pspec
+bundle exec rake 'pspec[all]'
 ```
+
+CI also exercises the [worker and renderer tests](web_simulator.md#testing-strategy)
+in Chromium.
 
 ### Hardware and browser checks
 
@@ -232,16 +278,15 @@ example below limits the number of test workers to reduce peak memory
 during simultaneous hardware builds.
 
 ```bash
-INCLUDE_SLOW_TESTS=1 RUN_SLOW_TESTS=1 \
-  RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY=1 RHDL_LINUX_INCLUDE_COMPILER=1 \
-  PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec
+PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec:full
 ```
 
-For one system, replace `pspec` with a quoted scope such as
-`'pspec[gameboy]'` or `'spec[sparc64]'`. The latter runs sequentially.
-The sequential runner renews its watchdog when an example starts. Each
-example keeps its RSpec timeout. Set `RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS`
-to impose a fixed limit on the entire worker process instead.
+For one system, replace `pspec:full` with a scoped task such as
+`'pspec:full[gameboy]'` or `'spec:full[sparc64]'`. Each example keeps
+its RSpec timeout. The older `'spec[scope]'` runner isolates files in
+child processes and renews its watchdog when an example starts. Set
+`RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS` to impose a fixed limit on each
+of those child processes.
 
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and

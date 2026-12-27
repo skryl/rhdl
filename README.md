@@ -682,19 +682,27 @@ See [Performance Guide](docs/performance.md) for detailed benchmarks and optimiz
 
 ## Rake Tasks
 
-See the [verification guide](docs/circt.md#verify-the-transition) for
-the CI checks, optional hardware suites and browser tests.
+Start with a single test or the smallest [test level](docs/circt.md#test-levels)
+that covers the change. Bare `rake`, `rake spec` and `rake pspec` run the
+short suite. Each larger level includes the smaller ones.
+
+| Level | Ruby | Browser, from `web/` |
+| --- | --- | --- |
+| Short | `bundle exec rake spec:short` for fast checks | `bun run test:short` for unit tests |
+| Med | `bundle exec rake pspec:med` for routine integration | `bun run test:med` for units and ordinary Chromium flows |
+| Full | `bundle exec rake pspec:full` for all hardware checks including slow opt-ins | `bun run test:full` for all tests including xv6 boots and the Ruby terminal |
+
+Use `spec` for one process or `pspec` for parallel workers. See the
+[verification guide](docs/circt.md#verify-the-transition) and
+[browser prerequisites](docs/web_simulator.md#run-tests) before running
+the longer checks.
 
 ```bash
-# Testing
-bundle exec rake spec                  # Run the default suite sequentially
-bundle exec rake spec[ao486]          # Run AO486 import/parity specs
-bundle exec rake spec[gameboy]        # Run Game Boy specs (including import specs)
-bundle exec rake spec[riscv]           # Run RISC-V specs
-bundle exec rake pspec                 # Run the default suite in parallel
-bundle exec rake pspec[ao486]         # Run AO486 specs in parallel
-bundle exec rake pspec[gameboy]       # Run Game Boy specs in parallel
-bundle exec rake pspec[riscv]          # Run RISC-V specs in parallel
+# Scope the test level to the affected code
+bundle exec rspec spec/rhdl/cli/rakefile_interface_spec.rb
+bundle exec rake 'spec:short[gameboy]'
+bundle exec rake 'pspec:med[riscv]'
+bundle exec rake 'pspec:full[ao486]'   # Includes long builds and boots
 
 # Test and simulation benchmarks
 bundle exec rake spec:bench[riscv,20]  # Benchmark 20 RISC-V spec files

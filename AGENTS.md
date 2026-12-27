@@ -129,27 +129,21 @@ Notes:
 
 Use `bundle exec rake -T` to inspect full task list.
 
-Common tasks:
-- `bundle exec rake spec`
-- `bundle exec rake spec[lib]`
-- `bundle exec rake spec[hdl]`
-- `bundle exec rake spec[ao486]`
-- `bundle exec rake spec[gameboy]`
-- `bundle exec rake spec[mos6502]`
-- `bundle exec rake spec[apple2]`
-- `bundle exec rake spec[riscv]`
-- `bundle exec rake spec[sparc64]`
+Choose the [smallest relevant test level](docs/circt.md#test-levels).
+Use a file or example first. Stop when the change is covered. Each larger
+level includes the smaller ones, so avoid running all three in order.
 
-Parallel:
-- `bundle exec rake pspec`
-- `bundle exec rake pspec[lib]`
-- `bundle exec rake pspec[hdl]`
-- `bundle exec rake pspec[ao486]`
-- `bundle exec rake pspec[gameboy]`
-- `bundle exec rake pspec[mos6502]`
-- `bundle exec rake pspec[apple2]`
-- `bundle exec rake pspec[riscv]`
-- `bundle exec rake pspec[sparc64]`
+- `bundle exec rake`, `bundle exec rake spec` and `bundle exec rake pspec` default to short.
+- Use `bundle exec rake 'spec:short[gameboy]'` for fast checks in one system.
+- Use `bundle exec rake 'pspec:med[riscv]'` for ordinary integration checks.
+- Use a targeted slow example for a specific cold build, boot or gameplay change.
+  Reserve `bundle exec rake pspec:full` for changes requiring the entire hardware matrix or an explicit request.
+- Each of `spec` and `pspec` accepts `:short`, `:med`, or `:full` and an optional scope.
+  Scopes are `all`, `lib`, `hdl`, `ao486`, `gameboy`, `mos6502`, `apple2`, `riscv` and `sparc64`.
+  The older `spec[scope]` and `pspec[scope]` commands run all regular files in that scope, including expensive setup.
+- In `web/` use `bun test <file>`, then `bun run test:short` for units,
+  `bun run test:med` for normal browser checks or `bun run test:full` for the complete suite.
+  See [browser prerequisites](docs/web_simulator.md#run-tests).
 
 Spec benchmarks:
 - `bundle exec rake spec:bench[all,20]`
@@ -234,9 +228,8 @@ Examples:
   - `bundle exec rspec spec/examples/riscv/utilities/tasks/run_task_spec.rb`
 - CLI task changes:
   - `bundle exec rspec spec/rhdl/cli/tasks/<task>_spec.rb`
-- broader confidence:
-  - `bundle exec rake spec[riscv]`
-  - `bundle exec rake spec`
+- RISC-V integration changes affecting several components
+  - `bundle exec rake 'spec:med[riscv]'`
 
 If a native backend is unavailable (for example IR compiler extension), tests should fail clearly or be conditionally skipped with explicit reason.
 
