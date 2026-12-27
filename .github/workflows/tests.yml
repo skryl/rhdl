@@ -128,6 +128,7 @@ jobs:
             spec/rhdl/codegen/circt/{design_parity,register_preset,register_reset,memory_parity}_spec.rb
 
       - name: Run CPU vectors with the typed lowering
+        if: ${{ !cancelled() }}
         run: |
           bundle exec rspec spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb \
             spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb \
@@ -135,6 +136,7 @@ jobs:
           bundle exec rspec spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
 
       - name: Verify board import and cache boundaries
+        if: ${{ !cancelled() }}
         run: |
           bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
             spec/examples/gameboy/import/{headless_runtime_support,system_importer}_spec.rb \

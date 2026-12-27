@@ -4333,7 +4333,11 @@ module RHDL
         end
 
         def strip_trailing_loc(text)
-          text.sub(/\s+loc\([^()]*\)\s*\z/, '')
+          # Legacy imports may carry a named location with a nested file
+          # location. Quoted paths (including parentheses) are opaque here.
+          return text unless text.include?('loc(')
+
+          text.sub(/\s+loc(?<scope>\((?:[^"()]++|"(?:[^"\\]|\\.)*"|\g<scope>)*\))\s*\z/, '')
         end
 
         def strip_trailing_attr_dict(text)
