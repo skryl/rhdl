@@ -170,6 +170,27 @@ the Rust assembly parser, all three engine suites passed (16, 21 and 18).
 The ten Apple II simulator mode checks passed after binding private probes
 to storage, including the reset vector before combinational evaluation.
 
+[Run 52176681843](https://github.com/skryl/rhdl/actions/runs/52176681843)
+passed 2,445 library examples, all 11 AO486 runtime checks and the native
+Game Boy replay through 17 screens. [Run 52178223404](https://github.com/skryl/rhdl/actions/runs/52178223404)
+passed 30 RISC-V tests including six new high reset vector and PC write
+checks. It also executed the compiler guide with a custom frontend,
+a custom backend and a tool-free model reload.
+
+[Run 52179088023](https://github.com/skryl/rhdl/actions/runs/52179088023)
+again passed all 120 gate and lane checks after the public import change.
+[Run 52179474225](https://github.com/skryl/rhdl/actions/runs/52179474225)
+verified the 490-module S1 hierarchy and regenerated it from Ruby.
+The eight-stage conditional write regression now produces eight ports.
+Expanding the shared update tree had produced 255. S1's parse and import
+step went from over 330 seconds to 4.24 seconds.
+
+The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
+include model size, cold and warm compilation, native execution and peak
+memory. Tests and measurements use GitHub Actions because the workspace
+executor failed to initialize. The organization and repository layout
+remain unchanged throughout the transition.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
@@ -294,7 +315,7 @@ to storage, including the reset vector before combinational evaluation.
   and the existing lane scheduler. Check remaining state and memory forms
   explicitly. Evaluate a separate RTL-to-Yosys adapter only for demonstrated
   gaps. Never route ordinary RTL simulation through gates.
-- [ ] **Exit.** Preserve `Sim.gate_level`, gate export, saved netlist loading and
+- [x] **Exit.** Preserve `Sim.gate_level`, gate export, saved netlist loading and
   [state parity](../spec/rhdl/sim/native/netlist/state_parity_spec.rb). Remove
   duplicated synthesis rules only when the supported catalog and the
   [Apple II diagnostic](../spec/examples/apple2/integration/apple2_deadtest_spec.rb) pass. An uncovered primitive keeps this phase open.

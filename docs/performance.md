@@ -18,6 +18,44 @@ payload. Pure Ruby simulation requires no external compiler.
 | Verilator | External (C++) | ~5-6M cycles/s | 10-30s | Maximum performance |
 | CIRCT/MLIR (Arcilator) | External (LLVM/CIRCT) | Workload-dependent | Toolchain-dependent | Native RTL parity and benchmarking |
 
+## Comparing a saved execution plan with the previous release
+
+[The benchmark](../script/benchmark_circt.rb) measures host export,
+native model loading, 100,000 ticks and peak resident memory separately.
+After installing the pinned tools and building the Rust compiler, run it
+from the root of each checkout. Use the same version of the script for
+both and set `bench` to its absolute path.
+
+```sh
+bench="$PWD/script/benchmark_circt.rb"
+for design in counter cpu8 mos6502; do
+  temp=$(mktemp -d)
+  TMPDIR="$temp" bundle exec ruby "$bench" "$design"
+  rm -rf "$temp"
+done
+```
+
+[Run 52178874361](https://github.com/skryl/rhdl/actions/runs/52178874361/job/161351296782)
+compared `0fc3d6f8` with `4ee563b6` on the same Ubuntu 24.04 runner.
+It alternated the two revisions for 12 pairs, pinned the process to one CPU
+and used an empty temporary directory per invocation. Each cell gives the
+median for the previous JSON path followed by the median for a binary plan.
+The byte count covers the simulator input alone.
+
+| Design | Bytes | Cold export (ms) | Repeat export (ms) | First load (ms) | Cached load (ms) | 100k ticks (ms) | Peak MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Counter | 2,561 → 733 | 208 → 233 | 1.27 → 1.14 | 80 → 79 | 0.33 → 0.34 | 1.42 → 1.52 | 48.8 → 48.9 |
+| 8-bit CPU | 82,272 → 22,600 | 274 → 294 | 32.0 → 10.4 | 213 → 192 | 4.07 → 1.63 | 14.43 → 15.28 | 52.2 → 51.2 |
+| MOS 6502 | 513,395 → 86,695 | 597 → 630 | 214 → 48 | 1,321 → 1,516 | 23.30 → 6.95 | 58.59 → 61.15 | 74.0 → 66.8 |
+
+The host reads and verifies the full hierarchy before lowering. This
+work adds about 25 ms to a cold counter export here. For the 6502,
+sharing expression records and compiling assignments in groups of 48
+kept the named probes available and reduced the measured tick regression
+from 29% to 4%. The first native load still took 15% longer. Cached loads
+and repeat exports accounted for the largest time savings. Timings vary
+with hardware, libraries and tool versions.
+
 ## Benchmarking Rake Tasks
 
 RHDL includes rake tasks for benchmarking different system configurations:
