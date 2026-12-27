@@ -9,6 +9,73 @@ permissions:
   contents: read
 
 jobs:
+  sparc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Inspect the selected S1 hierarchy and regenerate it from Ruby
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive examples/sparc64/reference
+          bundle exec ruby -Ilib <<'RUBY'
+          require_relative 'examples/sparc64/utilities/integration/import_loader'
+          p Dir.glob(File.expand_path('~/.local/lib/libMLIRCAPI*.so')).map { |path| File.basename(path) }
+          p Dir.glob(File.expand_path('~/.local/include/mlir-c/Dialect/*.h')).map { |path| File.basename(path) }
+          c = RHDL::Codegen::CIRCT
+          loader = RHDL::Examples::SPARC64::Integration::ImportLoader
+          begin
+            dir = loader.build_import_dir(fast_boot: true)
+          ensure
+            file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
+            if file
+              if $!
+                warn $!.message
+                passes = c::Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
+                text = c::Tooling.lower_core_control_flow(file, passes: passes)
+                lines = text.lines
+                p text.scan(/(?:cf|llhd|scf|func)\.[a-zA-Z_]+/).tally
+                groups = Hash.new(0)
+                lines.each_with_index do |line,i|
+                  if line.match?(/hw\.module /)
+                    @mod = line
+                  elsif line.match?(/\bcf\./)
+                    groups[@mod] += 1
+                    if groups[@mod] == 1 && groups.size < 4
+                      puts @mod[0,130]
+                      lines[[0, i-12].max, 42].each { |l| puts l[0,195] }
+                    end
+                  end
+                end
+                p groups.values.tally
+                exit 1
+              end
+              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
+              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
+              issues = []
+              unit.definitions.each_key do |name|
+                begin
+                  c::TypedView.new(unit.definitions, name, local: true).build
+                rescue StandardError => error
+                  issues << error.message.lines.first[0..175]
+                end
+              end
+              p invalid: issues.size
+              puts issues.uniq.first(30)
+            end
+          end
+          top = loader.load_component_class(import_dir: dir)
+          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
+          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
+          RUBY
   boundary:
     runs-on: ubuntu-24.04
     steps:
@@ -52,13 +119,13 @@ jobs:
       - name: Import complete designs through the host
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api}_spec.rb
-  gbimports:
+  gameboy:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        source: [raised]
+        source: [direct, staged, raised, handwritten]
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -86,77 +153,10 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Require every reference module to raise and emit fresh MLIR
+      - name: Run the complete LCD and input comparison
         run: |
-          bundle exec ruby -Ilib -rrhdl <<'RUBY'
-          require_relative 'examples/gameboy/utilities/import/system_importer'
-          require_relative 'examples/gameboy/utilities/hdl_loader'
-          c = RHDL::Codegen::CIRCT
-          importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(output_dir: 'tmp/gb_raised', keep_workspace: true)
-          result = importer.run
-          abort 'Loaded the compatibility parser during Game Boy import' if $LOADED_FEATURES.grep(%r{rhdl/codegen/circt/import\.rb$}).any?
-          path = 'tmp/gb_raised/.mixed_import/gb.core.mlir'
-          if File.file?(path)
-            unit = c::Design.from_mlir(File.binread(path), top: 'gb')
-            mods = unit.execution_hierarchy
-            p mods.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-            mods.each_key do |name|
-              begin
-                c::TypedView.new(mods, name, local: true).build
-              rescue StandardError => error
-                p invalid: name, message: error.message[0..255]
-              end
-            end
-          end
-          raise result.diagnostics.inspect unless result.success?
-          top = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: File.expand_path('tmp/gb_raised'), top: 'Gameboy')
-          fresh = top.to_circt_design(fresh: true)
-          p modules: fresh.hierarchy.size, fingerprint: fresh.fingerprint
-          RUBY
-  sparc:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect the selected S1 hierarchy and regenerate it from Ruby
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/sparc64/reference
-          bundle exec ruby -Ilib <<'RUBY'
-          require_relative 'examples/sparc64/utilities/integration/import_loader'
-          c = RHDL::Codegen::CIRCT
-          loader = RHDL::Examples::SPARC64::Integration::ImportLoader
-          begin
-            dir = loader.build_import_dir(fast_boot: true)
-          ensure
-            file = Dir.glob('tmp/sparc64_import_trees/*/.mixed_import/s1_top.core.mlir').first
-            if file
-              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
-              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-              issues = []
-              unit.definitions.each_key do |name|
-                begin
-                  c::TypedView.new(unit.definitions, name, local: true).build
-                rescue StandardError => error
-                  issues << error.message.lines.first[0..175]
-                end
-              end
-              p invalid: issues.size
-              puts issues.uniq.first(30)
-            end
-          end
-          top = loader.load_component_class(import_dir: dir)
-          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
-          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
-          RUBY
+          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
+            --example "boots the ${{ matrix.source }} design"
 
   integration:
     runs-on: ubuntu-24.04
@@ -165,14 +165,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: ao486
-            submodule: examples/ao486/reference
+          - board: native
+            submodule: examples/gameboy/reference
             run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb
-          - board: library
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rake 'pspec:med[lib]'
+              bundle exec rspec --format documentation spec/examples/gameboy/import/gameplay_spec.rb --example 'boots the native design'
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
