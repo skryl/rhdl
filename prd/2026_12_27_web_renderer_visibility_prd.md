@@ -58,7 +58,9 @@ the connection list. With capture enabled on Apple II, the component inspector
 formerly rewrote the same details in all 15 frames. The browser test now
 requires live signals and traced wire updates without those static writes. It
 also exercises a real terminal command, reopening a closed surface and resuming
-the editor and waveform.
+the editor and waveform. A separate binding test covers the case where
+the user changes trace mode while paused and there is no next simulation
+poll to clear stale wire activity.
 
 Run these checks in `web/` after generating fixtures and installing Chromium.
 
@@ -72,7 +74,8 @@ RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
 The focused Chromium regression pass also covered WebGL wires, zoom/pan,
 trace controls, editor execution, mirb, xv6 UART input, memory highlighting,
 and app navigation. The CI Chromium job requires the visibility test alongside
-the Game Boy input and display tests.
+the Game Boy input and display tests. With the worker integration, all 478
+unit tests and all six required Chromium cases passed locally.
 
 ## Acceptance criteria
 

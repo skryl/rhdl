@@ -123,6 +123,13 @@ export function bindSimBindings({
     log('Simulation paused');
   });
 
+  function refreshTraceMode() {
+    // No further simulation poll is guaranteed when tracing stops or the
+    // machine is paused. Clear or initialize the wire colors immediately.
+    if (state.activeTab === 'componentGraphTab') components.refreshActiveTab();
+    sim.refreshStatus();
+  }
+
   listeners.on(dom.traceStartBtn, 'click', () => {
     if (!runtime.sim) {
       return;
@@ -130,7 +137,7 @@ export function bindSimBindings({
     runtime.sim.trace_start();
     runtime.sim.trace_capture();
     sim.drainTrace();
-    sim.refreshStatus();
+    refreshTraceMode();
   });
 
   listeners.on(dom.traceStopBtn, 'click', () => {
@@ -138,7 +145,7 @@ export function bindSimBindings({
       return;
     }
     runtime.sim.trace_stop();
-    sim.refreshStatus();
+    refreshTraceMode();
   });
 
   listeners.on(dom.traceClearBtn, 'click', () => {
