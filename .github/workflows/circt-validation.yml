@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  comparison:
+  projection:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,20 +22,94 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Compare original and round-trip values at the changed assignments
+      - name: Check that raising preserves names in verified scopes
+        run: bundle exec rspec spec/rhdl/codegen/circt/raise_spec.rb --example 'colliding Ruby' --format documentation
+
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [ao486]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
         run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/ao486/reference
-          cat > "$RUNNER_TEMP/compare" <<'RUBY'
-                  mismatched.each do |name|
-                    source_sigs[name].each do |field, expected|
-                      actual = roundtrip_sigs[name].fetch(field)
-                      next if actual == expected
-                      a, b = [expected, actual].map(&:to_a)
-                      puts "SIGN #{name} #{field} #{a.size} / #{b.size} #{(a-b).first.inspect[0,450]} / #{(b-a).first.inspect[0,450]}"
-                    end
-                  end
-          RUBY
-          path=spec/examples/ao486/import
-          sed -i "/mismatched = common.reject/r $RUNNER_TEMP/compare" "$path/roundtrip_spec.rb"
-          RSPEC_QUIET_OUTPUT=0 INCLUDE_SLOW_TESTS=1 bundle exec rspec "$path/roundtrip_spec.rb" "$path/unit/module_signature_spec.rb" -fd
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi

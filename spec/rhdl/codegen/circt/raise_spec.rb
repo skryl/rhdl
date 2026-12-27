@@ -796,6 +796,37 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
   end
 
   describe '.to_components' do
+    it 'reports colliding Ruby instance names before publishing any of the raised classes' do
+      text = <<~MLIR
+        hw.module @Bank(in %a: i8, out q: i8) {
+          hw.output %a : i8
+        }
+        hw.module @Cache(in %a: i8, in %b: i8, out x: i8, out y: i8) {
+          %x = hw.instance "way.0" @Bank(a: %a: i8) -> (q: i8)
+          %y = hw.instance "way_0" @Bank(a: %b: i8) -> (q: i8)
+          hw.output %x, %y : i8, i8
+        }
+      MLIR
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+      namespace = Module.new
+      result = described_class.to_components(design, namespace: namespace, strict: true)
+      expect(result).not_to be_success
+      expect(result.components).to be_empty
+      expect(namespace.constants(false)).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/Cache.*way\.0.*way_0/)
+    end
+
+    it 'reports colliding Ruby constants before one raised module overwrites another' do
+      text = <<~MLIR
+        hw.module @a_b() { hw.output }
+        hw.module @a__b() { hw.output }
+      MLIR
+      result = described_class.to_sources(text, strict: true)
+      expect(result).not_to be_success
+      expect(result.sources).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/a_b.*a__b.*AB/)
+    end
+
     it 'raises text and bytecode from typed operations with the legacy assembly reader disabled' do
       text = <<~MLIR
         hw.module @increment(in %x: i8, out y: i8) {
