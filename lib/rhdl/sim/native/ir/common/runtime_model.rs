@@ -852,12 +852,26 @@ impl ModuleIR {
         names: &HashMap<String, usize>,
         widths: &[usize],
         memories: &HashMap<String, usize>,
-        mut budget: usize,
+        budget: usize,
     ) -> bool {
+        self.word_schedule(names, widths, memories, budget, false).is_some()
+    }
+
+    // The interpreter budgets each assignment independently. Cranelift
+    // reuses expressions while their inputs are unchanged. Count the DAG
+    // exactly as emitted and mark stores that invalidate the read set.
+    pub fn word_schedule(
+        &self,
+        names: &HashMap<String, usize>,
+        widths: &[usize],
+        memories: &HashMap<String, usize>,
+        mut budget: usize,
+        share: bool,
+    ) -> Option<Vec<bool>> {
         if widths.iter().any(|w| *w > 64)
             || self.memories.iter().any(|m| m.width > 64 || m.depth == 0)
         {
-            return false;
+            return None;
         }
         let analysis = WordAnalysis {
             exprs: &self.exprs,
@@ -865,16 +879,36 @@ impl ModuleIR {
             mem_name_to_idx: memories,
         };
         let mut seen = HashSet::new();
-        let mut check = |target: &String, expr: &ExprDef| {
-            seen.clear();
-            names.contains_key(target) && analysis.suitable(expr, false, &mut seen, &mut budget)
-        };
-        self.assigns.iter().all(|a| check(&a.target, &a.expr))
-            && self
-                .processes
-                .iter()
-                .flat_map(|p| &p.statements)
-                .all(|a| check(&a.target, &a.expr))
+        let mut reads = HashSet::new();
+        let mut barriers = Vec::new();
+        for a in &self.assigns {
+            let target = names.get(&a.target)?;
+            if !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads) {
+                return None;
+            }
+            let invalidate = !share || reads.contains(target);
+            if share {
+                barriers.push(invalidate);
+            }
+            if invalidate {
+                seen.clear();
+                reads.clear();
+            }
+        }
+
+        // Sampling writes only to a separate next-state buffer.
+        seen.clear();
+        for a in self.processes.iter().flat_map(|p| &p.statements) {
+            if !share {
+                seen.clear();
+            }
+            if !names.contains_key(&a.target)
+                || !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads)
+            {
+                return None;
+            }
+        }
+        Some(barriers)
     }
 }
 
@@ -893,6 +927,7 @@ impl WordAnalysis<'_> {
         truncate: bool,
         seen: &mut HashSet<(usize, bool)>,
         budget: &mut usize,
+        reads: &mut HashSet<usize>,
     ) -> bool {
         if *budget == 0 {
             return false;
@@ -902,9 +937,12 @@ impl WordAnalysis<'_> {
         if width > 64 && !truncate {
             return false;
         }
-        let mut fits = |sub, low| self.suitable(sub, low, seen, budget);
+        let mut fits = |sub, low| self.suitable(sub, low, seen, budget, reads);
         match expr {
-            ExprDef::Signal { name, .. } => self.name_to_idx.contains_key(name),
+            ExprDef::Signal { name, .. } => self.name_to_idx.get(name).is_some_and(|idx| {
+                reads.insert(*idx);
+                true
+            }),
             ExprDef::Literal { .. } => true,
             ExprDef::SignalIndex { .. } => false,
             ExprDef::ExprRef { id, .. } => {
@@ -914,7 +952,7 @@ impl WordAnalysis<'_> {
                 }
                 self.exprs
                     .get(*id)
-                    .is_some_and(|sub| self.suitable(sub, low, seen, budget))
+                    .is_some_and(|sub| self.suitable(sub, low, seen, budget, reads))
             }
             ExprDef::UnaryOp { operand, op, .. } => {
                 matches!(

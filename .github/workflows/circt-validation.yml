@@ -33,81 +33,73 @@ jobs:
           bundle exec ruby -Ilib -rrhdl -r ./examples/8bit/utilities/runners/arcilator_gpu_runner -e 'puts RHDL::Examples::CPU8Bit::ArcilatorGpuRunner.allocate.send(:cpu_mlir)' > cpu.mlir
           arcilator --observe-registers --async-resets-as-sync --state-file=cpu.json -o cpu.ll cpu.mlir
           ruby -rjson -e 'p JSON.parse(File.read("cpu.json")).flat_map{|m| m["states"]}.select{|s| s.to_s =~ /pc|prog|counter/i}; puts JSON.parse(File.read("cpu.json")).flat_map { |mod| [mod["name"], mod["states"].map { |s| s["name"] }] }.flatten.inspect[0,1300]'
-
-  integration:
+  cranelift:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: sparc64
-            submodule: examples/sparc64/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/sparc64/integration/multicore_spec.rb --example 'on rhdl_verilog_verilator'
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+          workspaces: lib/rhdl/sim/native/ir/ir_jit -> target
+      - name: Verify native expression sharing and store invalidation
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
+          cargo test --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+      - name: Measure cold compilation and guest speed
         run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
-      - name: Inspect Verilator and compiler diagnostics
-        if: ${{ !cancelled() }}
+          bundle exec ruby -Ilib -rrhdl -rbenchmark <<'RUBY'
+          require_relative 'examples/riscv/hdl/ir_harness'
+          require_relative 'examples/riscv/hdl/pipeline/ir_harness'
+          kernel = File.binread("examples/riscv/software/bin/xv6_kernel.bin")
+          $stdout.sync = true
+          [RHDL::Examples::RISCV::CPU,RHDL::Examples::RISCV::Pipeline::CPU].each do |cpu|
+            design = cpu.to_circt_design
+            [true].each do |opt|
+              plan = RHDL::Sim::Native::IR.compiled_plan(design,backend: :jit,optimize: opt)
+              sim = nil
+              build = Benchmark.realtime {sim=RHDL::Sim::Native::IR::Simulator.new(plan, backend: :jit)}
+              sim.runner_load_memory(kernel.bytes,0x80000000)
+              sim.runner_set_reset_vector(0x80000000)
+              sim.reset
+              elapsed = Benchmark.realtime {sim.runner_run_cycles(16384)}
+              puts "GUEST #{cpu} opt=#{opt} bytes=#{plan.bytes.bytesize} cold=#{build} total=#{elapsed} cycles/s=#{16384/elapsed} pc=#{sim.peek('debug_pc').to_s(16)}"
+              sim.close
+            end
+          end
+          RUBY
+      - name: Test native writes, high reset vectors and interrupts
+        run: bundle exec rspec --format documentation spec/examples/riscv/ir_runner_backend_parity_spec.rb -e 'on jit'
+  jit-xv6:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
         run: |
-          df -h .
-          free -h
-          find examples/sparc64 -name '*build.log' -exec tail -n 10 {} \;
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lib/rhdl/sim/native/ir/ir_jit -> target
+      - name: Build the native JIT independently
+        run: cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+      - name: Boot single and pipeline xv6 and wait for shell output and a fresh prompt
+        env:
+          INCLUDE_SLOW_TESTS: "1"
+        run: bundle exec rspec --format documentation spec/examples/riscv/xv6_shell_io_spec.rb -e '(jit)'

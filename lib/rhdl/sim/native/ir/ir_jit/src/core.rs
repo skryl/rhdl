@@ -618,6 +618,53 @@ mod tests {
     }
 
     #[test]
+    fn shared_pool_is_invalidated_by_a_write_to_a_previously_read_signal() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "feedback",
+                "ports": [{"name":"q","direction":"out","width":1},
+                          {"name":"next","direction":"out","width":1}],
+                "assigns": [
+                    {"target":"q","expr":{"kind":"expr_ref","id":0,"width":1}},
+                    {"target":"next","expr":{"kind":"expr_ref","id":0,"width":1}}
+                ],
+                "exprs": [{"kind":"binary","op":"^","width":1,
+                    "left":{"kind":"signal","name":"q","width":1},
+                    "right":{"kind":"literal","value":1,"width":1}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.word_program.is_some());
+        for _ in 0..4 {
+            sim.evaluate();
+            assert_ne!(sim.peek("q").unwrap(), sim.peek("next").unwrap());
+        }
+    }
+
+    #[test]
+    fn repeated_dag_uses_fit_the_native_codegen_budget() {
+        let ports = (0..1024).map(|i| json!({
+            "name":format!("p{i}"), "direction":"out", "width":64
+        })).collect::<Vec<_>>();
+        let assigns = (0..1024).map(|i| json!({
+            "target":format!("p{i}"), "expr":{"kind":"expr_ref","id":0,"width":64}
+        })).collect::<Vec<_>>();
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "fanout", "ports": ports, "assigns": assigns,
+                "exprs": [{"kind":"concat","width":64,
+                    "parts":vec![json!({"kind":"literal","width":1,"value":1}); 64]}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.word_program.is_some());
+        sim.evaluate();
+        assert_eq!(sim.peek("p1023").unwrap(), u64::MAX);
+    }
+
+    #[test]
     fn memory_preserves_high_bits_across_evaluation_host_writes_and_reset() {
         let initial = 1u128 << 70;
         let payload = json!({

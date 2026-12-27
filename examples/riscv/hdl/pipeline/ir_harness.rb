@@ -37,7 +37,7 @@ module RHDL
             @rst = 0
 
             design = CPU.to_circt_design(top_name: name || 'riscv_pipeline_ir')
-            plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend)
+            plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend, optimize: backend.to_sym == :jit)
             @sim = RHDL::Sim::Native::IR::Simulator.new(
               plan,
               backend: backend

@@ -346,6 +346,7 @@ impl<'a> JitCompiler<'a> {
     fn compile_evaluate(
         &mut self,
         assigns: &[AssignDef],
+        barriers: &[bool],
         num_memories: usize,
     ) -> Result<EvaluateFn, String> {
         let mut ctx = self.module.make_context();
@@ -383,21 +384,20 @@ impl<'a> JitCompiler<'a> {
             mem_ptrs.push(mem_ptr);
         }
 
-        for assign in assigns {
-                let target_idx = match self.name_to_idx.get(&assign.target) {
-                    Some(&idx) => idx,
-                    None => continue,
-                };
+        self.memo.borrow_mut().clear();
+        for (assign, invalidate) in assigns.iter().zip(barriers) {
+            let target_idx = self.name_to_idx[&assign.target];
+            let value = self.compile_expr(&mut builder, &assign.expr, signals_ptr, &mem_ptrs);
+            let value = builder
+                .ins()
+                .band_imm(value, Self::compile_mask(self.widths[target_idx]) as i64);
+            let offset = (target_idx * std::mem::size_of::<u64>()) as i32;
+            builder
+                .ins()
+                .store(MemFlags::trusted(), value, signals_ptr, offset);
+            if *invalidate {
                 self.memo.borrow_mut().clear();
-                let value = self.compile_expr(&mut builder, &assign.expr, signals_ptr, &mem_ptrs);
-                let value = builder
-                    .ins()
-                    .band_imm(value, Self::compile_mask(self.widths[target_idx]) as i64);
-
-                let offset = (target_idx * std::mem::size_of::<u64>()) as i32;
-                builder
-                    .ins()
-                    .store(MemFlags::trusted(), value, signals_ptr, offset);
+            }
         }
 
         builder.ins().return_(&[]);
@@ -534,11 +534,13 @@ impl JitCompiler<'_> {
     ) -> Result<Option<WordProgram>, String> {
         // Cranelift functions are monolithic. Avoid submitting very large
         // imported designs or multiword state to the scalar code generator.
-        if !ir.supports_word_ops(&self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536) {
+        let Some(barriers) = ir.word_schedule(
+            &self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536, true,
+        ) else {
             return Ok(None);
-        }
+        };
 
-        let evaluate_fn = self.compile_evaluate(&ir.assigns, initial.len())?;
+        let evaluate_fn = self.compile_evaluate(&ir.assigns, &barriers, initial.len())?;
         let sample_fn = self.compile_seq_sample(sequential, initial.len())?;
         let memories: Vec<Vec<u64>> = initial
             .iter()
