@@ -31,7 +31,8 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
     end
   end
 
-  it 'releases the compiled input in headless mode and keeps running' do
+  # This integration check includes a fresh full-board compile.
+  it 'releases the compiled input in headless mode and keeps running', timeout: 60 do
     headless = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: :interpret)
     expect(headless.runner.ir_json.nil?).to be(true)
     expect(headless.sim.ir_json.nil?).to be(true)
