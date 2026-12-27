@@ -14,10 +14,18 @@ function intervalsMs(intervals: number[]) {
   };
 }
 
+export interface IdleCallback {
+  callback: number;
+  frame: number;
+  // A positive value means the hardware clock finished after this poll.
+  clockLagMs: number;
+}
+
 // Include callbacks on which no new image appeared. A completed WASM call
 // can still be waiting on serialization, message delivery or display pacing.
 export function refreshMetrics(
-  samples: (HardwareFrame & { clockAt: number })[], callbacks: { at: number, polledAt: number }[]
+  samples: (HardwareFrame & { clockAt: number })[], callbacks: { at: number, polledAt: number }[],
+  idle?: IdleCallback[]
 ) {
   const intervals: number[] = [];
   const lead: number[] = [];
@@ -31,10 +39,11 @@ export function refreshMetrics(
     if (!samples[next]) throw new Error('Missing final presentation');
     if (at === samples[next].observedAt) {
       lead.push(at - samples[next++].clockAt);
-    } else if (polledAt < samples[next].clockAt) {
-      waitingForClock++;
     } else {
-      afterClock++;
+      const clockLagMs = samples[next].clockAt - polledAt;
+      if (clockLagMs > 0) waitingForClock++;
+      else afterClock++;
+      idle?.push({ callback: i, frame: samples[next].frame, clockLagMs });
     }
   }
   lead.sort((a, b) => a - b);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameMetrics, nativeTiming, refreshMetrics } from '../../../../bench/gameboy_frame_metrics';
+import { frameMetrics, nativeTiming, refreshMetrics, type IdleCallback } from '../../../../bench/gameboy_frame_metrics';
 
 const sample = (frame: number, time: number | null, dots = (frame - 800) * 70224) => ({
   frame, dots, observedAt: time
@@ -73,4 +73,21 @@ test('idle animation callbacks separate unfinished clocks from presentation dela
   assert.deepEqual(metrics.intervalsMs, { below24: 3, from24To42: 1, atLeast42: 1 });
   assert.equal(metrics.shortestLeadMs, 2);
   assert.equal(metrics.longestLeadMs, 82);
+});
+
+test('idle diagnostics retain order and group callbacks by the hardware frame being awaited', () => {
+  const frames = [
+    { ...sample(801, 10), clockAt: 4 },
+    { ...sample(802, 58), clockAt: 30 },
+    { ...sample(803, 90), clockAt: 78 }
+  ];
+  const callbacks = [10, 26, 42, 58, 74, 90].map(at => ({ at, polledAt: at - 1 }));
+  const idle: IdleCallback[] = [];
+  const metrics = refreshMetrics(frames, callbacks, idle);
+  assert.deepEqual(idle, [
+    { callback: 1, frame: 802, clockLagMs: 5 },
+    { callback: 2, frame: 802, clockLagMs: -11 },
+    { callback: 4, frame: 803, clockLagMs: 5 }
+  ]);
+  assert.deepEqual(metrics, refreshMetrics(frames, callbacks));
 });

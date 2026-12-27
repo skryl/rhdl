@@ -164,6 +164,11 @@ checks while reporting a slower result.
   counts the rest, which can include worker delivery and pacing delays.
   The lead times measure the interval from the end of that frame's WASM
   clock call to its observation by the benchmark.
+  Set `RHDL_GAMEBOY_IDLE_TRACE=1` to log each idle callback and the
+  next expected frame after the measurement. Positive `clockLagMs`
+  means the worker was still computing when the page polled. A negative
+  value gives the time since that clock call finished. This diagnostic
+  leaves hardware signal tracing off.
 * `p95FrameMs` and `longestFrameMs` measure intervals between observed IDs.
   A positive target also requires no omitted or duplicated presentations.
 * `latency` reports time from each test key event to a clock batch with

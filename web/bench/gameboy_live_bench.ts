@@ -1,5 +1,6 @@
 // From web/, after a production build, run bun run bench:gameboy:live.
 // Positional arguments are frame periods, warmup periods, target FPS (or native) and backend.
+// RHDL_GAMEBOY_IDLE_TRACE=1 adds an after-run log of idle callbacks and the next LCD frame due.
 import assert from 'node:assert/strict';
 import { cpus, loadavg } from 'node:os';
 import { chromium, type Locator } from 'playwright';
@@ -7,7 +8,7 @@ import { scenes } from '../app/components/gameboy/lib/checkpoints';
 import { paintGameBoyLcd } from '../app/components/gameboy/lib/lcd';
 import type { GameBoySession } from '../app/components/gameboy/lib/session';
 import { createStaticServer, serverBaseUrl } from '../test/integration/browser_test_harness';
-import { dotsPerFrame, frameMetrics, nativeTiming, refreshMetrics, type HardwareFrame } from './gameboy_frame_metrics';
+import { dotsPerFrame, frameMetrics, nativeTiming, refreshMetrics, type HardwareFrame, type IdleCallback } from './gameboy_frame_metrics';
 
 const frames = Number(process.argv[2] ?? 180);
 const warmup = Number(process.argv[3] ?? 24);
@@ -243,9 +244,11 @@ try {
     const simulatedMs = data.shots.at(-1)!.runMs - data.shots[0].runMs;
     const clockSpanMs = data.shots.at(-1)!.clockAt - data.shots[0].clockAt;
     const timing = nativeTiming(stats);
-    const display = refreshMetrics(data.shots, data.refreshes);
+    const idle: IdleCallback[] | undefined = process.env.RHDL_GAMEBOY_IDLE_TRACE === '1' ? [] : undefined;
+    const display = refreshMetrics(data.shots, data.refreshes, idle);
     console.log(JSON.stringify({ stats, timing, simulatedMs, clockSpanMs, idleCallbacks: data.idleCallbacks,
       workerDots: data.workerDots, inputs: data.inputs, latency: data.latency, display }));
+    if (idle) console.log(JSON.stringify({ idle }));
     assert.equal(display.waitingForClock + display.afterClock, data.idleCallbacks);
     assert.equal(data.initial, scenes.level1.frame);
     assert.deepEqual(data.inputs.filter(x => x.value !== 255).map(x => x.value), [254, 247, 254]);
