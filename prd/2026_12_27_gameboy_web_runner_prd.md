@@ -169,6 +169,13 @@ TypeScript checks and 457 Bun unit tests passed. `web:check` regenerated
 five designs and verified the production copies of all 12 simulator
 modules, the firmware, the game and the three checkpoint bundles.
 
+A second build used a `git archive` of commit `6bdbfb93`, installed Bun
+dependencies and the same external reference checkouts and toolchain.
+After removing the archived simulator binaries and build stamp, a fresh
+`bundle exec rake web:build` took 10 minutes 44 seconds on two logical
+CPUs. The SHA-256 digests of all 12 modules and the stamp matched the
+first build.
+
 All 21 Chromium integration tests passed in 18 minutes 36 seconds.
 The three Game Boy cases covered displayed pixels after pressing Start,
 keyboard and pointer input, invalid checkpoint recovery, loading a
