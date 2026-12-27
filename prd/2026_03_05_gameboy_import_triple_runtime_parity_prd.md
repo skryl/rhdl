@@ -20,8 +20,10 @@ The gate now exercises five paths from a single strict, unstubbed import.
 | Arcilator | Staged source and the saved `gb.core.mlir` with the imported wrapper |
 | Native compiler | Raised Game Boy hierarchy compiled through the verified CIRCT design |
 
-The Verilator-only gate also compares regenerated RHDL output. All
-captures use the public runners. A compile failure in an enabled gate
+The Verilator-only gate also compares regenerated RHDL output. It copies
+the generated Ruby files to a clean directory and forces RHDL source
+selection. A stale Verilog file or runtime payload cannot satisfy that
+comparison. All captures use the public runners. A compile failure in an enabled gate
 fails the test. Missing prerequisites and the opt-in switch have explicit
 skip reasons.
 
@@ -130,12 +132,20 @@ shares the original symbol table. All 465 CIRCT and code generation
 checks passed. Removing only the generated wrapper from the ARC input
 recovered the full 1,100,899-byte source file, including all 75 modules.
 
+At `e44670f7` the five runners completed four million cycles each.
+Both Verilator sources, staged and saved-core Arcilator, and the native
+compiler agreed in all ten pairwise comparisons. Each comparison checked
+128 boot samples, the final CPU state and the video snapshot. The separate
+LCD program again produced two frames on both the saved core and native
+compiler, with every pixel of the final frame matching the expected pattern.
+Both examples passed with no skips.
+
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
 - [x] Phase 2 Verilator normalization + trace harness implemented.
 - [x] Phase 2 IR trace harness implemented.
 - [x] Phase 2 Verilator-vs-IR parity assertion green.
 - [x] Phase 3 Arcilator trace path implemented.
-- [ ] Phase 3 3-way parity enforced when Arcilator compile succeeds.
+- [x] Phase 3 runtime parity enforced across all five runners.
 - [x] Phase 3 explicit tool checks and failure diagnostics.
 - [ ] Phase 4 targeted and import-suite validation run.

@@ -4,6 +4,71 @@
 
 In Progress - 2026-03-09
 
+## Verification on the CIRCT branch
+
+The numbered investigation below records historical experiments. The
+current runners execute the guest shell on the CPU. No host command
+interpreter or late rewrite of DOS's INT 2Ah vector is required. The
+normal `--bios --dos` option selects MS-DOS 6.22. The alternate
+`fdboot.img` selects FreeDOS and needs a key at its boot menu.
+
+The integration suite boots DOS 6.22, checks for a stable command prompt
+and sends `VER`. A terminal check using `--speed 937 --debug` verified
+that all three runners restore the terminal and cursor and show the
+debug panel below the display. The CLI checks are in
+`spec/rhdl/cli/ao486_spec.rb`. The board and guest checks are in
+`spec/examples/ao486/integration`.
+
+### Repeating the long FreeDOS check
+
+Save the example in `/tmp/check-freedos.rb` and run it from the repository
+root with `bundle exec ruby -Ilib -I. /tmp/check-freedos.rb ir > ir.trace`.
+Repeat with `verilog` and `circt`, changing the trace filename each time.
+Allow several hours per backend. Each row records 100,000 CPU cycles.
+The date and time supplied by the BIOS depend on the host, so compare
+the executed addresses, interrupt state and guest output across runs.
+
+```ruby
+require 'rhdl'
+require 'examples/ao486/utilities/runners/arcilator_runner'
+require 'examples/ao486/utilities/runners/verilator_runner'
+
+cpu = RHDL::Examples::AO486
+mode = ARGV.fetch(0)
+klass = { 'ir' => cpu::IrRunner, 'verilog' => cpu::VerilatorRunner,
+          'circt' => cpu::ArcilatorRunner }.fetch(mode)
+options = { headless: true }
+options[:backend] = :compiler if mode == 'ir'
+runner = klass.new(**options)
+begin
+  runner.load_bios
+  runner.load_dos(path: File.expand_path('examples/ao486/software/bin/fdboot.img'))
+  1.upto(2_021) do |n|
+    state = runner.run(cycles: 100_000)
+    text = runner.render_display
+    cs = runner.sim.peek('trace_cs_cache')
+    base = ((cs >> 16) & 0xff_ffff) | ((cs >> 32) & 0xff00_0000)
+    p [n * 100_000, base, runner.sim.peek('trace_wr_eip'), state[:exception_vector],
+       state[:exception_eip], state[:shell_prompt_detected], text.strip.lines.last(2).map(&:strip)]
+    case n
+    when 716
+      raise 'FreeDOS menu missing' unless text.include?('Menu [012345]')
+      runner.send_keys('3')
+    when 1_986, 2_021
+      raise 'prompt missing' unless state[:shell_prompt_detected] && text.include?("A:\\>_")
+      if n == 1_986
+        runner.send_keys("VER\r")
+      else
+        raise 'VER failed' unless text.include?("A:\\>VER") && text.scan('FreeCom version 0.82').size == 2
+        File.binwrite("freedos-#{mode}.screen", text)
+      end
+    end
+  end
+ensure
+  runner.close
+end
+```
+
 ## Context
 
 AO486 currently has CPU-top import and parity flows, but it does not yet have a runnable CPU-top environment that can boot a DOS image through the normal `rhdl examples ao486` CLI surface.

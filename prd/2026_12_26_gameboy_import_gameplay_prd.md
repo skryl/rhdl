@@ -102,6 +102,16 @@ The staged and raised RSpec runs agreed on clocks, frame count, scanline,
 PC and SHA-256 at all 17 checkpoints. Both reached the lower chamber on
 frame 1,422 after 808,658,176 system clocks, at LY 147 and PC `$3330`.
 
+Both strict gameplay runs compiled their selected Verilator sources.
+A separate cache check changed one staged Verilog file, one included
+SystemVerilog file and the normalized Verilog in turn, keeping file sizes
+and timestamps unchanged. Five of six Verilator and Arcilator cache keys
+had stayed stale. All six now change, and both runners reject a missing
+source selected on the CLI. A live Arcilator JIT run through LLVM
+`lli` returned all 64 state fields, including the two previously omitted
+VRAM probes. After 1,000 clocks the JIT reported PC `$000b`, matching the
+saved-core AOT run and the native interpreter, JIT and compiler.
+
 During Start at clock 260,932,864, the raised wrapper held the previous
 cartridge byte `0x0c` on the inactive bus. The staged wrapper drove
 `0xff`. The imported wrappers now share the same read timing. The

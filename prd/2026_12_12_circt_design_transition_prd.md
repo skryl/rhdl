@@ -408,15 +408,45 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   76 Ruby files removed every warning. The MLIR sent to firtool matched a
   fresh elaboration byte for byte (6,954,161 bytes). Both firtool output
   and simulator Verilog matched the original gameplay build.
-- [ ] Compare the imported program counter exposed to the terminal with
+- [x] Compare the imported program counter exposed to the terminal with
   the CPU register during data reads and at address zero. Verify the
-  display and the fallback for designs without a probe.
+  display and the fallback for designs without a probe. With the CPU
+  register at `$00D3` the Verilator display showed the data address
+  `$FF0F` and Arcilator reported the previous fetch at `$00D2`. The
+  native runner also ignored an address of zero. All three now use the
+  CPU register when present. The terminal accepted game input, mode,
+  speed and renderer changes on all three Verilator sources.
+- [x] Require fresh Ruby elaboration when the user asks for RHDL
+  source in Verilator or Arcilator. Two runner checks first reproduced
+  export without the explicit fresh setting. All 103 source and runner
+  checks passed. Two further tests found zero confused with the
+  `$FF0F` bus address on the handwritten native probes. All 13 program
+  counter checks passed with the fallback limited to absent probes.
+- [x] Compare the cartridge data bus across staged HDL and raised Ruby
+  during Prince of Persia. Confirm that a raised imported board responds
+  on the same cycle and releases the data bus between reads. Make the
+  short Verilator test exercise the same Ruby-only path as gameplay.
+  At 260,932,864 system clocks the raised runner still drove `$0C` while
+  both CPU strobes were inactive. The reference drove `$FF`. The raised
+  board was using the legacy core’s six-cycle latch. Three new tests
+  failed before the changes. All 102 runner and parity checks passed
+  after selecting the board interface and removing the intermediate
+  file cache and extra export subprocess from the short comparison.
+  Replaying the 1.2 million clock stripe program with a cartridge branch
+  reproduced the idle-bus fault on the original raised build (`$FE`).
+  The staged build passed the same read, release and pixel checks.
+  The four-million-clock Verilator and mixed-backend tests both passed.
+  The latter included staged and normalized Verilator, staged and
+  original-core Arcilator and a native build from Ruby files alone.
 - [x] Reproduce the AO486 unsigned vector timeout in CI and locally.
   Job `160788605717` timed out during the C++ build of the test system.
   A local run with the compiler cache disabled took 39.45 seconds and
   passed all four unsigned vectors. Allow this test 120 seconds for
   Verilator and make. Keep the default timeout for the other unit tests.
-- [ ] Recheck the AO486 headless runner under an isolated build.
+- [x] Recheck the AO486 headless runner under an isolated build.
+  A fresh process rebuilt the Verilator runner for the full interface
+  check in 169 seconds. The independent headless contract tests also
+  passed for all three execution modes.
 - [x] Resolve the Apple II key release and Shift release timeouts.
   The uncached keyboard and the fixed expression cache used by the Apple
   II Ruby runner gave identical keyboard output and internal keyboard
@@ -424,6 +454,178 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   3.72 seconds. The fixture uses that same cache and checks the pressed
   bit and the exact codes for Shift+2, 2 and Ctrl+A. The two release
   examples passed in 1.42 and 1.65 seconds, with all 26 tests green.
+
+### Handwritten CPU and display checks
+
+- [x] Exercise firmware outside the synthetic instruction harness.
+  The handwritten board ran the original DMG boot ROM for 19 million
+  dots, retained the boot mapping at 18 million, then unmapped the ROM
+  and halted in the test cartridge at `$0153` with `A=$42`. This check
+  and the short instruction programs use separate reset images.
+- [x] Check decimal adjustment across every accumulator and flag value.
+  An independent instruction sweep caught `DAA` changing carry after a
+  subtraction with `A=$02` and `F=$E0`. An exhaustive bus test failed
+  first at `A=$00` and `F=$60`. It now passes all 4,096 inputs through
+  `POP AF` and `DAA` on the compiled SM83, along with both original
+  addition and subtraction tests on the full board.
+- [x] Recheck the 498 ordinary and prefixed opcodes over 48 register
+  and memory states per opcode. Check HALT, STOP and undefined
+  instructions separately with the checked-in bus regressions. Each
+  of 23,904 deterministic states agreed with PyBoy 2.9.1 on registers,
+  flags, PC, SP, writes and cycle count after the DAA correction.
+- [x] Check all 17 gameplay frames on the native compiler as well as
+  the three Verilator builds. The native runner initially exposed only
+  four LCD and boot signals on the handwritten board. It now supplies
+  the CPU register and video probes used during gameplay. All six
+  native runner checks passed. The strict raised and staged Verilator
+  replays agreed on all 17 rows of screen digests, clock counts, frame
+  numbers, LY and PC. Both handwritten runners matched the images
+  at the same DMG dots, ending at dot 101,082,272 in the lower chamber.
+  The [gameplay report](2026_12_26_gameboy_import_gameplay_prd.md)
+  covers the additional VBlank samples and timing differences.
+- [x] Rebuild and test the native libraries. All six cargo test commands
+  passed, with 55 Rust tests and no ignored or failing tests.
+- [ ] Update and recheck the web binaries. With the new Game Boy and
+  SPARC64 code, `web:verify` rejected the previous checked-in artifacts.
+
+### Sequential suite watchdog
+
+- [x] Reproduce the premature stop in the sequential runner. While the
+  per-example checks were still making progress, the 600-second file
+  limit stopped the AO486 boot suite and the 3,600-second group limit
+  stopped the SPARC64 imports. The summary showed only signals 15 and 9.
+  Two new tests failed first. The watchdog now observes each example
+  over a private pipe and reports the exhausted budget on timeout.
+  It still honors an explicit absolute process limit. All 84 Rakefile
+  checks and all nine netlist loader checks passed in fresh subprocesses.
+- [ ] Repeat both long groups with the watchdog enabled and check the
+  completed example list against discovery.
+
+### Native netlist failures
+
+- [x] Distinguish missing libraries from errors building a CPU netlist.
+  A timeout during MOS6502 compilation was reported as a missing compiler.
+  Three focused examples reproduced the masked error, cancelled automatic
+  selection falling through to JIT, and the failure to close a rejected
+  compiler. All nine loader checks now pass, including automatic fallback,
+  failed initialization of every backend and a missing library.
+- [x] Exercise MOS6502 netlist CLI defaults, speed overrides and execution
+  on interpreter, JIT and compiler. Use the default compiled task for the
+  24-cycle comparison with Ruby so the same CPU is built once. The cold
+  compilation and program took 164 seconds under concurrent system tests.
+  All 41 runner examples passed with a 240-second budget for that build.
+
+### Sequential sampling in the Ruby reference model
+
+- [x] Reproduce the Game Boy object fetch at dot 97. The parent missed
+  a write when its child advanced first. In a smaller hierarchy both
+  cached and uncached Ruby execution failed the same eight-signal trace.
+  Sample the root and its descendants before committing any changes.
+  Registers and synchronous RAM now share edge detection and see the
+  previous word when reading and writing the same address on one edge.
+  The interpreter and compiler reproduced the trace from fresh MLIR.
+- [x] Keep custom storage working. The first change treated a RISC-V
+  register file's synthesis declaration as its Ruby storage, causing a
+  read of an uninitialized memory array. Only RAM initialized by the DSL
+  joins the memory scheduler. A nested register file now shows the same
+  value in the CPU and debugger after both paths write it.
+- [x] Decode memory enables before an edge even in a standalone component.
+  Two checks returned zero instead of 42 when the write enable, data and
+  clock changed together. Both variants now pass with and without a
+  registered output. All 328 focused register, memory, behavior and
+  scheduling examples passed.
+- [ ] Run the complete Ruby and native regression suites after these
+  changes. Keep a separate regression for a cold Game Boy compile. The
+  VCD group spent its first ten-second trace assertion compiling the
+  board, and the same happened when running an individual CPU example.
+  The shared context now compiles the board before the individual trace
+  checks. Each example creates and closes its own simulator. All 22 VCD
+  examples passed from an empty compilation cache.
+
+### AO486 raised sources
+
+- [x] Check that the AO486 native runner regenerates its input after
+  raising. The first regression preserved a source-only SSA name. A
+  full-chip trace of the source map found all 55 modules reusing saved
+  input. Forcing fresh elaboration generated all 55 modules. A raw
+  rebuild grew the input from 1,385,816 to 4,032,852 bytes and the native
+  compiler's Rust output from 2,552,557 to 4,860,350 bytes.
+- [x] Eliminate the repeated address and decode expressions introduced by
+  elaboration. Test the exact input to the optimizer and reject an invalid
+  optimization. Three checks passed after running the pinned CIRCT
+  canonicalization and CSE passes. The first pass pair reduced the IR to
+  21,435 lines. The second reduced that to 21,416 lines of
+  assembly. The final compiler input is 1,194,750 bytes. Two 12,000-cycle
+  runs matched the previous CPU and screen checkpoints. The previous
+  source-backed design and the unoptimized fresh design also reproduced
+  the same six checkpoints twice. All 31 native boot smoke tests passed.
+- [ ] Recheck the full CPU on the current CLI and real guest programs.
+
+### SPARC64 raised sources
+
+- [x] Require fresh hierarchy generation for normalized SPARC64 MLIR.
+  The focused test reproduced an export that supplied the original MLIR
+  as an optional source. It now passes with `fresh: true`. An independent
+  rebuild from only the 490 generated Ruby files matched all 11,804,486
+  bytes of the existing normalized MLIR. The raw artifact is a separate
+  5,134,954-byte reference.
+- [ ] Rebuild S1 from only the raised Ruby files. Check that the MLIR
+  selected for Arcilator and the MLIR handed to firtool by the Verilator
+  runner match this hierarchy. Use separate staged Verilog runs to check
+  boot handoff, acknowledged Wishbone traffic and mailbox results.
+  The first real test regenerated the 490-module design and verified
+  the actual Arcilator and firtool inputs. The ten source normalization
+  checks passed too.
+- [x] Reject silent fallback from raised to raw SPARC64 MLIR. Four
+  focused checks first failed on raw-only trees, aliases of the raw
+  file, a stale report and export without fresh elaboration. All five
+  source-selection checks now pass. The Verilator path exports a
+  freshly elaborated `Design`. The Arcilator path requires the normalized
+  artifact and rejects an alias to the raw file.
+- [x] Trace the SPARC64 native runtime to its source. The default
+  47,643,028-byte payload comes from the original CIRCT import. An
+  isolated Ruby rebuild produced a different 84,633,940-byte payload.
+  The two paths therefore need separate simulation coverage.
+- [ ] Compare the independently raised native run against staged
+  Verilog on the dual-core guest and check a subsequent single-core run.
+- [ ] Repeat the import, runner, integration and new multicore tests.
+  Track single-core behavior independently of the new multicore mode.
+
+### Release checks from the documented entry points
+
+- [x] Reproduce failure to round-trip the library counter. The pinned
+  Verilog frontend returned a one-shot LLHD process whose only result
+  enabled a constant drive. Strict import rejected the drive even though
+  it duplicated the flip-flop's asynchronous reset. Resolve both drive
+  operands and check the actual storage after parsing the whole module.
+  Keep the register preset separate. Tests reject a different signal,
+  a different value and a synchronous reset. All 181 focused package,
+  import, cleanup, reset, preset and raising examples passed.
+- [x] Run the CLI export and strict import in the
+  [counter example](../docs/circt.md#round-trip-a-counter). A separate
+  process loaded only the generated Ruby file and checked
+  `source_map == { "my_counter" => :generated }`. Across 1,024 clock
+  transitions the original and raised Ruby counters, the saved runtime
+  JSON and the fresh design agreed on count, terminal count and zero.
+- [x] Check gem requirements against the native ABI. The gem had
+  advertised Ruby 2.6 even though the netlist clock check uses
+  `Array#intersect?`. On Ruby 3.1.2, the bundled Fiddle 1.1.0 failed
+  while loading `TYPE_UINT`. With Fiddle 1.1.1 all 408 tested library
+  and example Ruby files parsed, and a register produced identical
+  results in the netlist and native interpreter. The changelog URL
+  also now points to the repository's default branch.
+- [x] Check the default Apple II launcher. The old command forwarded
+  `-m hdl` to a runner that rejected that mode. The six new forwarding
+  tests and the complete 52-example task suite passed. The actual
+  `--demo` command reached a rendered frame, then exited on Ctrl+C.
+- [x] Verify the batched LCD test on all three native Game Boy engines.
+  The original program set the palette but left the LCD off and failed
+  on each backend. The updated program enables the LCD and checks the
+  first pixel during scanout and all 160 pixels after the row finishes.
+- [x] Compare full-chip AO486 inputs in alternating execution order.
+  The current optimized Ruby rebuild and the older source-backed model
+  agreed at 120 checkpoints across 240,000 clocks. Their aggregate speeds
+  were 3,193 and 2,581 clocks per CPU second respectively.
 
 ## Cost of verification and execution
 

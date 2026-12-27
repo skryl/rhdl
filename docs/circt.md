@@ -98,6 +98,13 @@ between clock edges. Evaluate once while the pulse is asserted. Older
 payloads without this field still load. Recompile the design to capture
 pulses between edges.
 
+When comparing the Ruby reference simulator with a compiled design,
+drive the same inputs and clock levels, then call `propagate` on the
+Ruby top for each step. It settles combinational logic before sampling
+clocked registers and RAM ports across the hierarchy. A synchronous read
+on the same edge as a write sees the old word. An asynchronous read
+sees the new word after the update.
+
 ## Import and regeneration
 
 Use `RHDL::Codegen::CIRCT::Design.from_mlir(text, top: 'top')` for a complete
@@ -151,6 +158,30 @@ Ruby declarations. Inspect `design.source_map` to see which modules reused
 text. Use the [web build guide](web_simulator.md#build-pipeline) to refresh
 and verify the precompiled browser runtimes when a design changes.
 
+### Round-trip a counter
+
+To check the Ruby emitter independently of the saved MLIR, export a
+counter, import the Verilog, then load only the raised Ruby file into a
+new process. Check the source map before using the regenerated MLIR.
+
+```bash
+work=$(mktemp -d)
+bundle exec rhdl export --lang verilog --out "$work" --top my_counter RHDL::HDL::Counter
+bundle exec rhdl import --mode verilog --input "$work/my_counter.v" \
+  --out "$work/raised" --top my_counter
+bundle exec ruby -rrhdl -r"$work/raised/my_counter.rb" -e '
+  design = MyCounter.to_circt_design(fresh: true)
+  abort "unexpected source" unless design.source_map == { "my_counter" => :generated }
+  puts design.mlir
+'
+```
+
+The register in this example has an asynchronous reset. Some Verilog
+exports also check that reset in an `initial` block. RHDL recognizes a
+duplicate reset when the signal, polarity, target and value agree.
+A conflicting conditional initializer fails strict import. It cannot
+safely be converted into an unconditional power-on value.
+
 ## Verify the transition
 
 Use a checkout with its submodules initialized. The HDL checks use
@@ -200,9 +231,59 @@ INCLUDE_SLOW_TESTS=1 RUN_SLOW_TESTS=1 \
 
 For one system, replace `pspec` with a quoted scope such as
 `'pspec[gameboy]'` or `'spec[sparc64]'`. The latter runs sequentially.
+The sequential runner renews its watchdog when an example starts. Each
+example keeps its RSpec timeout. Set `RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS`
+to impose a fixed limit on the entire worker process instead.
+
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and
-compiled IR to the runtime comparison.
+compiled IR to the runtime comparison. The separate
+[Prince of Persia regression](gameboy.md#prince-of-persia-gameplay)
+boots the game, plays part of Level 1 and compares LCD output on the
+raised, staged and handwritten designs. The handwritten board runs
+both on Verilator and in the native compiler.
+
+The AO486 runners import one CPU per process. Verilator compiles
+firtool's output from the normalized core, and Arcilator compiles its
+MLIR. The native runner independently raises that MLIR into Ruby,
+regenerates the hierarchy with `fresh: true`, then runs CIRCT
+canonicalization and common subexpression elimination before compilation.
+The DOS tests boot the chip and check keyboard input at the guest prompt.
+The [FreeDOS check](../prd/2026_03_09_ao486_cpu_top_dos_runner_prd.md#repeating-the-long-freedos-check)
+also exercises the boot menu and compares CPU and interrupt traces.
+
+The SPARC64 tests compare each acknowledged Wishbone transaction for
+Mandelbrot, Game of Life and the prime sieve with a staged Verilator run.
+The other paths use staged HDL through Arcilator, the native compiler,
+RHDL-generated MLIR through Arcilator and RHDL-generated Verilog through
+Verilator. Each run must also reach the expected mailbox result without
+unmapped accesses. To check the provenance of the generated inputs alone,
+run the following command.
+
+```bash
+INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/sparc64/integration/raised_source_spec.rb
+```
+
+This test elaborates an isolated copy of the generated Ruby hierarchy
+and compares it with the actual Arcilator input and the MLIR sent to
+firtool. In the dual-core tests, `:imported_ir_compiler` runs the runtime
+JSON produced from the original CIRCT import. The separate
+`:rhdl_ir_compiler` test copies only the generated Ruby files and
+compiles a fresh projection of the RHDL design. Both runs compare
+every acknowledged Wishbone transfer with staged Verilog on Verilator.
+
+```bash
+INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/sparc64/integration/multicore_spec.rb
+```
+
+When `:rhdl_mlir` is requested, the runner needs the raised MLIR.
+Reimport the design if the normalized file is missing or aliases the raw input.
+
+The [SPARC64 dual-core guest](../examples/sparc64/README.md) runs a
+sum of squares on two physical cores. Each core records its hardware
+strand ID and its partial sum. Both must read the other core's result
+and independently compute 1,027. The tests also park one core deliberately
+and corrupt one input to check that neither case can report success.
 
 The xv6 suite runs JIT, dynamic and ahead-of-time compilation for both
 scalar and pipelined RISC-V, plus scalar Verilator and Arcilator. Each AOT
@@ -216,6 +297,10 @@ Run the browser scenarios after `web:check`. They use Playwright Chromium.
 (cd web && bunx playwright install chromium && bun run test:integration)
 ```
 
-GPU execution is a separate opt-in check. It requires an Arcilator build
-with ArcToGPU support and compatible hardware. Check the toolchain with
-`bundle exec rake deps:check_gpu` before enabling `RHDL_ENABLE_ARCILATOR_GPU=1`.
+The 8-bit CPU suite always checks the compiled store instruction. It
+also runs GPU parity automatically on a host with ArcToGPU support and
+compatible hardware. On other hosts it reports the missing capabilities
+and checks that the GPU backend rejects startup. Use
+`bundle exec rake deps:check_gpu` to inspect the toolchain. Set
+`RHDL_ENABLE_ARCILATOR_GPU=1` to require actual GPU execution and fail
+if any prerequisite is missing.
