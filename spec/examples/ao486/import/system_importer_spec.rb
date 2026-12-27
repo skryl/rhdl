@@ -193,6 +193,8 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
 
     Dir.mktmpdir('ao486_import_out') do |out_dir|
       Dir.mktmpdir('ao486_import_ws') do |workspace|
+        expect(RHDL::Codegen::CIRCT::ImportCleanup).not_to receive(:cleanup_imported_core_mlir)
+        expect(RHDL::Codegen::CIRCT::Compiler).to receive(:normalize).and_call_original
         result = run_importer(out_dir: out_dir, workspace: workspace)
 
         expect(result.success?).to be(true), diagnostic_summary(result)
