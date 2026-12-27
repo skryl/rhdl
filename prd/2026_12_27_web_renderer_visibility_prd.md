@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress
+Completed 2026-12-27
 
 ## Context
 
@@ -31,7 +31,7 @@ This work complements the separate simulator worker plan in
   **Green** Pause the affected renderers at visibility transitions, retain their
   data, and run repeated show/hide cycles. Exit when hidden recurring draws
   are zero, the visible views update again, and closing a view releases resources.
-- [ ] 3. Verify integration and performance.
+- [x] 3. Verify integration and performance.
   **Red** Compare a live trace against the unmodified production bundle.
   **Green** Run browser interactions, unit tests, type checking and a production
   build. Exit when visible terminal input, waveforms, schematic navigation and
@@ -76,6 +76,29 @@ trace controls, editor execution, mirb, xv6 UART input, memory highlighting,
 and app navigation. The CI Chromium job requires the visibility test alongside
 the Game Boy input and display tests. With the worker integration, all 478
 unit tests and all six required Chromium cases passed locally.
+
+## Renderer cost
+
+To isolate presentation work, both sides used the same early Game Boy worker
+prototype, Verilator WASM, Level 1 checkpoint and live input sequence. The I/O
+tab was active with signal tracing off. Headless Chromium 145 ran on the same
+two logical EPYC CPUs. Each run included 22 warm-up frames and 150 measured
+LCD periods. Order alternated by pair. The frame benchmark ran without the
+canvas probes or Chromium timeline recording.
+
+| Pair | Original FPS | Hidden renderers suspended FPS |
+| --- | ---: | ---: |
+| 1 | 48.14 | 50.33 |
+| 2 | 52.45 | 55.14 |
+| 3 | 47.38 | 51.44 |
+| Mean | 49.32 | 52.30 |
+
+All 900 measured periods had distinct, consecutive presentations. The 6%
+mean increase is specific to this host and workload. Worker execution time
+also varied between runs. In a separate instrumented check of 84 frames plus
+warm-up, the hidden text draw count fell from 24,073 to zero. The visible
+Game Boy canvas continued updating. For performance of the later full-frame
+worker, see [Game Boy timing](2026_12_27_gameboy_native_clock_prd.md).
 
 ## Acceptance criteria
 
