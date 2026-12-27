@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { LiveVcdParser } from '../../app/components/sim/runtime/live_vcd_parser';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { GameBoySession } from '../../app/components/gameboy/lib/session';
@@ -363,4 +365,63 @@ test('a Start tap between worker frames reaches the guest and releases on the si
     assert(result.pressed >= minimum && result.pressed < minimum + 20000);
     assert(result.guest);
     assert.equal(result.pin, 0xff);
+  });
+
+test('the Game Boy pin trace includes only published worker batches and downloads as VCD',
+  { timeout: 120000 }, async t => {
+    const session = await startBrowserTest(t);
+    if (!session) return;
+    const page = await session.browser.newPage();
+    const panel = await loadGameBoy(page, session.baseUrl, true);
+    await page.click('#pauseBtn');
+    await page.click('#traceStartBtn');
+    assert.match(await page.innerText('#traceStatus'), /Trace enabled/);
+    const delivered = await panel.evaluate(async el => {
+      const { board, shadowRoot } = el as Panel;
+      const canvas = shadowRoot!.querySelector('canvas')!;
+      const toggle = shadowRoot!.querySelector<HTMLButtonElement>('.toggle')!;
+      const original = board.runWorker.bind(board);
+      const pins: number[] = [];
+      board.runWorker = (batch, now, consume) => original(batch, now, sample => {
+        pins.push(sample.joystick);
+        consume(sample);
+      });
+      const initial = board.sim.runner_frame_count();
+      canvas.focus();
+      toggle.click();
+      const start = performance.now();
+      let pressed = false;
+      while (board.sim.runner_frame_count() < initial + 9) {
+        await new Promise(requestAnimationFrame);
+        if (performance.now() - start > 30000) throw new Error('No live frames while tracing');
+        if (!pressed && pins.length > 0) {
+          pressed = true;
+          for (const type of ['keydown', 'keyup']) {
+            canvas.dispatchEvent(new KeyboardEvent(type, {
+              code: 'ArrowRight', key: 'ArrowRight', bubbles: true, composed: true, cancelable: true
+            }));
+          }
+        }
+      }
+      toggle.click();
+      return pins;
+    });
+    assert.ok(delivered.length > 0, 'tracing must keep the worker clock running');
+    assert.ok(delivered.includes(0xfe));
+    assert.equal(delivered.at(-1), 0xff);
+    assert.match(await page.innerText('#traceStatus'), /batch/);
+    await page.click('#traceStopBtn');
+    const pending = page.waitForEvent('download');
+    await page.click('#downloadVcdBtn');
+    const file = await pending;
+    const parser = new LiveVcdParser();
+    parser.ingest(await readFile(await file.path(), 'utf8'));
+    // Start captures the initial pins at t=0. Every subsequent sample must
+    // correspond to the joystick level the worker actually clocked.
+    assert.equal(parser.latestTime(), delivered.length);
+    const pins = [0xff, ...delivered];
+    assert.deepEqual(parser.series('joystick'),
+      pins.map((v, t) => ({ t, v })).filter(({ t, v }) => !t || pins[t - 1] !== v));
+    await page.click('#traceClearBtn');
+    assert.match(await page.innerText('#traceStatus'), /Trace disabled.*changes 0/);
   });

@@ -370,7 +370,7 @@ export function createSimLoopRunnerService({
           scheduleRunFrame(runtime, requestFrame, runFrame, requestFrame);
           return;
         }
-        if (board?.runWorker && !state.breakpoints?.length && !isTraceFollowEnabled()) {
+        if (board?.runWorker && !state.breakpoints?.length) {
           let refresh = false;
           // Pace against the display clock. A busy UI can invoke the
           // callback several milliseconds after this refresh started.

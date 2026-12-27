@@ -165,6 +165,9 @@ export class GameBoyClock {
       for (const sample of samples) {
         const joystick = this.sim.peek('joystick');
         restoreState(this.sim, sample.state);
+        // Capture only accepted checkpoints, before presenting any newer
+        // physical button state at the debugger input.
+        this.sim.captureTraceIfEnabled();
         this.buffers.push(sample.state);
         if (joystick !== sample.joystick) this.sim.poke('joystick', joystick);
         this.revision = this.sim.revision;

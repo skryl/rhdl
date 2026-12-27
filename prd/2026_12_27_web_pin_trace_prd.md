@@ -31,7 +31,7 @@ also calls for tracing while simulation runs outside the display thread.
   exposed names and widths, emit changed values and incremental timestamps
   and preserve the high bits. Exit when disabled, stop, resume, clear,
   streaming and download tests pass without changing native VCD generation.
-- [ ] 2. Integrate published worker samples.
+- [x] 2. Integrate published worker samples.
   **Red** Reproduce a missing or empty trace on the default Game Boy worker.
   **Green** Check capture, pause, export, clear and resume through Chromium
   while continuing to advance the hardware in its worker. Exit when the

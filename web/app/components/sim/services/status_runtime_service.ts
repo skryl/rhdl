@@ -121,7 +121,8 @@ export function createSimStatusRuntimeService({
       ` ${state.running ? '| RUNNING' : '| PAUSED'}`;
     const traceStatus =
       `Trace ${runtime.sim.trace_enabled() ? 'enabled' : 'disabled'}` +
-      ` | changes ${runtime.sim.trace_change_count()}`;
+      ` | changes ${runtime.sim.trace_change_count()}` +
+      (runtime.sim.features.sampledPins ? ' | pins sampled per batch' : '');
 
     const notes = [];
     if (!runtime.sim.features.hasSignalIndex) {
