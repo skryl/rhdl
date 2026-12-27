@@ -7,7 +7,7 @@ module RHDL
       # A read on the same edge sees the pre-write word. Later writes to the
       # same word win in port order.
       module TypedMemory
-        Inject = Struct.new(:base, :index, :data)
+        Inject = Struct.new(:base, :index, :data, :enable)
         Choice = Struct.new(:select, :yes, :no)
         private_constant :Inject, :Choice
         private
@@ -114,7 +114,7 @@ module RHDL
             end
           when 'hw.array_concat' then args.reverse_each.flat_map { |arg| array_words(arg) }
           when 'hw.array_inject' then Inject.new(*args)
-          when 'comb.mux' then Choice.new(*args)
+          when 'comb.mux' then array_choice(*args)
           when 'hw.bitcast'
             bits = args.first
             if bits.is_a?(IR::Literal)
@@ -130,15 +130,36 @@ module RHDL
           end
         end
 
-        def read_word(array, address)
+        # Preserve the common base of a conditional write. Passing the same
+        # array down both mux arms would duplicate every earlier write.
+        def array_choice(select, yes, no)
+          return yes if yes.equal?(no)
+
+          if yes.is_a?(Inject) && yes.base.equal?(no)
+            return Inject.new(no, yes.index, yes.data, gate(yes.enable || one, select))
+          end
+          if no.is_a?(Inject) && no.base.equal?(yes)
+            inverse = IR::UnaryOp.new(op: :~, operand: select, width: 1)
+            return Inject.new(yes, no.index, no.data, gate(no.enable || one, inverse))
+          end
+          Choice.new(select, yes, no)
+        end
+
+        def read_word(array, address, seen = nil)
+          return IR::MemoryRead.new(memory: array.name, addr: address, width: array.width) if array.is_a?(IR::Memory)
+
+          seen ||= {}.compare_by_identity
+          seen[array] ||= read_array_value(array, address, seen)
+        end
+
+        def read_array_value(array, address, seen)
           case array
-          when IR::Memory
-            IR::MemoryRead.new(memory: array.name, addr: address, width: array.width)
           when Inject
             hit = IR::BinaryOp.new(op: :==, left: address, right: array.index, width: 1)
-            mux(hit, array.data, read_word(array.base, address))
+            hit = gate(hit, array.enable) if array.enable
+            mux(hit, array.data, read_word(array.base, address, seen))
           when Choice
-            mux(array.select, read_word(array.yes, address), read_word(array.no, address))
+            mux(array.select, read_word(array.yes, address, seen), read_word(array.no, address, seen))
           when Array
             return array.fetch(address.value) if address.is_a?(IR::Literal)
 
@@ -178,29 +199,70 @@ module RHDL
           unsupported(op, 'unhandled array control') unless op.operands.length == 2
           mem = @values.fetch(op.results.first.id)
           clock = materialize(value(op.operands.last), "#{mem.name}_clock")
-          update_array(mem, clock, value(op.operands.first), one)
+          update_array(mem, clock, value(op.operands.first))
         end
 
-        def update_array(mem, clock, expr, enable)
-          return if expr.equal?(mem)
-
-          case expr
-          when Inject
-            update_array(mem, clock, expr.base, enable)
-            write_word(mem, clock, expr.index, expr.data, enable)
-          when Choice
-            inverse = IR::UnaryOp.new(op: :~, operand: expr.select, width: 1)
-            update_array(mem, clock, expr.yes, gate(enable, expr.select))
-            update_array(mem, clock, expr.no, gate(enable, inverse))
-          else
-            # A whole-array transfer samples every source before committing
-            # any writes, including for delayed snapshots and array clears.
-            bits = [(mem.depth - 1).bit_length, 1].max
-            mem.depth.times do |i|
-              addr = literal(i, bits)
-              write_word(mem, clock, addr, read_word(expr, addr), enable)
+        # A mux can also select two different chains with a common base.
+        # Visit each array version once. Propagate path enables from the final
+        # value to its sources, then emit writes in base-to-result order.
+        def update_array(mem, clock, root)
+          order = {}.compare_by_identity
+          collect_updates(root, mem, order)
+          enables = {}.compare_by_identity
+          enables[root] = one
+          order.keys.reverse_each do |expr|
+            active = enables.fetch(expr)
+            case expr
+            when Inject
+              merge_enable(enables, expr.base, active) unless expr.base.equal?(mem)
+            when Choice
+              inverse = IR::UnaryOp.new(op: :~, operand: expr.select, width: 1)
+              merge_enable(enables, expr.yes, gate(active, expr.select)) unless expr.yes.equal?(mem)
+              merge_enable(enables, expr.no, gate(active, inverse)) unless expr.no.equal?(mem)
             end
           end
+          order.each_key do |expr|
+            active = enables.fetch(expr)
+            case expr
+            when Choice then next
+            when Inject
+              active = gate(active, expr.enable) if expr.enable
+              write_word(mem, clock, expr.index, expr.data, active)
+            else
+              # A whole-array transfer samples every source before any
+              # writes, including delayed snapshots and array clears.
+              bits = [(mem.depth - 1).bit_length, 1].max
+              mem.depth.times do |i|
+                addr = literal(i, bits)
+                write_word(mem, clock, addr, read_word(expr, addr), active)
+              end
+            end
+          end
+        end
+
+        def collect_updates(expr, mem, order)
+          return if expr.equal?(mem) || order.key?(expr)
+
+          case expr
+          when Inject then collect_updates(expr.base, mem, order)
+          when Choice
+            collect_updates(expr.yes, mem, order)
+            collect_updates(expr.no, mem, order)
+          end
+          order[expr] = true
+        end
+
+        def merge_enable(enables, expr, active)
+          previous = enables[expr]
+          return if previous.equal?(active) || previous.equal?(one)
+
+          if previous && !active.equal?(one)
+            combined = IR::BinaryOp.new(op: :|, left: previous, right: active, width: 1)
+            wire = net('array_enable', 1)
+            drive(wire.name, combined)
+            active = wire
+          end
+          enables[expr] = active
         end
 
         def gate(a, b)
