@@ -65,6 +65,24 @@ RSpec.describe 'RHDL::Codegen CIRCT APIs' do
   end
 
   describe '.import_circt_mlir' do
+    it 'projects verified assembly and bytecode through the same typed report' do
+      source = <<~MLIR
+        hw.module @capture(in %clock: !seq.clock, in %d: i8, out q: i8) {
+          %reg = seq.compreg %d, %clock : i8 loc("test.sv":4:5)
+          hw.output %reg : i8
+        }
+      MLIR
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(source)
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      [source, unit.bytecode].each do |input|
+        report = RHDL::Codegen.import_circt_mlir(input, strict: true)
+        expect(report).to be_success
+        expect(report.modules.first.name).to eq('capture')
+        expect(report.modules.first.processes.map(&:clock)).to eq(['clock'])
+        expect(report.op_census.fetch('seq.compreg')).to eq(1)
+      end
+    end
+
     it 'imports MLIR into CIRCT modules with diagnostics' do
       result = RHDL::Codegen.import_circt_mlir(mlir)
       expect(result).to be_a(RHDL::Codegen::CIRCT::ImportResult)

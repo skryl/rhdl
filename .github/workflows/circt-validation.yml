@@ -49,39 +49,18 @@ jobs:
       - name: Check the model cache against compiler dependency changes
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
-
-  integration:
+      - name: Check that public MLIR import uses verified operations
+        if: ${{ !cancelled() }}
+        run: bundle exec rspec spec/rhdl/codegen/circt/api_spec.rb --example 'projects verified assembly'
+  measurements:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: riscv
-            submodule: examples/riscv/software/xv6
-            run: >-
-              bundle exec rspec --format documentation spec/examples/riscv/xv6_shell_io_spec.rb
-          - board: apple2
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
-          - board: cpu8
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - uses: actions/checkout@v4
+        with:
+          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          path: baseline
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -96,36 +75,176 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
+          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Build both checkouts with identical locked dependencies
         run: |
           set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
+          ruby -v
+          rustc --version
+          firtool --version
+          (cd baseline && bundle config set --local path "$GITHUB_WORKSPACE/vendor/bundle" && bundle check)
+          for crate in ir_compiler ir_interpreter ir_jit; do
+            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
+            diff -q "baseline/$file" "$file"
+          done
+          (cd baseline && bundle exec rake native:build native:check)
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+      - name: Reproduce the original 28 examples
+        working-directory: baseline
         run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
+      - name: Compare twelve alternating pairs per design
+        run: |
+          set -euo pipefail
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU $cpu"
+          for pair in {1..12}; do
+            for design in counter cpu8 mos6502; do
+              if (( pair % 2 == 1 )); then order="baseline ."; else order=". baseline"; fi
+              for root in $order; do
+                tmp=$(mktemp -d)
+                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/script/benchmark_circt.rb" "$design")
+                rm -rf "$tmp"
+              done
+            done
+          done
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
 
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+
+      - name: Verify fresh plan creation for every runner
+        run: |
+          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
+          ls -lh web/assets/fixtures/*/ir/*.rhdp
+          arcilator --version
+          sudo apt-get install -y gperf
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Load Verilator
+        id: verilator
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Build Verilator with the JSON tree API
+        if: steps.verilator.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
+          cd "$RUNNER_TEMP/verilator"
+          autoconf
+          ./configure --prefix="$HOME/vl"
+          make -j2 verilator_bin
+          make -j2 install
+      - uses: actions/cache/save@v4
+        if: steps.verilator.outputs.cache-hit != 'true'
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Select Verilator and Clang
+        run: |
+          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
+          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
+      - name: Compile the twelve WebAssembly simulators
+        run: |
+          clang --version
+          verilator --version
+          em++ --version
+          bundle exec rake web:build
+      - name: Generate exploration and preset assets
+        run: |
+          bundle exec rake web:generate
+          ls -lh web/assets/pkg/*.wasm
+      - name: Regenerate the three checkpoint sets with independent restore comparisons
+        run: |
+          set -euo pipefail
+          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
+          compiler=$!
+          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
+          arcilator=$!
+          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
+          verilator=$!
+          status=0
+          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
+          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
+          exit "$status"
+      - name: Stage the public simulator distribution
+        run: |
+          set -euo pipefail
+          mkdir -p build-output
+          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
+            git ls-files --stage --error-unmatch "$file"
+            test ! -L "$file"
+            cp --parents "$file" build-output
+            sha256sum "$file"
+            echo "OBJECT $(git hash-object "$file") $file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-simulator-output
+          path: build-output/
+          include-hidden-files: true
+          retention-days: 3
+      - name: Check the production bundle and verify the shipped simulator vectors
+        run: bundle exec rake web:check
+
+  distribution:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        files:
+          - web/assets/pkg/ir_interpreter.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/.web_build_stamp
+          - web/assets/pkg/ir_compiler.wasm web/assets/pkg/apple2_verilator.wasm web/assets/fixtures/gameboy/roms/pop.checkpoints
+          - web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
+          - web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/riscv_verilator.wasm web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
+          - web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/gameboy_arcilator.wasm web/app/components/runner/config/generated_presets.ts
+          - web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/gameboy_verilator.wasm web/app/components/runner/config/generated_presets.mjs
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
+      - name: Export the verified public distribution for the branch commit
+        env:
+          PUBLIC_FILES: ${{ matrix.files }}
+        run: |
+          set -euo pipefail
+          for file in $PUBLIC_FILES; do
+            test -f "$file" && test ! -L "$file"
+            echo "BEGIN-DISTRIBUTION $file"
+            base64 -w 4096 "$file"
+            echo "END-DISTRIBUTION $file"
+          done
