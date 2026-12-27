@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress, updated 2026-12-27
+Completed on 2026-12-27
 
 ## Verification on the CIRCT branch
 
@@ -14,18 +14,17 @@ normal `--bios --dos` option selects MS-DOS 6.22. The alternate
 
 All three MS-DOS 6.22 integration runs reached a stable command prompt,
 accepted `VER` and returned the guest version. A terminal check using
-`--speed 937 --debug` verified
-that all three runners restore the terminal and cursor and show the
-debug panel below the display. The CLI checks are in
-`spec/rhdl/cli/ao486_spec.rb`. The board and guest checks are in
+`--speed 937 --debug` verified that all three runners restore the
+terminal and cursor and show the debug panel below the display. The CLI
+checks are in `spec/rhdl/cli/ao486_spec.rb`. The board and guest checks are in
 `spec/examples/ao486/integration`.
 
-The longer FreeDOS run completed 202.1 million cycles on Arcilator
-and Verilator. Both runs accepted the boot-menu selection and `VER`
-and produced identical final screens. At this checkpoint the native
-run from regenerated MLIR had matched all 900 samples through 90
-million cycles, including the boot-menu choice at 71.6 million.
-Native FreeDOS shell and command verification remained in progress.
+Arcilator, Verilator and the native compiler each completed 202.1 million
+FreeDOS cycles and exited with status zero. The guest accepted a clean
+boot selection, echoed `VER`, printed a second FreeCom 0.82 banner and
+returned to the prompt on all three backends. All 2,021 checkpoints
+matched after verifying each machine's initial clock setting. The final
+screens were byte-identical.
 
 ### CPU and guest boundary
 
@@ -47,8 +46,11 @@ The fresh native FreeDOS run verified its compiler input before executing.
 The optimized MLIR contained 55 modules in 1,195,073 bytes with SHA-256
 `5109555cce8790eebb5bbe4c568008d8fd20af9bd8b5f7b525243acdca1b936e`.
 It retained the asynchronous reset controls in the five `altdpram` variants
-and in `altsyncram`. A second fresh export after the explicit top-selection
-fix reproduced the same bytes.
+and in `altsyncram`. Repeating the strict raise after the top-selection
+and sequential synthesis changes reproduced the 4,033,241-byte fresh
+MLIR and the exact optimized input used by the FreeDOS run. The CPU has
+452 sequential blocks across 55 modules. Of those modules, 37 contain
+more than one block.
 
 ### Portable memory model
 
@@ -112,7 +114,9 @@ INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/ao486/integration
 
 On December 27 the CLI parser, task and display adapter suites passed
 all 35 examples. The task tests distinguish a stable prompt from the
-brief prompt visible while AUTOEXEC is still running.
+brief prompt visible while AUTOEXEC is still running. All 108 AO486
+integration examples passed with slow checks enabled. These counts
+overlap on the display adapter suite.
 
 The three unbounded headless commands all exited with status zero on
 Ctrl+C. Each printed the same 897 bytes over 12 lines, with no stderr.
@@ -175,14 +179,15 @@ begin
     when 716
       raise 'FreeDOS menu missing' unless text.include?('Menu [012345]')
       runner.send_keys('3')
-    when 1_986, 2_021
-      raise 'prompt missing' unless state[:shell_prompt_detected] && text.include?("A:\\>_")
-      if n == 1_986
-        runner.send_keys("VER\r")
-      else
-        raise 'VER failed' unless text.include?("A:\\>VER") && text.scan('FreeCom version 0.82').size == 2
-        File.binwrite("freedos-#{mode}.screen", text)
-      end
+    when 1_986
+      raise 'prompt missing' unless state[:shell_prompt_detected] && text.rstrip.end_with?("A:\\>_")
+      runner.send_keys("VER\r")
+    when 1_987
+      raise 'VER echo missing' unless text.rstrip.end_with?("A:\\>VER_")
+    when 2_021
+      raise 'VER response missing' unless text.include?("A:\\>VER") && text.scan('FreeCom version 0.82').size == 2
+      raise 'new prompt missing' unless text.rstrip.end_with?("A:\\>_")
+      File.binwrite("freedos-#{mode}.screen", text)
     end
   end
 ensure
@@ -190,11 +195,15 @@ ensure
 end
 ```
 
-The guest reaches its boot menu at the 71,600,000-cycle checkpoint.
-Selecting option 3 starts a clean boot. The check sends `VER` at
-198,600,000 cycles and requires the second FreeCom banner and a new
-prompt by 202,100,000 cycles. Check all three exit statuses before
-comparing the 2,021 trace rows and the final text-mode displays.
+The first menu text appeared at the 70M sample. The check selected
+option 3 at 71.6M. The guest printed `Clean boot performed..` by 148.2M.
+The first prompt was visible at 198.1M. All three backends received `VER`
+at 198.6M, echoed it by 198.7M, began printing the reply at 199.8M and
+displayed a new prompt by 200.3M. The prompt flag stays set after the
+first prompt, so the check also examines the guest's echo and cursor.
+
+Check all three exit statuses before comparing the 2,021 rows and
+the final text-mode displays.
 
 ```bash
 test "$(wc -l < ir.trace)" -eq 2021
@@ -202,7 +211,17 @@ cmp ir.trace verilog.trace
 cmp ir.trace circt.trace
 cmp freedos-ir.screen freedos-verilog.screen
 cmp freedos-ir.screen freedos-circt.screen
+sha256sum ir.trace freedos-ir.screen
 ```
+
+The recorded samples from all three runs produced identical traces in
+the format above. This compares CPU and display state at 100,000-cycle
+intervals and the full display at the end.
+
+| Output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Sampled trace | 222,129 | `c3213632cd148e7ca28893463180924647b14593cc1599bb15607b52250d5d62` |
+| Final screen | 2,024 | `928fbbd199f8322e8b2d9385c95fcc452c45ecfe9c4a92b8a5b0f4533503a8af` |
 
 ### FreeDOS timer observations
 
@@ -223,7 +242,10 @@ Each clock setting corresponds to exactly one second between that
 process's launch and first CPU sample, using 1,573,040 ticks per day.
 The absolute counts differ after initialization. The check keeps the
 raw counts through 28.8M, verifies the clock setting at 28.9M and
-compares each subsequent count relative to that setting.
+compares each subsequent count relative to that setting. The 28.9M
+sample was the only one with a different tick increment. For all later
+samples Verilator stayed 256,147 ticks ahead of Arcilator, and the
+native compiler stayed 380,588 ticks behind it.
 
 ## Context
 
@@ -725,6 +747,6 @@ behavior are described at the top of this document.
 ## Implementation Checklist
 
 - [x] Phase 1: CLI Shape, PRD, And Software Assets
-- [ ] Phase 2: Compiler Runner + Native AO486 Extension
-- [ ] Phase 3: Verilator And Arcilator Runners
-- [ ] Phase 4: Display Adapter, Debug Panel, And Integration Closure
+- [x] Phase 2: Compiler Runner + Native AO486 Extension
+- [x] Phase 3: Verilator And Arcilator Runners
+- [x] Phase 4: Display Adapter, Debug Panel, And Integration Closure
