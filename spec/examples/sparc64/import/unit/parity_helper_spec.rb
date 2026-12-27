@@ -611,6 +611,27 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
+  it 'compares every selected cell and excludes unused roots from LLHD normalization' do
+    require_semantic_tool!
+
+    Dir.mktmpdir('sparc64_cells') do |dir|
+      cells = <<~VERILOG
+        module keep(input a, output y); assign y = a; endmodule
+        module flip(input a, output y); assign y = ~a; endmodule
+        module ignored(input a, output y); assign y = a; endmodule
+      VERILOG
+      original = write(File.join(dir, 'original', 'cells.v'), cells)
+      staged = write(File.join(dir, 'staged', 'cells.v'), cells.sub('~a', 'a'))
+      report = described_class.staged_verilog_semantic_report(
+        original_path: original, staged_path: staged,
+        base_dir: dir, module_names: %w[keep flip]
+      )
+      expect(report[:match]).to be(false)
+      expect(report.fetch(:original_signature).map(&:first)).to contain_exactly('keep', 'flip')
+      expect(File.read(File.join(dir, 'original', 'cells.core.mlir'))).not_to include('@ignored')
+    end
+  end
+
   it 'imports identical CIRCT output only once per staged comparison' do
     require_semantic_tool!
 

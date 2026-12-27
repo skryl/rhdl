@@ -806,7 +806,9 @@ module Sparc64ParityHelper
       normalized_source: normalized_source,
       extra_verilog_paths: extra_verilog_paths,
       include_dirs: include_dirs,
-      top_module: top_module
+      # Cell libraries contain other test and timing primitives. Elaborate
+      # every selected root and its dependencies before resolving LLHD.
+      top_module: top_module || (selected_modules if module_names)
     )
     signature_cache[[mlir, selected_modules]] ||=
       normalized_semantic_signature_from_mlir(mlir, module_names: selected_modules)
@@ -1390,7 +1392,7 @@ module Sparc64ParityHelper
   def inferred_verilog_tool_args(verilog_path, extra_verilog_paths: [], include_dirs: nil, top_module: nil)
     paths = [verilog_path, *Array(extra_verilog_paths)].map { |path| File.expand_path(path) }.uniq
     args = ['--ignore-unknown-modules', '--allow-use-before-declare', '--timescale=1ns/1ps', '-DFPGA_SYN']
-    args.concat(['--top', top_module.to_s]) if top_module
+    Array(top_module).uniq.each { |name| args.concat(['--top', name.to_s]) }
     dirs = if include_dirs
              Array(include_dirs).map { |dir| File.expand_path(dir) }.uniq.sort
            else
