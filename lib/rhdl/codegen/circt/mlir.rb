@@ -924,9 +924,10 @@ module RHDL
             assigned_exprs = @assigns_by_target[key]
             if assigned_exprs && !assigned_exprs.empty?
               assigned = preferred_assigned_expr(key, assigned_exprs)
-              # HW modules permit forward SSA references. A transparent latch
-              # must read its own mux result on the hold branch.
-              if assigned.is_a?(IR::Mux) && IR.references_signal?(assigned, key) &&
+              # HW modules permit forward SSA references. A latch may hold
+              # through a mux or its folded one-bit AND/OR equivalent.
+              gate = assigned.is_a?(IR::BinaryOp) && assigned.width == 1 && %i[& |].include?(assigned.op.to_sym)
+              if (assigned.is_a?(IR::Mux) || gate) && IR.references_signal?(assigned, key) &&
                  feedback_mask(assigned, key).positive?
                 @values[key] = @feedback_tokens[assigned.object_id] = named_token(sanitize(key), assigned.width)
               end
@@ -1087,6 +1088,12 @@ module RHDL
             left_width = expr.left.respond_to?(:width) ? expr.left.width : find_value_width(left)
             right_width = expr.right.respond_to?(:width) ? expr.right.width : find_value_width(right)
             op = expr.op.to_s
+
+            if (out = @feedback_tokens[expr.object_id])
+              # Do not fold the operator that defines the forward reference.
+              return emit_comb(op == '&' ? 'and' : 'or', resize_value(left, left_width, 1),
+                               resize_value(right, right_width, 1), 1, out)
+            end
 
             case op
             when '+', :+
@@ -1269,8 +1276,7 @@ module RHDL
             out
           end
 
-          def emit_comb(op, left, right, width)
-            out = fresh(width)
+          def emit_comb(op, left, right, width, out = fresh(width))
             @lines << "  #{out} = comb.#{op} #{left}, #{right} : #{iwidth(width)}"
             out
           end
