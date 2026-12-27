@@ -1,14 +1,14 @@
-# 2026_03_04_sim_entrypoint_hard_cutover_prd
+# Simulation entry point and namespace cutover
 
 ## Status
 In Progress
 
 ## Context
-The repository has completed simulator backend path migration to `lib/rhdl/sim/native/*`, but runtime API ownership and namespace usage are still inconsistent:
-1. Runtime sim entrypoint still exists under `RHDL::Codegen.gate_level`.
-2. Large portions of code/spec/docs still reference legacy namespaces (`RHDL::Export::*`, `RHDL::Codegen::Structure::*`, `RHDL::Export::IR::*`).
-3. Some CLI paths are broken or stale (for example gate diagram single-component path uses `RHDL::Gates::Lower`).
-4. Shared task location policy is inconsistent for AO486 task loading.
+After the simulator backends moved to `lib/rhdl/sim/native/*`, callers
+still used `RHDL::Codegen.gate_level` and the old export and structure
+namespaces. Single-component gate diagrams referred to a missing
+`RHDL::Gates::Lower` constant. The AO486 task also loaded from a separate
+path outside the shared CLI tasks.
 
 User requirements:
 1. Simulation entrypoint should be under `RHDL::Sim`, not `RHDL::Codegen`.
@@ -141,6 +141,16 @@ Exit criteria:
    Mitigation: Restrict edits to owned files and do not revert unrelated changes.
 4. Risk: Full slow suite runtime is long and may surface pre-existing failures.
    Mitigation: Capture exact failing files/examples and classify as migration vs pre-existing.
+
+## Verification
+
+On December 27, 2026, `bundle exec rake hygiene:check` passed. A runtime
+probe found `gate_level` on `RHDL::Sim` and confirmed the legacy aliases
+were absent. The remaining legacy names in the code and specs are in
+the hygiene rules and their negative tests. The AO486 task loads from
+`lib/rhdl/cli/tasks/ao486_task.rb`. The CLI generated a gate diagram for
+`RegisterLoad`, Graphviz rendered it as SVG, and `rhdl gates --stats`
+reported all 53 components without an error.
 
 ## Implementation Checklist
 - [x] Phase 1: Add `RHDL::Sim.gate_level` and remove `RHDL::Codegen.gate_level`.

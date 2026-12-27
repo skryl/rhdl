@@ -121,6 +121,18 @@ A CPU runner cannot exercise that interface.
 3. The remaining migration work is tracked by subsystem instead of being hidden
    inside ad hoc test helpers.
 
+## Verification
+
+On December 27, 2026, a scan for `--cc` in `spec/` found only the
+SPARC64 component parity helper. The AO486 staged benchmark calls
+`VerilatorRunner.build_from_staged_verilog`. The Game Boy gameplay and
+LCD comparisons use the headless capture helpers, and the MOS6502
+Karateka test selects `HeadlessRunner.new(mode: :verilog)`.
+
+The RISC-V public runner completed the same 200,000-cycle program with
+the default Verilator build and a four-thread build. The final PC and
+registers x1, x2 and x3 agreed.
+
 ## Implementation checklist
 
 - [x] Identify runner interfaces for full systems and retain isolated

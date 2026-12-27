@@ -1,3 +1,5 @@
+# Verilog import through the CIRCT hardware dialects
+
 ## Status
 
 In Progress, 2026-12-12
@@ -17,19 +19,27 @@ final cross-system checks are tracked in the [design transition](2026_12_12_circ
 ## Runtime source selection
 
 The [Game Boy source-selection decision](2026_03_12_gameboy_runtime_verilog_source_selection_prd.md)
-keeps staged Verilog as a reference and the CLI default. The import gate
-requires a separate normalized Verilator comparison. Arcilator also has
-an explicit saved-core path. Only the wrapper is generated in that path.
-The original module bodies are verified with the wrapper and passed to
-ARC lowering without a second Verilog import. AO486's imported Verilator
-runner uses normalized Verilog. Its staged runner supplies an independent
-reference for parity checks.
+keeps staged Verilog as the default for Verilator and Arcilator on an
+imported board. The import gate compares normalized Verilog separately.
+Arcilator also has an explicit saved-core path. Only the wrapper is
+generated in that path. The imported module bodies are verified with
+the wrapper and passed to ARC lowering without a second Verilog import.
+The native comparison loads the raised Ruby hierarchy from an isolated
+directory that contains only the generated Ruby files.
+
+The AO486 runners share a strict full-CPU import. Verilator builds the
+normalized Verilog, Arcilator starts from the normalized core MLIR and
+the native compiler re-elaborates the raised Ruby modules with
+`fresh: true`. A separate invocation of
+`VerilatorRunner.build_from_staged_verilog` supplies the reference for
+the compact benchmarks.
 
 ## Context
 
-The current Verilog import path still routes through `circt-translate --import-verilog`, Moore, and the downstream LLHD/core path. That has forced a growing stack of ARC-specific rewrites, LLHD probing, compat fallback logic, and example-specific import workarounds.
-
-That is the wrong architectural center for the runtime split we want:
+The previous Verilog import path used `circt-translate --import-verilog`,
+Moore and LLHD. It required ARC-specific rewrites, dialect probes and
+example-specific fallback logic. The replacement gives all consumers
+the same verified core.
 
 `Mixed HDL -> GHDL -> Pure Verilog -> circt-verilog -> CIRCT core IR ->`
 - `firtool --verilog` for Verilator
@@ -182,6 +192,13 @@ This PRD hard-cuts the import flow to that pipeline and removes the Moore/LLHD r
    - Mitigation: lock the consumer contract with targeted runtime integration specs before broadening scope.
 3. Removing compat logic may expose hidden dependencies in example systems.
    - Mitigation: migrate GameBoy and ao486 explicitly and run their import/runtime gates before calling the phase complete.
+
+## Verification
+
+On December 27, 2026, `bundle exec rhdl import --help` exposed
+`--tool-arg` for passing extra frontend arguments. Both frontend
+selection via `--tool` and the old `--arc-remove-llhd` switch were
+absent. The repository hygiene checks passed.
 
 ## Implementation Checklist
 

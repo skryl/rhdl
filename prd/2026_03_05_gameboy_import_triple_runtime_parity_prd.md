@@ -140,6 +140,13 @@ LCD program again produced two frames on both the saved core and native
 compiler, with every pixel of the final frame matching the expected pattern.
 Both examples passed with no skips.
 
+On December 27, 2026, a separate process loaded only the 76 raised Ruby
+files from the new gameplay import. It regenerated 6,954,161 bytes of
+MLIR. This matched the previous Ruby-only export byte for byte and
+differed from the 1,100,899-byte input core. After firtool and the
+runner's Verilator preparation, the resulting 581,769 bytes of RTL
+matched the file used by the running gameplay comparison.
+
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
 - [x] Phase 2 Verilator normalization + trace harness implemented.
