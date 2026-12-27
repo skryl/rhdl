@@ -336,4 +336,28 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
       end
     end
   end
+  it 'keeps low element numbering across array concatenation, slices, packing and fresh Ruby' do
+    text = <<~MLIR
+      hw.module @Window(in %index: i2, in %a: i8, in %b: i8, in %c: i8, in %d: i8, out y: i16) {
+        %hi = hw.array_create %a, %b : i8
+        %lo = hw.array_create %c, %d : i8
+        %all = hw.array_concat %hi, %lo : (2, 2 x i8)
+        %pair = hw.array_slice %all[%index] : (!hw.array<4xi8>) -> !hw.array<2xi8>
+        %bits = hw.bitcast %pair : (!hw.array<2xi8>) -> i16
+        hw.output %bits : i16
+      }
+    MLIR
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+    raised = RHDL::Codegen.raise_circt_components(design, strict: true)
+    expect(raised).to be_success
+    [design, raised.components.fetch('Window').to_circt_design(fresh: true)].each do |unit|
+      RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+        sim.poke(:a, 1).poke(:b, 2).poke(:c, 3).poke(:d, 4)
+        [0x0304, 0x0203, 0x0102].each_with_index do |expected, i|
+          sim.poke(:index, i).evaluate.expect(:y, expected)
+        end
+      end
+    end
+  end
+
 end

@@ -97,6 +97,22 @@ module RHDL
             unsupported(op, 'invalid array constant') unless fields.size == result.depth
             memory(op, words: fields.reverse.map { |item| integer(item, result.element_width) })
           when 'hw.array_create' then args.reverse
+          when 'hw.array_slice'
+            array, base = args
+            if base.is_a?(IR::Literal) && base.value + result.depth > array_depth(array)
+              unsupported(op, 'array slice outside source')
+            end
+            Array.new(result.depth) do |i|
+              addr = if base.is_a?(IR::Literal)
+                       literal(base.value + i, base.width)
+                     elsif i.zero?
+                       base
+                     else
+                       IR::BinaryOp.new(op: :+, left: base, right: literal(i, base.width), width: base.width)
+                     end
+              read_word(array, addr)
+            end
+          when 'hw.array_concat' then args.reverse_each.flat_map { |arg| array_words(arg) }
           when 'hw.array_inject' then Inject.new(*args)
           when 'comb.mux' then Choice.new(*args)
           when 'hw.bitcast'
@@ -110,7 +126,6 @@ module RHDL
                 IR::Slice.new(base: bits, range: (i * width)..((i + 1) * width - 1), width: width)
               end
             end
-          when 'llhd.prb' then args.first
           else unsupported(op)
           end
         end
@@ -135,18 +150,28 @@ module RHDL
           end
         end
 
+        def array_depth(array)
+          case array
+          when IR::Memory then array.depth
+          when Array then array.size
+          when Inject then array_depth(array.base)
+          when Choice then array_depth(array.yes)
+          else raise TypedView::Unsupported, "Unsupported array source #{array.class}"
+          end
+        end
+
+        def array_words(array)
+          return array if array.is_a?(Array)
+
+          depth = array_depth(array)
+          bits = [(depth - 1).bit_length, 1].max
+          Array.new(depth) { |i| read_word(array, literal(i, bits)) }
+        end
+
         def pack_array(array, width)
           return array if array.is_a?(IR::Expr) && array.width == width
 
-          words = if array.is_a?(IR::Memory)
-                    bits = [(array.depth - 1).bit_length, 1].max
-                    Array.new(array.depth) { |i| read_word(array, literal(i, bits)) }
-                  elsif array.is_a?(Array)
-                    array
-                  else
-                    raise TypedView::Unsupported, 'Unsupported aggregate bitcast'
-                  end
-          IR::Concat.new(parts: words.reverse, width: width)
+          IR::Concat.new(parts: array_words(array).reverse, width: width)
         end
 
         def array_register(op)
