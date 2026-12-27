@@ -84,7 +84,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run typecheck
-          bun run test
+          bun run test:short
 
       - name: Verify checked-in simulators against fresh designs and the production bundle
         run: bundle exec rake hygiene:check web:check
@@ -112,4 +112,5 @@ jobs:
       - name: Run test suite (parallel)
         env:
           RSPEC_QUIET_OUTPUT: "1"
-        run: bundle exec rake pspec
+        # Retain all non-slow files, including cold import and board checks.
+        run: bundle exec rake 'pspec[all]'

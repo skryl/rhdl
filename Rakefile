@@ -77,6 +77,7 @@ end
 require 'rbconfig'
 require 'timeout'
 require 'io/wait'
+require_relative 'spec/support/spec_levels'
 require_relative 'spec/support/suite_loaders'
 
 # =============================================================================
@@ -337,270 +338,129 @@ SPEC_PATHS = {
   sparc64: 'spec/examples/sparc64/'
 }.freeze
 
-# RSpec tasks
-begin
-  require "rspec/core/rake_task"
+def spec_scope(scope)
+  name = (scope || 'all').to_sym
+  pattern = SPEC_PATHS.fetch(name) { abort "Unknown scope #{name}. Use #{SPEC_PATHS.keys.join(', ')}." }
+  [name, pattern]
+end
 
-  desc "Run specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
-  task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      ao486: SPEC_PATHS[:ao486],
-      gameboy: SPEC_PATHS[:gameboy],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv],
-      sparc64: SPEC_PATHS[:sparc64]
-    }
-    pattern = patterns[scope]
-
-    if pattern.nil?
-      puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-      exit 1
-    end
-
-    WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
-  end
-  
-  namespace :spec do
-    # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
-    task :bench, [:scope, :count] => 'build:setup:binstubs' do |_, args|
-      load_cli_tasks
-
-      scope = (args[:scope] || 'all').to_sym
-      count = args[:count]&.to_i || 20
-
-      patterns = {
-        all: SPEC_PATHS[:all],
-        lib: SPEC_PATHS[:lib],
-        hdl: SPEC_PATHS[:hdl],
-        ao486: SPEC_PATHS[:ao486],
-        gameboy: SPEC_PATHS[:gameboy],
-        mos6502: SPEC_PATHS[:mos6502],
-        apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv],
-        sparc64: SPEC_PATHS[:sparc64]
-      }
-      pattern = patterns[scope]
-
-      if pattern.nil?
-        puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-        exit 1
-      end
-
-      RHDL::CLI::Tasks::BenchmarkTask.new(
-        type: :tests,
-        count: count,
-        pattern: pattern
-      ).run
-    end
-
-    namespace :bench do
-      desc "Run full test timing analysis (detailed per-file timing)"
-      task :timing => 'build:setup:binstubs' do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
-      end
-
-      desc "Quick benchmark of test categories"
-      task :quick => 'build:setup:binstubs' do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
-      end
-    end
-  end
-
+def parallel_rspec_cmd
+  require 'parallel_tests'
+  binstub = File.expand_path('bin/parallel_rspec', __dir__)
+  File.executable?(binstub) ? [binstub] : %w[bundle exec parallel_rspec]
 rescue LoadError
-  desc "Run specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
-  task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      ao486: SPEC_PATHS[:ao486],
-      gameboy: SPEC_PATHS[:gameboy],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv],
-      sparc64: SPEC_PATHS[:sparc64]
-    }
-    pattern = patterns[scope]
+  abort 'parallel_tests gem not installed. Run bundle install.'
+end
 
-    if pattern.nil?
-      puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-      exit 1
+def run_parallel_rspec(args, test_options: '--format progress', env: {})
+  opts = [ENV['RUBYOPT'], '-W0'].compact.join(' ')
+  sh env.merge('RUBYOPT' => opts), *parallel_rspec_cmd, '--quiet',
+     '--exclude-pattern', SuiteLoaders::PATTERN.source, '--test-options', test_options,
+     *args, verbose: env.empty?
+end
+
+%i[spec pspec].each do |runner|
+  desc "Run short tests#{' in parallel' if runner == :pspec}, or all regular specs in an explicit scope"
+  task runner, [:scope] => 'build:setup:binstubs' do |_, args|
+    # Preserve explicit scopes and the previous slow-test opt-in.
+    if args[:scope].nil? && ENV['INCLUDE_SLOW_TESTS'] != '1'
+      Rake::Task["#{runner}:short"].invoke
+      next
     end
 
-    WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
+    scope, pattern = spec_scope(args[:scope])
+    if runner == :pspec
+      run_parallel_rspec([pattern])
+    else
+      WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
+    end
   end
 
-  namespace :spec do
-    # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
-    task :bench, [:scope, :count] do |_, args|
-      load_cli_tasks
+  # Level runs share one RSpec process per worker. An explicit spec[scope]
+  # above still isolates individual files for the crash-reporting wrapper.
+  namespace runner do
+    SpecLevels::LEVELS.each do |level|
+      desc "Run the #{level} test suite#{' in parallel' if runner == :pspec} (optional scope)"
+      task level, [:scope] => 'build:setup:binstubs' do |_, args|
+        scope, pattern = spec_scope(args[:scope])
+        files = SpecLevels.select(spec_files_for_pattern(pattern), level)
+        abort "No #{level} specs for #{scope}" if files.empty?
 
-      scope = (args[:scope] || 'all').to_sym
-      count = args[:count]&.to_i || 20
-
-      patterns = {
-        all: SPEC_PATHS[:all],
-        lib: SPEC_PATHS[:lib],
-        hdl: SPEC_PATHS[:hdl],
-        ao486: SPEC_PATHS[:ao486],
-        gameboy: SPEC_PATHS[:gameboy],
-        mos6502: SPEC_PATHS[:mos6502],
-        apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv],
-        sparc64: SPEC_PATHS[:sparc64]
-      }
-      pattern = patterns[scope]
-
-      if pattern.nil?
-        puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-        exit 1
-      end
-
-      RHDL::CLI::Tasks::BenchmarkTask.new(
-        type: :tests,
-        count: count,
-        pattern: pattern
-      ).run
-    end
-
-    namespace :bench do
-      desc "Run full test timing analysis (detailed per-file timing)"
-      task :timing do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
-      end
-
-      desc "Quick benchmark of test categories"
-      task :quick do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
+        puts "#{runner}:#{level} (#{scope}) — #{files.size} spec files"
+        env = SpecLevels.environment(level)
+        if runner == :pspec
+          run_parallel_rspec(files, env: env)
+        else
+          sh env, *rspec_cmd, *files, '--format', 'progress', verbose: false
+        end
       end
     end
   end
 end
 
-# =============================================================================
-# Parallel Test Tasks (pspec namespace)
-# =============================================================================
+namespace :spec do
+  desc "Benchmark specs by scope (#{SPEC_PATHS.keys.join(', ')})"
+  task :bench, [:scope, :count] => 'build:setup:binstubs' do |_, args|
+    load_cli_tasks
+    _, pattern = spec_scope(args[:scope])
+    RHDL::CLI::Tasks::BenchmarkTask.new(
+      type: :tests,
+      count: args[:count]&.to_i || 20,
+      pattern: pattern
+    ).run
+  end
 
-begin
-  require 'parallel_tests'
+  namespace :bench do
+    desc "Run full test timing analysis (detailed per-file timing)"
+    task :timing => 'build:setup:binstubs' do
+      load_cli_tasks
+      RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
+    end
 
-  # Helper to find the parallel_rspec command
-  def parallel_rspec_cmd
-    binstub = File.expand_path('bin/parallel_rspec', __dir__)
-    if File.executable?(binstub)
-      binstub
+    desc "Quick benchmark of test categories"
+    task :quick => 'build:setup:binstubs' do
+      load_cli_tasks
+      RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
+    end
+  end
+end
+
+namespace :pspec do
+  desc "Run tests with specific number of processes"
+  task :n, [:count] do |_, args|
+    count = args[:count] || ENV['PARALLEL_TEST_PROCESSORS']
+    options = count ? ['-n', count.to_s] : []
+    run_parallel_rspec([*options, SPEC_PATHS[:all]])
+  end
+
+  desc "Run the specs and record test file runtimes for pspec:balanced"
+  task :prepare do
+    require 'tmpdir'
+    FileUtils.mkdir_p('tmp')
+    Dir.mktmpdir('pspec-', 'tmp') do |dir|
+      # Each RSpec worker opens its own formatter output in truncate mode.
+      # Publish the combined timings only after every worker succeeds.
+      options = "--format progress --require parallel_tests/rspec/runtime_logger " \
+                "--format ParallelTests::RSpec::RuntimeLogger --out #{dir}/worker-$TEST_ENV_NUMBER.log"
+      run_parallel_rspec(['--group-by', 'filesize', SPEC_PATHS[:all]], test_options: options)
+      timings = Dir.glob("#{dir}/worker-*.log").sort.map { |file| File.read(file) }.join
+      abort 'No parallel spec timings were recorded' if timings.empty?
+
+      File.write("#{dir}/timings.log", timings)
+      File.rename("#{dir}/timings.log", 'tmp/parallel_runtime_rspec.log')
+    end
+  end
+
+  desc "Run tests with runtime-based grouping for better balance"
+  task :balanced do
+    runtime_log = 'tmp/parallel_runtime_rspec.log'
+    if File.exist?(runtime_log)
+      run_parallel_rspec(['--group-by', 'runtime', '--runtime-log', runtime_log, SPEC_PATHS[:all]])
     else
-      'bundle exec parallel_rspec'
+      puts "No runtime log found. Run 'rake pspec:prepare' first for optimal balancing."
+      puts "Falling back to file-count based grouping..."
+      Rake::Task['pspec'].invoke('all')
     end
-  end
-
-  # Force compact dot output for parallel runs, independent of .rspec defaults.
-  def run_parallel_rspec(args, test_options: '--format progress')
-    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --exclude-pattern '#{SuiteLoaders::PATTERN.source}' --test-options '#{test_options}' #{args}"
-  end
-
-  desc "Run specs in parallel by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
-  task :pspec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      ao486: SPEC_PATHS[:ao486],
-      gameboy: SPEC_PATHS[:gameboy],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv],
-      sparc64: SPEC_PATHS[:sparc64]
-    }
-    pattern = patterns[scope]
-
-    if pattern.nil?
-      puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-      exit 1
-    end
-
-    run_parallel_rspec(pattern)
-  end
-
-  namespace :pspec do
-    desc "Run tests with specific number of processes"
-    task :n, [:count] do |_, args|
-      count = args[:count] || ENV['PARALLEL_TEST_PROCESSORS'] || Parallel.processor_count
-      run_parallel_rspec("-n #{count} #{SPEC_PATHS[:all]}")
-    end
-
-    desc "Run the specs and record test file runtimes for pspec:balanced"
-    task :prepare do
-      require 'tmpdir'
-      FileUtils.mkdir_p('tmp')
-      Dir.mktmpdir('pspec-', 'tmp') do |dir|
-        # Each RSpec worker opens its own formatter output in truncate mode.
-        # Publish the combined timings only after every worker succeeds.
-        options = "--format progress --require parallel_tests/rspec/runtime_logger " \
-                  "--format ParallelTests::RSpec::RuntimeLogger --out #{dir}/worker-$TEST_ENV_NUMBER.log"
-        run_parallel_rspec("--group-by filesize #{SPEC_PATHS[:all]}", test_options: options)
-        timings = Dir.glob("#{dir}/worker-*.log").sort.map { |file| File.read(file) }.join
-        abort 'No parallel spec timings were recorded' if timings.empty?
-
-        File.write("#{dir}/timings.log", timings)
-        File.rename("#{dir}/timings.log", 'tmp/parallel_runtime_rspec.log')
-      end
-    end
-
-    desc "Run tests with runtime-based grouping for better balance"
-    task :balanced do
-      runtime_log = 'tmp/parallel_runtime_rspec.log'
-      if File.exist?(runtime_log)
-        run_parallel_rspec("--group-by runtime --runtime-log #{runtime_log} #{SPEC_PATHS[:all]}")
-      else
-        puts "No runtime log found. Run 'rake pspec:prepare' first for optimal balancing."
-        puts "Falling back to file-count based grouping..."
-        Rake::Task['pspec'].invoke
-      end
-    end
-  end
-
-rescue LoadError
-  desc "Run tests in parallel (requires parallel_tests gem)"
-  task :pspec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      ao486: SPEC_PATHS[:ao486],
-      gameboy: SPEC_PATHS[:gameboy],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv],
-      sparc64: SPEC_PATHS[:sparc64]
-    }
-
-    if patterns[scope].nil?
-      puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64"
-    end
-
-    abort "parallel_tests gem not installed. Run: bundle install"
   end
 end
 
@@ -705,7 +565,7 @@ namespace :bench do
 end
 
 # Default task
-task default: :spec
+task default: 'spec:short'
 
 # =============================================================================
 # Native Extension Tasks

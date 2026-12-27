@@ -115,6 +115,77 @@ RSpec.describe 'Rakefile interface' do
     end
   end
 
+  describe 'runtime levels' do
+    it 'routes unscoped spec and pspec to short without suppressing explicit scopes' do
+      previous = ENV['INCLUDE_SLOW_TESTS']
+      # Guard against starting a nested suite if the routing regresses.
+      expect_any_instance_of(Object).not_to receive(:run_wrapped_rspec)
+      expect_any_instance_of(Object).not_to receive(:run_parallel_rspec)
+      %w[spec pspec].each do |name|
+        ENV['INCLUDE_SLOW_TESTS'] = name == 'spec' ? nil : '0'
+        task = Rake::Task[name]
+        expect(Rake::Task["#{name}:short"]).to receive(:invoke)
+        task.execute
+      end
+    ensure
+      ENV['INCLUDE_SLOW_TESTS'] = previous
+    end
+
+    it 'defaults to short and exposes each level for sequential and parallel scopes' do
+      expect(Rake::Task['default'].prerequisites).to eq(['spec:short'])
+      %w[spec pspec].product(%w[short med full]).each do |prefix, level|
+        expect(Rake::Task["#{prefix}:#{level}"].arg_names).to eq([:scope])
+      end
+    end
+
+    it 'keeps selections nested across all scopes and never discovers a loader twice' do
+      SPEC_PATHS.each_value do |dir|
+        files = spec_files_for_pattern(dir)
+        short, med, full = %i[short med full].map { |level| SpecLevels.select(files, level) }
+        expect(short).not_to be_empty, dir
+        expect(short - med).to be_empty
+        expect(med - full).to be_empty
+        expect(full).to eq(files.uniq)
+        expect(full & SuiteLoaders::PATHS).to be_empty
+      end
+    end
+
+    it 'defers shared cold builds even if a warm example was cheap' do
+      files = spec_files_for_pattern('spec/')
+      fast = 'spec/examples/gameboy/hdl/cpu/alu_spec.rb'
+      regular = 'spec/examples/gameboy/hdl/cpu/sm83_spec.rb'
+      heavy = %w[
+        spec/examples/gameboy/import/gameplay_spec.rb
+        spec/examples/ao486/integration/runner_interface_spec.rb
+        spec/examples/sparc64/runners/import_loader_spec.rb
+        spec/examples/apple2/integration/apple2_deadtest_spec.rb
+      ]
+      expect(SpecLevels.select(files, :short)).to include(fast)
+      expect(SpecLevels.select(files, :short)).not_to include(regular)
+      expect(SpecLevels.select(files, :med)).to include(regular)
+      expect(SpecLevels.select(files, :med)).to include('spec/examples/ao486/import/shared_memory_primitives_spec.rb')
+      expect(SpecLevels.select(files, :med) & heavy).to be_empty
+      mirrored = files.grep(%r{/import/unit/[^/]+/})
+      expect(mirrored).not_to be_empty
+      expect(SpecLevels.select(mirrored, :med)).to be_empty
+      expect(SpecLevels.select(files, :full)).to include(*heavy)
+    end
+
+    it 'enables the four portable opt-ins only in full without changing the caller' do
+      flags = %w[INCLUDE_SLOW_TESTS RUN_SLOW_TESTS RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY RHDL_LINUX_INCLUDE_COMPILER]
+      before = ENV.slice(*flags)
+      %i[short med full].each do |level|
+        expect(SpecLevels.environment(level)).to eq(flags.to_h { |name| [name, level == :full ? '1' : nil] })
+      end
+      expect(ENV.slice(*flags)).to eq(before)
+    end
+
+    it 'rejects unknown scopes before starting a child process' do
+      expect { Rake::Task['spec:short'].invoke('misspelled') }
+        .to raise_error(SystemExit).and output(/Unknown scope misspelled/).to_stderr
+    end
+  end
+
   describe 'parallel spec tasks' do
     it 'records both workers and reuses their timings for a balanced run', timeout: 45 do
       require 'open3'
