@@ -2,9 +2,9 @@
 
 Status — Completed 2026-12-27
 
-One of three [integrated production runs](#integrated-production-run-on-2026-12-27)
-met native DMG timing. All three verified every hardware frame. Consistent
-pacing across runs remains a limitation.
+One of three [release runs](#release-trials-with-tracing-verified-off)
+met native DMG timing. All three verified every hardware frame and
+exceeded 59 FPS. Consistent pacing across runs remains a limitation.
 
 ## Context and scope
 
@@ -502,3 +502,50 @@ runs.
 The integrated release checks passed hygiene, web asset verification,
 TypeScript, 512 web unit tests, desktop asset comparisons and 30 Chromium
 cases across 21 test files.
+
+## Release trials with tracing verified off
+
+Three fresh headless Chromium 145.0.7632.6 sessions used the production
+I/O tab at `1930d45f`, serving `main.cb14rfz3.js`. They ran consecutively on
+logical CPUs 1 through 4 of the EPYC 9V74 at 1440 × 960. There were no
+competing tests, CPU quota throttles or changes to Chromium's refresh
+settings. Run the command from `web/` after the production build.
+
+```sh
+RHDL_GAMEBOY_IDLE_TRACE=1 bun run bench:gameboy:live 600 24 native
+```
+
+The environment setting logs idle animation callbacks after the run.
+The benchmark separately verified that signal tracing was off before
+and after the measured interval and that it recorded zero changes.
+See [measurements across tabs](2026_12_27_web_renderer_visibility_prd.md#main-thread-cost-by-tab)
+for the cost of enabling it.
+
+| Measurement | Trial 1 | Trial 2 | Trial 3 |
+| --- | ---: | ---: | ---: |
+| Time for 600 periods in ms | 10,046.140 | 10,132.905 | 10,149.915 |
+| Hardware, LCD and observed FPS | 59.724 | 59.213 | 59.114 |
+| Drift from native in ms | +0.516 | +87.281 | +104.291 |
+| Direct scheduled Verilator FPS | 112.34 | 104.01 | 106.32 |
+| Direct stock Verilator FPS | 9.88 | 9.98 | 10.11 |
+| Direct Arcilator FPS | 4.58 | 4.67 | 4.78 |
+| Worker clock time in ms | 5,644.0 | 5,695.7 | 5,569.8 |
+| Animation callback intervals of 24 ms or more | 1 | 5 | 6 |
+| Idle callbacks waiting for the worker | 0 | 0 | 0 |
+| Idle callbacks with a completed frame | 2 | 2 | 2 |
+| 95th percentile frame interval in ms | 17.040 | 16.980 | 17.180 |
+| Longest frame interval in ms | 44.965 | 49.725 | 66.005 |
+| Down, Right to worker clock in ms | 1.055, 0.885 | 1.060, 0.505 | 0.875, 1.010 |
+| Down, Right to observed FF8B in ms | 66.695, 66.510 | 66.430, 66.720 | 66.860, 66.560 |
+| Within one LCD period of native time | Yes | No | No |
+
+Each run executed 42,134,400 measured dots and submitted all 600 new
+frame IDs in order without gaps or repeats. Each of the three direct
+paths independently matched the LCD hash, frame ID, PC and guest FF8B
+byte at 601 boundaries per run. All 5,409 comparisons passed.
+
+The second and third commands exited with the pacing assertion after
+the replays passed. The worker had finished every measured frame at
+least 32 ms before it was observed. The longer gaps occurred between
+browser callbacks. This limits the rate of visible updates because the
+page presents at most one complete image per refresh.

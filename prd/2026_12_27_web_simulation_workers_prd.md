@@ -152,11 +152,14 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
 - The shipped binary check now compares snapshot slots to reads by name.
   It passed on all 12 simulators. TypeScript, 519 unit tests and 15
   focused Chromium cases passed with the shared buffer implementation.
-- The full run passed all 519 unit tests and all 30 Chromium cases
+- The release run at `1930d45f` passed all 522 unit tests and 31 Chromium cases
   across 21 integration files with `RHDL_REQUIRE_CHROMIUM=1`. The
   desktop prebuild copied the web UI, simulation and Game Boy workers,
-  schematic drawing and layout workers, and all 12 simulator binaries
-  byte for byte. The [web guide](../docs/web_simulator.md) covers
+  terminal, schematic drawing and layout workers, and all 12 simulator
+  binaries byte for byte. A separate build from a clean archive matched
+  the UI and all five workers, including the terminal worker script.
+  The optional mruby runtime was built separately for the complete local
+  Chromium run. The [web guide](../docs/web_simulator.md) covers
   worker ownership, browser checks and recovery from startup failure.
 
 ## Acceptance criteria

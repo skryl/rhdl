@@ -315,7 +315,7 @@ counter remained paused. Unit tests also held a read through a mode
 change, tab change, reset and machine replacement. TypeScript, 160
 focused unit tests and ten Chromium cases passed.
 
-The combined suite passed all 519 web unit tests and 30 browser
+The initial combined suite passed all 519 web unit tests and 30 browser
 integration cases with Chromium required. It covered hidden renderers,
 live and paused views, worker startup and fallback, diagram layout,
 WebGL wire drawing, editor and terminal interaction, and tab changes
@@ -327,6 +327,50 @@ runs of the production build passed. The worker advanced at least three
 hardware frames per tab. On both hidden views it made zero framebuffer
 reads, canvas submissions and debugger table updates. All 23,040 pixels,
 the frame counter and the PC matched the board on return to I/O.
+
+### Main-thread cost by tab
+
+At `1930d45f`, the production bundle passed 522 web unit tests and
+31 Chromium integration cases, including panel visibility and live
+Game Boy navigation. From `web/`, run the following after `bun run build:prod`.
+
+```sh
+bun run bench:gameboy:tabs 180 24 01101001
+```
+
+In headless Chromium 145.0.7632.6 at 1440 × 960, each tab ran eight
+trials of Level 1 on scheduled Verilator. The order balances four trials
+without tracing and four with it. All 48 trials ran the same 12,640,320
+dots after 24 warmup periods. Each advanced the frame counter from 825
+to 1,005, with 720 debugger samples, 47 pins and 10 watches. Each traced
+trial recorded 11,134 changes. Every untraced trial recorded zero.
+The browser used logical CPUs 1 through 4 on an EPYC 9V74 with no
+competing test jobs or CPU quota throttling.
+
+| Visible tab | CPU ms/frame off | CPU ms/frame on | Difference in ms | Hardware FPS off | Hardware FPS on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| I/O | 3.42 | 3.79 | +0.37 | 58.67 | 59.60 |
+| Components | 4.89 | 5.13 | +0.24 | 58.63 | 59.82 |
+| Signals | 3.95 | 5.07 | +1.12 | 58.62 | 58.48 |
+| Schematic | 5.32 | 7.59 | +2.27 | 59.77 | 59.45 |
+| Memory | 4.76 | 4.79 | +0.03 | 57.55 | 58.79 |
+| Editor | 3.43 | 3.94 | +0.52 | 59.55 | 59.13 |
+
+CPU time uses Chromium's `TaskDuration` with `threadTicks` on the page
+thread. It includes handling clock replies, sampling, updating controls
+and rendering. It excludes worker, compositor and GPU time. The simulation
+worker spent 9.88 to 12.03 ms per frame in clock calls across these
+groups, overlapping the page work. Rates use total hardware periods
+divided by elapsed time. Differences use unrounded group averages.
+
+Schematic and Signals showed the largest increase with tracing. The
+short trials varied enough that enabling tracing sometimes coincided
+with a higher frame rate. For example, the four I/O runs with tracing
+off ranged from 56.26 to 60.21 FPS. Use the
+[longer pacing test](2026_12_27_gameboy_native_clock_prd.md) for timing.
+Across 8,640 measured periods, all 1,440 I/O frames were read and
+submitted to the canvas once each. The other 7,200 periods ran without
+any Game Boy LCD reads or LCD canvas submissions.
 
 ## Acceptance criteria
 
