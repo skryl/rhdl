@@ -772,6 +772,10 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         )
 
         wrapper_source = File.read(wrapper_path)
+        # GET_STATE must send every field the parser expects, including
+        # both VRAM probes at the end of the wrapper response.
+        state_format = wrapper_source.lines.find { |line| line.include?('"STATE ') }
+        expect(state_format.scan(/%l?u/).size).to eq(runner.send(:parse_jit_state, 'STATE').size)
         expect(wrapper_source).to include('void* sim_create(const char* json, size_t json_len, unsigned int sub_cycles, char** err_out)')
         expect(wrapper_source).to include('SimContext* ctx = static_cast<SimContext*>(sim_create(nullptr, 0u, 0u, nullptr));')
         expect(wrapper_source).to include('int runner_run(void* sim, unsigned int cycles, unsigned char key_data, int key_ready, unsigned int mode, RunnerRunResult* result_out)')

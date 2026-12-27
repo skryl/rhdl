@@ -294,7 +294,7 @@ module RHDL
           puts(message) if runner_verbose?
         end
 
-        def initialize(hdl_dir: nil, top: nil, use_staged_verilog: true, use_normalized_verilog: false,
+        def initialize(hdl_dir: nil, top: nil, use_staged_verilog: nil, use_normalized_verilog: false,
                        use_rhdl_source: false, use_core_mlir: false, jit: nil)
           if use_core_mlir && (use_normalized_verilog || use_rhdl_source)
             raise ArgumentError, 'Choose one Game Boy source for Arcilator'
@@ -309,6 +309,14 @@ module RHDL
           normalize_import_verilog_selection!
           @import_report = load_import_report_or_empty!(@import_root)
           validate_requested_top!
+
+          # Only a direct caller without a source preference can fall back
+          # to the saved core. The CLI selects staged Verilog by default.
+          require_verilog = (use_staged_verilog || use_normalized_verilog) && !@use_core_mlir && !@use_rhdl_source
+          if require_verilog && !selected_import_verilog_path
+            kind = @use_staged_verilog ? 'staged' : 'normalized'
+            raise ArgumentError, "Unable to resolve #{kind} imported Verilog from #{@import_root}"
+          end
 
           check_tools_available!
 
@@ -802,7 +810,11 @@ module RHDL
         end
 
         def wrapper_source_digest
-          @wrapper_source_digest ||= selected_import_verilog_path && Digest::SHA1.file(selected_import_verilog_path).hexdigest[0, 12]
+          return unless selected_import_verilog_path
+
+          @wrapper_source_digest ||= verilog_inputs(
+            selected_import_verilog_path, *import_support_verilog_paths
+          ).fetch(:source_digest)
         end
 
         def source_kind
@@ -837,8 +849,12 @@ module RHDL
               (rhdl_source_digest if wrapping_imported_core?),
               observe_flags.join(','),
               runner_source_digest
-            ].join('|')
-            Digest::SHA1.hexdigest(seed)[0, 12]
+            ]
+            if using_import_wrapper? && !@use_rhdl_source
+              seed << wrapper_module_name
+              seed << import_wrapper_info['uses_imported_speedcontrol']
+            end
+            Digest::SHA1.hexdigest(seed.join('|'))[0, 12]
           end
         end
 
@@ -915,15 +931,8 @@ module RHDL
           lib_path = shared_lib_path
           jit_bc_path = linked_bitcode_path
 
-          deps = [
-            __FILE__,
-            *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)],
-            File.expand_path('../import/verilog_wrapper.rb', __dir__),
-            import_report_path,
-            (@use_rhdl_source ? nil : (selected_import_verilog_path || core_mlir_path)),
-            *import_support_verilog_paths
-          ].compact.select { |path| File.exist?(path) }
-          deps.concat(rhdl_source_dependency_paths) if @use_rhdl_source || wrapping_imported_core?
+          # The selected HDL, wrapper and runner are hashed in build_artifact_stem.
+          deps = Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
 
           needs_rebuild =
             !File.exist?(jit_mode? ? jit_bc_path : lib_path) ||
@@ -3199,7 +3208,7 @@ module RHDL
                 if (strcmp(line, "GET_STATE") == 0) {
                   fprintf(
                     stdout,
-                    "STATE %u %u %u %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\\n",
+                    "STATE %u %u %u %lu#{' %u' * 60}\\n",
                     sim_get_last_fetch_addr(ctx),
                     sim_get_ext_bus_full_addr(ctx),
                     sim_get_lcd_on(ctx),

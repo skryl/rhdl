@@ -679,7 +679,7 @@ module RHDL
             text: port_source_text,
             module_name: top_module_name
           ),
-          dependency_paths: artifact.fetch(:dependency_paths),
+          **verilog_inputs(artifact.fetch(:source_verilog_path), *artifact.fetch(:support_verilog_paths)),
           support_verilog_paths: artifact.fetch(:support_verilog_paths),
           support_modules: artifact.fetch(:support_modules)
         }
@@ -692,7 +692,6 @@ module RHDL
             resolved_root: File.dirname(resolved),
             source_verilog_path: resolved,
             core_verilog_path: resolved,
-            dependency_paths: [resolved],
             support_verilog_paths: [],
             support_modules: []
           }
@@ -723,14 +722,8 @@ module RHDL
                               else
                                 selected_source
                               end
-          dependency_paths = []
-          dependency_paths << report_path
-          dependency_paths << selected_source if selected_source
-          dependency_paths << core_verilog_path if core_verilog_path
-          dependency_paths.concat(Dir.glob(File.join(mixed['pure_verilog_root'], '**', '*.v'))) if use_staged_verilog && mixed['pure_verilog_root']
           support = direct_verilog_wrapper_support(report: report)
           support_verilog_paths = use_staged_verilog ? [] : support.fetch(:verilog_paths)
-          dependency_paths.concat(support_verilog_paths)
 
           if selected_source && core_verilog_path
             return {
@@ -738,7 +731,6 @@ module RHDL
               report_path: report_path,
               source_verilog_path: selected_source,
               core_verilog_path: core_verilog_path,
-              dependency_paths: dependency_paths.uniq,
               support_verilog_paths: support_verilog_paths,
               support_modules: support.fetch(:modules)
             }
@@ -760,7 +752,6 @@ module RHDL
           resolved_root: resolved,
           source_verilog_path: fallback_source,
           core_verilog_path: fallback_source,
-          dependency_paths: [fallback_source],
           support_verilog_paths: [],
           support_modules: []
         }
@@ -857,7 +848,6 @@ module RHDL
           source_verilog_path: top_file,
           core_verilog_path: top_file,
           resolved_module_name: selected_module_name,
-          dependency_paths: verilog_files,
           support_verilog_paths: verilog_files.reject { |path| path == top_file },
           support_modules: []
         }
@@ -1392,17 +1382,13 @@ module RHDL
             Digest::SHA1.file(File.join(__dir__, 'lcd_capture.hpp')).hexdigest,
             native_wrapper_signature
           ]
-          if direct_verilog_mode? && @direct_verilog_source_plan[:wrapper_source]
-            cache_parts << Digest::SHA1.hexdigest(@direct_verilog_source_plan[:wrapper_source])
+          if direct_verilog_mode?
+            cache_parts << @direct_verilog_source_plan.fetch(:source_digest)
+            wrapper = @direct_verilog_source_plan[:wrapper_source]
+            cache_parts << Digest::SHA1.hexdigest(wrapper) if wrapper
           end
           Digest::SHA1.hexdigest(cache_parts.join('|'))[0, 12]
         end
-      end
-
-      def source_dependency_paths
-        return direct_verilog_dependency_paths if direct_verilog_mode?
-
-        hdl_source_dependency_paths
       end
 
       def hdl_source_dependency_paths
@@ -1421,10 +1407,6 @@ module RHDL
         staged_verilog = runtime_staged_verilog_entry
         paths << staged_verilog if staged_verilog && File.file?(staged_verilog)
         paths.uniq
-      end
-
-      def direct_verilog_dependency_paths
-        Array(@direct_verilog_source_plan && @direct_verilog_source_plan[:dependency_paths]).select { |path| File.file?(path) }.uniq
       end
 
       def direct_verilog_mode?
@@ -1594,12 +1576,11 @@ module RHDL
         # Check if we need to rebuild
         lib_file = shared_lib_path
         simulator_codegen = File.expand_path('../../../../lib/rhdl/codegen/verilog/sim/verilog_simulator.rb', __dir__)
-        build_inputs = verilog_files || [verilog_file]
-        build_deps = [*build_inputs, wrapper_file, header_file, __FILE__, simulator_codegen, *source_dependency_paths].select do |path|
-          File.exist?(path)
-        end
+        # Direct HDL and its includes are already part of the cache key.
+        build_deps = [wrapper_file, header_file, __FILE__, simulator_codegen]
+        build_deps.push(verilog_file, *hdl_source_dependency_paths) unless direct_verilog_mode?
         needs_build = !File.exist?(lib_file) ||
-                      build_deps.any? { |path| File.mtime(path) > File.mtime(lib_file) }
+                      build_deps.any? { |path| File.exist?(path) && File.mtime(path) > File.mtime(lib_file) }
 
         if needs_build
           log "  Compiling with Verilator..."

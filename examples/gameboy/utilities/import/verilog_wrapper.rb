@@ -1,10 +1,34 @@
 # frozen_string_literal: true
 
+require 'digest'
+
 module RHDL
   module Examples
     module GameBoy
       module Import
         module VerilogWrapper
+          # The staged entry is a list of literal includes. A module can
+          # change without changing the entry, file sizes or timestamps.
+          # Follow only files actually used by this Verilog source.
+          def verilog_inputs(*paths)
+            digest = Digest::SHA256.new
+            files = {}
+            until paths.empty?
+              path = File.expand_path(paths.shift)
+              next if files.key?(path)
+              # Leave optional or missing includes to the HDL preprocessor.
+              next unless File.file?(path)
+
+              files[path] = true
+              source = File.binread(path)
+              digest << path << "\0" << Digest::SHA256.digest(source)
+              source.scan(/^[ \t]*`include[ \t]+"([^"]+)"/) do |name,|
+                paths << File.expand_path(name, File.dirname(path))
+              end
+            end
+            { dependency_paths: files.keys, source_digest: digest.hexdigest }
+          end
+
           def gameboy_wrapper_top_module
             'gameboy'
           end
