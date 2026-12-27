@@ -1,3 +1,4 @@
+import { screenLayout } from '../../sim/services/machine_io';
 import { renderUartTextGrid } from '../lib/uart_text';
 
 function requireFn(name: string, fn: unknown) {
@@ -98,6 +99,7 @@ export function createApple2VisualController({
     if (!runtime.sim) {
       return new Uint8Array(0);
     }
+    if (runtime.sim.readScreen) return runtime.sim.readScreen(offset, length, options.mapped);
     if (typeof runtime.sim.memory_read === 'function') {
       return runtime.sim.memory_read(offset, length, options);
     }
@@ -259,14 +261,7 @@ export function createApple2VisualController({
     }
 
     const textConfig = ioConfig.display?.text || {};
-    const textStart = Number.parseInt(textConfig.start, 10);
-    const width = Math.max(1, Number.parseInt(textConfig.width, 10) || 40);
-    const height = Math.max(1, Number.parseInt(textConfig.height, 10) || 24);
-    const rowStride = Math.max(width, Number.parseInt(textConfig.rowStride, 10) || width);
-    const rowLayout = String(textConfig.rowLayout || (displayMode === 'apple2' ? 'apple2' : 'linear'));
-
-    const dumpStart = Number.isFinite(textStart) ? textStart : 0x0400;
-    const dumpLength = Math.max(width * height, rowStride * height);
+    const { width, height, rowStride, rowLayout, dumpStart, dumpLength } = screenLayout(textConfig, displayMode);
     const dump = readRunnerMemory(dumpStart, dumpLength, { mapped: true });
     if (!dump || dump.length === 0) {
       dom.apple2TextScreen.textContent = 'Runner text page unavailable';

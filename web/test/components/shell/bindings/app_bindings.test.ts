@@ -184,7 +184,7 @@ test('an explicit backend selection survives a runner change', async () => {
   const { teardown, state } = makeBindings(dom, {
     runtime: { instance: {} },
     runner: {
-      getPreset: (id: string) => ({ id, preferredBackend: 'compiler' }),
+      getPreset: (id: string) => ({ id, preferredBackend: 'compiler', arcilatorWasmPath: 'rv.wasm' }),
       updateIrSourceVisibility: () => {},
       ensureBackendInstance: async () => {}
     }

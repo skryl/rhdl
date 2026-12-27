@@ -1,3 +1,4 @@
+import { supportsRunnerBackend } from '../runtime/backend_defs';
 import { initializeTraceCapture } from '../services/trace_control';
 import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
 import { registerSimulationModule } from '../runtime/simulation_worker';
@@ -118,6 +119,9 @@ export function createSimRuntimeController({
     }
 
     const preset = currentRunnerPreset();
+    if (preset && !supportsRunnerBackend(preset, backend)) {
+      throw new Error(backend + ' has no simulator for ' + preset.id + '. Select the interpreter.');
+    }
     let overridePath = '';
 
     if (backend === 'compiler') {

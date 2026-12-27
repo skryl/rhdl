@@ -306,3 +306,25 @@ test('a Game Boy worker packet samples each debugger boundary but presents only 
   assert.equal(calls.filter(name => name === 'refreshStatus').length, 1);
   assert.equal(calls.filter(name => name === 'requestFrame').length, 1);
 });
+
+test('worker batches continue without presentation callbacks and stop exactly at a breakpoint', async () => {
+  const { controller, state, runtime, calls } = createHarness({ stopAt: 23 });
+  let batches = 0;
+  Object.assign(runtime.sim, {
+    async advance({ count }: { count: number }) {
+      assert.equal(count, 10);
+      if (++batches > 3) throw new Error('Clock restarted');
+      const hit = batches === 3 ? { signal: 'debug_pc', value: 0x100n } : undefined;
+      return { cycles_run: hit ? 3 : 10, hit, speaker_toggles: 0 };
+    }
+  });
+  controller.runFrame();
+  controller.runFrame();
+  await new Promise<void>(done => setTimeout(done, 0));
+  assert.equal(state.cycle, 23);
+  assert.equal(state.running, false);
+  assert.equal(batches, 3);
+  assert.equal(calls.filter(call => call === 'requestFrame').length, 1);
+  assert.equal(calls.filter(call => call === 'refreshApple2Screen').length, 1);
+  assert.ok(calls.some(call => call.startsWith('log:Breakpoint hit at cycle 23:')));
+});

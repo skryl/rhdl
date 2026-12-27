@@ -214,7 +214,7 @@ export function bindMemoryBindings({
     apple2.setMemoryDumpStatus(`Selected ${label}: ${file.name} (${file.size} bytes)`);
   });
 
-  listeners.on(dom.memoryWriteBtn, 'click', () => {
+  listeners.on(dom.memoryWriteBtn, 'click', async () => {
     if (!runtime.sim || !apple2.isUiEnabled()) {
       return;
     }
@@ -238,8 +238,12 @@ export function bindMemoryBindings({
       return;
     }
 
+    const target = runtime.sim;
     let ok = false;
-    if (typeof runtime.sim.memory_write_byte === 'function') {
+    if (target.advance) {
+      ok = await target.memory_write_byte(addr, value & 0xff, { mapped: true });
+      if (target !== runtime.sim) return;
+    } else if (typeof runtime.sim.memory_write_byte === 'function') {
       ok = runtime.sim.memory_write_byte(addr, value & 0xff, { mapped: true });
     } else if (typeof runtime.sim.memory_write === 'function') {
       ok = runtime.sim.memory_write(addr, new Uint8Array([value & 0xff]), { mapped: true });

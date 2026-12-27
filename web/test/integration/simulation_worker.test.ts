@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { counterIr } from '../fixtures/counter_ir';
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
 import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
@@ -10,6 +12,8 @@ interface ClockProbe {
   replies: number;
   hold: boolean;
   advances: number;
+  reads: number;
+  machines: string[];
 }
 
 declare global {
@@ -25,7 +29,8 @@ declare global {
 async function observeClocks(page: Page) {
   await page.addInitScript(() => {
     const probe = window.clockProbe = {
-      pageMachines: 0, pageClocks: 0, modules: [] as string[], replies: 0, hold: false, advances: 0
+      pageMachines: 0, pageClocks: 0, modules: [] as string[], replies: 0, hold: false, advances: 0,
+      reads: 0, machines: [] as string[]
     };
     const descriptor = Object.getOwnPropertyDescriptor(WebAssembly.Instance.prototype, 'exports')!;
     Object.defineProperty(WebAssembly.Instance.prototype, 'exports', {
@@ -53,9 +58,14 @@ async function observeClocks(page: Page) {
         window.crashMachine = () => this.dispatchEvent(new ErrorEvent('error', {
           cancelable: true, message: 'injected worker failure'
         }));
-        this.addEventListener('message', () => probe.replies++);
+        this.addEventListener('message', event => {
+          probe.replies++;
+          const metadata = event.data?.result?.metadata;
+          if (metadata) probe.machines.push(metadata.runner);
+        });
       }
       const send = () => Reflect.apply(post, this, [message, ...args]);
+      if (packet?.command?.type === 'read') probe.reads++;
       if (packet?.command?.type === 'advance') {
         probe.advances++;
         if (probe.hold) {
@@ -91,6 +101,10 @@ test('Apple II initializes and clocks its WASM only in a simulation worker', { t
   await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
   await waitForApple2Startup(page);
   await step(page, 127);
+  assert.equal(await page.evaluate(() => window.clockProbe.reads), 0, 'hidden memory view fetched data');
+  await page.click('[data-tab="memoryTab"]');
+  await page.waitForFunction(() => window.clockProbe.reads > 0);
+  await page.click('[data-tab="ioTab"]');
   assert.match(await page.innerText('#backendStatus'), /worker/);
   await page.evaluate(() => {
     window.clockProbe.hold = true;
@@ -165,4 +179,80 @@ test('a blocked worker at startup reports the fallback and still supports steppi
   const probe = await page.evaluate(() => window.clockProbe);
   assert.equal(probe.pageMachines, 1);
   assert.ok(probe.pageClocks > 0);
+});
+
+test('manual IR breaks on the first matching edge and exports that trace from the worker', { timeout: 120000 }, async t => {
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const page = await session.browser.newPage();
+  await observeClocks(page);
+  await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
+  await waitForApple2Startup(page);
+  await page.selectOption('#runnerSelect', 'generic');
+  assert.equal(await page.inputValue('#backendSelect'), 'interpreter');
+  assert.deepEqual(await page.locator('#backendSelect option:enabled').evaluateAll(
+    options => options.map(node => (node as HTMLOptionElement).value)
+  ), ['interpreter']);
+  await page.fill('#irJson', counterIr);
+  await page.click('#loadRunnerBtn');
+  await page.waitForFunction(() => window.clockProbe.modules.length === 2 &&
+    !!document.querySelector('#loadRunnerBtn:enabled') &&
+    document.querySelector('#runnerStatus')?.textContent?.includes('Generic IR Runner'));
+  await page.click('#traceStartBtn');
+  await page.waitForFunction(() => document.querySelector('#traceStatus')?.textContent?.includes('Trace enabled'));
+  await page.fill('#bpSignal', 'q');
+  await page.fill('#bpValue', '3');
+  await page.click('#addBpBtn');
+  await page.fill('#runBatch', '100');
+  await page.click('#runBtn');
+  await page.waitForFunction(() => /^Cycle 3 .*PAUSED/.test(document.querySelector('#simStatus')!.textContent!));
+  assert.match(await page.innerText('#eventLog'), /Breakpoint hit at cycle 3: q=/);
+  const download = page.waitForEvent('download');
+  await page.click('#downloadVcdBtn');
+  const vcd = await readFile(await (await download).path(), 'utf8');
+  const q = vcd.match(/\$var\s+\w+\s+8\s+(\S+)\s+q\b/);
+  assert.ok(q, vcd.slice(0, 600));
+  const values = vcd.split('\n').filter(row => row.startsWith('b') && row.trim().endsWith(' ' + q[1]));
+  assert.match(values.at(-1) || '', /^b0*11\s/);
+  const probe = await page.evaluate(() => window.clockProbe);
+  assert.deepEqual(probe.modules, ['compiler', 'interpreter']);
+  assert.equal(probe.pageClocks, 0);
+});
+
+test('all supported resident presets use their own backend in a worker', { timeout: 360000 }, async t => {
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const page = await session.browser.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await observeClocks(page);
+  await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
+  await waitForApple2Startup(page);
+  const machines: Record<string, string> = {
+    apple2: 'apple2', cpu: 'cpu8bit', mos6502: 'mos6502', riscv: 'riscv', riscv_linux: 'riscv'
+  };
+  let loaded = 1;
+  for (const [runner, kind] of Object.entries(machines)) {
+    await page.selectOption('#runnerSelect', runner);
+    const expected = ['interpreter', 'compiler'];
+    if (kind === 'apple2' || kind === 'riscv') expected.push('arcilator', 'verilator');
+    assert.deepEqual(await page.locator('#backendSelect option:enabled').evaluateAll(
+      options => options.map(node => (node as HTMLOptionElement).value)
+    ), expected, runner);
+    for (const backend of expected) {
+      // Changing the backend also loads the selected design.
+      if (await page.inputValue('#backendSelect') === backend) await page.click('#loadRunnerBtn');
+      else await page.selectOption('#backendSelect', backend);
+      await page.waitForFunction(() => !!document.querySelector('#loadRunnerBtn:enabled'), null, { timeout: 90000 });
+      const label = runner + ' / ' + backend;
+      assert.match(await page.innerText('#backendStatus'), /worker/, label);
+      await step(page, 19);
+      const probe = await page.evaluate(() => window.clockProbe);
+      assert.equal(probe.machines.length, ++loaded, label);
+      assert.equal(probe.modules.at(-1), backend, label);
+      assert.equal(probe.machines.at(-1), kind, label);
+      assert.equal(probe.pageMachines + probe.pageClocks, 0, label);
+      assert.deepEqual(errors, [], label);
+    }
+  }
 });

@@ -480,6 +480,7 @@ export function createControllerRegistry(
     lazy.getShellStateController().setActiveTab(tabId);
     // Refresh on entry even when paused or when trace-follow is disabled.
     if (tabId === 'vcdTab' || tabId === 'editorTab') refreshWatchTable();
+    if (tabId === 'memoryTab') refreshMemoryView();
     if (tabId === 'ioTab' && runtime.sim) {
       refreshApple2Screen();
       refreshApple2Debug();
@@ -713,7 +714,7 @@ export function createControllerRegistry(
   }
 
   function refreshMemoryView() {
-    lazy.getApple2MemoryController().refreshMemoryView();
+    if (state.activeTab === 'memoryTab') void lazy.getApple2MemoryController().refreshMemoryView();
   }
 
   function queueApple2Key(value: unknown) {

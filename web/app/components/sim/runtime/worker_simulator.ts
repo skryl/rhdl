@@ -1,7 +1,7 @@
 import { WorkerChannel } from './worker_channel';
 import type { SimulationSource } from './simulation_worker';
 import type {
-  Advance, MachineCommand, MachineInit, MachineMetadata, MachineResult, Snapshot
+  Advance, MachineCommand, MachineInit, MachineMetadata, MachineResult, Snapshot, UartTail
 } from './machine_protocol';
 
 // Read-only, synchronous inspection of the last accepted hardware boundary.
@@ -13,6 +13,8 @@ export class WorkerSimulator {
   private metadata!: MachineMetadata;
   private latest!: Snapshot;
   private live = '';
+  private uart: UartTail = { length: 0, bytes: new Uint8Array() };
+  private input: number[] = [];
   private stopped = false;
   private resetEpoch = 0;
   get generation() { return this.resetEpoch; }
@@ -26,11 +28,13 @@ export class WorkerSimulator {
   }
 
   private async execute(command: MachineCommand) {
+    if (command.type !== 'input') this.flushInput();
     const reply = await this.channel.request(command);
     if (this.stopped) throw new Error('Simulation worker closed');
     if (command.type === 'reset' || (command.type === 'trace' && command.action === 'clear')) this.live = '';
     if (reply.snapshot) {
       this.latest = reply.snapshot;
+      if (reply.snapshot.uart) this.uart = reply.snapshot.uart;
       this.live += this.latest.trace.vcd;
     }
     return reply;
@@ -55,7 +59,66 @@ export class WorkerSimulator {
     // Invalidate any multipart step immediately, before its outstanding
     // fragment can schedule work behind this reset.
     this.resetEpoch++;
-    await this.execute({ type: 'reset', releaseCycles });
+    await this.io({ type: 'reset', releaseCycles });
+  }
+
+  // Optional UI operations can outlive the runner that requested them.
+  // A rejected request on a closed channel has already been reported or
+  // intentionally cancelled by the user switching machines.
+  private async io(command: MachineCommand): Promise<MachineResult> {
+    try {
+      return await this.execute(command);
+    } catch (error) {
+      if (this.stopped) return {};
+      throw error;
+    }
+  }
+
+  queueInput(byte: number) {
+    this.input.push(byte);
+    // Paste events deliver an entire line in one task. Flush earlier if
+    // another operation needs to see those bytes before the next task.
+    if (this.input.length === 1) queueMicrotask(() => this.flushInput());
+  }
+
+  private flushInput() {
+    if (!this.input.length || this.stopped) return;
+    const bytes = Uint8Array.from(this.input);
+    this.input = [];
+    void this.io({ type: 'input', bytes });
+  }
+
+  readScreen(start: number, length: number, mapped: boolean) {
+    const page = this.latest.screens?.find(region => region.start === start && region.mapped === mapped);
+    return page?.bytes.subarray(0, length) ?? new Uint8Array();
+  }
+
+  mappedSound() { return this.latest.sound; }
+  runner_riscv_uart_tx_len() { return this.uart.length; }
+  runner_riscv_uart_tx_bytes(offset: number, length: number) {
+    const start = offset - (this.uart.length - this.uart.bytes.length);
+    return this.uart.bytes.subarray(Math.max(0, start), Math.max(0, start + length));
+  }
+
+  async memory_read(offset: number, length: number, { mapped = true, addressSpace = 0 } = {}) {
+    const reply = await this.io({ type: 'read', offset, length, mapped, addressSpace });
+    return reply.bytes ?? new Uint8Array();
+  }
+
+  async memory_write_byte(address: number, value: number, { mapped = true } = {}) {
+    return !!(await this.io({ type: 'write', address, value, mapped })).ok;
+  }
+
+  async memory_load(bytes: Uint8Array, offset = 0) {
+    return !!(await this.io({ type: 'load', offset, bytes, rom: false })).ok;
+  }
+
+  async runner_load_rom(bytes: Uint8Array, offset = 0) {
+    return !!(await this.io({ type: 'load', offset, bytes, rom: true })).ok;
+  }
+
+  async runner_set_reset_vector(address: number) {
+    return !!(await this.io({ type: 'resetVector', address })).ok;
   }
 
   get features() { return this.metadata.features; }

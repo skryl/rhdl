@@ -51,9 +51,9 @@ test('getApple2ProgramCounter returns null when unavailable', () => {
   assert.equal(controller.getApple2ProgramCounter(), null);
 });
 
-test('readApple2MappedMemory returns empty without simulator', () => {
+test('readApple2MappedMemory returns empty without simulator', async () => {
   const { controller } = createHarness();
-  const bytes = controller.readApple2MappedMemory(0, 16);
+  const bytes = await controller.readApple2MappedMemory(0, 16);
   assert.equal(bytes.length, 0);
 });
 

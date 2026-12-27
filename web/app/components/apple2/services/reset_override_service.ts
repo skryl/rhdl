@@ -6,6 +6,7 @@ function requireFn(name: string, fn: unknown) {
 
 export function createApple2ResetOverrideService({
   dom,
+  runtime,
   setMemoryFollowPcState,
   getApple2ProgramCounter,
   parsePcLiteral,
@@ -40,6 +41,7 @@ export function createApple2ResetOverrideService({
       return false;
     }
 
+    const target = runtime?.sim;
     const pcBefore = getApple2ProgramCounter();
     const raw = String(dom.memoryResetVector?.value || '').trim();
     let requestedPc = null;
@@ -55,6 +57,7 @@ export function createApple2ResetOverrideService({
       }
 
       const pcStatus = await romResetService.applySnapshotStartPc(requestedPc);
+      if (target !== runtime?.sim) return false;
       if (!pcStatus.applied) {
         const msg = `Could not apply reset vector $${hexWord(requestedPc)} (${pcStatus.reason}).`;
         setMemoryDumpStatus(msg);
@@ -65,7 +68,8 @@ export function createApple2ResetOverrideService({
       setMemoryResetVectorInput(pcStatus.pc);
     }
 
-    const resetInfo = performApple2ResetSequence({ releaseCycles: 0 });
+    const resetInfo = await performApple2ResetSequence({ releaseCycles: 0 });
+    if (target !== runtime?.sim) return false;
     const pcAfter = Number.isFinite(resetInfo?.pcAfter)
       ? (resetInfo.pcAfter & 0xffff)
       : getApple2ProgramCounter();

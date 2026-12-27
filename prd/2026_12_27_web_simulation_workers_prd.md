@@ -50,7 +50,7 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   batch on pause and keep the debugger in sync. Exit when progress is
   visible, a delayed reply cannot stall display events or overwrite a
   newer session, and unsupported workers have an explicit fallback.
-- [ ] 3. Complete live I/O, memory and debugger paths.
+- [x] 3. Complete live I/O, memory and debugger paths.
   **Red** Exercise mapped displays, keyboard input, UART, trace export,
   exact breakpoints, memory windows, edits, reset vectors, snapshots and
   disassembly with asynchronous replies. **Green** Share the worker's
@@ -68,6 +68,31 @@ Related work covers the [Game Boy clock](2026_12_27_gameboy_native_clock_prd.md)
   the CI browser cases. Document ownership, troubleshooting and actual
   test coverage. Exit when the supported presets are exercised in Chromium
   and the CI job includes worker checks.
+
+## Verification record
+
+- An Apple II startup and 127-cycle step originally made one creation
+  and one clock call on the page. The worker check now observes zero
+  for both. It holds a reply through Pause, Reset and a switch to the
+  8-bit CPU. Reset used to allow the remaining fragments of a 15,000-cycle
+  step to run. The following 13-cycle step now stops at 13.
+- Without a display callback the run loop originally stalled at cycle
+  10. The worker advances to a breakpoint at 23 and paints the stopped
+  machine once. The browser verifies a manual counter at cycle 3 and
+  the corresponding final counter value in its downloaded VCD.
+- Worker metadata and page-side WASM probes cover 16 preset and backend
+  pairs. The 8-bit and MOS6502 presets support Interpreter and Compiler.
+  Apple II, RISC-V xv6 and Linux also support Arcilator and Verilator.
+  The manual preset uses the interpreter. Loading a precompiled Apple II
+  binary with arbitrary IR could otherwise silently run Apple II.
+- Application checks caught a missing display, a reset-vector timeout and
+  ineffective memory writes during migration. All now pass, along with
+  RISC-V disassembly, source maps and a complete xv6 boot with a shell
+  command entered via Ghostty. Linux coverage includes loading and stepping.
+- A hidden memory panel used to issue four memory reads through startup
+  and one step. The test now observes zero until the user opens Memory.
+  Memory and disassembly share one read with address wrap. Late asset,
+  file and memory responses are discarded on a machine switch.
 
 ## Acceptance criteria
 

@@ -37,6 +37,7 @@ function samplePathForPreset(preset: Unsafe = null) {
 
 const GENERIC_PRESET = Object.freeze({
   id: 'generic',
+  preferredBackend: 'interpreter',
   label: 'Generic IR Runner',
   sampleLabel: 'CPU (examples/8bit/hdl/cpu)',
   samplePath: './assets/fixtures/cpu/ir/cpu_lib_hdl.json',

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { supportsRunnerBackend } from '../../sim/runtime/backend_defs';
 import { createListenerGroup } from '../../../core/bindings/listener_group';
 
 const TERMINAL_MIN_HEIGHT_PX = 260;
@@ -322,6 +323,11 @@ export function bindCoreBindings({
     const preset = runner.getPreset(dom.runnerSelect.value);
     store.setRunnerPresetState(preset.id);
     const preferred = preset.preferredBackend;
+    const options = dom.backendSelect?.options;
+    if (options) {
+      for (const option of options) option.disabled = !supportsRunnerBackend(preset, option.value);
+      if (!supportsRunnerBackend(preset, dom.backendSelect.value)) backendSelectedByUser = false;
+    }
     if (!backendSelectedByUser && preferred && dom.backendSelect) {
       dom.backendSelect.value = preferred;
       if (dom.backendSelect.value === preferred) {
@@ -354,9 +360,6 @@ export function bindCoreBindings({
         return;
       }
       shell.setActiveTab(tabId);
-      if (tabId === 'memoryTab') {
-        apple2.refreshMemoryView();
-      }
     });
   }
 

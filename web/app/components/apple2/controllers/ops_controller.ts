@@ -134,6 +134,7 @@ export function createApple2OpsController({
 
   const resetOverrideService = createApple2ResetOverrideService({
     dom,
+    runtime,
     setMemoryFollowPcState,
     getApple2ProgramCounter,
     parsePcLiteral,

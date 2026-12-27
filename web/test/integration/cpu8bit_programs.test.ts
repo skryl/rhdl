@@ -8,12 +8,11 @@ import { startBrowserTest } from './browser_test_harness';
 
 async function switchInterpreterBackend(page: Page) {
   await page.selectOption('#backendSelect', 'interpreter');
-  await page.dispatchEvent('#backendSelect', 'change');
   await page.waitForFunction(() => {
     const backend = (document.querySelector('#backendSelect') as HTMLSelectElement)?.value || '';
     const runner = document.querySelector('#runnerStatus')?.textContent || '';
     const sim = document.querySelector('#simStatus')?.textContent || '';
-    return backend === 'interpreter'
+    return !!document.querySelector('#loadRunnerBtn:enabled') && backend === 'interpreter'
       && runner.includes('CPU (examples/8bit/hdl/cpu)')
       && runner.includes('Interpreter')
       && sim.includes('Cycle 0');
@@ -32,7 +31,7 @@ async function loadCpuRunner(page: Page) {
   await page.click('#loadRunnerBtn');
   await page.waitForFunction(() => {
     const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('CPU (examples/8bit/hdl/cpu)');
+    return !!document.querySelector('#loadRunnerBtn:enabled') && text.includes('CPU (examples/8bit/hdl/cpu)');
   }, null, { timeout: 120000 });
   await page.waitForFunction(() => {
     const text = document.querySelector('#simStatus')?.textContent || '';
@@ -96,10 +95,12 @@ test('8bit cpu runner loads software binaries and renders expected screen output
       return text.includes('Cycle 0');
     }, null, { timeout: 30000 });
 
+    await page.click('[data-tab="ioTab"]');
     await page.fill('#stepTicks', '4000');
     await page.click('#stepBtn');
 
     await page.waitForFunction(({ row, col, ch }) => {
+      if (!document.querySelector('#simStatus')?.textContent?.startsWith('Cycle 4000 |')) return false;
       const screenText = document.querySelector('#apple2TextScreen')?.textContent || '';
       const lines = screenText.split('\n');
       if (lines.length <= row) {

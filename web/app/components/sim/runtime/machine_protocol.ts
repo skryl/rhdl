@@ -36,6 +36,7 @@ export interface Advance {
   clock: string | null;
   key?: number;
   breakpoints?: Breakpoint[];
+  interactive?: boolean;
 }
 
 export interface Execution {
@@ -46,7 +47,13 @@ export interface Execution {
   hit?: { signal: string; value: bigint };
 }
 
+export interface UartTail { length: number; bytes: Uint8Array }
+export interface ScreenRegion { start: number; mapped: boolean; bytes: Uint8Array }
+
 export interface Snapshot {
+  screens?: ScreenRegion[];
+  sound?: number;
+  uart?: UartTail;
   signals: Uint32Array;
   trace: { enabled: boolean; changes: number; vcd: string };
 }
@@ -56,10 +63,17 @@ export type MachineCommand =
   | { type: 'reset'; releaseCycles?: number }
   | { type: 'trace'; action: 'start' | 'stop' | 'clear' }
   | { type: 'vcd' }
+  | { type: 'input'; bytes: Uint8Array }
+  | { type: 'read'; offset: number; length: number; mapped: boolean; addressSpace?: number }
+  | { type: 'write'; address: number; value: number; mapped: boolean }
+  | { type: 'load'; offset: number; bytes: Uint8Array; rom: boolean }
+  | { type: 'resetVector'; address: number }
   | Advance;
 
 export interface MachineResult {
   metadata?: MachineMetadata;
+  bytes?: Uint8Array;
+  ok?: boolean;
   vcd?: string;
   snapshot?: Snapshot;
   execution?: Execution;

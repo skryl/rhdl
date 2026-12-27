@@ -101,11 +101,13 @@ export function createApple2SimRuntimeService({
       return false;
     }
 
+    const target = runtime.sim;
     const ok = typeof runtime.sim.memory_load === 'function'
-      ? runtime.sim.memory_load(data, off, { isRom: false })
+      ? await target.memory_load(data, off, { isRom: false })
       : (typeof runtime.sim.runner_load_memory === 'function'
           ? runtime.sim.runner_load_memory(data, off, { isRom: false })
           : false);
+    if (target !== runtime.sim) return false;
     if (!ok) {
       setMemoryDumpStatus('Dump load failed (runner memory API unavailable).');
       return false;
@@ -114,7 +116,9 @@ export function createApple2SimRuntimeService({
     // Raw 8-bit programs start at their load address. Keep a snapshot's
     // explicit PC and never reuse the previous preset's reset vector.
     if (options.rawProgram && runtime.sim.runner_kind?.() === 'cpu8bit') {
-      if (!runtime.sim.runner_set_reset_vector?.(off)) {
+      const ready = await target.runner_set_reset_vector?.(off);
+      if (target !== runtime.sim) return false;
+      if (!ready) {
         setMemoryDumpStatus('Unable to set the 8-bit program start address.');
         return false;
       }
@@ -128,6 +132,7 @@ export function createApple2SimRuntimeService({
       await performApple2ResetSequence({ releaseCycles: resetReleaseCycles });
     }
 
+    if (target !== runtime.sim) return false;
     refreshApple2UiState();
 
     const label = options.label || 'memory dump';

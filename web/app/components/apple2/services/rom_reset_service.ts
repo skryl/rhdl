@@ -35,6 +35,7 @@ export function createApple2RomResetService({
       return state.apple2.baseRomBytes;
     }
 
+    const target = runtime.sim;
     const preset = currentRunnerPreset();
     const romPath = preset?.romPath || `${fixtureRoot}/memory/appleiigo.rom`;
 
@@ -44,7 +45,7 @@ export function createApple2RomResetService({
         return null;
       }
       const romBytes = new Uint8Array(await romResp.arrayBuffer());
-      if (romBytes.length === 0) {
+      if (target !== runtime.sim || romBytes.length === 0) {
         return null;
       }
       state.apple2.baseRomBytes = new Uint8Array(romBytes);
@@ -62,6 +63,7 @@ export function createApple2RomResetService({
     if (!runtime.sim || !isApple2UiEnabled()) {
       return { applied: false, pc, reason: 'runner inactive' };
     }
+    const target = runtime.sim;
     const hasSetResetVector = typeof runtime.sim.runner_set_reset_vector === 'function';
     const hasLoadRom = typeof runtime.sim.runner_load_rom === 'function';
     if (!hasSetResetVector && !hasLoadRom) {
@@ -72,7 +74,8 @@ export function createApple2RomResetService({
     }
 
     if (hasSetResetVector) {
-      const ok = runtime.sim.runner_set_reset_vector(pc);
+      const ok = await target.runner_set_reset_vector(pc);
+      if (target !== runtime.sim) return { applied: false, pc, reason: 'runner changed' };
       if (ok) {
         return { applied: true, pc, reason: 'ok' };
       }
@@ -83,12 +86,12 @@ export function createApple2RomResetService({
     }
 
     const baseRom = await ensureBaseRomBytes();
-    if (!(baseRom instanceof Uint8Array) || baseRom.length === 0) {
+    if (target !== runtime.sim || !(baseRom instanceof Uint8Array) || baseRom.length === 0) {
       return { applied: false, pc, reason: 'rom unavailable' };
     }
 
     const patchedRom = patchApple2ResetVector(baseRom, pc);
-    const ok = runtime.sim.runner_load_rom(patchedRom);
+    const ok = await target.runner_load_rom(patchedRom);
     return { applied: !!ok, pc, reason: ok ? 'ok' : 'rom load failed' };
   }
 

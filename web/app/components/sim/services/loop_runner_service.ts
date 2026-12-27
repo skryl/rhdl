@@ -1,3 +1,4 @@
+import { writeMappedKey } from './machine_io';
 import type { WorkerSimulator } from '../runtime/worker_simulator';
 import type { ClockSample } from '../../gameboy/lib/clock';
 import { gameBoySlice } from '../../gameboy/lib/controls';
@@ -122,6 +123,7 @@ export function createSimLoopRunnerService({
     if (!Number.isFinite(addr) || addr < 0) {
       return null;
     }
+    if (runtime.sim.mappedSound) return runtime.sim.mappedSound();
     if (typeof runtime.sim.memory_read_byte !== 'function') {
       return null;
     }
@@ -190,6 +192,11 @@ export function createSimLoopRunnerService({
       return;
     }
 
+    if (runtime.sim?.queueInput && (keyboardCfg.mode === 'uart' || keyboardCfg.mode === 'memory_mapped')) {
+      runtime.sim.queueInput(normalized);
+      refreshStatus();
+      return;
+    }
     if (keyboardCfg.mode === 'uart' && typeof runtime.sim?.runner_riscv_uart_receive_bytes === 'function') {
       runtime.sim.runner_riscv_uart_receive_bytes(new Uint8Array([normalized & 0xFF]));
       refreshStatus();
@@ -197,20 +204,8 @@ export function createSimLoopRunnerService({
     }
 
     if (keyboardCfg.mode === 'memory_mapped' && typeof runtime.sim?.memory_write_byte === 'function') {
-      const dataAddr = Number.parseInt(keyboardCfg.dataAddr, 10);
-      if (Number.isFinite(dataAddr) && dataAddr >= 0) {
-        runtime.sim.memory_write_byte(dataAddr & 0xFFFF, normalized, { mapped: true });
-      }
-
-      const strobeAddr = Number.parseInt(keyboardCfg.strobeAddr, 10);
-      if (Number.isFinite(strobeAddr) && strobeAddr >= 0) {
-        const strobeValue = Number.parseInt(keyboardCfg.strobeValue, 10);
-        runtime.sim.memory_write_byte(strobeAddr & 0xFFFF, Number.isFinite(strobeValue) ? (strobeValue & 0xFF) : 1, { mapped: true });
-        const clearValue = Number.parseInt(keyboardCfg.strobeClearValue, 10);
-        if (Number.isFinite(clearValue)) {
-          runtime.sim.memory_write_byte(strobeAddr & 0xFFFF, clearValue & 0xFF, { mapped: true });
-        }
-      }
+      writeMappedKey((addr, value) => runtime.sim.memory_write_byte(addr, value, { mapped: true }),
+        keyboardCfg, normalized);
       refreshStatus();
       return;
     }
@@ -283,13 +278,14 @@ export function createSimLoopRunnerService({
   }
 
   let stepping = false;
-  let runningWorker: WorkerSimulator | undefined;
+  let runningWorker: { sim: WorkerSimulator; pending: Promise<unknown> } | undefined;
+  let paintPending: WorkerSimulator | undefined;
 
   async function advanceWorker(sim: WorkerSimulator, count: number, continuous: boolean) {
     const generation = sim.generation;
     const queue = state.apple2.keyQueue;
     const result = await sim.advance({
-      count, clock: selectedClock(), key: queue[0],
+      count, clock: selectedClock(), key: queue[0], interactive: continuous,
       breakpoints: continuous ? state.breakpoints : undefined
     });
     if (runtime.sim !== sim || sim.generation !== generation) return;
@@ -298,31 +294,54 @@ export function createSimLoopRunnerService({
     return result;
   }
 
+  // The worker clock is independent of the display refresh rate. A slow
+  // paint can coalesce screen updates, never clock edges or trace data.
+  function requestWorkerPaint(sim: WorkerSimulator, uiEvery: number) {
+    if (paintPending === sim) return;
+    paintPending = sim;
+    requestFrame(() => {
+      if (paintPending !== sim) return;
+      paintPending = undefined;
+      if (runtime.sim !== sim || !state.running) return;
+      if (finishBatch(null, 0, uiEvery, false, true)) {
+        lastStatus = nowMs();
+        refreshStatus();
+      }
+    });
+  }
+
   async function runWorkerFrame(sim: WorkerSimulator, batch: number, uiEvery: number) {
     // Pause followed immediately by Run must not create two clock loops.
-    if (runningWorker === sim) return;
+    if (runningWorker?.sim === sim) return;
     if (globalThis.document?.hidden) {
       scheduleRunFrame(runtime, requestFrame, runFrame);
       return;
     }
-    runningWorker = sim;
+    const pending = advanceWorker(sim, batch, true);
+    runningWorker = { sim, pending };
     try {
-      const result = await advanceWorker(sim, batch, true);
+      const result = await pending;
       if (!result || runtime.sim !== sim) return;
       const hit = result.hit;
       if (hit) {
         setRunningState(false);
         log(`Breakpoint hit at cycle ${state.cycle}: ${hit.signal}=${formatValue(hit.value, 64)}`);
       }
-      finishBatch(hit, result.cycles_run, uiEvery, false, false);
+      if (!state.running) {
+        finishBatch(hit, result.cycles_run, uiEvery, false, false);
+        return;
+      }
+      setUiCyclesPendingState(state.uiCyclesPending + result.cycles_run);
+      requestWorkerPaint(sim, uiEvery);
     } catch (err) {
       if (runtime.sim !== sim) return;
       setRunningState(false);
       log('Run error: ' + (err instanceof Error ? err.message : String(err)));
       refreshStatus();
     } finally {
-      if (runningWorker === sim) runningWorker = undefined;
+      if (runningWorker?.pending === pending) runningWorker = undefined;
     }
+    if (state.running && runtime.sim === sim) runFrame();
   }
 
   async function stepSimulation() {
@@ -347,7 +366,11 @@ export function createSimLoopRunnerService({
     stepping = true;
     try {
       if (sim.advance) {
-        if (ticks > 4096) for (const control of controls) control.disabled = true;
+        for (const control of controls) control.disabled = true;
+        const epoch = sim.generation;
+        // A batch queued before Pause may have consumed the pending key.
+        if (runningWorker && runningWorker.sim === sim) await runningWorker.pending;
+        if (sim !== runtime.sim || sim.generation !== epoch || state.running) return;
         for (let remaining = ticks; remaining > 0;) {
           const result = await advanceWorker(sim, Math.min(4096, remaining), false);
           if (!result || runtime.sim !== sim || state.running) return;
