@@ -512,8 +512,8 @@ begin
   end
 
   # Force compact dot output for parallel runs, independent of .rspec defaults.
-  def run_parallel_rspec(args)
-    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --exclude-pattern '#{SuiteLoaders::PATTERN.source}' --test-options '--format progress' #{args}"
+  def run_parallel_rspec(args, test_options: '--format progress')
+    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --exclude-pattern '#{SuiteLoaders::PATTERN.source}' --test-options '#{test_options}' #{args}"
   end
 
   desc "Run specs in parallel by scope (all, lib, hdl, ao486, gameboy, mos6502, apple2, riscv, sparc64)"
@@ -548,10 +548,22 @@ begin
       run_parallel_rspec("-n #{count} #{SPEC_PATHS[:all]}")
     end
 
-    desc "Prepare parallel test database (record test file runtimes)"
+    desc "Run the specs and record test file runtimes for pspec:balanced"
     task :prepare do
+      require 'tmpdir'
       FileUtils.mkdir_p('tmp')
-      run_parallel_rspec("--record-runtime #{SPEC_PATHS[:all]}")
+      Dir.mktmpdir('pspec-', 'tmp') do |dir|
+        # Each RSpec worker opens its own formatter output in truncate mode.
+        # Publish the combined timings only after every worker succeeds.
+        options = "--format progress --require parallel_tests/rspec/runtime_logger " \
+                  "--format ParallelTests::RSpec::RuntimeLogger --out #{dir}/worker-$TEST_ENV_NUMBER.log"
+        run_parallel_rspec("--group-by filesize #{SPEC_PATHS[:all]}", test_options: options)
+        timings = Dir.glob("#{dir}/worker-*.log").sort.map { |file| File.read(file) }.join
+        abort 'No parallel spec timings were recorded' if timings.empty?
+
+        File.write("#{dir}/timings.log", timings)
+        File.rename("#{dir}/timings.log", 'tmp/parallel_runtime_rspec.log')
+      end
     end
 
     desc "Run tests with runtime-based grouping for better balance"

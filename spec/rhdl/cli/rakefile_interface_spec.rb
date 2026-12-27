@@ -115,6 +115,51 @@ RSpec.describe 'Rakefile interface' do
     end
   end
 
+  describe 'parallel spec tasks' do
+    it 'records both workers and reuses their timings for a balanced run', timeout: 45 do
+      require 'open3'
+      require 'tmpdir'
+
+      Dir.mktmpdir('rhdl-pspec') do |dir|
+        FileUtils.mkdir_p(File.join(dir, 'spec'))
+        %w[first second].each do |name|
+          File.write(File.join(dir, 'spec', "#{name}_spec.rb"), <<~RUBY)
+            RSpec.describe '#{name}' do
+              it 'records the worker' do
+                File.open('#{name}.txt', 'a') { |file| file.puts ENV.fetch('TEST_ENV_NUMBER') }
+              end
+            end
+          RUBY
+        end
+
+        # Run the real parallel_tests executable in a disposable project. Do
+        # not inherit the outer worker's options or its RSpec output files.
+        env = { 'PARALLEL_TEST_PROCESSORS' => '2', 'SPEC_OPTS' => nil, 'TEST_ENV_NUMBER' => nil,
+                'PARALLEL_PID_FILE' => nil, 'PARALLEL_TEST_GROUPS' => nil }
+        script = <<~'RUBY'
+          load 'Rakefile'
+          Dir.chdir(ARGV.fetch(0)) do
+            Rake::Task['pspec:prepare'].invoke
+            FileUtils.cp('tmp/parallel_runtime_rspec.log', 'recorded.log')
+            Rake::Task['pspec:balanced'].invoke
+          end
+        RUBY
+        output, status = Open3.capture2e(env, RbConfig.ruby, '-rrake', '-e', script, dir,
+                                         chdir: File.expand_path('../../..', __dir__))
+        expect(status).to be_success, output
+
+        recorded = File.read(File.join(dir, 'recorded.log'))
+        expect(File.read(File.join(dir, 'tmp', 'parallel_runtime_rspec.log'))).to eq(recorded)
+        timings = recorded.lines.map { |line| line.strip.split(':') }
+        expect(timings.map(&:first)).to contain_exactly('spec/first_spec.rb', 'spec/second_spec.rb')
+        expect(timings.map { |_, time| Float(time) }).to all(be_positive)
+        workers = %w[first second].map { |name| File.readlines(File.join(dir, "#{name}.txt"), chomp: true) }
+        expect(workers).to all(have_attributes(size: 2))
+        workers.transpose.each { |ids| expect(ids.uniq.size).to eq(2) }
+      end
+    end
+  end
+
   describe 'spec:bench tasks' do
     it 'spec:bench scope all invokes BenchmarkTask with type: :tests for all specs' do
       task_instance = instance_double(RHDL::CLI::Tasks::BenchmarkTask)

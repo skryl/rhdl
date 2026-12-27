@@ -658,6 +658,14 @@ drifting from their inputs. Check content hashes as well as actual simulation.
   rejects the `--record-runtime` option used by `pspec:prepare`.
   Exercise both preparation and balanced execution on a small suite,
   then repeat the full opt-in run with per-file timings.
+  The two-worker check now records both files and reuses their timings.
+  All 85 Rake interface tests passed. A separate failing preparation
+  retained the previous timing file.
+- [ ] Check sequential selection with the shared expression cache.
+  An isolated clocked case and a priority chain rejected the extra cache
+  argument when generating MLIR. The Ruby evaluator also rejected both
+  expression types. Exercise grouped labels, overlapping conditions,
+  nested selection and a missing default in Ruby and verified MLIR.
 
 - [x] Check runner startup and the complete browser suite. After the
   terminal test caught an enabled button with no handler, the startup
