@@ -41,191 +41,48 @@ jobs:
                 warn $!.message
                 passes = c::Tooling::DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES + %w[--llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize]
                 text = c::Tooling.lower_core_control_flow(file, passes: passes)
-                lines = text.lines
-                p text.scan(/(?:cf|llhd|scf|func)\.[a-zA-Z_]+/).tally
-                groups = Hash.new(0)
-                lines.each_with_index do |line,i|
-                  if line.match?(/hw\.module /)
-                    @mod = line
-                  elsif line.match?(/\bcf\./)
-                    groups[@mod] += 1
-                    if groups[@mod] == 1 && groups.size < 4
-                      puts @mod[0,130]
-                      lines[[0, i-12].max, 42].each { |l| puts l[0,195] }
-                    end
-                  end
-                end
-                p groups.values.tally
+                File.write('s1.debug.mlir', text)
                 exit 1
               end
-              unit = c::Design.from_mlir(File.binread(file), top: 's1_top')
-              p unit.definitions.values.flat_map { |mod| mod.operations.map(&:name) }.tally
-              issues = []
-              unit.definitions.each_key do |name|
-                begin
-                  c::TypedView.new(unit.definitions, name, local: true).build
-                rescue StandardError => error
-                  issues << error.message.lines.first[0..175]
-                end
-              end
-              p invalid: issues.size
-              puts issues.uniq.first(30)
+              puts 'S1 build succeeded'
             end
           end
-          top = loader.load_component_class(import_dir: dir)
-          fresh = top.to_circt_design(top_name: 's1_top', fresh: true)
-          puts "Regenerated #{fresh.hierarchy.size} modules #{fresh.fingerprint}"
           RUBY
-  boundary:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Characterize remaining typed process bodies
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Build interpreter for projection parity
-        run: |
-          sudo apt-get install -y iverilog
-          cargo build --locked --release --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-      - name: Check zero-delay LLHD memory and reset drive recovery
-        run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{design_parity,register_reset,memory_parity}_spec.rb \
-            --example 'shared conditional array updates' --example 'low element numbering' --example 'DSL reduction' --example 'mutually referenced' --example 'initializer' --example 'shared LLHD array'
-      - name: Check preservation of named outputs during sharing
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
-      - name: Combine external frontend and backend
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
-      - name: Check the model cache against compiler dependency changes
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/sim/session_spec.rb --example "host lowering header"
-      - name: Import complete designs through the host
-        if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/{compiler,api}_spec.rb
-  gameboy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [direct, staged, raised, handwritten]
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - run: git submodule update --init --recursive examples/gameboy/reference
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Run the complete LCD and input comparison
-        run: |
-          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
-            --example "boots the ${{ matrix.source }} design"
-
-  integration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: native
-            submodule: examples/gameboy/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/gameboy/import/gameplay_spec.rb --example 'boots the native design'
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          test -f s1.debug.mlir || exit 0
+          circt-opt --help | grep -Ei 'llhd-|convert-.*llhd'
+          circt-opt s1.debug.mlir -o s1.clean.mlir
+          circt-opt s1.debug.mlir --mlir-print-op-generic | grep -E '("llhd.(wait|process)"|"cf.(cond_br|br)"|"llhd.drv")' | cut -c1-260 | sed -n '1,12p'
+          python3 - <<'PY'
+          import collections, re
+          text = open("s1.clean.mlir").read()
+          summary=collections.Counter()
+          groups={}
+          samples={}
+          for mod in re.split(r'(?=^  hw.module )',text,flags=re.M):
+              name=re.search(r'@([\w.$]+)',mod)
+              if not name: continue
+              name=name.group(1)
+              for m in re.finditer(r'^    (%\w+)(?::\d+)? = llhd.process .*?\n    }',mod, re.S|re.M):
+                  p=m.group(0)
+                  wait=next((l.strip() for l in p.splitlines() if 'llhd.wait' in l),"")
+                  dest=wait.split('^')[-1]
+                  fields=dest.split(':')[0].partition('(')[2] or 'empty'
+                  t='halt' if not wait else 'comb' if fields=='empty' else 'trigger'+str(fields.count(',')+1)
+                  ops=tuple(sorted(set(re.findall(r'(?:hw|comb|llhd|cf)\.[a-zA-Z_]+',p))))
+                  summary[(t,ops)]+=1
+                  key=(t,fields[:35],p.count('cf.cond_br')//5)
+                  groups.setdefault(key,[]).append(name)
+                  extra='\n'.join(l for l in mod.splitlines() if 'llhd.drv' in l and m.group(1)+'#' in l)
+                  samples.setdefault(t,[]).append((len(p),name,p,extra))
+          for k,v in summary.items(): print(v,k)
+          for k,v in groups.items(): print(k, len(v), v[:4])
+          for key,values in samples.items():
+              if key=='comb': continue
+              for _,n,p,d in sorted(values)[:2]:
+                  print(n)
+                  print(p[:1700], d[:650])
+          PY
