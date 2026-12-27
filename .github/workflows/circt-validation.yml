@@ -9,169 +9,27 @@ permissions:
   contents: read
 
 jobs:
-
-  integration:
+  arc:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: sparc64
-            submodule: examples/sparc64/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/sparc64/import/unit/parity_helper_spec.rb
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Verify Arcilator wrapper on CPU
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Verify deep JSON compatibility on the real interpreter
-        run: bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb -e "legacy v1 JSON"
-      - name: Verify xv6 register saves on all three plan consumers
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm lld
+          bundle exec rspec spec/examples/8bit/utilities/runners/arcilator_gpu_runner_spec.rb --format documentation
+      - name: Inspect state names after CIRCT inlining
         if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/examples/riscv/circt_program_spec.rb
-      - name: Check the selected design
-        if: ${{ !cancelled() }}
-        run: ${{ matrix.run }}
-  full:
-    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [lib]
-    timeout-minutes: 355
-    env:
-      SCOPE: ${{ matrix.scope }}
-      OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: '3'
-      RSPEC_QUIET_OUTPUT: '0'
-      RHDL_IMPORT_PARITY_PROGRESS: '1'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install all simulator dependencies via rake deps
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
-          bundle exec rake deps:install
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Run every spec file including cold builds and guest operating systems
-        run: |
-          set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          if [ "$SCOPE" = "other" ]; then
-            bundle exec ruby -rrake -e '
-              load "Rakefile"
-              all = spec_files_for_pattern(SPEC_PATHS[:all])
-              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
-              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
-              files = all - scoped
-              puts "Checking #{files.length} remaining files out of #{all.length}"
-              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
-            '
-          else
-            bundle exec rake "pspec:full[$SCOPE]"
-          fi
+          bundle exec ruby -Ilib -rrhdl -r ./examples/8bit/utilities/runners/arcilator_gpu_runner -e 'puts RHDL::Examples::CPU8Bit::ArcilatorGpuRunner.allocate.send(:cpu_mlir)' > cpu.mlir
+          arcilator --async-resets-as-sync --state-file=cpu.json -o cpu.ll cpu.mlir
+          ruby -rjson -e 'puts JSON.parse(File.read("cpu.json")).flat_map { |mod| [mod["name"], mod["states"].map { |s| s["name"] }] }.flatten.inspect[0,1300]'

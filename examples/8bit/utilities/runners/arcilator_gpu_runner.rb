@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
-require 'fileutils'
 require 'fiddle'
 require 'json'
 require 'open3'
 require 'rbconfig'
 require 'shellwords'
 require 'rhdl/codegen'
+require 'rhdl/sim/model'
 require 'rhdl/codegen/circt/tooling'
 require_relative '../../hdl/cpu/cpu'
 
@@ -110,10 +110,9 @@ module RHDL
 
         def initialize
           @backend = :arcilator_gpu
-          @gpu_info = self.class.ensure_available!
-          @gpu_option_tokens = @gpu_info[:gpu_option_tokens]
-          build_simulation
-          load_library
+          options = self.class.ensure_available!.fetch(:gpu_option_tokens)
+          model = build_model(cpu_design, backend: @backend, options: options, cache: BUILD_DIR)
+          load_library(model)
           reset
         end
 
@@ -218,51 +217,68 @@ module RHDL
           self.class.command_available?(tool)
         end
 
-        def cpu_mlir
-          # Flatten the verified design before ARC lowering. The control unit
-          # feeds the decoder through registers on this hierarchy boundary.
-          flat = RHDL::HDL::CPU::CPU.to_flat_circt_nodes(top_name: 'cpu8bit')
-          mlir = RHDL::Codegen::CIRCT::MLIR.generate(flat)
-          RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
-          mlir
+        def cpu_design
+          RHDL::HDL::CPU::CPU.to_circt_design(top_name: 'cpu8bit').executable!
         end
 
-        def build_simulation
-          mlir = cpu_mlir
-          key = Digest::SHA256.hexdigest([mlir, File.binread(__FILE__), *@gpu_option_tokens].join("\0"))
-          @build_dir = File.join(BUILD_DIR, key)
-          FileUtils.mkdir_p(@build_dir)
-          File.open(File.join(@build_dir, 'compile.lock'), 'w') do |lock|
-            lock.flock(File::LOCK_EX)
-            return if File.file?(shared_lib_path)
+        def cpu_mlir(design = cpu_design)
+          # The control unit feeds the decoder through registered outputs.
+          # Inline state on the ARC copy while retaining the original hierarchy.
+          tool = RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
+          pipeline = RHDL::Codegen::CIRCT::Tooling::DEFAULT_ARC_FLATTEN_PIPELINE
+          text, error, status = Open3.capture3(tool, "--pass-pipeline=#{pipeline}", stdin_data: design.runtime_mlir)
+          raise LoadError, "CPU ARC flatten failed: #{error}" unless status.success?
 
-            mlir_file = File.join(@build_dir, 'cpu8bit_hw.mlir')
-            ll_file = File.join(@build_dir, 'cpu8bit_arcgpu.ll')
-            state_file = File.join(@build_dir, 'cpu8bit_state.json')
-            obj_file = File.join(@build_dir, 'cpu8bit_arcgpu.o')
-            wrapper_file = File.join(@build_dir, 'cpu8bit_arcgpu_wrapper.cpp')
+          RHDL::Codegen::CIRCT::Design.from_mlir(text, top: design.top_name).runtime_mlir
+        end
 
-            File.write(mlir_file, mlir)
-            compile_with_arcilator(mlir_file, ll_file, state_file, obj_file)
+        def build_model(design, backend:, options:, cache:)
+          arc = RHDL::Codegen::CIRCT::Verifier.require_tool!('arcilator')
+          tools = {
+            adapter: Digest::SHA256.file(__FILE__).hexdigest,
+            arcilator: self.class.command_output([arc, '--version']).strip,
+            compiler: self.class.command_output([object_compiler, '--version']).lines.first.to_s.strip,
+            linker: self.class.command_output([linker, '--version']).lines.first.to_s.strip
+          }
+          flags = ARC_FLAGS + options
+          RHDL::Sim::Model.build(
+            design, backend: backend, file: "libcpu8bit_arcgpu_sim.#{RbConfig::CONFIG.fetch('DLEXT')}",
+            cache: cache, tools: tools, flags: flags, passes: RHDL::Codegen::CIRCT::Tooling::DEFAULT_ARC_FLATTEN_PIPELINE,
+            split: RHDL::Codegen::CIRCT::Tooling::DEFAULT_ARCILATOR_SPLIT_FUNCS_THRESHOLD
+          ) do |output, work|
+            mlir_file = File.join(work, 'cpu8bit_hw.mlir')
+            ll_file = File.join(work, 'cpu8bit_arcgpu.ll')
+            state_file = File.join(work, 'cpu8bit_state.json')
+            obj_file = File.join(work, 'cpu8bit_arcgpu.o')
+            wrapper_file = File.join(work, 'cpu8bit_arcgpu_wrapper.cpp')
+            File.write(mlir_file, cpu_mlir(design))
+            compile_with_arcilator(mlir_file, ll_file, state_file, obj_file, flags)
             write_wrapper(wrapper_file, state_file)
-            link_shared_library(wrapper_file, obj_file, "#{shared_lib_path}.tmp")
-            File.rename("#{shared_lib_path}.tmp", shared_lib_path)
+            link_shared_library(wrapper_file, obj_file, output)
           end
         end
 
-        def compile_with_arcilator(mlir_file, ll_file, state_file, obj_file)
-          log_file = File.join(@build_dir, 'cpu8bit_arcilator_gpu.log')
+        def object_compiler
+          command_available?('clang') ? 'clang' : 'llc'
+        end
+
+        def linker
+          %w[clang++ g++ c++].find { |compiler| command_available?(compiler) } || 'c++'
+        end
+
+        def compile_with_arcilator(mlir_file, ll_file, state_file, obj_file, flags)
+          log_file = File.join(File.dirname(mlir_file), 'cpu8bit_arcilator_gpu.log')
           File.delete(log_file) if File.exist?(log_file)
 
           arcilator_cmd = RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
             mlir_path: mlir_file,
             state_file: state_file,
             out_path: ll_file,
-            extra_args: ARC_FLAGS + @gpu_option_tokens
+            extra_args: flags
           )
           run_or_raise(arcilator_cmd, 'arcilator ArcToGPU lowering', log_file)
 
-          if command_available?('clang')
+          if object_compiler == 'clang'
             compile_object_with_clang(ll_file: ll_file, obj_file: obj_file, log_file: log_file)
             return
           end
@@ -311,21 +327,14 @@ module RHDL
         end
 
         def link_shared_library(wrapper_file, obj_file, output_file)
-          cxx = if command_available?('clang++')
-            'clang++'
-          elsif command_available?('g++')
-            'g++'
-          else
-            'c++'
-          end
-
-          cmd = [cxx, '-shared', '-fPIC', '-O2', '-o', output_file, wrapper_file, obj_file]
-          run_or_raise(cmd, 'C++ link', File.join(@build_dir, 'cpu8bit_arcilator_gpu.log'))
+          cmd = [linker, '-shared', '-fPIC', '-O2', '-o', output_file, wrapper_file, obj_file]
+          run_or_raise(cmd, 'C++ link', File.join(File.dirname(wrapper_file), 'cpu8bit_arcilator_gpu.log'))
         end
 
         def write_wrapper(path, state_path)
           state = JSON.parse(File.read(state_path))
-          mod = state[0]
+          mod = state.find { |entry| entry['name'] == 'cpu8bit' }
+          raise LoadError, 'Missing cpu8bit state in Arcilator output' unless mod
           states = mod.fetch('states', [])
 
           offsets = {}
@@ -402,7 +411,7 @@ module RHDL
 
             static inline unsigned int run_cycles_internal(SimContext* ctx, unsigned int n) {
               for (unsigned int i = 0; i < n; ++i) {
-                if (get_bit(ctx->state, OFF_HALTED)) {
+                if (get_bit(ctx->state, OFF_HALTED) && !get_bit(ctx->state, OFF_RST)) {
                   return i;
                 }
 
@@ -410,7 +419,7 @@ module RHDL
                 #{mod.fetch('name')}_eval(ctx->state);
 
                 uint16_t addr = get_u16(ctx->state, OFF_MEM_ADDR) & 0xFFFF;
-                if (get_bit(ctx->state, OFF_MEM_WRITE_EN)) {
+                if (!get_bit(ctx->state, OFF_RST) && get_bit(ctx->state, OFF_MEM_WRITE_EN)) {
                   ctx->memory[addr] = get_u8(ctx->state, OFF_MEM_DATA_OUT);
                 }
                 set_u8(ctx->state, OFF_MEM_DATA_IN, ctx->memory[addr]);
@@ -510,8 +519,8 @@ module RHDL
           end
         end
 
-        def load_library
-          @lib = Fiddle::Handle.new(shared_lib_path, Fiddle::RTLD_LAZY)
+        def load_library(model)
+          @lib = Fiddle::Handle.new(model.verify!.path, Fiddle::RTLD_LAZY)
           @fn_sim_create = Fiddle::Function.new(@lib['sim_create'], [], Fiddle::TYPE_VOIDP)
           @fn_sim_destroy = Fiddle::Function.new(@lib['sim_destroy'], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOID)
           @fn_sim_eval = Fiddle::Function.new(@lib['sim_eval'], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOID)
@@ -545,17 +554,6 @@ module RHDL
 
         def self.finalizer(destroy_fn, ctx)
           proc { destroy_fn.call(ctx) if ctx && !ctx.to_i.zero? }
-        end
-
-        def shared_lib_path
-          ext = if RbConfig::CONFIG['host_os'] =~ /darwin/
-            '.dylib'
-          elsif RbConfig::CONFIG['host_os'] =~ /mswin|mingw/
-            '.dll'
-          else
-            '.so'
-          end
-          File.join(@build_dir, "libcpu8bit_arcgpu_sim#{ext}")
         end
 
         def normalize_payload(data)

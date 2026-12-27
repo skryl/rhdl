@@ -5,6 +5,8 @@ require_relative '../../../../../examples/8bit/utilities/runners/arcilator_gpu_r
 
 RSpec.describe RHDL::Examples::CPU8Bit::ArcilatorGpuRunner do
   it 'exports one verified HW module for the GPU lowering stage' do
+    expect(RHDL::Codegen::CIRCT::Flatten).not_to receive(:to_flat_module)
+    expect(RHDL::HDL::CPU::CPU).not_to receive(:to_flat_circt_nodes)
     text = described_class.allocate.send(:cpu_mlir)
     expect(text.scan(/hw\.module @cpu8bit\(/).size).to eq(1)
     expect(text).not_to include('hw.instance', 'firrtl.')
@@ -28,6 +30,35 @@ RSpec.describe RHDL::Examples::CPU8Bit::ArcilatorGpuRunner do
       expect(status.success?).to be(true), log
       runner.send(:write_wrapper, wrapper, state)
       expect(File.read(wrapper)).to include('cpu8bit_eval')
+    end
+  end
+
+  it 'executes and reopens the wrapper on stock Arcilator, including a reset after halt', timeout: 120 do
+    skip 'arcilator and an LLVM compiler are required' unless HdlToolchain.which('arcilator') &&
+      (HdlToolchain.which('clang') || HdlToolchain.which('llc'))
+
+    Dir.mktmpdir('cpu8bit-arc') do |dir|
+      runner = described_class.allocate
+      design = runner.send(:cpu_design)
+      build = -> { runner.send(:build_model, design, backend: :arcilator, options: [], cache: dir) }
+      expect(runner).to receive(:compile_with_arcilator).once.and_call_original
+      model = build.call
+      expect(build.call.model_id).to eq(model.model_id)
+      expect(model.manifest.fetch('mlir_sha256')).to eq(Digest::SHA256.hexdigest(design.mlir))
+
+      runner.send(:load_library, model)
+      runner.reset
+      # LDI 0x55, STA 0x40, HLT
+      expect(runner.runner_load_memory([0xa0, 0x55, 0x21, 0x40, 0xf0])).to be(true)
+      runner.runner_run_cycles(300)
+      expect(runner.peek('halted')).to eq(1)
+      expect(runner.peek('acc_out')).to eq(0x55)
+      expect(runner.peek('pc_out')).to eq(4)
+      expect(runner.runner_read_memory(0x40, 1)).to eq([0x55])
+      runner.reset
+      expect(runner.peek('halted')).to eq(0)
+      expect(runner.peek('pc_out')).to eq(0)
+      expect(runner.runner_read_memory(0x40, 1)).to eq([0x55])
     end
   end
 
