@@ -1,6 +1,6 @@
 # Make verified CIRCT MLIR the compiler boundary
 
-**Status** Proposed 2026-12-27
+**Status** In progress 2026-12-27
 
 **Branch** `codex/circt-mlir-core`
 

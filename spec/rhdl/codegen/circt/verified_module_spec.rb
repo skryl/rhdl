@@ -1,0 +1,52 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'rhdl'
+
+RSpec.describe 'Verified CIRCT module boundary' do
+  let(:circt) { RHDL::Codegen::CIRCT }
+  let(:register) do
+    <<~MLIR
+      hw.module @Reg8(in %clock : !seq.clock, in %d : i8, out q : i8) {
+        %r = seq.compreg %d, %clock : i8 loc("counter.sv":7:3)
+        hw.output %r : i8
+      }
+    MLIR
+  end
+
+  it 'keeps typed clocks and operation origins across text and bytecode without raising Ruby' do
+    expect(circt::Import).not_to receive(:from_mlir)
+    design = circt::Design.from_mlir(register)
+    expect(design.bytecode).to be_frozen
+    expect(design.bytecode).to start_with("ML\xefR".b)
+    [design, circt::Design.from_mlir(design.bytecode)].each do |unit|
+      expect(unit.top.name).to eq('Reg8')
+      expect(unit.top.ports.map { |p| [p.name.to_s, p.width] }).to eq([['clock', 1], ['d', 8], ['q', 8]])
+      expect(unit.interface.map(&:type)).to eq(%w[!seq.clock i8 i8])
+      reg = unit.operations.find { |op| op.name == 'seq.compreg' }
+      expect(reg.location).to include('"counter.sv":7:3')
+      expect(unit.operations).to be_frozen
+      expect(unit.bytecode).to eq(design.bytecode)
+    end
+  end
+
+  it 'keeps an explicit conversion on a one-bit physical clock' do
+    mlir = register.sub('!seq.clock', 'i1').sub('%r =', "%clk = seq.to_clock %clock\n  %r =").sub('%d, %clock', '%d, %clk')
+    unit = circt::Design.from_mlir(mlir)
+    expect(unit.interface.first.type).to eq('i1')
+    expect(unit.operations.map(&:name)).to include('seq.to_clock', 'seq.compreg')
+  end
+
+  it 'resolves roots once and binds model identities to the selected hierarchy' do
+    mlir = register + register.gsub('Reg8', 'Other')
+    expect { circt::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /top.*Other.*Reg8/i)
+    expect { circt::Design.from_mlir(mlir, top: 'Missing') }.to raise_error(ArgumentError, /Missing/)
+    a, b, again = %w[Reg8 Other Reg8].map { |name| circt::Design.from_mlir(mlir, top: name) }
+    expect(a.fingerprint).to eq(b.fingerprint)
+    expect(a.model_key(:interpreter)).not_to eq(b.model_key(:interpreter))
+    expect(a.model_key(:interpreter)).to eq(again.model_key(:interpreter))
+    expect(a.model_key(:interpreter)).not_to eq(a.model_key(:jit))
+    expect(a.bytecode).to eq(b.bytecode)
+    expect(a.mlir).to eq(mlir)
+  end
+end
