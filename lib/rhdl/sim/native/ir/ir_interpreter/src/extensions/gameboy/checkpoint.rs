@@ -1,6 +1,6 @@
 // The interpreter keeps each memory in its own array. Its states are
 // private to this backend and cannot be loaded as compiler checkpoints.
-const MAGIC: &[u8; 4] = b"GBI\x01";
+const MAGIC: &[u8; 4] = b"GBI\x02";
 include!("../../../../common/gameboy_core_checkpoint.rs");
 
 fn checked_ram_len(core: &CoreSimulator) -> Option<usize> {

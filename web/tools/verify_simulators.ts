@@ -283,7 +283,8 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
   assert.deepEqual(buffer, continued);
   // Reject bad magic, LCD coordinates, bank, reset width or pixel shades
   // before mutating the board. The first pin follows the 20-byte header.
-  for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [23, 0x80], [before.length - 1, 4]]) {
+  const pinByte = backend === 'compiler' || backend === 'interpreter' ? 20 : 23;
+  for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [pinByte, 0x80], [before.length - 1, 4]]) {
     const invalid = before.slice();
     invalid[offset] = value;
     assert.throws(() => restoreState(sim, invalid), /checkpoint/);
