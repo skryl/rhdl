@@ -11,6 +11,7 @@
  * Run automatically by Electrobun via the `scripts.preBuild` config hook.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, cpSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -22,7 +23,7 @@ const webDir = resolve(desktopDir, "..");
 const distDir = resolve(webDir, "dist");
 const destDir = resolve(desktopDir, "src", "simulator");
 // Use the checked-in stamp. The copy in dist/ could itself be stale.
-const { outputs } = JSON.parse(readFileSync(resolve(webDir, "assets/pkg/.web_build_stamp"), "utf8"));
+const { inputs, outputs } = JSON.parse(readFileSync(resolve(webDir, "assets/pkg/.web_build_stamp"), "utf8"));
 
 const requiredDistPaths = [
   "index.html",
@@ -37,15 +38,20 @@ const requiredDistPaths = [
   "assets/pkg/ghostty-vt.wasm",
   "assets/pkg/__vite-browser-external-2447137e.js",
   "assets/fixtures/apple2/ir/apple2.json",
+  "assets/fixtures/apple2/ir/apple2.rhdp",
   "assets/fixtures/cpu/ir/cpu_lib_hdl.json",
+  "assets/fixtures/cpu/ir/cpu_lib_hdl.rhdp",
   "assets/fixtures/mos6502/ir/mos6502.json",
+  "assets/fixtures/mos6502/ir/mos6502.rhdp",
   "assets/fixtures/gameboy/ir/gameboy.json",
+  "assets/fixtures/gameboy/ir/gameboy.rhdp",
   "assets/fixtures/gameboy/roms/dmg_boot.bin",
   "assets/fixtures/gameboy/roms/pop.gb",
   "assets/fixtures/gameboy/roms/pop.checkpoints",
   "assets/fixtures/gameboy/roms/pop.arcilator.checkpoints",
   "assets/fixtures/gameboy/roms/pop.verilator.checkpoints",
   "assets/fixtures/riscv/ir/riscv.json",
+  "assets/fixtures/riscv/ir/riscv.rhdp",
   "assets/fixtures/riscv/software/bin/linux_bootstrap.bin",
 ];
 
@@ -70,6 +76,11 @@ const hasRequiredDist = (): boolean => {
     }
   }
 
+  for (const path of requiredDistPaths.filter(path => path.endsWith(".rhdp"))) {
+    const digest = createHash("sha256").update(readFileSync(resolve(distDir, path))).digest("hex");
+    const runner = path.split("/")[2];
+    if (inputs["design/" + runner] !== digest) return false;
+  }
   const bundleFiles = readdirSync(distDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name);

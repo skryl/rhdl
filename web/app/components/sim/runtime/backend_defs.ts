@@ -63,9 +63,12 @@ export function getBackendDef(id: Unsafe) {
 // The default precompiled binaries contain Apple II. They cannot run an
 // unrelated IR simply because it exposes similar ports or a matching ABI.
 export function supportsRunnerBackend(preset: Record<string, unknown>, backend: string): boolean {
+  if (preset.simulators && typeof preset.simulators === 'object') {
+    return Object.hasOwn(preset.simulators, backend);
+  }
   if (backend === 'interpreter') return true;
   if (preset.usesManualIr) return false;
-  if (preset.id === 'apple2') return true;
+  if (preset.id === 'apple2') return ['arcilator', 'verilator', 'compiler'].includes(backend);
   const path = preset[backend + 'WasmPath'];
   return typeof path === 'string' && path.trim().length > 0;
 }

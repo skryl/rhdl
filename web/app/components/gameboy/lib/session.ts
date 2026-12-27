@@ -1,3 +1,4 @@
+import { boundPlan } from '../../sim/runtime/execution_plan';
 import type { Advance } from '../../sim/runtime/machine_protocol';
 import { GameBoyDebugger } from './debugger';
 import type { WasmIrSimulator } from '../../sim/runtime/wasm_ir_simulator';
@@ -105,6 +106,7 @@ export class GameBoySession {
       return await candidate.powerOn();
     } catch (err) {
       if (!candidate || candidate === this.preparing) {
+        if (boundPlan(this.sim.instance)) throw err;
         this.workerFailed(err instanceof Error ? err : new Error(String(err)));
       }
     } finally {

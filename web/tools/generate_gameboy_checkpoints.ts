@@ -9,6 +9,7 @@ import {
   captureState, checkScene, packCheckpoints, restoreState, scenes, type GameBoyCheckpoint
 } from '../app/components/gameboy/lib/checkpoints';
 import { createWasmImportObject } from '../app/components/sim/controllers/runtime_controller';
+import { validatePlan } from '../app/components/sim/runtime/execution_plan';
 import { WasmIrSimulator } from '../app/components/sim/runtime/wasm_ir_simulator';
 
 const web = join(import.meta.dir, '..');
@@ -20,11 +21,13 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 assert.equal(digest(boot), '6f07f7c177f1ec528aa6f0965a4b363cf87dd9f70ac61f15acd87164009c9061', 'dmg_boot.bin');
 assert.equal(digest(cartridge), 'f0e857de436c5d2abaf56be408b9fe9c2845652227e413e00d5995d19c6be39b', 'pop.gb');
 const ir = readFileSync(join(fixtures, 'ir/gameboy.json'), 'utf8');
+const plan = readFileSync(join(fixtures, 'ir/gameboy.rhdp'));
+validatePlan(plan, JSON.parse(ir).rhdl_model);
 const backend = process.argv[2] ?? 'verilator';
 assert(['compiler', 'arcilator', 'verilator'].includes(backend), 'Choose compiler, arcilator or verilator');
 const binary = backend === 'compiler' ? 'ir_compiler_gameboy' : `gameboy_${backend}`;
 const module = new WebAssembly.Module(readFileSync(join(web, `assets/pkg/${binary}.wasm`)));
-const newBoard = () => new WasmIrSimulator(new WebAssembly.Instance(module, createWasmImportObject()), ir, backend);
+const newBoard = () => new WasmIrSimulator(new WebAssembly.Instance(module, createWasmImportObject()), ir, backend, 14, plan);
 const sim = newBoard();
 const replay = newBoard();
 let dots = 0;

@@ -1,3 +1,4 @@
+import { verifyDigest } from '../runtime/execution_plan';
 import { supportsRunnerBackend } from '../runtime/backend_defs';
 import { initializeTraceCapture } from '../services/trace_control';
 import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
@@ -122,6 +123,10 @@ export function createSimRuntimeController({
     if (preset && !supportsRunnerBackend(preset, backend)) {
       throw new Error(backend + ' has no simulator for ' + preset.id + '. Select the interpreter.');
     }
+    const binding = preset?.simulators?.[backend];
+    if (binding) {
+      return { ...def, wasmPath: binding.path, sha256: binding.sha256 };
+    }
     let overridePath = '';
 
     if (backend === 'compiler') {
@@ -154,7 +159,7 @@ export function createSimRuntimeController({
         const response = await fetchImpl(url);
         if (isUsableResponse(response)) {
           try {
-            if (typeof webAssemblyApi.instantiateStreaming === 'function') {
+            if (!def.sha256 && typeof webAssemblyApi.instantiateStreaming === 'function') {
               try {
                 const streamResponse = typeof response.clone === 'function' ? response.clone() : response;
                 const result = await webAssemblyApi.instantiateStreaming(streamResponse, importObject);
@@ -165,6 +170,7 @@ export function createSimRuntimeController({
             }
 
             const bytes = await response.arrayBuffer();
+            if (def.sha256) verifyDigest(new Uint8Array(bytes), def.sha256, 'Simulator WASM');
             const result = await webAssemblyApi.instantiate(bytes, importObject);
             return registerSimulationModule(result);
           } catch (err: unknown) {
@@ -193,7 +199,7 @@ export function createSimRuntimeController({
       runtime.backendInstances = new Map();
     }
     const def = resolveBackendDef(backend);
-    const instanceKey = `${backend}::${def.wasmPath}`;
+    const instanceKey = `${backend}::${def.wasmPath}` + (def.sha256 ? '::' + def.sha256 : '');
     if (runtime.backendInstances.has(instanceKey)) {
       runtime.instance = runtime.backendInstances.get(instanceKey);
       return runtime.instance;

@@ -6,10 +6,10 @@
 // wall-clock timing as JSON on stdout.
 //
 // Usage:
-//   bun run web/bench/apple2_wasm_bench.ts <wasm_path> <rom_path> <ram_path> <cycles> [ir_json_path]
+//   bun run web/bench/apple2_wasm_bench.ts <wasm_path> <rom_path> <ram_path> <cycles> [plan_path]
 //
-// The optional ir_json_path is required for the ir_compiler backend
-// (which needs the IR JSON passed to sim_create).  Arcilator ignores it.
+// The optional plan_path is required for the ir_compiler backend
+// (which needs the RHDP plan passed to sim_create).  Arcilator ignores it.
 
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -108,7 +108,7 @@ async function instantiateWasm(wasmBytes) {
 
 // --------------- main ---------------
 
-const [wasmPath, romPath, ramPath, cyclesStr, irJsonPath] = process.argv.slice(2);
+const [wasmPath, romPath, ramPath, cyclesStr, planPath] = process.argv.slice(2);
 if (!wasmPath || !romPath || !ramPath || !cyclesStr) {
   process.stderr.write(
     'Usage: bun run apple2_wasm_bench.ts <wasm> <rom> <ram> <cycles> [ir_json]\n'
@@ -121,25 +121,24 @@ const cycles = parseInt(cyclesStr, 10);
 const wasmBytes  = readFileSync(wasmPath);
 const romData    = readFileSync(romPath);
 const ramData    = readFileSync(ramPath);
-const irJson     = irJsonPath ? readFileSync(irJsonPath, 'utf-8') : '';
+const model = planPath ? readFileSync(planPath) : new Uint8Array();
 
 const t0 = performance.now();
 const instance = await instantiateWasm(wasmBytes);
 const e = instance.exports;
 const loadMs = performance.now() - t0;
 
-// Prepare IR JSON in WASM memory (compiler needs it; arcilator ignores it)
+// Prepare RHDP plan in WASM memory (compiler needs it; arcilator ignores it)
 const enc = new TextEncoder();
-const jsonBytes = enc.encode(irJson);
-const jsonPtr   = alloc(e, jsonBytes.length || 1);
-if (jsonBytes.length > 0) writeBytes(e, jsonBytes, jsonPtr);
+const modelPtr   = alloc(e, model.length || 1);
+if (model.length > 0) writeBytes(e, model, modelPtr);
 
 const errPtr = alloc(e, 4);
 new Uint32Array(e.memory.buffer, errPtr, 1)[0] = 0;
 
 // Create sim context.  sub_cycles = 14 for Apple II.
 const t1 = performance.now();
-const ctx = n(e.sim_create(jsonPtr, jsonBytes.length, 14, errPtr));
+const ctx = n(e.sim_create(modelPtr, model.length, 14, errPtr));
 if (!ctx) {
   const errWord = new Uint32Array(e.memory.buffer, errPtr, 1)[0];
   let msg = 'sim_create failed';
@@ -153,7 +152,7 @@ if (!ctx) {
   process.stderr.write(`ERROR: ${msg}\n`);
   process.exit(1);
 }
-dealloc(e, jsonPtr, jsonBytes.length || 1);
+dealloc(e, modelPtr, model.length || 1);
 dealloc(e, errPtr, 4);
 
 const initMs = performance.now() - t1;

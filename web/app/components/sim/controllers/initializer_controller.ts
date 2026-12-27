@@ -1,3 +1,4 @@
+import { bindPlan, readExecutionPlan } from '../runtime/execution_plan';
 import { WorkerSimulator } from '../runtime/worker_simulator';
 import {
   resolveInitializationContext,
@@ -206,11 +207,18 @@ export function createSimInitializerController({
       // Always re-resolve backend instance so runner-specific compiler wasm paths
       // (e.g. mos6502/gameboy/cpu8bit) are honored when switching presets.
       const backend = state.backend;
+      const binding = preset.simulators?.[backend];
+      if (binding && typeof document !== 'undefined' && typeof Worker === 'undefined') {
+        throw new Error('Web Workers are required to run this simulator.');
+      }
+      const plan = await readExecutionPlan(simMeta.ir ?? {}, binding, fetchImpl);
+      if (!isCurrent()) return false;
       const selectedInstance = await ensureBackendInstance(backend);
       if (shouldYieldToUi) {
         await waitForUiPaint();
       }
       if (!isCurrent()) return false;
+      bindPlan(selectedInstance ?? runtime.instance, plan);
       dom.gameboyPanel?.sync(null, false, false);
       const useWorker = !gameBoy && typeof document !== 'undefined';
       const traceEnabled = resolveTraceEnabledOnLoad(preset);
@@ -265,6 +273,7 @@ export function createSimInitializerController({
           if (!isCurrent()) return false;
           opening?.destroy();
           opening = undefined;
+          if (binding) throw error;
           metadata = undefined;
           runtime.workerFallback = true;
           log('Simulation worker unavailable at startup. Using the main thread. ' +

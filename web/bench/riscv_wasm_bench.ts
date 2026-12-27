@@ -2,11 +2,11 @@
 // Headless RISC-V WASM benchmark harness.
 //
 // Supports:
-// 1) Rust AOT compiler backend (WasmIrSimulator ABI, requires IR JSON arg)
-// 2) Arcilator backend (lightweight sim_* ABI, no IR JSON)
+// 1) Rust AOT compiler backend (WasmIrSimulator ABI, requires RHDP plan arg)
+// 2) Arcilator backend (lightweight sim_* ABI, no RHDP plan)
 //
 // Usage:
-//   bun run web/bench/riscv_wasm_bench.ts <wasm_path> <kernel_path> <fs_path> <cycles> [ir_json_path]
+//   bun run web/bench/riscv_wasm_bench.ts <wasm_path> <kernel_path> <fs_path> <cycles> [plan_path]
 
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -168,17 +168,15 @@ function readPcByNameArcilator(e, ctx, name) {
   }
 }
 
-async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
-  const enc = new TextEncoder();
-  const jsonBytes = enc.encode(irJson || '');
-  const jsonPtr = alloc(e, jsonBytes.length || 1);
-  if (jsonBytes.length > 0) writeBytes(e, jsonBytes, jsonPtr);
+async function runCompilerBackend(e, kernelData, fsData, cycles, model) {
+  const modelPtr = alloc(e, model.length || 1);
+  if (model.length > 0) writeBytes(e, model, modelPtr);
 
   const errPtr = alloc(e, 4);
   new Uint32Array(e.memory.buffer, errPtr, 1)[0] = 0;
 
   const tInit = performance.now();
-  const ctx = n(e.sim_create(jsonPtr, jsonBytes.length, 1, errPtr));
+  const ctx = n(e.sim_create(modelPtr, model.length, 1, errPtr));
   if (!ctx) {
     const errWord = new Uint32Array(e.memory.buffer, errPtr, 1)[0];
     let msg = 'sim_create failed';
@@ -188,7 +186,7 @@ async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
     }
     throw new Error(msg);
   }
-  dealloc(e, jsonPtr, jsonBytes.length || 1);
+  dealloc(e, modelPtr, model.length || 1);
   dealloc(e, errPtr, 4);
 
   const patchedKernel = new Uint8Array(kernelData);
@@ -286,7 +284,7 @@ async function runArcilatorBackend(e, kernelData, fsData, cycles) {
   };
 }
 
-const [wasmPath, kernelPath, fsPath, cyclesStr, irJsonPath] = process.argv.slice(2);
+const [wasmPath, kernelPath, fsPath, cyclesStr, planPath] = process.argv.slice(2);
 if (!wasmPath || !kernelPath || !fsPath || !cyclesStr) {
   process.stderr.write(
     'Usage: bun run riscv_wasm_bench.ts <wasm> <kernel> <fs> <cycles> [ir_json]\n'
@@ -303,15 +301,15 @@ if (!Number.isFinite(cycles) || cycles <= 0) {
 const wasmBytes = readFileSync(wasmPath);
 const kernelData = new Uint8Array(readFileSync(kernelPath));
 const fsData = new Uint8Array(readFileSync(fsPath));
-const irJson = irJsonPath ? readFileSync(irJsonPath, 'utf-8') : '';
+const model = planPath ? readFileSync(planPath) : new Uint8Array();
 
 const tLoad = performance.now();
 const instance = await instantiateWasm(wasmBytes);
 const loadMs = performance.now() - tLoad;
 const e = instance.exports;
 
-const result = (irJsonPath && typeof e.sim_get_caps === 'function')
-  ? await runCompilerBackend(e, kernelData, fsData, cycles, irJson)
+const result = (planPath && typeof e.sim_get_caps === 'function')
+  ? await runCompilerBackend(e, kernelData, fsData, cycles, model)
   : await runArcilatorBackend(e, kernelData, fsData, cycles);
 
 result.wasm_path = wasmPath;

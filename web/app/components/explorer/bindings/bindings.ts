@@ -1,3 +1,4 @@
+import { describeLocalPlan } from '../../sim/runtime/execution_plan';
 import { createListenerGroup } from '../../../core/bindings/listener_group';
 
 interface BindingsDom {
@@ -122,7 +123,14 @@ export function bindComponentBindings({
       return;
     }
 
-    dom.irJson.value = await file.text();
+    try {
+      dom.irJson.value = /\.rhdp$/i.test(file.name)
+        ? describeLocalPlan(new Uint8Array(await file.arrayBuffer()))
+        : await file.text();
+    } catch (error) {
+      log('Failed to load model. ' + (error instanceof Error ? error.message : String(error)));
+      return;
+    }
     components.clearSourceOverride();
     components.resetExplorerState();
     log(`Loaded IR file: ${file.name}`);
