@@ -10,7 +10,13 @@ RSpec.describe 'CIRCT combinational feedback', timeout: 30 do
 
   def simulate(mlir, inputs)
     design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
-    sim = RHDL::Sim::Native::IR::Simulator.new(design.runtime_json, backend: :interpreter)
+    from_plan = trace_feedback(design, inputs)
+    expect(trace_feedback(design.runtime_json, inputs)).to eq(from_plan)
+    from_plan
+  end
+
+  def trace_feedback(payload, inputs)
+    sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
     inputs.map do |a, b|
       sim.poke('a', a)
       sim.poke('b', b)

@@ -52,6 +52,11 @@ module RHDL
           declare_ports
           @mod.operations.each { |op| declare_firmem(op) if op.name == 'seq.firmem' }
           @mod.operations.each { |op| declare(op) }
+          # Graph regions allow forward references. Start at the observed
+          # outputs so that a mux hold retains the final value of the bus,
+          # including reset priority and later partial assignments.
+          output = @mod.operations.find { |op| op.name == 'hw.output' }
+          output&.operands&.each { |id| value(id) }
           @mod.operations.each do |op|
             case op.name
             when *REGISTERS
