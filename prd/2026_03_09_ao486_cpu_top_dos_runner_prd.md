@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress - 2026-03-09
+In Progress, updated 2026-12-27
 
 ## Verification on the CIRCT branch
 
@@ -12,21 +12,106 @@ interpreter or late rewrite of DOS's INT 2Ah vector is required. The
 normal `--bios --dos` option selects MS-DOS 6.22. The alternate
 `fdboot.img` selects FreeDOS and needs a key at its boot menu.
 
-The integration suite boots DOS 6.22, checks for a stable command prompt
-and sends `VER`. A terminal check using `--speed 937 --debug` verified
+All three MS-DOS 6.22 integration runs reached a stable command prompt,
+accepted `VER` and returned the guest version. A terminal check using
+`--speed 937 --debug` verified
 that all three runners restore the terminal and cursor and show the
 debug panel below the display. The CLI checks are in
 `spec/rhdl/cli/ao486_spec.rb`. The board and guest checks are in
 `spec/examples/ao486/integration`.
+
+The longer FreeDOS run completed 202.1 million cycles on Arcilator
+and Verilator. Both runs accepted the boot-menu selection and `VER`
+and produced identical final screens. At this checkpoint the native
+run from regenerated MLIR had matched all 900 samples through 90
+million cycles, including the boot-menu choice at 71.6 million.
+Native FreeDOS shell and command verification remained in progress.
+
+### CPU and guest boundary
+
+All three modes run the imported `ao486` CPU with an external memory,
+device and interrupt model. They use the existing BIOS setup helpers,
+including the POST fast path and boot services, and the checked-in
+floppy images. This covers a CPU-top environment. It does not test the
+full `system.v` peripheral implementation or an unmodified PC BIOS.
+The slow DOS 6.22 checks require the guest's installed INT 2Ah vector
+to remain at `000F:40D2` and exercise keyboard input through `VER`.
+
+| CLI mode | CPU input |
+| --- | --- |
+| `arcilator` | Normalized MLIR from the strict tree import |
+| `verilator` | Verilog exported by firtool from the normalized import |
+| `ir --sim compile` | Normalized MLIR raised to Ruby components and elaborated with `fresh: true`, then canonicalized and compiled natively |
+
+The fresh native FreeDOS run verified its compiler input before executing.
+The optimized MLIR contained 55 modules in 1,195,073 bytes with SHA-256
+`5109555cce8790eebb5bbe4c568008d8fd20af9bd8b5f7b525243acdca1b936e`.
+It retained the asynchronous reset controls in the five `altdpram` variants
+and in `altsyncram`. A second fresh export after the explicit top-selection
+fix reproduced the same bytes.
+
+### Portable memory model
+
+Ubuntu 24.04 CI reproduced a source parity failure with Verilator 5.020.
+That compiler and Icarus Verilog both rejected the slice directly on
+`apply_byteena_a(...)` in `examples/common/memories/altsyncram.v`. The
+read path now keeps the whole merged word in `q_a_word` and selects the
+low `width_a` bits at the output. This preserves the upper bytes that
+a wider port B can read after the write.
+
+The new Icarus example exercises 16-bit A and 32-bit B. It checks the
+forwarded A value and the old B value before each clock edge, then
+checks both outputs after the edge. Separate runs exercised all 40 byte
+masks across 16/16, 16/32, 32/16 and 32/32 widths. Verilator 5.020 and
+5.032 both linted all four combinations without width warnings.
+The memory and system parity command below passed all four examples
+on both versions. A fresh CPU import using the corrected model reproduced
+all three boot simulator inputs byte for byte, including the 1,386,337-byte
+normalized MLIR, 982,906-byte Verilog and optimized 55-module MLIR.
+
+```bash
+bundle exec rspec spec/examples/ao486/import/shared_memory_primitives_spec.rb spec/examples/ao486/import/parity_spec.rb
+```
+
+### Repeating the MS-DOS 6.22 checks
+
+Build the native extensions and follow the [CIRCT setup](../docs/circt.md#install-the-compiler).
+Run these commands one at a time from the repository root. With no
+cycle or speed limit, the CLI prints the guest display after the same
+prompt persists over two chunks. Press Ctrl+C after `A:\>` appears to
+stop the continuing simulation. The opt-in specs also send keyboard
+input and verify the guest's version string.
+
+```bash
+bundle exec exe/rhdl examples ao486 --bios --dos --mode ir --sim compile --headless
+bundle exec exe/rhdl examples ao486 --bios --dos --mode verilator --headless
+bundle exec exe/rhdl examples ao486 --bios --dos --mode arcilator --headless
+bundle exec rspec spec/rhdl/cli/ao486_spec.rb spec/rhdl/cli/tasks/ao486_task_spec.rb spec/examples/ao486/integration/display_adapter_spec.rb
+INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/ao486/integration
+```
+
+On December 27 the CLI parser, task and display adapter suites passed
+all 35 examples. The task tests distinguish a stable prompt from the
+brief prompt visible while AUTOEXEC is still running.
+
+The three unbounded headless commands all exited with status zero on
+Ctrl+C. Each printed the same 897 bytes over 12 lines, with no stderr.
+The SHA-256 of stdout was
+`94bfb257b434c88f848648c08a867e5e1544037db360c6d3ca8c2be799980a1b`.
+An initial external matcher counted a bare `A:\>` line left by AUTOEXEC
+as a second prompt. Checking the saved screens confirmed one boot
+banner and a single active `A:\>_` cursor on the final line.
 
 ### Repeating the long FreeDOS check
 
 Save the example in `/tmp/check-freedos.rb` and run it from the repository
 root with `bundle exec ruby -Ilib -I. /tmp/check-freedos.rb ir > ir.trace`.
 Repeat with `verilog` and `circt`, changing the trace filename each time.
-Allow several hours per backend. Each row records 100,000 CPU cycles.
-The date and time supplied by the BIOS depend on the host, so compare
-the executed addresses, interrupt state and guest output across runs.
+Allow several hours per backend. Each row samples the executed address,
+exception state, prompt detection, last two guest lines and timer once
+per 100,000 CPU cycles. The BIOS reads the host's UTC time when creating
+the machine. Validate the guest's clock setting against that window
+before comparing elapsed ticks.
 
 ```ruby
 require 'rhdl'
@@ -39,17 +124,33 @@ klass = { 'ir' => cpu::IrRunner, 'verilog' => cpu::VerilatorRunner,
           'circt' => cpu::ArcilatorRunner }.fetch(mode)
 options = { headless: true }
 options[:backend] = :compiler if mode == 'ir'
+started = Time.now.to_i
+first_sample = nil
+ticks_per_day = 1_573_040
+origin = 0
 runner = klass.new(**options)
 begin
   runner.load_bios
   runner.load_dos(path: File.expand_path('examples/ao486/software/bin/fdboot.img'))
   1.upto(2_021) do |n|
     state = runner.run(cycles: 100_000)
+    first_sample ||= Time.now.to_i
     text = runner.render_display
     cs = runner.sim.peek('trace_cs_cache')
     base = ((cs >> 16) & 0xff_ffff) | ((cs >> 32) & 0xff00_0000)
+    ticks = runner.read_bytes(0x046c, 4, mapped: false).pack('C*').unpack1('V')
+    if n == 289
+      seeded = (started..first_sample).any? do |time|
+        # The CMOS model maps exactly midnight to one second past midnight.
+        [time % 86_400, 1].max * ticks_per_day / 86_400 == ticks
+      end
+      raise "unexpected BIOS timer #{ticks}" unless seeded
+      warn "#{mode} BIOS timer at 28.9M cycles = #{ticks}"
+      origin = ticks
+    end
     p [n * 100_000, base, runner.sim.peek('trace_wr_eip'), state[:exception_vector],
-       state[:exception_eip], state[:shell_prompt_detected], text.strip.lines.last(2).map(&:strip)]
+       state[:exception_eip], state[:shell_prompt_detected], text.strip.lines.last(2).map(&:strip),
+       (ticks - origin) % ticks_per_day]
     case n
     when 716
       raise 'FreeDOS menu missing' unless text.include?('Menu [012345]')
@@ -69,11 +170,47 @@ ensure
 end
 ```
 
+The guest reaches its boot menu at the 71,600,000-cycle checkpoint.
+Selecting option 3 starts a clean boot. The check sends `VER` at
+198,600,000 cycles and requires the second FreeCom banner and a new
+prompt by 202,100,000 cycles. Check all three exit statuses before
+comparing the 2,021 trace rows and the final text-mode displays.
+
+```bash
+test "$(wc -l < ir.trace)" -eq 2021
+cmp ir.trace verilog.trace
+cmp ir.trace circt.trace
+cmp freedos-ir.screen freedos-verilog.screen
+cmp freedos-ir.screen freedos-circt.screen
+```
+
+### FreeDOS timer observations
+
+The BIOS data area stores a little-endian 32-bit tick counter at
+`0x046c`. All three runs read 439 at 28.8 million cycles and reported
+INT 1Ah. At 28.9 million cycles the counter reflected the machine's
+UTC initialization time. The HDL bridge uses `seed_cmos_datetime!`
+and the Rust model uses `default_cmos`. INT 1Ah can read the resulting
+clock and set the BIOS tick count.
+
+| Backend | 28.8M ticks | 28.9M ticks | 29.0M ticks | Inferred UTC seed |
+| --- | ---: | ---: | ---: | --- |
+| Arcilator | 439 | 544,155 | 544,157 | Dec 26, 08:18:08 |
+| Verilator | 439 | 800,302 | 800,304 | Dec 26, 12:12:37 |
+| Native compiler | 439 | 163,567 | 163,569 | Dec 27, 02:29:44 |
+
+Each clock setting corresponds to exactly one second between that
+process's launch and first CPU sample, using 1,573,040 ticks per day.
+The absolute counts differ after initialization. The check keeps the
+raw counts through 28.8M, verifies the clock setting at 28.9M and
+compares each subsequent count relative to that setting.
+
 ## Context
 
-AO486 currently has CPU-top import and parity flows, but it does not yet have a runnable CPU-top environment that can boot a DOS image through the normal `rhdl examples ao486` CLI surface.
+When this work began, AO486 had CPU-top import and parity flows. A
+runnable environment for DOS through `rhdl examples ao486` was missing.
 
-The requested direction is explicitly CPU-top, not `system.v`. That means the runner must provide the external environment that the `ao486` core expects:
+The CPU-top runner supplies the external environment expected by `ao486`.
 
 1. main memory with BIOS ROM windows populated
 2. Avalon memory-bus servicing
@@ -81,18 +218,22 @@ The requested direction is explicitly CPU-top, not `system.v`. That means the ru
 4. interrupt handshake
 5. the minimum device set required to boot DOS to a text-mode shell
 
-The CLI shape should also change so that `rhdl examples ao486` defaults to running AO486, while `import` remains an explicit subcommand. The user also wants the normal run loop controls used by the RISC-V binary, especially:
+`rhdl examples ao486` runs the CPU by default. The `import` subcommand
+remains explicit. The run loop exposes the same controls as the RISC-V
+binary.
 
 1. `--speed`
 2. `-d` / `--debug`
 3. headless and backend selection controls
 
-The software artifacts must already live under `examples/ao486/software`:
+The BIOS and floppy images are checked into `examples/ao486/software`.
+The runner reads them directly without downloading or modifying them.
+The two boot checks use these floppy images.
 
-1. BIOS ROMs in `examples/ao486/software/rom`
-2. DOS floppy image in `examples/ao486/software/bin`
-
-`--bios` and `--dos` must simply load those files. They should not perform downloads or copies at runtime.
+| Guest | Image | SHA-256 |
+| --- | --- | --- |
+| MS-DOS 6.22 | `bin/msdos622_boot.img` | `f9c1a93c69237b92ddb37e9d96ed843f07961b052fdd7d646b0da43539b66e83` |
+| FreeDOS | `bin/fdboot.img` | `3efe3d976da9cdd1df03c00fdd1640f117ef52adc1fd248a2d816aaeeae730ce` |
 
 ## Goals
 
@@ -148,11 +289,14 @@ The software artifacts must already live under `examples/ao486/software`:
 
 1. Update the AO486 CLI dispatcher so that no-subcommand invocation enters run mode.
 2. Preserve `import`, `parity`, and `verify` as explicit subcommands.
-3. Add persistent software artifacts under:
+3. Check in the BIOS ROMs and both bootable floppy images.
    - `examples/ao486/software/rom/boot0.rom`
    - `examples/ao486/software/rom/boot1.rom`
+   - `examples/ao486/software/bin/msdos622_boot.img`
    - `examples/ao486/software/bin/fdboot.img`
-4. Make `--bios` and `--dos` load those paths directly and fail clearly if they are absent.
+4. Make `--bios` and `--dos` load the BIOS and MS-DOS images directly
+   and fail clearly if they are absent. Allow an explicit FreeDOS image
+   through the runner API.
 
 #### Exit Criteria
 
@@ -169,7 +313,7 @@ The software artifacts must already live under `examples/ao486/software`:
 
 #### Green
 
-1. Add a native IR compiler AO486 extension under `lib/rhdl/sim/native/ir/ir_compiler/src/extensions/ao486`.
+1. Implement the AO486 native extension in `lib/rhdl/sim/native/ir/common/ao486.rs`.
 2. Extend compiler `ffi.rs` and Ruby `simulator.rb` with AO486 runner detection and runner helpers.
 3. Implement the CPU-top host environment inside the compiler extension:
    - 128 MB memory image
@@ -181,7 +325,7 @@ The software artifacts must already live under `examples/ao486/software`:
    - PIT
    - RTC/CMOS with floppy boot defaults
    - DMA for floppy transfers
-   - floppy controller backed by `fdboot.img`
+   - floppy controller backed by the selected image
    - PS/2 keyboard controller
    - VGA register + text-mode state
 
@@ -200,8 +344,8 @@ The software artifacts must already live under `examples/ao486/software`:
 #### Green
 
 1. Add a shared Ruby AO486 CPU-top host bridge for Verilator and Arcilator.
-2. Implement `VerilatorRunner` on the reference CPU-top Verilog path.
-3. Implement `ArcilatorRunner` on the imported ARC CPU-top path.
+2. Run Verilator on the Verilog exported from the normalized CPU-top import.
+3. Run Arcilator on the normalized CPU-top MLIR.
 4. Reuse the same BIOS/DOS asset paths and host-device model semantics across both HDL runners.
 
 #### Exit Criteria
@@ -264,9 +408,7 @@ The software artifacts must already live under `examples/ao486/software`:
 4. Risk: AO486 software artifacts are present but mismatched to the loader expectations.
    - Mitigation: centralize software-path resolution in `HeadlessRunner` and assert file sizes/types in focused coverage.
 
-## Validation
-
-Completed so far:
+## Earlier validation runs
 
 1. `bundle exec rspec spec/examples/ao486/integration/display_adapter_spec.rb spec/examples/ao486/integration/headless_runner_spec.rb`
 2. `bundle exec rspec spec/rhdl/cli/ao486_spec.rb spec/rhdl/cli/tasks/ao486_task_spec.rb`
@@ -340,7 +482,11 @@ Completed so far:
 70. `bundle exec rspec spec/examples/ao486/integration/ir_runner_boot_smoke_spec.rb`
 71. `bundle exec rspec spec/examples/ao486/integration`
 
-Current status notes:
+## Historical investigation
+
+These entries record intermediate experiments, including workarounds
+that were later removed. The current acceptance checks and runner
+behavior are described at the top of this document.
 
 1. Phase 1 is green: default AO486 run-mode CLI, software asset loading semantics, and focused CLI/task coverage are in place.
 2. A first AO486 runner/display scaffold now exists under `examples/ao486/utilities/runners/` plus `examples/ao486/utilities/display_adapter.rb`.
