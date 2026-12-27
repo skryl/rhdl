@@ -101,6 +101,13 @@ for a synchronous active-low reset. Evaluate during an asynchronous pulse
 to observe it between clock edges. Check `sim.capabilities` before requesting
 optional features. Unsupported operations raise `RHDL::Sim::Unsupported`.
 
+The session drives input ports only. Use `peek` to inspect outputs and,
+on runtimes with `:internal_probes`, internal signals. On a runtime with
+`:trace`, `sim.trace { |dut| dut.step(:clk) }` returns VCD text with one
+sample per settled evaluation and commit. The block stops recording even
+if an assertion fails. In a shell, call `sim.trace`, issue commands and
+use `sim.finish_trace` to collect the VCD.
+
 The manifest records the selected top and port widths, source and model
 digests, backend, profile, tool versions, target, options and ABI. A second
 top in the same file gets a distinct model ID. The default cache lives

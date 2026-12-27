@@ -42,7 +42,17 @@ module RHDL
         raise Unsupported, "#{backend} target #{target}" unless entry.targets.include?(target)
         raise Unsupported, "#{backend} profile #{design.class::PROFILE}" unless entry.profiles.include?(design.class::PROFILE)
 
-        entry.builder.build(design.executable!, target: target, **options)
+        model = entry.builder.build(design.executable!, target: target, **options)
+        # Plugins may return an in-memory handle. A persisted model carries
+        # enough identity to detect a stale cache before loading native code.
+        if model.is_a?(Model)
+          raise ArgumentError, 'Wrong model backend' unless model.backend == backend.to_sym
+          raise ArgumentError, 'Wrong model target' unless model.manifest.fetch('target') == target
+          unless model.manifest.fetch('fingerprint') == design.fingerprint && model.manifest.fetch('top') == design.top_name
+            raise ArgumentError, 'Wrong design returned by backend'
+          end
+        end
+        model
       end
 
       class Rust
@@ -146,6 +156,8 @@ module RHDL
                           raise Unsupported, "#{backend} profile #{manifest['profile']}" unless entry.profiles.include?(manifest['profile'])
                           raise Unsupported, "#{backend} target #{manifest['target']}" unless entry.targets.include?(manifest['target'])
 
+                          @inputs = manifest.fetch('ports').select { |p| p.fetch('direction') == 'in' }
+                                            .to_h { |p| [p.fetch('name'), true] }.freeze
                           (entry.capabilities & manifest.fetch('capabilities').map(&:to_sym)).freeze
                         else
                           entry.capabilities
@@ -166,7 +178,9 @@ module RHDL
 
       def poke(name, value)
         signal!(name)
-        raise ArgumentError, "Cannot drive #{name}" if @runtime.poke(name.to_s, value) == false
+        if (@inputs && !@inputs.key?(name.to_s)) || @runtime.poke(name.to_s, value) == false
+          raise ArgumentError, "Cannot drive #{name}"
+        end
 
         self
       end
@@ -191,6 +205,7 @@ module RHDL
       def evaluate
         check!(:signals)
         @runtime.evaluate
+        @runtime.trace_capture if @tracing
         self
       end
 
@@ -199,6 +214,7 @@ module RHDL
       def commit
         check!(:signals)
         @runtime.tick
+        @runtime.trace_capture if @tracing
         @cycle += 1
         self
       end
@@ -224,8 +240,29 @@ module RHDL
 
       def trace
         check!(:trace)
+        raise IOError, 'Already tracing' if @tracing
+
+        @runtime.trace_clear
         @runtime.trace_all_signals
-        @runtime.trace_start
+        raise IOError, 'Could not start tracing' unless @runtime.trace_start
+
+        @tracing = true
+        return self unless block_given?
+
+        begin
+          yield self
+        ensure
+          stop_trace if @tracing && @runtime
+        end
+        @runtime.trace_to_vcd
+      end
+
+      def finish_trace
+        check!(:trace)
+        raise IOError, 'Session is not tracing' unless @tracing
+
+        stop_trace
+        @runtime.trace_to_vcd
       end
 
       def checkpoint
@@ -239,6 +276,11 @@ module RHDL
       end
 
       private
+
+      def stop_trace
+        @runtime.trace_stop
+        @tracing = false
+      end
 
       def signal!(name)
         check!(:signals)
