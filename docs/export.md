@@ -10,41 +10,26 @@ synthesis projects the specialized, flattened operations to primitive gates.
 
 ### Supported Subset
 
-The export pipeline supports a focused subset of the RHDL DSL:
-
-- Ports (input/output/inout) with explicit widths
-- Internal registers declared via `signal`
-- Continuous assignments (`assign`)
-- Combinational processes with `if`/`else` and sequential assignments
-- Clocked processes with `if`/`else` and sequential assignments
-- Expressions:
-  - Bitwise ops: `&`, `|`, `^`, `~`
-  - Arithmetic: `+` and `-`
-  - Shifts: `<<`, `>>`
-  - Comparisons: `==`, `!=`, `<`, `>`, `<=`, `>=`
-  - Concatenation and replication
-  - Conditional/mux (via `assign` with a condition or `if`/`else` in a process)
-
-Anything outside this subset will raise an error during lowering.
+Define ports, wires, child instances, memories and registers with the
+[RHDL DSL](dsl.md). Use `behavior` for combinational outputs and
+`sequential` for clocked state. A custom Ruby `propagate` method runs in
+the reference simulator. The compiler needs the hardware behavior expressed
+in the DSL to export it.
 
 ### Basic Usage
 
 ```ruby
 require 'rhdl'
 
-# Export a component instance to Verilog
-component = MyComponent.new
-verilog_code = RHDL::Codegen.verilog(component)
-
-# Or use the class method
-verilog_code = MyComponent.to_verilog
-
-# Write directly to file
-RHDL::Codegen.write_verilog(component, path: 'output.v')
-
-# Batch export all discovered components
-RHDL::Codegen.export_all_to_files('export/verilog/')
+design = RHDL::HDL::Counter.to_circt_design(top_name: 'counter')
+File.write('counter.mlir', design.mlir)
+RHDL::Codegen.write_verilog(design, path: 'counter.v')
 ```
+
+Use `RHDL::HDL::Counter.to_verilog` for a string with the default module
+name, or pass a component instance to `RHDL::Codegen.verilog` to preserve
+its parameters. `design.mlir` includes every child definition. Class-level
+`to_ir` and `to_mlir` return the top module's text.
 
 ### Signal Naming Rules
 
@@ -59,12 +44,12 @@ test harness. Suffixes such as `_fir` can be part of a user-defined name.
 
 ### Clock/Reset Semantics
 
-- Clocked processes use `posedge clk` in Verilog
-- Synchronous reset and enable can be expressed with `if`/`else` inside the clocked process
+Clocked state follows its declared clock, reset and enable. Use the named
+ports in the generated Verilog when writing testbenches.
 
 ### Output Directory
 
-All generated HDL files are placed in `/export/verilog/`.
+A batch export defaults to `export/verilog/`. Choose a directory with `--out DIR`.
 
 ### CLI Commands
 
@@ -77,7 +62,7 @@ rhdl export --clean
 
 ### Running Export Tests
 
-Verilog export tests require Icarus Verilog (`iverilog` and `vvp`). If the toolchain is missing, specs are skipped automatically.
+Install Icarus Verilog (`iverilog` and `vvp`) for the Verilog simulation checks.
 
 ```bash
 bundle exec rspec spec/rhdl/codegen/export_verilog_spec.rb
@@ -87,7 +72,8 @@ bundle exec rspec spec/rhdl/codegen/export_verilog_spec.rb
 
 ## Gate-Level Synthesis
 
-The gate-level backend flattens simulation components into a gate IR (`RHDL::Codegen::Netlist::IR`) with dense 1-bit net indices and primitive gates.
+The gate-level backend lowers a verified, flattened CIRCT design to
+`RHDL::Codegen::Netlist::IR` with dense one-bit net indices and primitive gates.
 
 ### Overview
 
@@ -101,50 +87,47 @@ The gate-level backend flattens simulation components into a gate IR (`RHDL::Cod
 | File | Description |
 |------|-------------|
 | `lib/rhdl/codegen/netlist/ir.rb` | Gate-level IR and JSON serialization |
-| `lib/rhdl/codegen/netlist/lower.rb` | Lowering pass from HDL components into IR |
+| `lib/rhdl/codegen/netlist/lower.rb` | Lowering pass from flattened CIRCT operations to gates |
 | `lib/rhdl/codegen/netlist/toposort.rb` | Topological scheduling for gate evaluation |
 | `lib/rhdl/sim/native/netlist/simulator.rb` | Runtime simulator wrapper for interpreter/JIT/compiler backends |
 
 ### Basic Usage
 
 ```ruby
-components = [RHDL::HDL::FullAdder.new('fa')]
-# connect components via RHDL::HDL::SimComponent.connect as needed
-sim = RHDL::Sim.gate_level(components, backend: :interpreter, lanes: 64, name: 'demo')
+require 'rhdl'
 
-sim.poke('fa.a', 0xffff_ffff_ffff_ffff)
-sim.poke('fa.b', 0x0)
-sim.poke('fa.cin', 0x0)
-sim.evaluate
-sum_mask = sim.peek('fa.sum')
+design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'fa')
+sim = RHDL::Sim.gate_level(design, backend: :interpreter, lanes: 4)
+begin
+  sim.poke('fa.a', 0b1010)
+  sim.poke('fa.b', 0b1100)
+  sim.poke('fa.cin', 0)
+  sim.evaluate
+  p [sim.peek('fa.sum'), sim.peek('fa.cout')]  # => [6, 8]
+ensure
+  sim.close
+end
 ```
+
+Each bit in a mask selects one of the four independent simulations.
+The input masks above cover every pair of one-bit operands with zero carry-in.
 
 ### Netlist Dumping
 
-To dump a netlist JSON for debugging:
+Set `RHDL_DUMP_NETLIST` to save generated gate netlists while testing.
 
 ```bash
-RHDL_DUMP_NETLIST=1 bundle exec rspec
+RHDL_DUMP_NETLIST=1 bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb
 ```
 
 The netlist will be written to `tmp/netlists/<name>.json`.
 
-### Supported Components (53 total)
+### Supported Components
 
-**Gates (13):**
-`NotGate`, `Buffer`, `AndGate`, `OrGate`, `XorGate`, `NandGate`, `NorGate`, `XnorGate`, `TristateBuffer`, `BitwiseAnd`, `BitwiseOr`, `BitwiseXor`, `BitwiseNot`
-
-**Sequential (12):**
-`DFlipFlop`, `DFlipFlopAsync`, `TFlipFlop`, `JKFlipFlop`, `SRFlipFlop`, `SRLatch`, `Register`, `RegisterLoad`, `ShiftRegister`, `Counter`, `ProgramCounter`, `StackPointer`
-
-**Arithmetic (10):**
-`HalfAdder`, `FullAdder`, `RippleCarryAdder`, `Subtractor`, `AddSub`, `Comparator`, `IncDec`, `Multiplier`, `Divider`, `ALU`
-
-**Combinational (16):**
-`Mux2`, `Mux4`, `Mux8`, `MuxN`, `Demux2`, `Demux4`, `Decoder2to4`, `Decoder3to8`, `DecoderN`, `Encoder4to2`, `Encoder8to3`, `ZeroDetect`, `SignExtend`, `ZeroExtend`, `BitReverse`, `PopCount`, `LZCount`, `BarrelShifter`
-
-**CPU (2):**
-`InstructionDecoder`, `SynthDatapath` (hierarchical composition of decoder, ALU, PC, register)
+The CLI exports a configured set of gates, sequential components,
+arithmetic and combinational circuits, plus the 8-bit CPU and instruction
+decoder. The [gate-level guide](gate_level_backend.md) covers custom
+designs and loading a saved netlist.
 
 ### CLI Commands
 
@@ -155,18 +138,9 @@ rhdl gates --stats    # Show synthesis statistics (gate counts per component)
 rhdl gates --clean    # Clean gate-level output directory
 ```
 
-Output files are written to `/export/gates/` with JSON netlists and TXT summaries.
-
-### Example Statistics
-
-```
-cpu/synth_datapath: 505 gates, 24 DFFs, 697 nets
-arithmetic/alu: 187 gates, 0 DFFs, 208 nets
-arithmetic/divider: 183 gates, 0 DFFs, 191 nets
-combinational/barrel_shifter: 167 gates, 0 DFFs, 181 nets
-cpu/instruction_decoder: 160 gates, 0 DFFs, 169 nets
-arithmetic/multiplier: 131 gates, 0 DFFs, 139 nets
-```
+The batch export writes JSON netlists and text summaries under
+`export/gates/`. `--simcpu` writes only the four CPU component JSON files.
+Use `--stats` to see the counts for the current checkout.
 
 ### Primitive Gates
 
@@ -185,9 +159,9 @@ The gate-level IR uses these primitives:
 
 ### Limitations
 
-- DFF reset/enable are modeled on tick boundaries for parity with the synchronous simulator flow
-- Native gate-level runtime backends require built extensions (`rake native:build`)
-- Memory components (RAM, ROM, RegisterFile, FIFO, Stack) use placeholder implementations for gate-level
+- Native gate-level runtime backends require built extensions (`bundle exec rake native:build`).
+- Writable memories expand to flip-flops and address logic. Prefer small memories for gate-level tests.
+- State maintained outside the CIRCT design cannot be lowered to gates.
 
 ## See Also
 

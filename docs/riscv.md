@@ -20,13 +20,16 @@
 
 ## Quick start
 
-### 0. Install dependencies (recommended)
+### 0. Install dependencies
 
 ```bash
 bundle exec rake deps
 ```
 
-This checks/installs tool dependencies used by the RISC-V flows (`iverilog`, `verilator`, `firtool`, `arcilator`, and related tools).
+Compiling the RISC-V designs for native IR or RTL simulation requires
+the [pinned CIRCT tools](circt.md#install-the-compiler). The dependency
+task also installs missing Icarus Verilog, Verilator and Arcilator tools.
+Make sure the installed executables are on `PATH`.
 
 ### 1. Build native backends
 
@@ -340,8 +343,9 @@ bundle exec rake web:generate
   run `./examples/riscv/software/build_xv6.sh`.
 - `Verilator not available` / missing Verilator build tools:
   use `--mode ir` or install Verilator.
-- `firtool/arcilator not found`:
-  use `--mode ir`/`--mode verilog` or install CIRCT tools.
+- For missing or mismatched `circt-opt` or `firtool`, run
+  `bundle exec rake deps:circt` and check `PATH`. The `--mode circt`
+  runner also requires `arcilator`.
 - `g++ link failed` in `--mode circt` on macOS:
   update to the current runner (uses `clang`/`clang++`) and rerun `bundle exec rake deps`.
 - Linux mode and xv6 mode are mutually exclusive:

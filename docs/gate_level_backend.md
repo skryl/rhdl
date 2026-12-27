@@ -1,38 +1,29 @@
 # Gate-Level Synthesis Backend
 
-RHDL provides a complete gate-level synthesis backend that lowers HDL components to primitive gate netlists. This enables hardware-accurate simulation at the gate level and supports verification against behavioral models.
+Lower a [verified CIRCT design](circt.md) to logic gates and state elements
+for structural inspection or parallel functional tests. Install the pinned
+tools to compile a new design. A saved gate netlist can be loaded with its
+runtime alone.
 
 ## Overview
 
-The gate-level backend converts high-level HDL components into netlists composed of seven primitive gate types plus D flip-flops. This provides:
-
-- **Structural Verification**: Compare gate-level behavior against behavioral simulation
-- **Timing Analysis**: Understand propagation delays through gate chains
-- **FPGA/ASIC Estimation**: Get gate count metrics for synthesis planning
-- **Educational Value**: Visualize how high-level constructs map to gates
+`RHDL::Codegen::Netlist::Lower` flattens the specialized modules, expands
+buses to one-bit nets and schedules the combinational logic. The same
+compiler input can produce Verilog and a netlist. Verilog goes through
+`firtool` directly from the verified hierarchy.
 
 ## Architecture
 
-```
-HDL Component (Ruby DSL)
-        │
-        ▼
-┌───────────────────┐
-│   Netlist Lower   │  lib/rhdl/codegen/netlist/lower.rb
-└───────────────────┘
-        │
-        ▼
-┌───────────────────┐
-│   Netlist IR      │  Gate-level intermediate representation
-└───────────────────┘
-        │
-        ├──────────────┬───────────────────────────────┐
-        ▼              ▼                               ▼
-┌─────────────┐ ┌─────────────────────┐      ┌─────────────┐
-│  JSON Export│ │ Native Netlist Sim  │      │ Verilog Gen │
-│             │ │ (:interpreter/:jit/ │      │             │
-│             │ │  :compiler backends)│      │             │
-└─────────────┘ └─────────────────────┘      └─────────────┘
+```text
+Ruby components → verified CIRCT design ──────────→ firtool → Verilog
+                       │
+                       └── flattened CIRCT operations
+                                │
+                         bit-level lowering
+                                │
+                         netlist and schedule
+                             ├── JSON
+                             └── native interpreter, JIT or compiler
 ```
 
 ## Primitive Gates
@@ -57,44 +48,29 @@ The backend uses seven combinational primitives plus flip-flops:
 
 ## Netlist IR Structure
 
-The Netlist IR (`RHDL::Codegen::Netlist::IR`) represents gate-level designs:
-
-```ruby
-ir = RHDL::Codegen::Netlist::IR.new(
-  name: "component_name",
-  net_count: 42,           # Total number of nets
-  gates: [...],            # Array of Gate structs
-  dffs: [...],             # Array of DFF structs
-  inputs: { "a" => [0, 1, 2, 3, 4, 5, 6, 7] },  # Input net mappings
-  outputs: { "y" => [32, 33, 34, 35, 36, 37, 38, 39] }  # Output net mappings
-)
-```
+`RHDL::Codegen::Netlist::IR` stores numbered nets, port maps, primitive
+operations, state elements and the gate evaluation schedule. Port names
+include the top instance or module name. Each bus maps to a list of net
+indices starting at bit zero.
 
 ### Gate Structure
 
-```ruby
-Gate = Struct.new(:type, :inputs, :output, :value)
-# type:   :AND, :OR, :XOR, :NOT, :MUX, :BUF, :CONST
-# inputs: Array of net indices feeding this gate
-# output: Net index for gate output
-# value:  Constant value (for CONST gates only)
-```
+A gate records its type, input net indices and output net. A constant
+also stores its value. The serialization uses lowercase types such as
+`and`, `xor` and `mux`.
 
 ### DFF Structure
 
-```ruby
-DFF = Struct.new(:d, :q, :rst, :en, :async_reset, :reset_value)
-# d:           D input net index
-# q:           Q output net index
-# rst:         Reset signal net index (optional)
-# en:          Enable signal net index (optional)
-# async_reset: Boolean for asynchronous reset behavior
-# reset_value: Value on reset (0 or 1)
-```
+A flip-flop records its D and Q nets, clock, optional enable and reset
+signals, and reset and initial values. A writable memory word can have
+additional clocked write ports. The serialized `clock_inputs` array identifies
+clock input nets. SR latches have a separate `sr_latches` array.
 
 ## Supported Components
 
-The backend supports 53 HDL components for gate-level lowering:
+The `rhdl gates --export` batch includes these 53 components. Custom
+components can also use the Ruby lowering API when their operations and
+state can be expressed by the gate backend.
 
 ### Gates (13 components)
 - `AndGate`, `OrGate`, `XorGate`, `NotGate`
@@ -118,17 +94,17 @@ The backend supports 53 HDL components for gate-level lowering:
 - `ALU` (16 operations)
 
 ### Combinational (16 components)
-- `Mux2`, `Mux4`, `Mux8`, `MuxN`
+- `Mux2`, `Mux4`, `Mux8`
 - `Demux2`, `Demux4`
 - `Decoder2to4`, `Decoder3to8`
-- `Encoder4to2`, `Encoder8to3`, `PriorityEncoder`
+- `Encoder4to2`, `Encoder8to3`
 - `BarrelShifter`
 - `BitReverse`, `SignExtend`, `ZeroExtend`
-- `ZeroDetect`, `PopCount`, `LeadingZeroCount`
+- `ZeroDetect`, `PopCount`, `LZCount`
 
 ### CPU (2 components)
 - `InstructionDecoder`
-- `SynthDatapath` (hierarchical CPU datapath)
+- `RHDL::HDL::CPU::CPU` (8-bit CPU)
 
 ## Usage
 
@@ -137,43 +113,24 @@ The backend supports 53 HDL components for gate-level lowering:
 ```ruby
 require 'rhdl'
 
-# Create a component
-alu = RHDL::HDL::ALU.new('alu', width: 8)
-
-# Lower to gate-level IR
-ir = RHDL::Codegen::Netlist::Lower.from_components([alu], name: 'alu')
-
-# Get statistics
-puts "Gates: #{ir.gates.length}"
-puts "DFFs: #{ir.dffs.length}"
-puts "Nets: #{ir.net_count}"
+design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'fa')
+ir = RHDL::Codegen::Netlist::Lower.from_components(design, name: 'fa')
+p ir.inputs.keys   # includes "fa.a", "fa.b" and "fa.cin"
+p ir.outputs.keys  # includes "fa.sum" and "fa.cout"
+p [ir.gates.length, ir.dffs.length, ir.net_count]
 ```
+
+To preserve existing Ruby wire connections between several instances,
+pass an array of those instances to `from_components`.
 
 ### Export to JSON
 
-```ruby
-# Export netlist to JSON
-File.write('alu.json', ir.to_json)
-```
+Save the netlist produced above. Its JSON format differs from the
+[versioned runtime JSON](circt.md#compile-once-and-run) for the word-level
+IR simulator.
 
-JSON structure:
-```json
-{
-  "name": "alu",
-  "net_count": 1234,
-  "inputs": {
-    "a": [0, 1, 2, 3, 4, 5, 6, 7],
-    "b": [8, 9, 10, 11, 12, 13, 14, 15]
-  },
-  "outputs": {
-    "result": [100, 101, 102, 103, 104, 105, 106, 107]
-  },
-  "gates": [
-    {"type": "AND", "inputs": [0, 8], "output": 50},
-    {"type": "XOR", "inputs": [0, 8], "output": 51}
-  ],
-  "dffs": []
-}
+```ruby
+File.write('fa.netlist.json', ir.to_json)
 ```
 
 ### CLI Export
@@ -196,11 +153,10 @@ rhdl gates --clean
 
 ```bash
 # Build/check native backends used by gate-level simulation
-rake native:build
-rake native:check
+bundle exec rake native:build native:check
 
 # Run gate-level benchmark
-rake bench:native[gates,5000000]
+bundle exec rake bench:native[gates,5000000]
 ```
 
 ## Lowering Algorithms
@@ -271,53 +227,40 @@ out[3] = a[1] AND a[0]
 
 ### Native Netlist Runtime (`simulator.rb`)
 
-The runtime simulator supports interpreter/JIT/compiler backends and evaluates
-gates in topologically sorted order:
+Load `fa.netlist.json` with the native interpreter. This does not
+invoke CIRCT. Use `:jit` or `:compiler` to select a different installed engine.
 
 ```ruby
-# Get simulation backend
-sim = RHDL::Sim.gate_level([component], backend: :interpreter)
+require 'rhdl'
+require 'rhdl/codegen/netlist/ir'
+require 'rhdl/sim/native/netlist/simulator'
 
-# Set inputs
-sim.poke('a', 0x42)
-sim.poke('b', 0x13)
-
-# Evaluate
-sim.evaluate
-
-# Read outputs
-result = sim.peek('result')
+ir = RHDL::Codegen::Netlist::IR.from_json(File.read('fa.netlist.json'))
+sim = RHDL::Sim::Native::Netlist::Simulator.new(ir, backend: :interpreter, lanes: 4)
+begin
+  sim.poke('fa.a', 0b1010)
+  sim.poke('fa.b', 0b1100)
+  sim.poke('fa.cin', 0)
+  sim.evaluate
+  p [sim.peek('fa.sum'), sim.peek('fa.cout')]  # => [6, 8]
+ensure
+  sim.close
+end
 ```
 
-**Algorithm:**
-1. Topologically sort gates by dependencies
-2. For each gate in sorted order:
-   - Read input net values
-   - Compute gate output
-   - Write to output net
-3. For DFFs on clock edge:
-   - Sample D inputs
-   - Update Q outputs
-
-For maximum performance, build native backends and pick one explicitly:
-
-```bash
-bundle exec rake native:build
-bundle exec rake native:check
-```
-
-```ruby
-sim_interp = RHDL::Sim.gate_level([component], backend: :interpreter)
-sim_jit = RHDL::Sim.gate_level([component], backend: :jit)
-sim_compiler = RHDL::Sim.gate_level([component], backend: :compiler)
-```
+Here a scalar input mask contains one bit per test vector. The four
+lanes evaluate `0+0`, `1+0`, `0+1` and `1+1`. To drive a bus, pass
+`poke` an array of integer values, one per lane. On a bus with up to
+64 lanes, `peek` returns a mask for each bit, least significant bit first.
+See the [single-lane ALU example](simulation.md#example-complete-simulation-workflow).
+Use `evaluate` for combinational logic and `tick` for sequential execution.
 
 ## Topological Sort
 
 Gates must be evaluated in dependency order. The `toposort.rb` module implements Kahn's algorithm:
 
 ```ruby
-schedule = RHDL::Codegen::Netlist::Toposort.sort(ir)
+schedule = RHDL::Codegen::Netlist::Toposort.schedule(ir.gates)
 # Returns array of gate indices in evaluation order
 ```
 
@@ -328,85 +271,65 @@ schedule = RHDL::Codegen::Netlist::Toposort.sort(ir)
 4. Repeat until all gates scheduled
 5. Detect cycles (indicates combinational loop error)
 
-## Gate Count Examples
+## Gate Counts
 
-Typical gate counts for common components:
-
-| Component | Width | Gates | DFFs | Nets |
-|-----------|-------|-------|------|------|
-| AndGate | 1 | 1 | 0 | 3 |
-| RippleCarryAdder | 8 | 48 | 0 | 67 |
-| Register | 8 | 0 | 8 | 24 |
-| Counter | 8 | ~60 | 8 | ~80 |
-| ALU | 8 | ~400 | 0 | ~500 |
-| Multiplier | 8 | ~800 | 0 | ~1000 |
-| SynthDatapath | - | ~505 | 24 | ~600 |
+Use `bundle exec rhdl gates --stats` for the current component list,
+gate counts, flip-flop counts and net counts. The counts depend on
+the width and logic of the selected component.
 
 ## Verification Flow
 
-Use gate-level simulation to verify against behavioral simulation:
+Compare all eight full-adder input combinations against the Ruby reference.
+The test below uses a single lane so the same scalar inputs can drive both.
 
 ```ruby
-# Behavioral simulation
-component = RHDL::HDL::ALU.new('alu', width: 8)
-component.set_input(:a, 10)
-component.set_input(:b, 5)
-component.set_input(:op, 0)  # ADD
-component.propagate
-expected = component.get_output(:result)
+require 'rhdl'
 
-# Gate-level simulation
-ir = RHDL::Codegen::Netlist::Lower.from_components([component])
-sim = RHDL::Sim.gate_level([component], backend: :interpreter)
-sim.poke('a', 10)
-sim.poke('b', 5)
-sim.poke('op', 0)
-sim.evaluate
-actual = sim.peek('result')
-
-# Verify
-raise "Mismatch!" unless expected == actual
-```
-
-## Iverilog Integration
-
-When Icarus Verilog is installed, the test suite includes gate-level equivalence tests:
-
-```ruby
-# In spec files (conditional execution)
-if HdlToolchain.iverilog_available?
-  it "matches behavioral simulation" do
-    # Generate gate-level Verilog
-    # Create testbench with test vectors
-    # Compile with iverilog
-    # Run and compare outputs
+adder = RHDL::HDL::FullAdder.new('fa')
+sim = RHDL::Sim.gate_level([adder], backend: :interpreter, lanes: 1)
+begin
+  8.times do |n|
+    %i[a b cin].each_with_index do |port, bit|
+      adder.set_input(port, n[bit])
+      sim.poke("fa.#{port}", n[bit])
+    end
+    adder.propagate
+    sim.evaluate
+    %i[sum cout].each do |port|
+      raise "Mismatch at #{n} on #{port}" unless sim.peek("fa.#{port}") == adder.get_output(port)
+    end
   end
+ensure
+  sim.close
 end
 ```
 
-To install Iverilog:
-```bash
-# Ubuntu/Debian
-apt-get install iverilog
+### Icarus Verilog
 
-# macOS
-brew install icarus-verilog
+Install Icarus Verilog for the separate Verilog checks. Run the focused
+netlist and export specs from the checkout.
+
+```bash
+bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb \
+  spec/rhdl/codegen/gate_level_equivalence_spec.rb \
+  spec/rhdl/codegen/export_verilog_spec.rb
 ```
 
 ## Limitations
 
-1. **Memories**: RAM/ROM not yet supported at gate level (use behavioral)
-2. **Asynchronous Logic**: Only synchronous designs with single clock domain
-3. **Tristate**: Tristate buffers lower to simple gates (not true high-Z)
-4. **Large Designs**: Gate counts grow quadratically for multipliers/dividers
-5. **Timing**: No propagation delay modeling (functional only)
+- Gate simulation models functional behavior without propagation delays.
+- Writable memory expands to clocked storage and address logic. Large
+  arrays can use substantially more memory than the word-level simulator.
+- Clocks, memory ports and resets come from the verified design. State
+  updated only by external Ruby code cannot be synthesized as gates.
+- The two-state gate simulator cannot model a physical high-impedance bus.
 
 ## File Locations
 
 ```
 lib/rhdl/codegen/netlist/
 ├── ir.rb           # Gate-level IR data structures
-├── lower.rb        # HDL to gate-level lowering (~80 components)
+├── lower.rb        # Flattened CIRCT operations to primitive gates
 ├── primitives.rb   # Gate primitive definitions
 └── toposort.rb     # Topological sorting
 

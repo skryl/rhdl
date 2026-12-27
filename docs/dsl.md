@@ -1187,85 +1187,70 @@ Install the [pinned CIRCT tools](circt.md) before compiling a design.
 `to_verilog` exports the complete dependency hierarchy with `firtool`.
 
 ```ruby
-verilog = MyComponent.to_verilog
-verilog = MyComponent.to_verilog(top_name: 'custom_name')
-verilog = MyComponent.to_verilog_via_circt(tool: 'firtool')
+require 'rhdl'
+
+verilog = RHDL::HDL::FullAdder.to_verilog
+custom = RHDL::HDL::FullAdder.to_verilog(top_name: 'adder')
 ```
 
 ### Module Naming
 
-Module names are automatically derived from Ruby class names:
+By default RHDL derives a snake-case name from the Ruby class. Use
+`verilog_module_name` to inspect it or `top_name:` to set the top name.
 
 ```ruby
-RHDL::HDL::ALU             # => "alu"
-RHDL::HDL::DualPortRAM     # => "dual_port_ram"
-MOS6502::InstructionDecoder # => "mos6502_instruction_decoder"
+RHDL::HDL::ALU.verilog_module_name          # => "alu"
+RHDL::HDL::DualPortRAM.verilog_module_name  # => "dual_port_ram"
 ```
 
 ### Intermediate Representation
 
 ```ruby
-# Generate CIRCT MLIR (hw/comb/seq)
-mlir = MyComponent.to_ir
-mlir = MyComponent.to_mlir
+require 'rhdl'
 
-# Build CIRCT nodes in memory
-circt_nodes = MyComponent.to_circt_nodes
-
-# Build flattened CIRCT nodes for runtime/schematic export
-flat_circt_nodes = MyComponent.to_flat_circt_nodes
-
-# Serialize runtime payload from flattened CIRCT nodes
-runtime_json = MyComponent.to_circt_runtime_json
+component = RHDL::HDL::FullAdder
+design = component.to_circt_design(top_name: 'adder')
+mlir = design.mlir                  # Complete, verified hierarchy
+runtime_json = design.runtime_json  # Input for the native IR simulator
+top = design.top                    # Typed CIRCT module
 ```
+
+Use `component.to_circt_nodes` for the typed top module or
+`component.to_flat_circt_nodes` for a flattened module. For a runtime
+payload with default parameters, use `component.to_circt_runtime_json`.
 
 ### CIRCT/FIRRTL Export
 
-```ruby
-# CIRCT MLIR
-mlir = MyComponent.to_ir
-mlir = MyComponent.to_ir_hierarchy
-mlir = MyComponent.to_mlir_hierarchy
+| Output | Top module | Complete hierarchy |
+|---|---|---|
+| CIRCT MLIR | `to_ir`, `to_mlir`, `to_circt` | `to_ir_hierarchy`, `to_mlir_hierarchy`, `to_circt_hierarchy` |
+| FIRRTL | `to_firrtl` | `to_firrtl_hierarchy` |
 
-# Compatibility aliases (still MLIR output)
-mlir = MyComponent.to_circt
-mlir = MyComponent.to_circt_hierarchy
-mlir = MyComponent.to_ir_heirarchy # compatibility misspelling alias
-
-# FIRRTL text
-firrtl = MyComponent.to_firrtl
-firrtl = MyComponent.to_firrtl_hierarchy
-```
+A file that references child modules needs the complete hierarchy. Use
+`to_circt_design(fresh: true)` to regenerate MLIR from the Ruby components
+of an imported design.
 
 ### CIRCT Import and Raise APIs
 
+This example raises an in-memory module into an isolated Ruby namespace,
+then generates a fresh verified design from the raised class.
+
 ```ruby
-# CIRCT MLIR -> CIRCT nodes
-import_result = RHDL::Codegen.import_circt_mlir(File.read("design.mlir"))
-nodes = import_result.modules
+require 'rhdl'
 
-# CIRCT nodes/MLIR -> Ruby DSL source strings (in-memory)
-source_result = RHDL::Codegen.raise_circt_sources(nodes, top: "top_module")
-ruby_source = source_result.sources["top_module"]
-
-# CIRCT nodes/MLIR -> Ruby DSL files (on disk)
-raise_result = RHDL::Codegen.raise_circt(File.read("design.mlir"), out_dir: "./generated", top: "top_module")
-
-# CIRCT nodes/MLIR -> loaded Ruby DSL component classes
-component_result = RHDL::Codegen.raise_circt_components(
-  File.read("design.mlir"),
-  namespace: Module.new,
-  top: "top_module"
+mlir = RHDL::HDL::FullAdder.to_mlir_hierarchy(top_name: 'adder')
+imported = RHDL::Codegen.import_circt_mlir(mlir, top: 'adder', strict: true)
+raised = RHDL::Codegen.raise_circt_components(
+  imported.modules, namespace: Module.new, top: 'adder', strict: true
 )
-top_component_class = component_result.components["top_module"]
-
-# Export MLIR with firtool
-verilog = RHDL::Codegen.verilog_from_mlir(File.read("design.mlir"))
-verilog = RHDL::Codegen.verilog_from_mlir(File.read("design.mlir"), tool: "firtool")
-
-# Export a complete Ruby design through CIRCT
-verilog = RHDL::Codegen.verilog_via_circt(MyComponent)
+adder = raised.components.fetch('adder')
+regenerated = adder.to_circt_design(top_name: 'adder', fresh: true)
 ```
+
+`RHDL::Codegen.raise_circt_sources` returns Ruby source strings.
+`RHDL::Codegen.raise_circt` writes files to `out_dir:`. The
+[CLI round trip](cli.md#export-and-reimport-an-adder) demonstrates how
+to raise a Verilog design and recompile the generated files.
 
 ---
 

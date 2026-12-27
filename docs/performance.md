@@ -4,7 +4,10 @@ This guide covers RHDL's execution backends, their performance characteristics, 
 
 ## Execution Backends Overview
 
-RHDL provides multiple simulation backends with different performance/flexibility tradeoffs:
+The table gives illustrative execution rates. For a new native or RTL
+design, first install the [pinned compiler](circt.md#install-the-compiler).
+Measure cold compilation separately from a repeat run on an existing
+payload. Pure Ruby simulation requires no external compiler.
 
 | Backend | Type | Speed | Startup | Best For |
 |---------|------|-------|---------|----------|
@@ -24,8 +27,8 @@ RHDL includes rake tasks for benchmarking different system configurations:
 Benchmarks the MOS 6502 CPU running Karateka game code with memory bridging:
 
 ```bash
-rake bench[mos6502]             # Default: 5M cycles
-rake bench[mos6502,1000000]     # Custom: 1M cycles
+bundle exec rake bench:native[mos6502]             # Default: 5M cycles
+bundle exec rake bench:native[mos6502,1000000]     # Custom: 1M cycles
 ```
 
 **Sample Results (1M cycles):**
@@ -42,8 +45,8 @@ rake bench[mos6502,1000000]     # Custom: 1M cycles
 Benchmarks the complete Apple II system (CPU + memory + I/O) running Karateka:
 
 ```bash
-rake bench[apple2]              # Default: 5M cycles
-rake bench[apple2,1000000]      # Custom: 1M cycles
+bundle exec rake bench:native[apple2]              # Default: 5M cycles
+bundle exec rake bench:native[apple2,1000000]      # Custom: 1M cycles
 ```
 
 **Sample Results (1M cycles):**
@@ -60,8 +63,8 @@ rake bench[apple2,1000000]      # Custom: 1M cycles
 Benchmarks the GameBoy running Prince of Persia ROM for a specified number of frames:
 
 ```bash
-rake bench[gameboy]             # Default: 1000 frames
-rake bench[gameboy,100]         # Custom: 100 frames
+bundle exec rake bench:native[gameboy]             # Default: 1000 frames
+bundle exec rake bench:native[gameboy,100]         # Custom: 100 frames
 ```
 
 **Sample Results (100 frames / 7M cycles):**
@@ -78,8 +81,8 @@ The GameBoy runs at 4.19 MHz, so backends achieving >100% can run faster than re
 Benchmarks low-level gate simulation:
 
 ```bash
-rake bench:native[gates]        # Gate-level toggle benchmark
-rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
+bundle exec rake bench:native[gates]        # Gate-level toggle benchmark
+bundle exec rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
 ```
 
 ### Web WASM Backend Benchmarks
@@ -87,10 +90,10 @@ rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
 Benchmarks browser-style WASM execution paths for compiler vs arcilator vs verilator backends:
 
 ```bash
-rake bench:web[apple2]          # Apple II web WASM benchmark
-rake bench:web[apple2,5000000]  # Apple II custom cycle count
-rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
-rake bench:web[riscv,100000]    # RISC-V custom cycle count
+bundle exec rake bench:web[apple2]          # Apple II web WASM benchmark
+bundle exec rake bench:web[apple2,5000000]  # Apple II custom cycle count
+bundle exec rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
+bundle exec rake bench:web[riscv,100000]    # RISC-V custom cycle count
 ```
 
 ## Backend Selection Guide
@@ -158,9 +161,8 @@ Slow ←────────────────────────
 Native backends require the Rust toolchain. Build all extensions with:
 
 ```bash
-rake native:build    # Build all Rust extensions
-rake native:check    # Verify availability
-rake native:clean    # Clean build artifacts
+bundle exec rake native:build    # Build all Rust extensions
+bundle exec rake native:check    # Verify availability
 ```
 
 The build process compiles:
@@ -191,7 +193,7 @@ When Verilator is available, it's automatically included in benchmark comparison
 
 ## Installing CIRCT/MLIR Tools
 
-Run `bundle exec rake deps:install` to install missing CIRCT tools on supported Linux and macOS hosts.
+Run `bundle exec rake deps:circt` to install and verify the pinned CIRCT tools on supported Linux and macOS hosts.
 The installer downloads `firtool-1.143.0` with its matching LLVM tools and checks the archive's SHA256 digest.
 If you already have a complete toolchain, the installer leaves it in place. Use the same release as CI
 to avoid differences in LLHD syntax or the Arcilator runtime interface.

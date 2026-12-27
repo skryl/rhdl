@@ -66,17 +66,17 @@ The main CPU class integrates the datapath and memory into a complete system.
 
 **Usage:**
 ```ruby
-require_relative 'examples/mos6502/cpu'
+require 'rhdl'
+require_relative 'examples/mos6502/hdl/harness'
 
-cpu = MOS6502::CPU.new
-cpu.assemble_and_load(<<~ASM, 0x8000)
+cpu = RHDL::Examples::MOS6502::Harness.new
+cpu.assemble_and_load(<<~'ASM', 0x8000)
   LDA #$42
   STA $00
   BRK
 ASM
-cpu.reset
-cpu.run
-puts cpu.status_string  # A:42 X:00 Y:00 SP:FD PC:8006 P:30 [nv-BdIzc]
+cpu.run(2)
+p cpu.read_mem(0)  # => 66
 ```
 
 ### ALU (`hdl/alu.rb`)
@@ -221,14 +221,15 @@ Integrates all CPU components with internal buses and control signals.
 
 RHDL provides multiple simulation backends for the 6502 with different performance characteristics.
 
-### ISA Simulator (`utilities/isa_simulator.rb`)
+### ISA Simulator (`utilities/simulators/isa_simulator.rb`)
 
 Fast instruction-level simulator for performance-critical applications. Executes instructions directly without HDL simulation overhead.
 
 ```ruby
-require_relative 'examples/mos6502/utilities/isa_simulator'
+require 'rhdl'
+require_relative 'examples/mos6502/utilities/simulators/isa_simulator'
 
-sim = MOS6502::ISASimulator.new
+sim = RHDL::Examples::MOS6502::ISASimulator.new
 sim.memory[0xFFFC] = 0x00  # Reset vector low
 sim.memory[0xFFFD] = 0x80  # Reset vector high ($8000)
 
@@ -237,7 +238,7 @@ program = [0xA9, 0x42, 0x00]  # LDA #$42; BRK
 program.each_with_index { |b, i| sim.memory[0x8000 + i] = b }
 
 sim.reset
-sim.run(100)  # Run up to 100 instructions
+sim.run(1)  # Execute LDA
 
 puts "A = $#{sim.a.to_s(16).upcase}"  # A = $42
 ```
@@ -249,18 +250,26 @@ puts "A = $#{sim.a.to_s(16).upcase}"  # A = $42
 - Cycle-accurate timing
 - Memory callback support for I/O
 
-### Native Rust Extension (`utilities/isa_simulator_native.rb`)
+### Native Rust Extension (`utilities/simulators/isa_simulator_native.rb`)
 
 High-performance ISA simulator implemented in Rust for ~7x speedup.
 
 ```ruby
-require_relative 'examples/mos6502/utilities/isa_simulator_native'
+require 'rhdl'
+require_relative 'examples/mos6502/utilities/simulators/isa_simulator_native'
 
-# Build native extension first
-# cd examples/mos6502/utilities/isa_simulator_native && rake
-
-sim = MOS6502::ISASimulatorNative.new
-# Same API as ISASimulator
+# Run bundle exec rake native:build native:check first.
+sim = RHDL::Examples::MOS6502::ISASimulatorNative.new
+begin
+  sim.load_bytes([0xa9, 0x42], 0x8000)
+  sim.poke(0xfffc, 0)
+  sim.poke(0xfffd, 0x80)
+  sim.reset
+  sim.step
+  p sim.a  # => 66
+ensure
+  sim.close
+end
 ```
 
 **Performance Comparison:**
@@ -270,37 +279,35 @@ sim = MOS6502::ISASimulatorNative.new
 | Ruby ISA | ~500,000 | 10x |
 | Native Rust | ~3,500,000 | 70x |
 
-### Ruby ISA Runner (`utilities/runners/ruby_isa_runner.rb`)
+### Ruby ISA Runner
 
-Convenience wrapper for running programs with the ISA simulator.
-
-```ruby
-runner = MOS6502::RubyISARunner.new
-runner.load_rom(rom_bytes, base_addr: 0xF800)
-runner.load_ram(program, base_addr: 0x0800)
-runner.reset
-runner.run_until(max_cycles: 100_000) { runner.halted? }
-```
-
-### IR Simulator (`utilities/runners/ir_simulator_runner.rb`)
-
-Runs programs using the gate-level intermediate representation.
+Run the built-in demo with the Ruby instruction-set simulator.
 
 ```ruby
-runner = MOS6502::IrRunner.new(backend: :jit)
-runner.load_rom(rom_bytes, base_addr: 0xF800)
+require 'rhdl'
+require_relative 'examples/mos6502/utilities/runners/headless_runner'
+
+runner = RHDL::Examples::MOS6502::HeadlessRunner.with_demo(mode: :isa, sim: :ruby)
 runner.reset
-runner.run_cycles(10_000)
+runner.run_steps(16)
+p runner.cpu_state
 ```
 
-**Backends:**
-- `:interpreter` - Ruby-based gate evaluation
-- `:jit` - JIT-compiled simulation
-- `:compile` - AOT-compiled simulation
+### IR Simulator
+
+To run the HDL CPU, install the [CIRCT tools](circt.md#install-the-compiler)
+and build the native extensions. The `ir` mode uses the word-level runtime.
+The `netlist` mode simulates gates. Both accept `interpret`, `jit` and
+`compile` as the native backend.
+
+```bash
+bundle exec rhdl examples mos6502 --mode ir --sim jit --demo
+bundle exec rhdl examples mos6502 --mode netlist --sim compile --demo
+```
 
 ## Assembler
 
-The two-pass assembler (`utilities/assembler.rb`) supports the full 6502 instruction set.
+The two-pass assembler (`spec/support/mos6502_assembler.rb`) supports the full 6502 instruction set.
 
 **Features:**
 - All official mnemonics and addressing modes
@@ -332,16 +339,13 @@ LOOP:   INC COUNT       ; Increment
 
 **API Usage:**
 ```ruby
+require 'rhdl'
 require_relative 'spec/support/mos6502_assembler'
 
-program = MOS6502::Assembler.assemble(source_code, org: 0x8000)
+source_code = "LDA #42\nSTA $00\nBRK"
+assembler = RHDL::Examples::MOS6502::Assembler.new
+program = assembler.assemble(source_code, 0x8000)
 File.binwrite("program.bin", program.pack("C*"))
-
-# Or with the CPU directly
-cpu = MOS6502::CPU.new
-cpu.assemble_and_load(source_code, 0x8000)
-cpu.reset
-cpu.run
 ```
 
 ## Test Programs
@@ -388,33 +392,24 @@ examples/mos6502/
 │   ├── address_gen/            # Address generator components
 │   │   ├── address_generator.rb
 │   │   └── indirect_address_calc.rb
-│   ├── datapath.rb             # Component integration
 │   ├── memory.rb               # 64KB memory
-│   ├── status_register.rb      # Status flags (P register)
 │   ├── harness.rb              # Test harness wrapper
 │   └── registers/              # Register components
 │       ├── registers.rb        # A, X, Y registers
 │       ├── program_counter.rb  # 16-bit PC
 │       ├── stack_pointer.rb    # 8-bit SP
+│       ├── status_register.rb  # Status flags (P register)
 │       ├── instruction_register.rb
 │       ├── address_latch.rb
 │       └── data_latch.rb
 │
-├── utilities/                  # Simulation utilities
-│   ├── assembler.rb            # Two-pass assembler
-│   ├── isa_simulator.rb        # Ruby ISA simulator
-│   ├── isa_simulator_native.rb # Rust native extension
-│   ├── isa_simulator_native/   # Native extension source
-│   │   └── extconf.rb
-│   ├── ruby_isa_runner.rb      # ISA runner wrapper
-│   ├── ir_simulator_runner.rb  # IR/gate-level runner
-│   ├── benchmark_native.rb     # Performance benchmarks
-│   ├── apple2_bus.rb           # Apple II I/O support
-│   ├── apple2_harness.rb       # Apple II test harness
-│   ├── apple2_speaker.rb       # Audio simulation
-│   ├── disk2.rb                # Disk II controller
-│   ├── color_renderer.rb       # Terminal color output
-│   └── mos6502_verilator.rb    # Verilator integration
+└── utilities/
+    ├── simulators/             # Ruby and native ISA implementations
+    ├── runners/                # Headless, ISA, Ruby, IR, netlist and Verilator
+    ├── apple2/                 # Apple II bus and harness
+    ├── input/                  # Disk II controller
+    ├── output/                 # Audio
+    └── renderers/              # Terminal display
 ```
 
 ## Testing
@@ -431,13 +426,13 @@ The implementation is thoroughly tested with 189+ tests covering:
 **Running Tests:**
 ```bash
 # Run all 6502 tests
-bundle exec rake spec_6502
+bundle exec rake spec[mos6502]
 
 # Run in parallel (faster)
-bundle exec rake parallel:spec_6502
+bundle exec rake pspec[mos6502]
 
 # Run specific test file
-bundle exec rspec spec/examples/mos6502/instructions_spec.rb
+bundle exec rspec spec/examples/mos6502/integration/instructions_spec.rb
 
 # Run with documentation format
 bundle exec rspec spec/examples/mos6502/ --format documentation
@@ -448,8 +443,8 @@ bundle exec rspec spec/examples/mos6502/ --format documentation
 Run benchmarks comparing different backends:
 
 ```bash
-# Benchmark native vs Ruby ISA simulator
-ruby examples/mos6502/utilities/benchmark_native.rb
+# Benchmark CPU simulation backends
+bundle exec rake bench:native[mos6502]
 ```
 
 **Typical Results (1 million instructions):**

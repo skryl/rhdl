@@ -1,63 +1,62 @@
 # RHDL HDL Framework Overview
 
-The RHDL HDL (Hardware Description Language) framework provides a Ruby-based simulation environment for digital circuits. It supports gate-level simulation up through complex components like CPUs.
+RHDL lets you describe digital circuits in Ruby, run them directly and
+compile the same hardware into a verified [CIRCT design](circt.md).
 
 ## Architecture
 
+```text
+Ruby components (lib/rhdl/dsl and lib/rhdl/hdl)
+  ├── Ruby reference simulation (lib/rhdl/sim)
+  └── Elaborate the hierarchy and verify CIRCT MLIR (lib/rhdl/codegen/circt)
+        ├── firtool → Verilog
+        ├── runtime JSON → native IR simulator
+        ├── gate netlist → native netlist simulator
+        └── schematic → diagram
 ```
-lib/rhdl/
-├── simulation/             # Core simulation engine
-│   ├── sim_component.rb    # Base component class
-│   ├── simulator.rb        # Simulation runner
-│   ├── wire.rb             # Signal wires
-│   └── clock.rb            # Clock signal
-├── hdl/                    # HDL component library
-│   ├── gates/              # Logic gate primitives
-│   ├── sequential/         # Flip-flops, registers, counters
-│   ├── arithmetic/         # Adders, ALU, comparators
-│   ├── combinational/      # Multiplexers, decoders, encoders
-│   ├── memory/             # RAM, ROM, register files
-│   └── cpu/                # Sample CPU implementation
-│       ├── datapath.rb     # CPU datapath
-│       ├── cpu_adapter.rb  # CPU interface adapter
-│       └── synth_datapath.rb # Synthesizable datapath
-├── dsl/                    # Component definition DSL
-├── export/                 # Verilog/gate-level export
-├── debug/                  # Debugging tools
-├── tui/                    # Terminal UI
-└── diagram/                # Diagram generation
-```
+
+The [import CLI](cli.md#import-command) also accepts Verilog, mixed-language
+sources or MLIR. Raising generates Ruby components. Compiling the raised
+classes with `fresh: true` regenerates the hierarchy from those components.
+The [Game Boy example](gameboy.md) shows how to compare handwritten and
+imported implementations.
+
+Install the [pinned compiler](circt.md#install-the-compiler) before compiling
+a new design. The reference simulation examples below need only Ruby and
+the project gems. Reusing a compatible native runtime JSON file requires
+the matching native backend and no CIRCT tools.
 
 ## Key Concepts
 
 ### Signal Values
 
-Signals in the HDL can represent:
-- **Binary values**: 0 or 1 for single-bit, multi-bit integers for buses
-- **Unknown (X)**: Represents uninitialized or conflicting values
-- **High-impedance (Z)**: Represents disconnected or tri-state outputs
+Ruby signals have a fixed width. Integers are masked to that width.
+`RHDL::Sim::SignalValue` also represents unknown (`X`) and high-impedance
+(`Z`) states. Its integer conversion returns zero for both special states.
 
 ### Wires
 
-Wires connect components and propagate signal changes:
+Use `RHDL::Sim::Wire` to carry a signal between components.
 
 ```ruby
-wire = RHDL::HDL::Wire.new("my_signal", width: 8)
-wire.set(0x42)
-wire.get  # => 66
-wire.bit(0)  # => 0 (LSB)
-wire.bit(6)  # => 1
+require 'rhdl'
+
+wire = RHDL::Sim::Wire.new('data', width: 8)
+wire.set(0x142)
+p wire.get  # => 66
 ```
 
 ### Components
 
-Components inherit from `SimComponent` and define ports using class macros:
+Declare ports and describe the combinational outputs with a `behavior` block.
 
 ```ruby
-class MyGate < RHDL::HDL::SimComponent
-  port_input :a
-  port_input :b
-  port_output :y
+require 'rhdl'
+
+class MyGate < RHDL::Sim::Component
+  input :a
+  input :b
+  output :y
 
   behavior do
     y <= a & b
@@ -65,31 +64,21 @@ class MyGate < RHDL::HDL::SimComponent
 end
 ```
 
-For manual control, override the `propagate` method:
-
-```ruby
-class MyGate < RHDL::HDL::SimComponent
-  port_input :a
-  port_input :b
-  port_output :y
-
-  def propagate
-    out_set(:y, in_val(:a) & in_val(:b))
-  end
-end
-```
-
 ### Sequential Components
 
-Sequential components use the `sequential` DSL block:
+Declare a clock, reset and reset values for state that updates on a clock edge.
 
 ```ruby
-class MyRegister < RHDL::HDL::SequentialComponent
-  port_input :d, width: 8
-  port_input :clk
-  port_input :rst
-  port_input :en
-  port_output :q, width: 8
+require 'rhdl'
+
+class MyRegister < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
+  input :d, width: 8
+  input :clk
+  input :rst
+  input :en
+  output :q, width: 8
 
   sequential clock: :clk, reset: :rst, reset_values: { q: 0 } do
     q <= mux(en, d, q)
@@ -108,6 +97,8 @@ end
 ### Example: Simple Circuit
 
 ```ruby
+require 'rhdl'
+
 # Create an AND gate
 and_gate = RHDL::HDL::AndGate.new("my_and")
 
@@ -125,6 +116,8 @@ and_gate.get_output(:y)  # => 1
 ### Example: Clocked Register
 
 ```ruby
+require 'rhdl'
+
 reg = RHDL::HDL::Register.new("my_reg", width: 8)
 
 # Set data and enable
@@ -144,23 +137,20 @@ reg.get_output(:q)  # => 0x42
 
 ## Using the Simulator
 
-The `Simulator` class manages multiple components:
+Connect a clock to the register and let the simulator drive its edges.
 
 ```ruby
-sim = RHDL::HDL::Simulator.new
+require 'rhdl'
 
-# Add components
-alu = RHDL::HDL::ALU.new("alu", width: 8)
-reg = RHDL::HDL::Register.new("reg", width: 8)
-sim.add_component(alu)
-sim.add_component(reg)
-
-# Add clock
-clk = RHDL::HDL::Clock.new("clk")
-sim.add_clock(clk)
-
-# Run for N cycles
-sim.run(100)
+sim = RHDL::Sim::Simulator.new
+clk = sim.add_clock(RHDL::Sim::Clock.new('clk'))
+reg = sim.add_component(RHDL::HDL::Register.new('reg', width: 8))
+RHDL::Sim::Component.connect(clk, reg.inputs.fetch(:clk))
+reg.set_input(:rst, 0)
+reg.set_input(:d, 0x42)
+reg.set_input(:en, 1)
+sim.run(1)
+p reg.get_output(:q)  # => 66
 ```
 
 ## Component Categories

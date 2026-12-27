@@ -4,17 +4,21 @@ The `rhdl` command provides a unified interface for working with RHDL components
 
 ## Installation
 
-After installing the gem, the `rhdl` command is available:
+From a checkout, use Bundler to run the version of the CLI that matches the source.
 
 ```bash
-gem install rhdl
-rhdl --help
+bundle install
+bundle exec rhdl --help
 ```
 
-For development, use `bundle exec`:
+Prefix the examples below with `bundle exec`. Install the
+[pinned CIRCT tools](circt.md#install-the-compiler) to compile new designs
+for export, native simulation, schematics or gate synthesis. The Ruby
+reference simulator and compatible runtime JSON files can run without
+CIRCT. Native execution requires the selected Rust extension.
 
 ```bash
-bundle exec rhdl --help
+bundle exec rake native:build native:check
 ```
 
 ## Commands Overview
@@ -26,7 +30,7 @@ bundle exec rhdl --help
 | `export` | Export components to Verilog |
 | `import` | Import Verilog, mixed Verilog+VHDL, or CIRCT MLIR and raise to RHDL DSL |
 | `gates` | Gate-level synthesis |
-| `examples` | Run MOS6502, Apple2, GameBoy, RISC-V, and AO486 workflows |
+| `examples` | Run MOS 6502, Apple II, Game Boy, RISC-V, AO486 and SPARC64 workflows |
 | `disk` | Disk image utilities |
 | `generate` | Generate diagrams and HDL exports |
 | `clean` | Clean generated artifacts and local build temps |
@@ -189,7 +193,7 @@ rhdl diagram --all --mode gate
 rhdl diagram RHDL::HDL::ALU --level component --format svg
 
 # Generate hierarchical diagram with full depth
-rhdl diagram RHDL::HDL::CPU::Datapath --level hierarchy --depth all
+rhdl diagram RHDL::HDL::CPU::CPU --level hierarchy --depth all
 
 # Clean generated diagrams
 rhdl diagram --clean
@@ -215,7 +219,8 @@ rhdl diagram --clean
 
 ## Export Command
 
-Export HDL components to Verilog.
+Compile RHDL components to verified CIRCT MLIR and use `firtool` to
+export the hierarchy. A failed batch export returns a nonzero exit status.
 
 ### Usage
 
@@ -316,7 +321,8 @@ rhdl import [options]
 | `--[no-]strict` | Enable strict no-skip import + strict raise checks (default: enabled) |
 | `--extern NAME` | Declare unresolved external module boundary (repeatable) |
 | `--report FILE` | Write import report JSON (default: `<out>/import_report.json`) |
-| `--[no-]raise` | Run CIRCT->RHDL raising step (default: enabled) |
+| `--[no-]raise` | Generate Ruby components from CIRCT MLIR (enabled by default) |
+| `--[no-]format` | Format generated Ruby with RuboCop (disabled by default) |
 | `--top NAME` | Optional top module for CIRCT->DSL raise |
 | `-h, --help` | Show help |
 
@@ -369,51 +375,83 @@ vhdl:
   workdir: tmp/ghdl_work # optional
 ```
 
-Raised DSL output from import flows is auto-formatted with RuboCop when available.
+### Export and reimport an adder
+
+```bash
+rhdl export --lang verilog --out ./output --top adder RHDL::HDL::FullAdder
+rhdl import --mode verilog --input ./output/adder.v --top adder --out ./raised
+```
+
+The second command parses the emitted Verilog with `circt-verilog` and
+raises it to Ruby. Inspect `raised/import_report.json` for import and raise
+diagnostics. `--no-raise` stops before generating the Ruby components.
+
+To check that the raised Ruby can regenerate the design, run this from
+the same directory. The new file comes from a fresh elaboration of
+`Adder`. The imported MLIR remains in `raised/adder.core.mlir`.
+
+```ruby
+require 'rhdl'
+require_relative 'raised/adder'
+
+design = Adder.to_circt_design(top_name: 'adder', fresh: true)
+File.write('raised/adder.rhdl.mlir', design.mlir)
+```
 
 ---
 
 ## Examples GameBoy Command
 
-Run the Game Boy emulator or regenerate the raised Game Boy import tree from the reference HDL.
+The default command compiles the handwritten Game Boy in
+`examples/gameboy/hdl` with `--mode ir --sim compile`. For a replay on
+imported hardware, initialize the reference submodule and run the import
+first. The [Game Boy guide](gameboy.md) covers setup, controller input and
+the [Prince of Persia regression](gameboy.md#prince-of-persia-gameplay).
 
 ### Usage
 
 ```bash
 rhdl examples gameboy [options] [rom.gb]
-rhdl examples gameboy import [options]
+rhdl examples gameboy import --out DIR [options]
 ```
 
 ### Examples
 
 ```bash
-# Run the built-in demo
-rhdl examples gameboy --demo
+# Handwritten design using native IR or Verilator
+rhdl examples gameboy --pop
+rhdl examples gameboy --mode verilog --use-rhdl-source --pop
 
-# Import the reference design into examples/gameboy/import
-rhdl examples gameboy import
+# Import the reference design and run Verilator on RHDL's export
+git submodule update --init --recursive examples/gameboy/reference
+rhdl examples gameboy import --out examples/gameboy/import
+rhdl examples gameboy --mode verilog --source examples/gameboy/import --top Gameboy --use-rhdl-source --pop
 
-# Import with the simulation-safe Game Boy stub profile
-rhdl examples gameboy import --auto-stub-modules
+# Run Verilator on the staged reference for comparison
+rhdl examples gameboy --mode verilog --source examples/gameboy/import --use-staged-source --pop
 
 # Keep the mixed-import workspace for debugging
-rhdl examples gameboy import --workspace tmp/gameboy_ws --keep-workspace
-
-# Keep output/report artifacts even when import diagnostics are present
-rhdl examples gameboy import --no-strict
+rhdl examples gameboy import --out ./gb-debug --workspace tmp/gameboy_ws --keep-workspace
 ```
+
+`--use-rhdl-source` exports the selected Ruby components, including raised
+Ruby for the import tree. `--use-staged-source` runs staged HDL directly.
+`--use-normalized-source` selects Verilog derived from the saved CIRCT core.
+The simplified `--mode ruby` runner models display timing without executing
+cartridge instructions. `--demo` enables the LCD and idles.
 
 ### `import` options
 
 | Option | Description |
 |--------|-------------|
-| `--out DIR` | Output directory for raised DSL (default: `examples/gameboy/import`) |
+| `--out DIR` | Required output directory for raised DSL |
 | `--workspace DIR` | Workspace directory for intermediate artifacts |
 | `--reference-root DIR` | Override the Game Boy reference tree root |
 | `--qip FILE` | Override the Quartus QIP manifest path |
 | `--top NAME` | Top module name override (default: `gb`) |
 | `--top-file FILE` | Override the top source file (default: `examples/gameboy/reference/rtl/gb.v`) |
 | `--strategy STRATEGY` | Import strategy (default: `mixed`) |
+| `--[no-]keep-structure` | Preserve the reference directory layout (enabled by default) |
 | `--keep-workspace` | Keep workspace artifacts after import |
 | `--[no-]clean` | Clean existing output directory contents before writing (default: enabled) |
 | `--[no-]auto-stub-modules` | Apply the simulation-safe Game Boy stub profile for wrapper-disabled subsystems |
@@ -423,7 +461,9 @@ rhdl examples gameboy import --no-strict
 
 ## Examples AO486 Command
 
-Run the AO486 CPU-top environment or AO486-specific CIRCT import/parity workflows.
+Run the AO486 CPU-top environment or its CIRCT import and parity checks.
+Initialize the reference tree with
+`git submodule update --init --recursive examples/ao486/reference`.
 
 ### Usage
 
@@ -510,6 +550,7 @@ rhdl examples ao486 verify
 | `--strategy STRATEGY` | Import strategy: `tree` (default) or `stubbed` (force top-level baseline) |
 | `--[no-]fallback` | For `tree` strategy, fallback to `stubbed` if CIRCT import fails (default: disabled) |
 | `--[no-]keep-structure` | Keep source Verilog directory structure in output DSL paths (default: enabled) |
+| `--[no-]format` | Format generated Ruby with RuboCop (disabled by default) |
 | `--[no-]strict` | Treat importer/raise issues as failures and keep AO486 strict gate enabled (default: disabled) |
 | `--keep-workspace` | Keep workspace artifacts after import |
 | `--[no-]clean` | Clean existing output directory contents before writing (default: enabled) |
@@ -518,7 +559,9 @@ rhdl examples ao486 verify
 
 ## Examples SPARC64 Command
 
-Run the SPARC64 CIRCT import baseline for the reference core top.
+Import the SPARC64 W1 design or select an individual core. See the
+[SPARC64 guide](../examples/sparc64/README.md) for dependencies and
+a dual-core workload using MLIR regenerated from the raised Ruby hierarchy.
 
 ### Usage
 
@@ -536,6 +579,7 @@ rhdl examples sparc64 <subcommand> [options]
 
 ```bash
 # Regenerate examples/sparc64/import from the default SPARC64 top
+git submodule update --init --recursive examples/sparc64/reference
 rhdl examples sparc64 import
 
 # Keep staged import workspace artifacts for debugging
@@ -563,7 +607,7 @@ rhdl examples sparc64 import --top sparc --top-file examples/sparc64/reference/T
 
 ## Gates Command
 
-Gate-level synthesis - export components to primitive gate netlists (AND, OR, XOR, NOT, MUX, DFF).
+Lower verified CIRCT designs to primitive gates and flip-flops.
 
 ### Usage
 
@@ -598,132 +642,59 @@ rhdl gates --stats
 rhdl gates --clean
 ```
 
-### Statistics Output
+### Statistics and output files
 
-```
-RHDL Gate-Level Synthesis Statistics
-==================================================
-
-Components by Gate Count:
---------------------------------------------------
-  cpu/synth_datapath: 505 gates, 24 DFFs, 892 nets
-  arithmetic/alu: 312 gates, 0 DFFs, 456 nets
-  arithmetic/multiplier: 256 gates, 0 DFFs, 384 nets
-  ...
-
-==================================================
-Total Components: 53
-Total Gates: 2847
-Total DFFs: 156
-```
-
-### Output Format
-
-Each component generates two files:
-
-1. **JSON netlist** (`component.json`): Machine-readable gate-level representation
-2. **Summary** (`component.txt`): Human-readable statistics
-
-```
-export/gates/
-├── arithmetic/
-│   ├── alu.json
-│   ├── alu.txt
-│   └── ...
-├── sequential/
-│   ├── counter.json
-│   ├── counter.txt
-│   └── ...
-└── cpu/
-    ├── synth_datapath.json
-    └── synth_datapath.txt
-```
+`rhdl gates --stats` prints per-component gate, flip-flop and net counts.
+`rhdl gates --export` writes a JSON netlist and a text summary per supported
+component. For example, the counter produces `export/gates/sequential/counter.json`
+and `export/gates/sequential/counter.txt`. The separate `--simcpu` export
+writes four JSON files in `export/gates/cpu/` for the program counter
+(`pc`), accumulator (`acc`), ALU (`alu`) and decoder (`decoder`).
 
 ---
 
-## Apple2 Command
+## Examples Apple II Command
 
-Apple II emulator and ROM tools for the MOS 6502 CPU implementation.
-
-### Usage
+Run the Apple II terminal emulator with Ruby, a native IR or netlist
+backend, Verilator, or Arcilator. The demo needs no external ROM.
 
 ```bash
-rhdl apple2 [options]
+rhdl examples apple2 --demo
+rhdl examples apple2 --mode ir --sim compile --demo
+rhdl examples apple2 --mode netlist --sim jit --demo
+rhdl examples apple2 --mode verilog --karateka
+rhdl examples apple2 --mode circt --demo
+rhdl examples apple2 --help
 ```
-
-### Options
 
 | Option | Description |
 |--------|-------------|
-| `--build` | Assemble the mini monitor ROM |
-| `--run` | Run emulator after build |
-| `--demo` | Run emulator in demo mode (no ROM needed) |
-| `--appleiigo` | Run with AppleIIGo public domain ROM |
-| `--clean` | Clean ROM output files |
-| `-d, --debug` | Enable debug mode |
-| `-r, --rom FILE` | ROM file to load |
-| `--rom-address ADDR` | ROM load address (hex) |
-| `-h, --help` | Show help |
+| `--mode TYPE` | `ruby` (default), `ir`, `netlist`, `verilog` or `circt` |
+| `--sim TYPE` | Native backend for `ir` and `netlist`, one of `interpret`, `jit` or `compile` (default) |
+| `--demo` | Load the built-in demo program |
+| `--appleiigo` | Use the AppleIIGo ROM |
+| `--karateka` | Load the Karateka memory dump |
+| `--rom FILE`, `--disk FILE` | Select a ROM or a disk image |
+| `--debug`, `--green`, `--audio` | Enable the debug display, green phosphor effect or speaker output |
 
-### Examples
-
-```bash
-# Run the emulator (default)
-rhdl apple2
-
-# Run in demo mode (no ROM required)
-rhdl apple2 --demo
-
-# Build the mini monitor ROM
-rhdl apple2 --build
-
-# Build ROM and immediately run
-rhdl apple2 --build --run
-
-# Run with AppleIIGo public domain ROM
-rhdl apple2 --appleiigo
-
-# Run with custom ROM
-rhdl apple2 --rom my_program.bin --rom-address 8000
-
-# Enable debug mode
-rhdl apple2 --demo --debug
-
-# Clean ROM output files
-rhdl apple2 --clean
-```
-
-### Demo Mode
-
-Demo mode runs a simple demonstration program without requiring a ROM file:
-
-```bash
-rhdl apple2 --demo
-```
-
-### Building the Mini Monitor
-
-The mini monitor is a simple ROM that provides basic memory inspection:
-
-```bash
-rhdl apple2 --build
-# Output: export/roms/mini_monitor.bin
-```
+The legacy `--mode hdl` option selects Ruby by default. With a native
+`--sim` option it selects `ir`. See the [Apple II guide](apple2.md)
+for ROMs, disk images and display settings.
 
 ---
 
 ## Available Components
 
-Use `rhdl tui --list` to see all available components:
+Use `rhdl tui --list` for the complete list of component names.
 
 ### Gates
-- `gates/not_gate`, `gates/and_gate`, `gates/or_gate`, `gates/xor_gate`
+- `gates/not_gate`, `gates/and_gate`, `gates/and_gate_3input`, `gates/or_gate`, `gates/xor_gate`
 - `gates/nand_gate`, `gates/nor_gate`, `gates/xnor_gate`
 - `gates/buffer`, `gates/tristate_buffer`
 - `gates/bitwise_and`, `gates/bitwise_or`, `gates/bitwise_xor`, `gates/bitwise_not`
 
 ### Sequential
-- `sequential/d_flipflop`, `sequential/t_flipflop`, `sequential/jk_flipflop`
+- `sequential/d_flipflop`, `sequential/d_flipflop_async`, `sequential/t_flipflop`, `sequential/jk_flipflop`
 - `sequential/sr_flipflop`, `sequential/sr_latch`
 - `sequential/register_8bit`, `sequential/register_16bit`, `sequential/register_load`
 - `sequential/shift_register`, `sequential/counter`
@@ -750,7 +721,7 @@ Use `rhdl tui --list` to see all available components:
 - `memory/stack`, `memory/fifo`
 
 ### CPU
-- `cpu/instruction_decoder`, `cpu/accumulator`, `cpu/datapath`
+- `cpu/instruction_decoder`, `cpu/accumulator`, `cpu/cpu`
 
 ---
 

@@ -16,51 +16,55 @@ The Apple II emulation consists of:
 
 ### Running the Emulator
 
+From the source checkout, prefix commands with `bundle exec`. Run
+`bundle exec rhdl examples apple2 --demo` to start the Ruby emulator
+without a ROM or a compiler. Press Ctrl+C to exit. To build new native
+designs, install the [pinned compiler and native extensions](circt.md#install-the-compiler).
+
 ```bash
 # Run with AppleIIGo ROM (full Apple II experience)
-rhdl apple2 --appleiigo
+rhdl examples apple2 --appleiigo
 
 # Run Karateka (pre-loaded memory dump, immediate gameplay)
-rhdl apple2 --karateka
+rhdl examples apple2 --karateka
 
 # Run with Karateka and hi-res display
-rhdl apple2 --karateka --hires
+rhdl examples apple2 --karateka --hires
 
 # Run demo program
-rhdl apple2 --demo
+rhdl examples apple2 --demo
 
 # Load custom disk image
-rhdl apple2 --appleiigo --disk game.dsk
+rhdl examples apple2 --appleiigo --disk game.dsk
 
 # Enable hi-res graphics with color
-rhdl apple2 --appleiigo --hires --color
+rhdl examples apple2 --appleiigo --hires --color
 ```
 
 ### Command Line Options
 
 ```
-Usage: rhdl apple2 [options] [program.bin]
+Usage: rhdl examples apple2 [options] [program.bin]
 
 Options:
   --appleiigo           Run with AppleIIGo ROM
   --karateka            Run Karateka from memory dump
   --demo                Run built-in demo program
-  -r, --rom FILE        Load ROM file (default: $F800)
+  -r, --rom FILE        Load ROM file
   -a, --address ADDR    Load address for program (hex)
   -d, --debug           Show CPU state in status line
   -g, --green           Green phosphor screen effect
   -A, --audio           Enable audio output
   -H, --hires           Enable hi-res graphics display
   -C, --color           Enable color rendering
-  --hires-width N       Set hi-res display width (default: 140)
-  -s, --speed CYCLES    Cycles per frame (default: 10000)
+  --hires-width N       Set hi-res display width in characters
+  -s, --speed CYCLES    Cycles per frame (default depends on mode)
   --disk FILE           Load .dsk disk image
   --memdump FILE        Load memory dump file
   --pc ADDR             Set initial PC (hex)
   -m, --mode MODE       Simulation mode: ruby, ir, netlist, verilog, circt
   --sim BACKEND         Simulation backend: ruby, interpret, jit, compile
   --sub-cycles N        Sub-cycles per step (14=full, 7=2x, 2=7x speed)
-  --dry-run             Initialize but don't run
 ```
 
 ## Architecture
@@ -265,74 +269,47 @@ end
 
 ### Ruby Mode (Default)
 
-Cycle-accurate simulation using Ruby-backed RHDL HDL components.
+The Ruby runner executes the handwritten components directly. The legacy
+`--mode hdl` option selects this runner unless a native backend was requested.
 
 ```bash
-rhdl apple2 --mode ruby --appleiigo
+rhdl examples apple2 --mode ruby --appleiigo
 ```
 
-**Characteristics:**
-- Most accurate to real hardware
-- Slowest performance
-- Full visibility into internal signals
+### IR Mode
+
+Compile the board to a native runtime payload. Choose `--sim interpret`,
+`--sim jit` or `--sim compile`. Native IR and netlist modes default to `compile`.
+
+```bash
+rhdl examples apple2 --mode ir --sim jit --appleiigo
+rhdl examples apple2 --mode ir --sim compile --appleiigo --sub-cycles 2
+```
 
 ### Netlist Mode
 
-Gate-level simulation using synthesized netlist.
+Run the gate-level backend. Building a new netlist requires CIRCT and
+running it requires the selected Rust extension.
 
 ```bash
-rhdl apple2 --mode netlist --appleiigo
+rhdl examples apple2 --mode netlist --sim jit --appleiigo
 ```
-
-**Characteristics:**
-- Structural simulation
-- Good for verification
-- Moderate performance
 
 ### Verilog Mode (Verilator)
 
-Simulation using Verilator-compiled Verilog.
+Use Verilator to compile the generated Verilog into a native simulation.
 
 ```bash
-rhdl apple2 --mode verilog --appleiigo
+rhdl examples apple2 --mode verilog --appleiigo
 ```
-
-**Characteristics:**
-- Requires Verilator installation
-- Very fast performance
-- Good for long-running programs
 
 ### CIRCT Mode (Arcilator)
 
-Simulation using CIRCT/MLIR lowering (`firtool`) and Arcilator.
+Use Arcilator for RTL simulation. The runner also needs LLVM and a native
+compiler to build the resulting shared library.
 
 ```bash
-rhdl apple2 --mode circt --appleiigo
-```
-
-**Characteristics:**
-- Requires CIRCT tools (`firtool`, `arcilator`)
-- Requires native toolchain for final object/shared library build (`clang`/`clang++` on macOS, or `llc`/`g++` on other hosts)
-- Native RTL simulation path useful for parity checks against Verilator
-
-### Simulation Backends
-
-Within each mode, different backends control evaluation:
-
-| Backend | Option | Description |
-|---------|--------|-------------|
-| Ruby | `--sim ruby` | Pure Ruby interpreter (default) |
-| Interpret | `--sim interpret` | Rust-based interpreter |
-| JIT | `--sim jit` | JIT-compiled simulation |
-| Compile | `--sim compile` | AOT-compiled native code |
-
-**Example:**
-```bash
-# Fast simulation with JIT backend
-rhdl apple2 --mode ir --sim jit --appleiigo
-
-# Maximum speed with compiled backend
-rhdl apple2 --mode ir --sim compile --appleiigo --sub-cycles 2
+rhdl examples apple2 --mode circt --appleiigo
 ```
 
 ## Disk II Controller
@@ -343,7 +320,7 @@ Full emulation of the Disk II controller for slot 6.
 
 ```bash
 # Load .dsk image with ROM
-rhdl apple2 --appleiigo --disk game.dsk
+rhdl examples apple2 --appleiigo --disk game.dsk
 ```
 
 ### Supported Formats
@@ -432,7 +409,7 @@ PWM audio output for speaker clicks.
 
 ## Display Renderers
 
-### Text Renderer (`utilities/text_renderer.rb`)
+### Text Renderer (`utilities/renderers/text_renderer.rb`)
 
 ASCII text output for terminal display.
 
@@ -447,15 +424,15 @@ puts lines.join("\n")
 ANSI color terminal output.
 
 ```bash
-rhdl apple2 --appleiigo --color
+rhdl examples apple2 --appleiigo --color
 ```
 
-### Braille Renderer (`utilities/braille_renderer.rb`)
+### Braille Renderer (`utilities/renderers/braille_renderer.rb`)
 
 High-resolution display using Unicode Braille patterns for terminals.
 
 ```bash
-rhdl apple2 --appleiigo --hires
+rhdl examples apple2 --appleiigo --hires
 ```
 
 ### Hi-Res Display
@@ -464,61 +441,47 @@ The hi-res display uses Unicode Braille characters (U+2800-U+28FF) to render 280
 
 ```bash
 # Default width (140 columns)
-rhdl apple2 --karateka --hires
+rhdl examples apple2 --karateka --hires
 
 # Wider display
-rhdl apple2 --karateka --hires --hires-width 280
+rhdl examples apple2 --karateka --hires --hires-width 280
 ```
 
 ## Ruby API
 
-### RubyRunner (`utilities/apple2_hdl.rb`)
+### HeadlessRunner
 
-High-level runner for HDL simulation.
+Use the same board from Ruby without opening a terminal. The demo writes
+letters to text memory. Select `mode: :ir, sim: :compile` to use the native
+compiler backend.
 
 ```ruby
-require_relative 'examples/apple2/utilities/apple2_hdl'
+require 'rhdl'
+require_relative 'examples/apple2/utilities/runners/headless_runner'
 
-runner = RHDL::Examples::Apple2::RubyRunner.new
-
-# Load ROM
-rom = File.binread("appleiigo.rom")
-runner.load_rom(rom.bytes, base_addr: 0xD000)
-
-# Load disk image
-runner.load_disk("game.dsk")
-
-# Reset and run
+runner = RHDL::Examples::Apple2::HeadlessRunner.with_demo(mode: :ruby)
 runner.reset
-runner.run_cycles(1_000_000)
-
-# Read screen
-lines = runner.read_screen
-puts lines.join("\n")
-
-# Inject keypress
-runner.inject_key('A'.ord)
+runner.run_steps(64)
+p runner.cpu_state
+puts runner.read_screen
 ```
 
-### Apple2Bus (`examples/mos6502/utilities/apple2_bus.rb`)
+### Apple2Bus (`examples/mos6502/utilities/apple2/bus.rb`)
 
 Low-level memory-mapped I/O bus.
 
 ```ruby
-require_relative 'examples/mos6502/utilities/apple2_bus'
+require 'rhdl'
+require_relative 'examples/mos6502/utilities/apple2/bus'
 
-bus = MOS6502::Apple2Bus.new("apple2_bus")
-
-# Load ROM
-rom = File.binread("monitor.rom")
-bus.load_rom(rom.bytes, base_addr: 0xF800)
+bus = RHDL::Examples::MOS6502::Apple2Bus.new("apple2_bus")
 
 # Access memory
 bus.write(0x0400, 0xC1)  # Write 'A' to screen
 char = bus.read(0x0400)
 
 # Check video state
-puts bus.video  # => {text: true, mixed: false, page2: false, hires: false}
+p bus.video
 
 # Keyboard input
 bus.inject_key('X'.ord)
@@ -530,13 +493,13 @@ key = bus.read(0xC000)
 Test harness for running programs.
 
 ```ruby
+require 'rhdl'
 require_relative 'examples/mos6502/utilities/apple2/harness'
 
 runner = RHDL::Examples::MOS6502::Apple2Harness::Runner.new
 
-# Load ROM and program
+rom_bytes = File.binread('examples/apple2/software/roms/appleiigo.rom')
 runner.load_rom(rom_bytes, base_addr: 0xD000)
-runner.load_ram(program, base_addr: 0x0800)
 
 # Reset and run
 runner.reset
@@ -550,14 +513,15 @@ puts "PC: $#{state[:pc].to_s(16)}"
 puts "Cycles: #{cycles}"
 ```
 
-### Disk2 (`examples/mos6502/utilities/disk2.rb`)
+### Disk2 (`examples/mos6502/utilities/input/disk2.rb`)
 
 Disk II controller for ISA simulation.
 
 ```ruby
-require_relative 'examples/mos6502/utilities/disk2'
+require 'rhdl'
+require_relative 'examples/mos6502/utilities/input/disk2'
 
-disk = MOS6502::Disk2.new
+disk = RHDL::Examples::MOS6502::Disk2.new
 disk.load_disk("game.dsk", drive: 0)
 
 # Accessed via soft switches during simulation
@@ -571,7 +535,7 @@ disk.load_disk("game.dsk", drive: 0)
 Pre-loaded memory dump for immediate gameplay:
 
 ```bash
-rhdl apple2 --karateka --hires --color
+rhdl examples apple2 --karateka --hires --color
 ```
 
 **Controls:**
@@ -589,7 +553,7 @@ Download Apple II ROMs from legal sources:
 cp appleiigo.rom ~/.rhdl/roms/
 
 # Run with ROM
-rhdl apple2 --appleiigo --disk game.dsk
+rhdl examples apple2 --appleiigo --disk game.dsk
 ```
 
 ## Testing
@@ -629,7 +593,7 @@ The `--sub-cycles` option controls simulation accuracy vs speed:
 
 ```bash
 # Maximum speed for gameplay
-rhdl apple2 --karateka --sim compile --sub-cycles 2
+rhdl examples apple2 --karateka --mode ir --sim compile --sub-cycles 2
 ```
 
 ### Backend Selection
@@ -638,16 +602,16 @@ For best performance:
 
 ```bash
 # Fastest: compiled backend with reduced sub-cycles
-rhdl apple2 --karateka --sim compile --sub-cycles 2
+rhdl examples apple2 --karateka --mode ir --sim compile --sub-cycles 2
 
 # Fast with full accuracy
-rhdl apple2 --karateka --sim jit
+rhdl examples apple2 --karateka --mode ir --sim jit
 
 # Native RTL through CIRCT/MLIR
-rhdl apple2 --karateka --mode circt --debug
+rhdl examples apple2 --karateka --mode circt --debug
 
 # Debugging: Ruby mode with full visibility
-rhdl apple2 --karateka --mode ruby --debug
+rhdl examples apple2 --karateka --mode ruby --debug
 ```
 
 ## File Structure
@@ -666,23 +630,18 @@ examples/apple2/
 │   ├── character_rom.rb    # Character generator
 │   ├── ram.rb              # Main memory
 │   └── audio_pwm.rb        # Audio output
-├── utilities/              # Support utilities
-│   ├── runners/ruby_runner.rb # Ruby runner
-│   ├── speaker.rb          # Audio simulation
-│   ├── text_renderer.rb    # ASCII display
-│   ├── braille_renderer.rb # Hi-res display
-│   ├── color_renderer.rb   # Color terminal
-│   ├── ps2_encoder.rb      # Keyboard encoding
-│   ├── runners/ir_runner.rb
-│   ├── runners/verilator_runner.rb # Verilator integration
-│   └── runners/arcilator_runner.rb # CIRCT/MLIR (Arcilator) integration
-└── hdl.rb                  # HDL loader
+├── utilities/
+│   ├── input/              # Keyboard encoding
+│   ├── output/             # Speaker output
+│   ├── renderers/          # Text, braille and color renderers
+│   ├── runners/            # Ruby, native IR, netlist, Verilator and Arcilator
+│   └── tasks/              # Demo and terminal UI
+└── software/               # ROMs and disk images
 
 examples/mos6502/utilities/
-├── apple2_bus.rb           # Memory-mapped I/O
-├── apple2_harness.rb       # Test harness
-├── apple2_speaker.rb       # Audio simulation
-└── disk2.rb                # Disk II controller
+├── apple2/bus.rb           # Memory-mapped I/O
+├── apple2/harness.rb       # Test harness
+└── input/disk2.rb          # Disk II controller
 ```
 
 ## Known Limitations

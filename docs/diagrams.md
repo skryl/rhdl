@@ -1,5 +1,8 @@
 # Diagram Generation
 
+Install the [pinned CIRCT tools](circt.md#install-the-compiler) before
+generating schematics or gate netlists for a new design.
+
 RHDL can generate visual diagrams of components at multiple abstraction levels. Diagrams are generated from internal models (no hand-authored drawings) and exported as DOT, SVG, and PNG formats.
 
 ## Overview
@@ -25,13 +28,13 @@ rhdl diagram --all
 rhdl diagram RHDL::HDL::ALU --level component --format svg
 
 # Hierarchy diagram with depth
-rhdl diagram RHDL::HDL::CPU --level hierarchy --depth 2
+rhdl diagram RHDL::HDL::CPU::CPU --level hierarchy --depth 2
 
 # Gate-level diagram
 rhdl diagram RHDL::HDL::RippleCarryAdder --level gate
 
 # Output to specific directory
-rhdl diagram --all --out ./my_diagrams
+rhdl diagram RHDL::HDL::HalfAdder --out ./my_diagrams
 ```
 
 ### Ruby API
@@ -49,12 +52,12 @@ netlist_diagram = RHDL::Diagram.netlist(component)
 
 # Export to different formats
 dot_string = component_diagram.to_dot
-svg_string = component_diagram.to_svg  # Requires Graphviz
+svg_string = RHDL::Diagram::RenderSVG.render(component_diagram)  # Requires Graphviz
 json_data = component_diagram.to_json
 
 # Save directly
-component_diagram.save_dot("half_adder.dot")
-component_diagram.save_svg("half_adder.svg")
+File.write("half_adder.dot", dot_string)
+File.write("half_adder.svg", svg_string) if svg_string
 ```
 
 ## Diagram Types
@@ -164,8 +167,10 @@ Gate-level diagrams show the actual primitive gates (AND, OR, XOR, NOT, MUX) and
 
 **API:**
 ```ruby
-# First, get gate-level IR
-ir = RHDL::Codegen::Netlist::Lower.from_components([component])
+require 'rhdl'
+
+design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'fa')
+ir = RHDL::Codegen::Netlist::Lower.from_components(design)
 
 # Then generate diagram
 diagram = RHDL::Diagram.gate_level(ir)
@@ -214,11 +219,8 @@ dot -Tpng component.dot -o component.png
 SVG output requires Graphviz to be installed:
 
 ```ruby
-svg_string = diagram.to_svg
-File.write("component.svg", svg_string)
-
-# Or save directly
-diagram.save_svg("component.svg")
+svg_string = RHDL::Diagram::RenderSVG.render(diagram)
+File.write("component.svg", svg_string) if svg_string
 ```
 
 ### PNG (Raster Image)
@@ -226,8 +228,8 @@ diagram.save_svg("component.svg")
 PNG output also requires Graphviz:
 
 ```ruby
-png_binary = diagram.to_png
-File.write("component.png", png_binary, mode: 'wb')
+png_binary = RHDL::Diagram::RenderSVG.render(diagram, format: 'png')
+File.binwrite("component.png", png_binary) if png_binary
 ```
 
 ### JSON (Data Export)
@@ -285,10 +287,9 @@ rhdl diagram --all --mode all  # Default: generates all types
 # Single component
 rhdl diagram RHDL::HDL::ALU
 
-# Using component shorthand
-rhdl diagram arithmetic/alu
-rhdl diagram sequential/counter
-rhdl diagram gates/and
+# Use full Ruby class names for single diagrams
+rhdl diagram RHDL::HDL::Counter
+rhdl diagram RHDL::HDL::AndGate
 ```
 
 ### Options
@@ -383,13 +384,13 @@ Gate-level diagrams can become very large. Recommendations:
 
 1. **Use Collapsed Buses (default):**
    ```bash
-   rhdl diagram component --level gate
+   rhdl diagram RHDL::HDL::HalfAdder --level gate
    # Buses shown as single lines with [7:0] notation
    ```
 
 2. **Limit Hierarchy Depth:**
    ```bash
-   rhdl diagram component --level hierarchy --depth 1
+   rhdl diagram RHDL::HDL::HalfAdder --level hierarchy --depth 1
    # Only immediate children shown
    ```
 
@@ -464,10 +465,8 @@ components = [
 
 components.each do |klass|
   name = klass.name.split('::').last.downcase
-  comp = klass.new(name, width: 8) rescue klass.new(name)
-
-  diagram = RHDL::Diagram.component(comp)
-  diagram.save_svg("docs/#{name}.svg")
+  comp = klass.new(name)
+  comp.save_svg("#{name}.svg")
 
   puts "Generated #{name}.svg"
 end
@@ -494,12 +493,14 @@ system("dot -Tsvg styled.dot -o styled.svg")
 ```ruby
 # Behavioral diagram
 behavior_diagram = RHDL::Diagram.component(component)
-behavior_diagram.save_svg("adder_behavioral.svg")
+svg = RHDL::Diagram::RenderSVG.render(behavior_diagram)
+File.write("adder_behavioral.svg", svg) if svg
 
 # Gate-level diagram
 ir = RHDL::Codegen::Netlist::Lower.from_components([component])
 gate_diagram = RHDL::Diagram.gate_level(ir)
-gate_diagram.save_svg("adder_gates.svg")
+svg = RHDL::Diagram::RenderSVG.render(gate_diagram)
+File.write("adder_gates.svg", svg) if svg
 
 # Now you can visually compare the abstractions
 ```
