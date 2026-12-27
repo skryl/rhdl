@@ -55,7 +55,10 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 
 ## Web Simulator
 
-RHDL includes a browser-based simulator with WASM backends, live VCD tracing, interactive displays, memory tools and component/source exploration.
+The [browser simulator](docs/web_simulator.md#simulation-workers) runs
+hardware in a Web Worker while the page handles controls and rendering.
+The debugger supports breakpoints, memory inspection, VCD export and
+component and source exploration.
 
 - [Open the simulator](https://skryl.github.io/rhdl/) with the default Apple II preset.
 - [Play Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy) on the handwritten Game Boy.

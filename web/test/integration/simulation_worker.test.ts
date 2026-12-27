@@ -13,6 +13,7 @@ interface ClockProbe {
   hold: boolean;
   advances: number;
   reads: number;
+  steps: string[];
   machines: string[];
 }
 
@@ -30,8 +31,13 @@ async function observeClocks(page: Page) {
   await page.addInitScript(() => {
     const probe = window.clockProbe = {
       pageMachines: 0, pageClocks: 0, modules: [] as string[], replies: 0, hold: false, advances: 0,
-      reads: 0, machines: [] as string[]
+      reads: 0, steps: [] as string[], machines: [] as string[]
     };
+    document.addEventListener('click', event => {
+      if (event.target instanceof Element && event.target.closest('#stepBtn')) {
+        probe.steps.push(document.querySelector<HTMLInputElement>('#stepTicks')?.value ?? '');
+      }
+    }, true);
     const descriptor = Object.getOwnPropertyDescriptor(WebAssembly.Instance.prototype, 'exports')!;
     Object.defineProperty(WebAssembly.Instance.prototype, 'exports', {
       ...descriptor,
@@ -85,10 +91,20 @@ async function observeClocks(page: Page) {
 async function step(page: Page, count: number) {
   await page.fill('#stepTicks', String(count));
   await page.click('#stepBtn');
-  await page.waitForFunction(n => {
-    const text = document.querySelector('#simStatus')?.textContent || '';
-    return text.startsWith('Cycle ' + n + ' |') && text.includes('PAUSED');
-  }, count);
+  try {
+    await page.waitForFunction(n => {
+      const text = document.querySelector('#simStatus')?.textContent || '';
+      return text.startsWith('Cycle ' + n + ' |') && text.includes('PAUSED');
+    }, count);
+  } catch (cause) {
+    const state = await page.evaluate(() => ({
+      probe: window.clockProbe,
+      status: document.querySelector('#simStatus')?.textContent,
+      runner: document.querySelector('#runnerStatus')?.textContent,
+      log: document.querySelector('#eventLog')?.textContent?.slice(0, 500)
+    })).catch(() => null);
+    throw new Error(`Expected to pause at cycle ${count}. ${JSON.stringify(state)}`, { cause });
+  }
 }
 
 test('Apple II initializes and clocks its WASM only in a simulation worker', { timeout: 120000 }, async t => {

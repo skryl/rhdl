@@ -117,18 +117,73 @@ isolation headers required for `SharedArrayBuffer`.
 - `Cross-Origin-Embedder-Policy: require-corp`
 - `Cross-Origin-Resource-Policy: same-origin`
 
-If you use a custom server, you must set equivalent headers.
-
-Without those headers, the mirb worker will not be able to use `SharedArrayBuffer`.
-
-Manual example (must be configured to emit COOP/COEP):
+A custom host needs equivalent headers to run the mirb terminal.
+To try just the simulation workers, serve the built files as static
+assets and open [http://localhost:8080](http://localhost:8080).
 
 ```bash
 cd web/dist
 python3 -m http.server 8080
 ```
 
-Open [http://localhost:8080](http://localhost:8080).
+## Simulation workers
+
+The browser runs the hardware clock in a dedicated Web Worker for each
+active simulation. The page handles keyboard and touch events, the
+debugger controls and presentation. Look for **worker** next to the
+backend name. Large steps and simulation batches leave the page free
+to process input. A device that simulates slowly can still respond to
+a click.
+
+| Runner | Default | Other available backends |
+| --- | --- | --- |
+| Generic IR | Interpreter | None |
+| 8-bit CPU and MOS 6502 | Compiler | Interpreter |
+| Apple II | Compiler | Interpreter, Arcilator, Verilator |
+| RISC-V xv6 and Linux | Compiler | Interpreter, Arcilator, Verilator |
+| Game Boy | Verilator | Interpreter, Compiler, Arcilator |
+
+A compiled board includes a particular hardware design. The selector
+disables incompatible choices. Use **Generic IR** for a custom RHDL
+runtime JSON design. An explicit backend choice carries over to another
+runner when the selected runner supports it.
+
+### Run, Pause and Step
+
+Generic IR, CPU, MOS 6502, Apple II and both RISC-V presets keep the live
+machine in the worker until the runner is replaced. It loads the ROMs
+and guest assets, clocks the circuit, checks breakpoints and executes
+memory operations in order. **Run** sends one batch at a time, with a
+size limit that adapts to measured execution time. **Pause** stops new
+batches. The last one can still finish. A breakpoint stops on the first
+matching edge. **Step** executes the requested count in fragments so
+**Reset** or a runner switch can interrupt a long step.
+
+The page reads signals at the last completed batch boundary. Screen
+updates can share a single display refresh. The worker sends display
+pages, changed UART output and requested memory windows. Opening
+**Memory** reads a window of at most 64 KiB and uses it for both the
+hex view and disassembly. Saving a dump requests the configured guest
+memory range separately. Closing the tab stops live reads.
+
+Game Boy has a full state-transfer interface. It uses a separate
+[playback and debugger protocol](#game-boy-runner) to keep its LCD and
+debugger on the same accepted hardware state.
+
+### Troubleshooting worker startup
+
+Serve the production bundle and its matching `assets/pkg/` directory
+together. Check that the browser can load `simulation_worker.js` and
+`gameboy_worker.js` as scripts from the same origin. A Content Security
+Policy must allow these workers. They use private WebAssembly memory
+and require no cross-origin isolation. The optional mirb terminal has
+separate requirements.
+
+If a worker cannot start, the simulator reports **main thread fallback**
+and logs the cause. Performance and responsiveness may suffer. If a
+worker that owns the only copy of a running machine fails, the UI stops
+and asks you to reload the runner. Game Boy can continue on the page
+from the last published checkpoint.
 
 ## Game Boy runner
 
@@ -172,8 +227,8 @@ Uncheck **Scheduled Verilator** to use Verilator's ordinary `eval()` on
 every edge. The switch preserves the exact current board state. Single-dot
 steps and reset use ordinary evaluation in both modes.
 
-All four backends run the circuit in a dedicated worker during continuous
-play. The page handles input, the debugger and the LCD. Each batch transfers the
+All four backends run the circuit in a dedicated worker. The page handles
+input, the debugger controls and the LCD. Each playback batch transfers the
 current hardware state and the LCD in order. At each animation callback
 the page can present one new hardware frame. It follows the DMG clock at
 4,194,304 dots/s, or about 59.73 Hz for 70,224 dots per frame. The simulation
@@ -187,9 +242,16 @@ guest received the requested input. Hiding the tab suspends execution.
 Pausing discards unpublished work and leaves the most recent complete
 batch immediately available to the debugger. Edits, cartridge changes,
 resets and backend switches invalidate queued work. If the browser blocks
-worker creation, the page continues on the published state in the main
-thread. Explicit stepping and active breakpoints also use the synchronous
-debugger path. Turning on tracing keeps the worker clock running.
+worker creation, the page continues from the published state on the main
+thread. Turning on tracing keeps the worker clock running.
+
+The [debugger](../web/app/components/gameboy/lib/debugger.ts) starts a
+worker from the last accepted state. A step can span VBlank. During a
+breakpoint run, the worker checks the pins after every dot and returns
+at the first match. Reset uses a cold-start state captured by the worker
+for the current cartridge or restores the selected saved checkpoint.
+The page keeps a local copy of the board so the display, memory inspector
+and watches can read the same completed state.
 
 Changing **Backend** reloads the preset with its bundled cartridge.
 **Pause** and **Resume** retain the current simulation. **Restart**
@@ -210,7 +272,7 @@ and read or write VRAM, work RAM and high RAM. Other addresses outside
 the debugger map read as `0xFF`. The Apple II dump, snapshot and reset
 vector controls are disabled for Game Boy.
 
-### Maintaining the worker
+### Maintaining the Game Boy worker
 
 The [simulation worker transport](../web/app/components/sim/runtime/simulation_worker.ts)
 pairs a loaded WebAssembly instance with its compiled module. The
@@ -276,27 +338,15 @@ bundle exec rake desktop:clean    # Remove packaged desktop artifacts
 
 ## Runner Presets and Defaults
 
-Runner presets are generated into:
+The [runner table](#simulation-workers) lists the available backends.
+Apple II opens by default. Selecting Game Boy starts Prince of Persia on
+Verilator. The generic runner is defined in `presets.ts`. The other
+presets are generated in `web/app/components/runner/config/generated_presets.ts`.
 
-- `web/app/components/runner/config/generated_presets.ts`
-
-Current generated runner order:
-
-- `generic` (manual IR runner, from `presets.ts`)
-- `cpu`
-- `mos6502`
-- `apple2`
-- `gameboy`
-- `riscv`
-- `riscv_linux`
-
-Current defaults:
-
-- Default runner preset: `apple2`
-- Default backend state: `compiler` (`Compiler (AOT)`)
-- Loading `gameboy` selects `verilator` and starts Prince of Persia automatically
-- Trace capture starts disabled on load for all presets (`traceEnabledOnLoad: false`)
-- To auto-enable trace at runner load, set `runner.traceEnabledOnLoad: true` (or legacy `runner.defaults.traceEnabled: true`) in the runner config JSON before `bundle exec rake web:generate`
+All presets start with tracing disabled. To enable it on load, set
+`runner.traceEnabledOnLoad` to `true` in the runner config and run
+`bundle exec rake web:generate`. Legacy configs can use
+`runner.defaults.traceEnabled`.
 
 Preset generation source list is controlled by:
 
@@ -366,6 +416,7 @@ a complete build.
 
 Useful integration suites:
 
+- `web/test/integration/simulation_worker.test.ts`
 - `web/test/integration/app_load.test.ts`
 - `web/test/integration/app_flows.test.ts`
 - `web/test/integration/mos6502_compiler_backend.test.ts`
@@ -467,63 +518,65 @@ independent replays take longer than the timed UI run.
 
 This section describes the current architecture of the RHDL web simulator and where responsibilities live.
 
-### Runtime Model
+### Runtime model
 
-- `web/app/core/bootstrap.ts` is the composition root.
-- `web/app/main.ts` loads UI components and starts bootstrap.
-- Bootstrap creates:
-  - DOM refs (`bindings/dom_bindings.ts`)
-  - mutable runtime context (`runtime/context.ts`)
-  - mutable UX state (`state/initial_state.ts`)
-  - Redux store + bridge (`state/store.ts`, `state/store_bridge.ts`)
-  - controller registry (`controllers/registry_controller.ts`)
-  - startup orchestration (`controllers/startup_controller.ts`)
+`web/app/main.ts` starts the application. The composition root in
+`web/app/core/bootstrap.ts` connects the DOM, the runtime, Redux state,
+controllers and event bindings. UI features live under
+`web/app/components/`.
 
-### Layering
+```mermaid
+flowchart LR
+    Page["Page · input and controls"] -->|ordered commands| Resident["Simulation worker"]
+    Module["Compiled WASM module"] --> Resident
+    Module --> GB["Game Boy worker"]
+    Resident -->|signals, trace, screens, memory| Page
+    Page -->|controls and accepted state| GB
+    GB -->|hardware checkpoint and LCD| Page
+    Page -->|visible panel only| Render["Display, debugger and waveforms"]
+    Page -->|layout requests| Graph["Schematic layout worker"]
+    Graph --> Render
+```
 
-- `state/`: reducers, actions, store plumbing, redux sync helpers.
-- `runtime/`: backend definitions, wasm simulator wrapper, VCD parser.
-- `controllers/`: app behavior and orchestration. High-level intent lives here.
-- `controllers/terminal/`: command routing and command handlers.
-- `controllers/registry_lazy/`: lazy construction for heavy controller/managers.
-- `managers/`: reusable behavior units (watch manager, dashboard layout manager).
-- `bindings/`: DOM event wiring that maps UI events to controller-domain operations.
-- `components/`: LitElement panels and rendering helpers.
-- `lib/`: shared pure utilities (numeric parsing, IR metadata, dashboard/state helpers).
+The [shared transport](../web/app/components/sim/runtime/simulation_worker.ts)
+passes a compiled `WebAssembly.Module` to a worker, which creates a
+private instance with the [worker host](../web/app/components/sim/workers/simulation_host.ts).
+The [resident worker](../web/app/components/sim/workers/machine.ts)
+owns the circuit, loaded media, mutable memory and tracing state.
+[Ordered requests](../web/app/components/sim/runtime/worker_channel.ts)
+link each operation to a reply from the same session. A switch destroys
+the previous channel. The [page-side client](../web/app/components/sim/runtime/worker_simulator.ts)
+exposes the latest accepted values for synchronous inspection.
 
-### Registry + Domains
+### Adding a runner or backend
 
-`createControllerRegistry` returns grouped domains consumed by startup/bindings:
+- Define the preset and regenerate its configuration and fixtures. Supply
+  the exact binary path for each supported compiled backend.
+- Use the simulator ABI in
+  [WasmIrSimulator](../web/app/components/sim/runtime/wasm_ir_simulator.ts).
+  Implement runner operations for any board-specific memory and I/O.
+  Keep DOM, audio and rendering on the page. Send plain data and
+  transferable buffers through the
+  [machine protocol](../web/app/components/sim/runtime/machine_protocol.ts).
+- Add the binary to the build and verification tasks. Verify the design
+  and backend identity in the browser, then exercise reset, stepping,
+  breakpoints and the runner's I/O. Add a dedicated worker transport
+  only when the board needs a different execution model.
 
-- `shell`
-- `runner`
-- `components`
-- `apple2`
-- `sim`
-- `watch`
+### Controllers and views
 
-Each domain exposes cohesive capabilities instead of one flat API bag. Lazy getters in
-`controllers/registry_lazy/*` defer heavy object construction until needed.
+[The controller registry](../web/app/core/controllers/registry.ts) groups
+the shell, runner, component explorer, board I/O, simulation and watch
+controls. [Lazy getters](../web/app/core/controllers/registry_lazy_getters.ts)
+create their controllers when first needed.
+[Startup](../web/app/core/controllers/startup.ts) initializes a preset,
+then connects its bindings. This order also applies to direct links
+that start a running board before the first click.
 
-### Startup Contract
-
-`startApp` receives explicit grouped dependencies:
-
-- `env`: host environment hooks
-- `store`: state dispatchers/sync helpers
-- `util`: pure utility functions
-- `keys`: storage keys/constants
-- `bindings`: binding constructors + UI binding registry
-- `app`: registry domains
-
-This keeps startup deterministic and testable without browser globals.
-
-### UI Composition
-
-- `index.html` contains shell markup and panel containers.
-- Lit components (`components/*.ts`) own panel-specific rendering and styles.
-- Bindings attach listeners and call domain methods.
-- Redux sync snapshots app state for toolability and test instrumentation.
+The shell in `web/index.html` hosts the panels. Lit components in
+`web/app/components/*/ui/` render individual views and own their
+styles. Bindings forward DOM events to the controllers. The Redux
+bridge exposes snapshots for development and browser tests.
 
 ### Panel visibility and tracing
 
@@ -572,7 +625,7 @@ and resolve colors from a shared theme palette. The WebGL path uses SDF
 rounded-rect fragment shaders for crisp edges at any zoom level.
 
 **Interaction** is built on a spatial R-tree index over rendered elements.
-Single-click selects a component or highlights a signal; double-click drills down
+A click selects a component or highlights a signal. A double-click drills down
 into a child component's internal schematic. Left-button drag pans the viewport,
 mouse wheel/trackpad scroll zooms around the cursor, and `Zoom +` / `Zoom -` /
 `Reset View` buttons provide explicit viewport controls.
@@ -587,15 +640,29 @@ The legend at the bottom right identifies components in cyan, I/O ports in
 purple, operations and assignments in amber, memory in copper, nets in
 green and pins in gray.
 
-### Testing Strategy
+### Testing strategy
 
-- Unit tests:
-  - controller units (`test/controllers`)
-  - binding units (`test/bindings`)
-  - manager/runtime/lib/state modules
-- Browser integration tests (`test/integration`):
-  - app load smoke
-  - core user flows (runner load, memory dump actions, run/pause, terminal commands)
+Unit tests under `web/test/components` and `web/test/core` cover the
+message protocol, clock scheduling and state transitions. The
+[worker browser suite](../web/test/integration/simulation_worker.test.ts)
+instruments the page's WASM exports. It fails if a supported worker
+silently falls back, runs a different machine or clocks hardware on the
+page. It also blocks replies during pause, reset and runner replacement,
+injects a worker failure, and checks a downloaded VCD at a breakpoint.
+
+After building, run the same worker and renderer checks used in CI.
+
+```bash
+cd web
+RHDL_REQUIRE_CHROMIUM=1 bun test \
+  test/integration/simulation_worker.test.ts \
+  test/integration/gameboy_runner.test.ts \
+  test/integration/renderer_visibility.test.ts
+```
+
+The [full browser suite](#run-tests) additionally exercises saved memory,
+guest programs, source annotations and xv6 terminal input. Hardware
+boot tests can take several minutes.
 
 ### Static Assets
 
