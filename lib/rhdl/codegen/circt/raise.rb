@@ -259,11 +259,10 @@ module RHDL
         # reader. A verified module or bytecode is always projected by the host.
         def import_for_raising(input, top:, strict:)
           ImportResult.from_design(Design.from_mlir(input, top: top))
-        rescue Design::AmbiguousTop => library
+        rescue Design::TopSelectionError => library
           library.report
         rescue ArgumentError => error
-          if error.is_a?(InvalidModule) && !input.b.start_with?("ML\xefR".b) &&
-             input.match?(/^\s*hw\.module\s+@[^\n(]+\([^)]*\)\s*->\s*\(/)
+          if error.is_a?(InvalidModule) && ImportResult.historical?(input)
             return Import.from_mlir(input, top: top, strict: strict)
           end
 
@@ -298,9 +297,12 @@ module RHDL
           return unless top
           return if modules.any? { |m| m.name.to_s == top.to_s }
 
+          message = "Top module '#{top}' not found in CIRCT package"
+          return if diagnostics.any? { |diagnostic| diagnostic.message == message }
+
           diagnostics << Diagnostic.new(
             severity: :error,
-            message: "Top module '#{top}' not found in CIRCT package",
+            message: message,
             line: nil,
             column: nil,
             op: 'raise'

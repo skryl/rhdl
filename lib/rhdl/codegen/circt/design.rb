@@ -32,15 +32,22 @@ module RHDL
         # A verified library can have several independent roots. Preserve
         # its typed definitions for inspection without inventing a top or
         # asking an assembly reader to interpret an already verified unit.
-        class AmbiguousTop < ArgumentError
-          def initialize(roots, source, definitions)
-            super("Expected a single top module, candidates [#{roots.sort.join(', ')}]")
+        class TopSelectionError < ArgumentError
+          def initialize(source, definitions, missing: nil, roots: [])
+            super(missing ? "Unknown CIRCT top #{missing}" : "Expected a single top module, candidates [#{roots.sort.join(', ')}]")
+            @missing = missing
             @source = source
             @definitions = definitions
           end
 
           def report
-            ImportResult.from_library(@source, @definitions)
+            report = ImportResult.from_library(@source, @definitions)
+            if @missing
+              report.diagnostics << Diagnostic.new(
+                severity: :error, message: "Top module '#{@missing}' not found in CIRCT package", op: 'import.closure'
+              )
+            end
+            report
           end
         end
 
@@ -79,9 +86,11 @@ module RHDL
         def self.import_mlir(text, top: nil, strict: true, extern_modules: [], &wrapper)
           begin
             design = from_mlir(text, top: top)
-          rescue AmbiguousTop => library
+          rescue TopSelectionError => library
             return [library.report, nil]
-          rescue ArgumentError => error
+          rescue InvalidModule => error
+            raise unless ImportResult.incomplete?(text, error)
+
             report = Import.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
             return [report, nil]
           end
@@ -320,14 +329,14 @@ module RHDL
           if selected.to_s.empty?
             roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
             unless roots.size == 1
-              raise AmbiguousTop.new(roots, @mlir, all) if roots.any? || all.values.all?(&:external?)
+              raise TopSelectionError.new(@mlir, all, roots: roots) if roots.any? || all.values.all?(&:external?)
 
               raise ArgumentError, 'Expected a single top module, no root found'
             end
             selected = roots.first
           end
           @top_name = selected.to_s.dup.freeze
-          raise ArgumentError, "Unknown CIRCT top #{@top_name}" unless all.key?(@top_name)
+          raise TopSelectionError.new(@mlir, all, missing: @top_name) unless all.key?(@top_name)
           @top_mlir = generated&.freeze || @mlir
           @source_map = hierarchy.keys.to_h do |name|
             [name, generated && name == top_name ? :generated : :source]

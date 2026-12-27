@@ -65,15 +65,12 @@ module RHDL
           end
         end
 
-        # Compatibility for partial CLI output. Older libraries can omit
-        # declarations, request a missing top, or contain independent roots.
-        # These reports never supply an executable Design. A real verifier
-        # error on a complete design must still be reported to the caller.
+        # Compatibility report for fragments that omit declarations. These
+        # reports never supply an executable Design.
         def partial_report(text, error:, strict:, top:, extern_modules:)
           raise error if text.b.start_with?("ML\xefR".b)
 
           result = from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
-          return result if error.message.match?(/Expected a single top|Unknown CIRCT top/)
           return result if result.diagnostics.any? { |diag| diag.op == 'import.closure' }
 
           names = result.modules.map { |mod| mod.name.to_s }

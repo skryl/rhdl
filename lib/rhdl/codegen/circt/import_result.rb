@@ -21,24 +21,28 @@ module RHDL
 
           design = Design.from_mlir(text, top: top)
           from_design(design)
-        rescue Design::AmbiguousTop => library
+        rescue Design::TopSelectionError => library
           library.report
         rescue ArgumentError => error
-          # Preserve compatibility with historical signatures, diagnostic
-          # fragments and missing symbols. Never retry valid unsupported
-          # operations in a second reader.
-          unless design || text.b.start_with?("ML\xefR".b)
-            if error.is_a?(InvalidModule) && text.match?(/^\s*hw\.module\s+(?:private\s+)?@[^\n(]+\([^)]*\)\s*->\s*\(/)
-              return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
-            end
-            if error.message.match?(/Unknown CIRCT top|unknown module|does not reference a valid|unknown symbol/i) ||
-               !extern_modules.empty?
-              return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
-            end
+          if error.is_a?(InvalidModule) && (historical?(text) || incomplete?(text, error))
+            return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
           end
 
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'import.verify')
           new(modules: [], diagnostics: [diagnostic])
+        end
+
+        def self.historical?(text)
+          !text.b.start_with?("ML\xefR".b) &&
+            text.match?(/^\s*hw\.module\s+(?:private\s+)?@[^\n(]+\([^)]*\)\s*->\s*\(/)
+        end
+
+        # An extern allowlist does not excuse an unrelated verifier failure.
+        # Match diagnostics, never module names or source lines in the dump.
+        def self.incomplete?(text, error)
+          return false if text.b.start_with?("ML\xefR".b)
+
+          error.message.match?(/error: [^\n]*(?:Cannot find module definition|unknown module|does not reference a valid module|unknown symbol)/i)
         end
 
         # All executable data comes from the verified operation graph. The
