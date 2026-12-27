@@ -10,9 +10,11 @@ RSpec.describe RHDL::Examples::AO486::IrRunner do
     allow(sim).to receive(:poke) { |name, value| signals[name] = value }
     allow(sim).to receive(:peek) { |name| signals[name] }
     expect(sim).to receive(:reset).twice
-    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new).once.and_return(sim)
+    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
+      .with(an_instance_of(RHDL::Sim::Native::IR::Plan), backend: :jit, input_format: :plan).once.and_return(sim)
 
-    runner = described_class.build_from_cleaned_mlir('cpu', backend: :jit)
+    mlir = "hw.module @cpu(in %a: i32, out avm_address: i32) { hw.output %a : i32 }\n"
+    runner = described_class.build_from_cleaned_mlir(mlir, backend: :jit)
     runner.load_bytes(0xFFFE0, [1, 2, 3, 4, 5, 6, 7, 8])
     cache_line = runner.run_fetch_trace(max_cycles: 4)
     expect(cache_line.map { |word| [word.cycle, word.address, word.word] }).to eq(
