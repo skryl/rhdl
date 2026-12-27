@@ -151,6 +151,11 @@ The same revision then passed the full 233-example native selection, all
 61 Rust unit tests, TypeScript and 524 short web tests. The freshness check
 rejected the old simulator binaries, as required after changing the loader.
 
+[Run 52167384366](https://github.com/skryl/rhdl/actions/runs/52167384366)
+at `ffcfd108` passed 53 host and origin checks plus the clean Ruby rebuild.
+The generated and edited Ruby sources ran in separate processes, with each
+model manifest matching the freshly emitted MLIR digest.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent
@@ -234,7 +239,7 @@ rejected the old simulator binaries, as required after changing the loader.
   Let the raiser recover structure only when operands, widths, priority and
   clock semantics agree. Otherwise emit equivalent low-level DSL or a diagnostic
   naming the unsupported operation and its source. Never evaluate source snippets from a map.
-- [ ] **Exit.** A debugger signal resolves to its originating expression when
+- [x] **Exit.** A debugger signal resolves to its originating expression when
   available. Hints improve named structure without changing behavior. Rebuild
   in a clean process containing only generated Ruby and its dependencies,
   with `fresh: true`. Record the digest of the regenerated MLIR actually

@@ -46,6 +46,10 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Run directed interpreter board checks
+        run: |
+          bundle exec rspec spec/examples/8bit/hdl/cpu/circt_program_spec.rb \
+            spec/examples/riscv/ir_runner_backend_parity_spec.rb --example 'on interpreter'
       - name: Check standalone RTL adapters
         run: |
           sudo apt-get update -qq
