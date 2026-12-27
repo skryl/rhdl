@@ -3261,6 +3261,35 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "aot"))]
+    fn compiler_analysis_visits_shared_operands_once_per_root() {
+        // Forty shared doublings take 41 records. Expanding their paths
+        // during eligibility or dependency checks would exceed a trillion.
+        let mut exprs = vec![serde_json::json!({"kind":"signal", "name":"a", "width":64})];
+        for id in 0..40 {
+            let child = serde_json::json!({"kind":"expr_ref", "id":id, "width":64});
+            exprs.push(serde_json::json!({
+                "kind":"binary", "op":"+", "left":child, "right":child, "width":64
+            }));
+        }
+        let model = serde_json::json!({"circt_json_version":1, "modules":[{
+            "name":"shared", "ports":[
+                {"name":"a", "direction":"in", "width":64},
+                {"name":"y", "direction":"out", "width":64}
+            ],
+            "exprs":exprs, "assigns":[
+                {"target":"y", "expr":{"kind":"expr_ref", "id":40, "width":64}}
+            ]
+        }]});
+        let core = CoreSimulator::new(&model.to_string()).unwrap();
+        let root = &core.ir.assigns[0].expr;
+        assert_eq!(core.expr_dependencies(root), HashSet::from([0]));
+        assert!(!core.expr_requires_runtime_eval(root, &HashSet::new()));
+        assert!(core.expr_requires_runtime_eval(root, &HashSet::from([0])));
+        assert!(core.generate_core_code(false).len() < 200_000);
+    }
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
     fn generated_tick_settles_a_reset_chain_even_when_the_clock_is_low() {
         let fixture = serde_json::json!({
             "circt_json_version": 1, "modules": [{
