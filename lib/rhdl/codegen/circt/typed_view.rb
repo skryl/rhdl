@@ -58,13 +58,13 @@ module RHDL
         end
 
         def build
-          declare_ports
+          output = @mod.operations.find { |op| op.name == 'hw.output' }
+          declare_ports(output&.operands || [])
           @mod.operations.each { |op| declare_firmem(op) if op.name == 'seq.firmem' }
           @mod.operations.each { |op| declare(op) }
           # Graph regions allow forward references. Start at the observed
           # outputs so that a mux hold retains the final value of the bus,
           # including reset priority and later partial assignments.
-          output = @mod.operations.find { |op| op.name == 'hw.output' }
           output&.operands&.each { |id| value(id) }
           @mod.operations.each do |op|
             case op.name
@@ -75,7 +75,10 @@ module RHDL
             when 'seq.firmem.read_port' then firmem_read(op)
             when 'hw.instance' then instance(op)
             when 'hw.output'
-              @outputs.zip(op.operands).each { |signal, id| drive(signal.name, value(id)) }
+              @outputs.zip(op.operands).each do |signal, id|
+                source = value(id)
+                drive(signal.name, source) unless source.equal?(signal)
+              end
             when 'dbg.variable', 'dbg.scope' then next
             else
               unsupported(op) if op.results.empty?
@@ -120,18 +123,35 @@ module RHDL
           raise Unsupported.new("#{@mod.name} #{op.name} at #{op.location} (#{reason})", operation: op.name)
         end
 
-        def declare_ports
+        # A flattened child's registered output can be the storage slot
+        # itself. A separate net here would overwrite debugger and boot-ROM
+        # writes to the public pin on the next settle. Require direct SSA
+        # identity so that a muxed, sliced or inverted output stays a wire.
+        def state_output?(port, id)
+          return false unless @probes && !@prefix.empty? && port.direction == :out
+
+          op = @producers[id]
+          return false unless op && REGISTERS.include?(op.name) && op.results.first.depth.zero?
+
+          name = op.attributes['name']
+          name == port.name || name == "#{port.name}_q"
+        end
+
+        def declare_ports(output_ids)
           input = 0
           @mod.ports.each do |port|
             name = unique(port.name)
             raise Unsupported, "Unsupported port type #{port.type} on #{name}" if port.width.zero?
 
-            if @prefix.empty?
+            signal = IR::Signal.new(name: name, width: port.width)
+            id = output_ids[@outputs.length]
+            if state_output?(port, id)
+              @values[id] = signal
+            elsif @prefix.empty?
               @model.ports << IR::Port.new(name: name, direction: port.direction, width: port.width)
             else
               @model.nets << IR::Net.new(name: name, width: port.width)
             end
-            signal = IR::Signal.new(name: name, width: port.width)
             if port.direction == :in
               @values[input] = signal
               input += 1
@@ -159,6 +179,7 @@ module RHDL
             end
           when *REGISTERS
             return declare_array(op) if result.depth.positive?
+            return if @values.key?(result.id)
 
             name = op.attributes['name'].to_s
             name = "reg_#{result.id}" if name.empty?
