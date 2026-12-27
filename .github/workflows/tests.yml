@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,6 +50,10 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Verify AO486 Rust source selection
+        run: |
+          bundle exec rspec spec/examples/ao486/integration/ir_runner_boot_smoke_spec.rb \
+            --example "regenerates the native" --example "failed CPU optimization" --example "rejects unsupported"
       - name: Test model identity and SPARC64 import isolation
         run: |
           bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
@@ -104,6 +108,7 @@ jobs:
       - name: Cache Rust build outputs
         uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             lib/rhdl/sim/native/netlist/netlist_interpreter -> target
             lib/rhdl/sim/native/netlist/netlist_jit -> target
