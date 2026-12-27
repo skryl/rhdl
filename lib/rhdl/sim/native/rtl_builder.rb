@@ -16,7 +16,7 @@ module RHDL
           @backend = backend
         end
 
-        def build(unit, target:, cache: nil)
+        def build(unit, target:, cache: nil, debug: false)
           require_relative '../../codegen/circt/tooling'
           ports = unit.interface
           unless [unit.top_name, *ports.map(&:name)].all? { |name| name.match?(IDENTIFIER) }
@@ -31,7 +31,8 @@ module RHDL
           tools[tool] = command(compiler, '--version').strip
           tools[:verilator] = command('verilator', '--version').strip if @backend == :verilator
           tools[:cxx] = command('c++', '--version').lines.first.strip
-          Model.build(unit, backend: @backend, target: target, cache: cache, tools: tools,
+          tools[:llc] = command('llc', '--version').lines.first.strip if @backend == :arcilator
+          Model.build(unit, backend: @backend, target: target, cache: cache, tools: tools, debug: debug,
                       file: "model.#{RbConfig::CONFIG['DLEXT']}") do |output, work, _key|
             mlir = File.join(work, 'design.mlir')
             File.write(mlir, Codegen::CIRCT::Host.project(unit.bytecode, unit.hierarchy.keys))

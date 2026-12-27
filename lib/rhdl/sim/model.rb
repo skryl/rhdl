@@ -12,12 +12,18 @@ module RHDL
     # error, never an invitation to run a different build.
     class Model
       ABI = 1
+      SOURCE_FILE = 'sources.json'
       attr_reader :path, :manifest
 
-      def self.build(design, backend:, file:, tools:, target: RUBY_PLATFORM, cache: nil, **options)
+      def self.build(design, backend:, file:, tools:, target: RUBY_PLATFORM, cache: nil,
+                     capabilities: [:signals], debug: false, **options)
         design.executable!
-        identity = { backend: backend.to_s, abi: ABI, target: target, tools: tools, options: options }
-        key = design.model_key(backend, target: target, abi: ABI, tools: tools, options: options)
+        features = capabilities.map(&:to_s).uniq.sort
+        sources = debug && design.debug_map.to_h
+        identity = { backend: backend.to_s, abi: ABI, target: target, tools: tools, options: options,
+                     circt: Codegen::CIRCT::Verifier::RELEASE, capabilities: features }
+        key = design.model_key(backend, target: target, abi: ABI, tools: tools, options: options,
+                              capabilities: features, source_files: sources && sources.fetch('files'))
         root = File.expand_path(cache || File.join(ENV.fetch('XDG_CACHE_HOME') { '~/.cache' }, 'rhdl', 'models'))
         dir = File.join(root, key)
         FileUtils.mkdir_p(root, mode: 0o700)
@@ -33,6 +39,12 @@ module RHDL
                 fingerprint: design.fingerprint, mlir_sha256: Digest::SHA256.hexdigest(design.mlir),
                 ports: design.interface.map(&:to_h), file: file, sha256: Digest::SHA256.file(output).hexdigest
               )
+              if sources
+                map = File.join(temp, SOURCE_FILE)
+                File.write(map, JSON.generate(sources))
+                info[:source_sha256] = Digest::SHA256.file(map).hexdigest
+              end
+              info[:manifest_sha256] = Digest::SHA256.hexdigest(JSON.generate(info))
               File.write(File.join(temp, 'manifest.json'), JSON.pretty_generate(info) + "\n")
               File.rename(temp, dir)
             ensure
@@ -45,6 +57,11 @@ module RHDL
 
       def self.load(dir, model_id: nil, backend: nil, target: RUBY_PLATFORM)
         info = JSON.parse(File.read(File.join(dir, 'manifest.json')))
+        # Guard against accidental metadata edits before interpreting port
+        # widths or dispatching a runtime. Artifacts still require a trusted source.
+        digest = info.delete('manifest_sha256')
+        raise ArgumentError, 'Manifest digest mismatch' unless digest == Digest::SHA256.hexdigest(JSON.generate(info))
+        info['manifest_sha256'] = digest
         raise ArgumentError, 'Incompatible model ABI' unless info.fetch('abi') == ABI
         raise ArgumentError, 'Incompatible model target' unless info.fetch('target') == target
         raise ArgumentError, 'Wrong model backend' if backend && info.fetch('backend') != backend.to_s
@@ -76,10 +93,32 @@ module RHDL
       def verify!
         raise ArgumentError, 'Model digest mismatch' unless Digest::SHA256.file(path).hexdigest == manifest.fetch('sha256')
 
+        verify_sources! if manifest.key?('source_sha256')
         self
       end
 
+      # Detailed mappings are optional so a saved model can run with only
+      # the signal directory when source-level diagnostics are unnecessary.
+      def origins(signal)
+        return [] unless manifest.key?('source_sha256')
+
+        map = JSON.parse(File.read(verify_sources!))
+        map.fetch('signals').fetch(signal.to_s, []).flat_map do |id|
+          map.fetch('operations').fetch(id).fetch('origins')
+        end.uniq
+      end
+
       private
+
+      def verify_sources!
+        file = File.join(File.dirname(path), SOURCE_FILE)
+        unless File.file?(file) && !File.symlink?(file) &&
+               Digest::SHA256.file(file).hexdigest == manifest.fetch('source_sha256')
+          raise ArgumentError, 'Source map digest mismatch'
+        end
+
+        file
+      end
 
       def immutable(value)
         case value

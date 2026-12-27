@@ -46,6 +46,8 @@ module RHDL
       end
 
       class Rust
+        CAPABILITIES = %i[signals trace internal_probes].freeze
+
         def initialize(backend)
           @backend = backend
         end
@@ -63,11 +65,11 @@ module RHDL
           text
         end
 
-        def build(design, target:, cache: nil, optimize: false)
+        def build(design, target:, cache: nil, optimize: false, debug: false)
           tools = { plan: Native::IR::Plan::VERSION, lowering: lowering_digest }
           options = optimize ? { optimize: true, passes: COMPACT } : {}
           Model.build(design, backend: @backend, file: 'model.rhdp', target: target, tools: tools, cache: cache,
-                      **options) do |path, _, id|
+                      capabilities: CAPABILITIES, debug: debug, **options) do |path, _, id|
             input = if optimize
                       text = self.class.optimize(design.runtime_mlir)
                       RHDL::Codegen::CIRCT::Design.from_mlir(text, top: design.top_name)
@@ -99,7 +101,7 @@ module RHDL
           %i[interpreter jit compiler].each do |name|
             targets = [RUBY_PLATFORM]
             targets << 'wasm32-unknown-unknown' unless name == :jit
-            registry.register(name, Rust.new(name), targets: targets, capabilities: %i[signals trace internal_probes])
+            registry.register(name, Rust.new(name), targets: targets, capabilities: Rust::CAPABILITIES)
           end
           require_relative 'native/rtl_builder'
           %i[arcilator verilator].each do |name|
@@ -138,7 +140,15 @@ module RHDL
       def initialize(backend, entry, model)
         @backend = backend
         @model = model
-        @capabilities = entry.capabilities
+        @capabilities = if model.is_a?(Model)
+                          manifest = model.manifest
+                          raise Unsupported, "#{backend} profile #{manifest['profile']}" unless entry.profiles.include?(manifest['profile'])
+                          raise Unsupported, "#{backend} target #{manifest['target']}" unless entry.targets.include?(manifest['target'])
+
+                          (entry.capabilities & manifest.fetch('capabilities').map(&:to_sym)).freeze
+                        else
+                          entry.capabilities
+                        end
         @cycle = 0
         @runtime = entry.builder.open(model)
       end
@@ -168,7 +178,11 @@ module RHDL
       def expect(name, value)
         actual = peek(name)
         unless value == actual
-          raise "#{backend} cycle=#{cycle} clock=#{@clock || 'manual'} #{name} expected=#{value} actual=#{actual}"
+          message = "#{backend} cycle=#{cycle} clock=#{@clock || 'manual'} #{name} expected=#{value} actual=#{actual}"
+          if model.is_a?(Model)
+            model.origins(name).each { |loc| message << " #{loc['file']}:#{loc['line']}" }
+          end
+          raise message
         end
         self
       end
