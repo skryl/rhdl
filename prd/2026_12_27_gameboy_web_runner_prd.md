@@ -184,6 +184,14 @@ The remaining tests included Apple II, 8-bit CPU, MOS6502 and RISC-V
 runners, xv6 shell input, terminal, editor and schematic interactions.
 The CI job installs Chromium and requires it for the Game Boy cases.
 
+The first [hosted job](https://github.com/skryl/rhdl/actions/runs/52050677398/job/160940742758)
+failed before launching the browser. The moving Ubuntu image had reached
+26.04, for which Playwright 1.58.2 has no Chromium headless shell entry.
+The installer reproduced that error locally with the same platform ID.
+The test job now pins Ubuntu 24.04, whose install plan resolves the shell
+and system dependencies. The three required Chromium cases passed locally
+again after the workflow edit.
+
 ## Reproduction
 
 See the [web simulator guide](../docs/web_simulator.md#game-boy-checkpoints)
