@@ -86,6 +86,8 @@ module RHDL
         end
 
         def open(model)
+          raise Unsupported, 'A WebAssembly model needs a WASM runtime' unless model.manifest['target'] == RUBY_PLATFORM
+
           require_relative 'native/ir/simulator'
           plan = Native::IR::Plan.load(File.binread(model.path), model_id: model.model_id)
           Native::IR::Simulator.new(plan, backend: @backend)
@@ -95,7 +97,9 @@ module RHDL
       def self.default
         @default ||= new.tap do |registry|
           %i[interpreter jit compiler].each do |name|
-            registry.register(name, Rust.new(name), capabilities: %i[signals trace internal_probes])
+            targets = [RUBY_PLATFORM]
+            targets << 'wasm32-unknown-unknown' unless name == :jit
+            registry.register(name, Rust.new(name), targets: targets, capabilities: %i[signals trace internal_probes])
           end
           require_relative 'native/rtl_builder'
           %i[arcilator verilator].each do |name|

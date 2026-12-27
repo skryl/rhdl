@@ -3,6 +3,7 @@
 require 'json'
 require 'set'
 require 'time'
+require_relative '../circt/module_view'
 
 module RHDL
   module Codegen
@@ -15,7 +16,8 @@ module RHDL
 
           design ||= top_class.to_circt_design
           hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
-          sim_ir ||= design.flat
+          require_relative '../circt/typed_view'
+          sim_ir ||= CIRCT::TypedView.lower(design)
         end
 
         live_names = if sim_ir.is_a?(CIRCT::IR::ModuleOp)
@@ -43,14 +45,14 @@ module RHDL
       # Render the operations and specializations of the verified hierarchy.
       # A module with child instances cannot be compiled in isolation.
       def hierarchical_ir_hash(top_class: nil, design: top_class.to_circt_design, instance_name: 'top')
-        modules = design.modules.to_h { |mod| [mod.name.to_s, mod] }
+        modules = design.typed_modules.to_h { |mod| [mod.name.to_s, mod] }
         classes = design.component_names
-        classes = classes.merge(design.top.name.to_s => top_class.name.to_s) if top_class
-        render_scope(design.top, modules, classes, instance_name)
+        classes = classes.merge(design.top_name => top_class.name.to_s) if top_class
+        render_scope(modules.fetch(design.top_name), modules, classes, instance_name)
       end
 
       def render_scope(mod, modules, classes, instance_name)
-        view = CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true)
+        view = CIRCT::ModuleView.serialize_module(mod, expr_cache: {}, compact_exprs: true)
         node = deep_stringify_keys(view)
         node['instance_name'] = instance_name.to_s
         class_name = classes[mod.name.to_s]
@@ -866,7 +868,7 @@ module RHDL
                   when String then JSON.parse(ir_obj, max_nesting: false)
                   else
                     mod = CIRCT::Design.runtime_module(ir_obj)
-                    deep_stringify_keys(CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true))
+                    deep_stringify_keys(CIRCT::ModuleView.serialize_module(mod, expr_cache: {}, compact_exprs: true))
                   end
         normalize_ir_payload(payload)
       end
