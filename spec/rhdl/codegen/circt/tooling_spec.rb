@@ -585,6 +585,39 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
   end
 
   describe '.prepare_arcilator_input_from_circt_mlir' do
+    it 'packs only Arcilator array presets and preserves registers, reset values and port names' do
+      skip 'circt-opt or arcilator not available' unless HdlToolchain.which('circt-opt') && HdlToolchain.which('arcilator')
+
+      Dir.mktmpdir('arcilator_array_preset') do |dir|
+        path = File.join(dir, 'capture.mlir')
+        File.write(path, <<~MLIR)
+          hw.module @capture(in %clk : !seq.clock, in %rst : i1, in %rhdl_preset_0 : i16, out q : i16, out r : i16) {
+            %input = hw.bitcast %rhdl_preset_0 : (i16) -> !hw.array<2xi8>
+            %data = seq.firreg %input clock %clk preset 41986 : !hw.array<2xi8>
+            %out = hw.bitcast %data : (!hw.array<2xi8>) -> i16
+            %r = seq.firreg %data clock %clk sym @store reset sync %rst, %input preset 31685 {name = "s/backup"} : !hw.array<2xi8>
+            %r_out = hw.bitcast %r : (!hw.array<2xi8>) -> i16
+            hw.output %out, %r_out : i16, i16
+          }
+        MLIR
+        prepared = described_class.prepare_arcilator_input_from_circt_mlir(mlir_path: path, work_dir: dir)
+        input = described_class.arcilator_input_path!(prepared)
+        cleaned = File.read(prepared.fetch(:flattened_cleaned_hwseq_mlir_path))
+        expect(cleaned).to include('preset 41986 : !hw.array<2xi8>')
+        packed = File.read(input)
+        expect(packed).to include('preset 41986 {name = "data"} : i16')
+        expect(packed).to match(/sym @store reset sync %rst, %\S+ preset 31685 \{name = "s\/backup"\} : i16/)
+        state = File.join(dir, 'state.json')
+        command = described_class.arcilator_command!(mlir_path: input, state_file: state,
+                                                     out_path: File.join(dir, 'capture.ll'),
+                                                     extra_args: ['--observe-registers'])
+        expect(system(*command)).to be(true)
+        states = JSON.parse(File.read(state)).first.fetch('states')
+        widths = states.to_h { |signal| [signal.fetch('name'), signal.fetch('numBits')] }
+        expect(widths).to include('rhdl_preset_0' => 16, 'q' => 16, 'r' => 16, 'data' => 16, 's/backup' => 16)
+      end
+    end
+
     it 'leaves feedback registers in HW/Seq for Arcilator to lower' do
       skip 'circt-opt or arcilator not available' unless HdlToolchain.which('circt-opt') && HdlToolchain.which('arcilator')
 
@@ -601,6 +634,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         expect(prepared[:success]).to be(true)
         expect(prepared.fetch(:include_steps)).not_to include(:to_arc)
         input = prepared.fetch(:arcilator_input_mlir_path)
+        expect(input).to eq(prepared.fetch(:flattened_cleaned_hwseq_mlir_path))
         expect(File.read(input)).to include('seq.firreg')
         output = File.join(dir, 'capture.ll')
         expect(system('arcilator', input, '-o', output)).to be(true)
