@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress, 2026-12-12
+Completed 2026-12-27
 
 The canonical import and cleanup work is complete. Mixed import stages
 GHDL output, binds generic values and declared literal input defaults,
@@ -200,10 +200,18 @@ On December 27, 2026, `bundle exec rhdl import --help` exposed
 selection via `--tool` and the old `--arc-remove-llhd` switch were
 absent. The repository hygiene checks passed.
 
+The opt-in run covered all 83 Game Boy import examples and 66 AO486
+import examples, including both staged references and the models built
+from the common core. Two Game Boy LCD checks and the AO486 Arcilator
+build needed fixes. All three passed on rerun. The Game Boy LCD checks
+exercise both saved-core Arcilator and fresh Ruby elaboration alongside
+the staged default described above. The AO486 compile test builds from
+the unpatched CPU source.
+
 ## Implementation Checklist
 
 - [x] Phase 1: Frontend And CLI Hard Cut
 - [x] Phase 2: Canonical Import Artifacts
 - [x] Phase 3: Remove Rewrite And Compat Layers
-- [ ] Phase 4: Runtime Consumer Cutover
-- [ ] Phase 5: Regression Gates And Documentation
+- [x] Phase 4: Runtime Consumer Cutover
+- [x] Phase 5: Regression Gates And Documentation

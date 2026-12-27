@@ -1,7 +1,7 @@
 # Simulation entry point and namespace cutover
 
 ## Status
-In Progress
+Completed 2026-12-27
 
 ## Context
 After the simulator backends moved to `lib/rhdl/sim/native/*`, callers
@@ -152,9 +152,16 @@ the hygiene rules and their negative tests. The AO486 task loads from
 `RegisterLoad`, Graphviz rendered it as SVG, and `rhdl gates --stats`
 reported all 53 components without an error.
 
+The local default suite covered 6,085 examples with zero failures.
+The opt-in run covered 6,616 examples and found seven failures. After
+fixes, all seven passed by file and full description. Another 27 examples
+added during the run also passed. Matching the results against the
+6,643 entries in the updated test inventory, including repeated names,
+found no missing or pending examples.
+
 ## Implementation Checklist
 - [x] Phase 1: Add `RHDL::Sim.gate_level` and remove `RHDL::Codegen.gate_level`.
 - [x] Phase 2: Hard-cut legacy namespaces and remove `lib/rhdl/export.rb`.
 - [x] Phase 3: Fix CLI gate paths and relocate AO486 shared task.
 - [x] Phase 4: Sync docs and hygiene guardrails.
-- [ ] Phase 5: Run full slow+full test validation and mark PRD completed.
+- [x] Phase 5: Verify the default and opt-in suites.

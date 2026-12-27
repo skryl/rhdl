@@ -2,7 +2,7 @@
 
 ## Status
 
-In Progress - 2026-03-11
+Completed 2026-12-27
 
 ## Context
 
@@ -133,6 +133,13 @@ The RISC-V public runner completed the same 200,000-cycle program with
 the default Verilator build and a four-thread build. The final PC and
 registers x1, x2 and x3 agreed.
 
+The opt-in run covered the public system runners on Game Boy, AO486,
+MOS6502, Apple II, RISC-V and SPARC64. The Game Boy boot and frame
+comparisons passed on rerun, including 1,000 frames against Verilator.
+The SPARC64 runner tests exercised single-core programs and the
+two-core guest. A final source scan again found only the component
+parity helper invoking `--cc` directly in the specs.
+
 ## Implementation checklist
 
 - [x] Identify runner interfaces for full systems and retain isolated
@@ -142,4 +149,4 @@ registers x1, x2 and x3 agreed.
 - [x] Use the Game Boy headless runner for trace and frame capture.
 - [x] Select MOS6502 through the headless runner. Retain direct calls
   in tests of the runner and its command-line options.
-- [ ] Verify the real example paths together in the opt-in suite.
+- [x] Verify the real example paths together in the opt-in suite.
