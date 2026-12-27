@@ -44,6 +44,7 @@ module RHDL
           @values = {}
           @producers = {}
           @active = {}
+          @slices = {}
           @holds = {}
           @outputs = []
           @names = {}
@@ -317,6 +318,34 @@ module RHDL
           IR::Mux.new(condition: condition, when_true: yes, when_false: no, width: yes.width)
         end
 
+        # Graph regions may route two disjoint ranges of one bus through
+        # each other. Following all of a concat's inputs would create a
+        # false cycle. Resolve only the operands touched by this slice.
+        def extract(id, low, width)
+          op = @producers[id]
+          unless op&.name == 'comb.concat'
+            return IR::Slice.new(base: value(id), range: low..(low + width - 1), width: width)
+          end
+
+          key = [id, low, width]
+          if @slices.key?(key)
+            return @slices[key] || unsupported(op, 'combinational cycle through slice')
+          end
+
+          @slices[key] = nil
+          offset = op.results.first.width
+          parts = op.operands.filter_map do |part|
+            bits = @values[part]&.width || @producers.fetch(part).results.find { |result| result.id == part }.width
+            offset -= bits
+            left = [low - offset, 0].max
+            right = [low + width - offset, bits].min
+            next if left >= right
+
+            left.zero? && right == bits ? value(part) : extract(part, left, right - left)
+          end
+          @slices[key] = parts.one? ? parts.first : IR::Concat.new(parts: parts, width: width)
+        end
+
         def expression(op)
           unsupported(op, 'nested regions or multiple results') unless op.regions.zero? && op.results.size == 1
 
@@ -324,6 +353,7 @@ module RHDL
           width = result.width
           attrs = op.attributes
           return array_expression(op) if result.depth.positive?
+          return extract(op.operands.first, integer(attrs.fetch('lowBit')), width) if op.name == 'comb.extract'
           return firmem_read(op) if op.name == 'seq.firmem.read_port'
 
           args = op.operands.map { |id| value(id) }
@@ -346,9 +376,6 @@ module RHDL
           when 'comb.replicate'
             IR::Concat.new(parts: Array.new(width / args.first.width, args.first), width: width)
           when 'comb.parity' then IR::UnaryOp.new(op: :reduce_xor, operand: args.first, width: 1)
-          when 'comb.extract'
-            low = integer(attrs.fetch('lowBit'))
-            IR::Slice.new(base: args.first, range: low..(low + width - 1), width: width)
           when 'comb.icmp'
             pred = PREDICATES[integer(attrs.fetch('predicate'))]
             unsupported(op, 'unknown comparison predicate') unless pred

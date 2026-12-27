@@ -211,7 +211,7 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'routed', strict: true)
     expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
     component = raised.components.fetch('routed')
-    [component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true)].each do |payload|
+    [mlir, component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true)].each do |payload|
       with_sim(:interpreter, payload) do |sim|
         8.times do |n|
           %w[a b c].each_with_index { |name, i| sim.poke(name, n[2 - i]) }
