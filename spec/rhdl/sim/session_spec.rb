@@ -27,8 +27,39 @@ RSpec.describe 'Backend-neutral simulation sessions' do
           sim.peek(:q)
         end
         expect(trace).to eq(ruby_trace)
+        expect { sim.poke(:q, 1) }.to raise_error(ArgumentError, /Cannot drive q/)
+        expect(sim.peek(:q)).to eq(trace.last)
       end
     end
+  end
+
+  %i[interpreter jit compiler].each do |backend|
+    it "records settled samples and stops tracing after a failing block on #{backend}" do
+      session.open(design, backend: backend) do |sim|
+        expect { sim.trace { raise 'test failure' } }.to raise_error('test failure')
+        vcd = sim.trace do |traced|
+          traced.poke(:d, 42).poke(:en, 1).step(:clk).expect(:q, 42)
+        end
+        expect(vcd).to include('$enddefinitions', ' q ', 'b00101010 ')
+        expect(vcd.scan(/^#\d+$/).size).to be >= 2
+        expect { sim.finish_trace }.to raise_error(IOError, /not tracing/)
+        sim.trace
+        sim.step(:clk).expect(:q, 84)
+        expect(sim.finish_trace).to include('b01010100 ')
+      end
+    end
+  end
+
+  it 'rejects a plugin returning a saved model for the wrong backend or design' do
+    registry = RHDL::Sim::Backends.new
+    wrong = RHDL::Sim::Backends.default.build(design, backend: :interpreter)
+    builder = double('builder', build: wrong, open: nil)
+    registry.register(:custom, builder, capabilities: [:signals])
+    registry.register(:interpreter, builder, capabilities: [:signals])
+    expect(builder).not_to receive(:open)
+    expect { session.open(design, backend: :custom, registry: registry) }.to raise_error(ArgumentError, /backend/)
+    other = RHDL::Codegen::CIRCT::Design.from_mlir("hw.module @other() { hw.output }\n")
+    expect { session.open(other, backend: :interpreter, registry: registry) }.to raise_error(ArgumentError, /design/)
   end
 
   it 'keeps independent sessions and reports the first failing signal with cycle and clock' do
@@ -60,6 +91,7 @@ RSpec.describe 'Backend-neutral simulation sessions' do
     end.to raise_error(RHDL::Sim::Unsupported, /trace/)
     expect { session.open(design, backend: :missing, registry: registry) }.to raise_error(ArgumentError, /missing/)
   end
+
   it 'rejects swapped files and mismatched identity when reopening a cached model' do
     Dir.mktmpdir do |root|
       registry = RHDL::Sim::Backends.default
@@ -73,6 +105,7 @@ RSpec.describe 'Backend-neutral simulation sessions' do
       expect { registry.build(design, backend: :interpreter, cache: root) }.to raise_error(ArgumentError, /digest/)
     end
   end
+
   it 'keeps the model capabilities and source map available without compiler tools' do
     Dir.mktmpdir do |root|
       model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: root, debug: true)
@@ -119,5 +152,4 @@ RSpec.describe 'Backend-neutral simulation sessions' do
       expect { RHDL::Sim::Model.load(dir) }.to raise_error(ArgumentError, /[Mm]anifest digest/)
     end
   end
-
 end
