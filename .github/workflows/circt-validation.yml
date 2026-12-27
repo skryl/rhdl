@@ -126,3 +126,75 @@ jobs:
       - name: Combine external frontend and backend
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb --example 'external emitter and independently registered backend'
+      - name: Execute compiler and extension documentation
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec ruby -Ilib <<'RUBY'
+          require 'rhdl'
+          require 'rhdl/sim/session'
+          
+          design = RHDL::HDL::BitwiseNot.to_circt_design(top_name: 'invert', parameters: { width: 5 })
+          File.write('invert.mlir', design.mlir)
+          File.write('invert.v', RHDL::Codegen.verilog(design))
+          model = RHDL::Sim::Backends.default.build(design, backend: :interpreter, cache: 'build', debug: true)
+          RHDL::Sim::Session.open(model) do |sim|
+            sim.poke('a', 2).evaluate.expect('y', 29)
+          end
+          File.write('invert.path', File.dirname(model.path))
+          RUBY
+          env PATH=/nonexistent "$(command -v ruby)" --disable-gems -Ilib <<'RUBY'
+          require 'rhdl/sim/session'
+          
+          model = RHDL::Sim::Model.load(File.read('invert.path'))
+          RHDL::Sim::Session.open(model) do |sim|
+            sim.poke('a', 31).evaluate.expect('y', 0)
+            p model.origins('y')
+          end
+          RUBY
+          bundle exec ruby -Ilib <<'RUBY'
+          require 'rhdl'
+          require 'open3'
+          require_relative 'examples/backends/truth_table'
+          
+          compiler = RHDL::Codegen::CIRCT::Compiler.new
+          compiler.register(:js) do |bits, **|
+            mlir, status = Open3.capture2e('node', 'examples/frontends/adder.mjs', bits.to_s)
+            raise mlir unless status.success?
+            mlir
+          end
+          design = compiler.compile(3, frontend: :js)
+          registry = RHDL::Sim::Backends.new
+          registry.register(:table, TruthTable::Builder.new, capabilities: [:signals])
+          RHDL::Sim::Session.open(design, backend: :table, registry: registry) do |sim|
+            sim.poke(:a, 7).poke(:b, 6).evaluate.expect(:sum, 13)
+          end
+          RUBY
+  profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Compare evaluation chunks for the same plan and signal directory
+        run: |
+          set -euo pipefail
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          dir=lib/rhdl/sim/native/ir/ir_compiler
+          for chunk in 32 64 128 256 96 48; do
+            echo "GROUP $chunk"
+            sed -i -E "s/^(const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = )[0-9]+;/\1$chunk;/" "$dir/src/core.rs"
+            cargo build --release --locked --manifest-path "$dir/Cargo.toml"
+            for n in {1..4}; do
+              tmp=$(mktemp -d)
+              TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby script/benchmark_circt.rb mos6502
+              rm -rf "$tmp"
+            done
+          done
+          git restore "$dir/src/core.rs"
