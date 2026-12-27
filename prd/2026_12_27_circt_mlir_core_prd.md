@@ -147,6 +147,10 @@ missing array and memory handling. These are rerun after the memory migration.
 at `45861d8b` passed all five frontend checks, including the 9-bit adder
 on the interpreter and Verilator, independent inspection and raising failure.
 
+The same revision then passed the full 233-example native selection, all
+61 Rust unit tests, TypeScript and 524 short web tests. The freshness check
+rejected the old simulator binaries, as required after changing the loader.
+
 ### 1. Read one verified module
 
 - **Red.** Add the register above, its `i1` plus `seq.to_clock` equivalent

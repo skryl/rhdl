@@ -66,6 +66,7 @@ RSpec.describe 'CIRCT source origins' do
     stub_const('LocationExample', component)
     unit = component.to_circt_design(fresh: true)
     origin = unit.debug_map.resolve('y').find { |o| o.file.end_with?('origins_spec.rb') }
+    expect(origin).not_to be_nil, unit.mlir
     expect(File.readlines(__FILE__).fetch(origin.line - 1)).to include('y <= a ^ 3')
     expect(unit.debug_map.to_h.fetch('files').fetch(origin.file)).to eq(Digest::SHA256.file(__FILE__).hexdigest)
     expect(unit.source_map.values).to eq([:generated])
