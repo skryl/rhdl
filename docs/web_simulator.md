@@ -591,6 +591,13 @@ samples. The visible waveform redraws on new data, an explicit clear,
 a resize or a theme change. Pausing with an unchanged trace stops those
 draws. Opening **I/O** refreshes its display and debug values.
 
+**Components** updates live signal values independently of trace capture.
+**Schematic** colors active wires when tracing is enabled. Zooming or
+changing a signal leaves the legend in place. A resize or theme change
+repaints it. When Game Boy supplies several batches in one display
+refresh, the panels show the latest state and the trace retains every
+requested sample.
+
 Select **Start** under **Trace**, run the board, then choose **Stop** and
 **Save VCD**. Rust simulators supply a native trace. Arcilator and Verilator
 expose a fixed set of board pins. Their **pins sampled per batch** mode
@@ -618,18 +625,18 @@ renders, and checks that switching back restores live updates.
 The component schematic tab (`4. Schematic`) renders interactive RTL schematics
 with hierarchical drill-down into sub-components.
 
-**Layout** is handled by [ELK.js](https://github.com/kieler/elkjs) (Eclipse Layout
-Kernel), a port-aware hierarchical layout engine loaded from CDN. An adapter
+**Layout** uses the bundled [ELK.js](https://github.com/kieler/elkjs) (Eclipse
+Layout Kernel), a port-aware hierarchical layout engine. An adapter
 converts the internal render list into an ELK graph, runs the layout, and maps
 computed positions back onto the schematic primitives (symbols, pins, nets, wires).
 
-**Rendering** uses a WebGL 2.0 instanced pipeline as the primary backend, with a
-Canvas 2D fallback for environments where WebGL is unavailable (e.g. headless
-browsers). Both renderers consume the same flat `RenderList` of typed primitives
-and resolve colors from a shared theme palette. The WebGL path uses SDF
-rounded-rect fragment shaders for crisp edges at any zoom level.
+**Rendering** uses a dedicated drawing worker where OffscreenCanvas is
+available. WebGL 2 draws all routed wire segments in one instanced pass
+and the symbols, nets and pins in another. The Canvas 2D fallback uses
+the same `RenderList` and theme palette. The [WebGL browser test](../web/test/integration/schematic_webgl_wires.test.ts)
+also exercises the main-thread renderer, zoom controls and legend.
 
-**Interaction** is built on a spatial R-tree index over rendered elements.
+**Interaction** checks pins first, then nets and component symbols.
 A click selects a component or highlights a signal. A double-click drills down
 into a child component's internal schematic. Left-button drag pans the viewport,
 mouse wheel/trackpad scroll zooms around the cursor, and `Zoom +` / `Zoom -` /
@@ -662,7 +669,8 @@ cd web
 RHDL_REQUIRE_CHROMIUM=1 bun test \
   test/integration/simulation_worker.test.ts \
   test/integration/gameboy_runner.test.ts \
-  test/integration/renderer_visibility.test.ts
+  test/integration/renderer_visibility.test.ts \
+  test/integration/schematic_webgl_wires.test.ts
 ```
 
 The [full browser suite](#run-tests) additionally exercises saved memory,

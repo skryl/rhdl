@@ -2,7 +2,7 @@
 
 ## Status
 
-Completed 2026-12-27
+In Progress
 
 ## Context
 
@@ -63,6 +63,23 @@ This work complements the separate simulator worker plan in
   layout. **Green** Reuse the rendered list for the same node and schematic
   entry. Exit when the live browser test and a deterministic test covering
   both reuse and invalidation pass.
+- [x] 9. Batch visible wire segments.
+  **Red** The WebGL probe recorded a separate draw for each straight
+  segment of every wire. **Green** Issue one instanced strip draw for all
+  segments. Verify each bend, endpoint, color, zoom-dependent width and
+  the vertex divisors on consecutive draws. Exit when the WebGL and
+  browser tests pass with both traced and untraced panels.
+- [ ] 10. Check dense visible waveform rendering.
+  **Red** Count canvas operations in a traced view of a running board.
+  **Green** Preserve every transition, including changes at the window
+  boundaries, while limiting repeated stroke calls. Exit when the
+  active and hidden panel tests and the browser suite pass.
+- [x] 11. Paint the last state of each Game Boy packet.
+  **Red** Separate requests to the worker from static legend operations.
+  Exercise zoom and inspect all four clock boundaries in one packet.
+  **Green** Keep all requested signal samples, draw each visible panel
+  once and redraw the legend only on first use, theme or size changes.
+  Exit when the clock, visibility, WebGL and control tests pass.
 
 ## Results
 
@@ -161,6 +178,35 @@ and the number of completed game frames varied independently. The
 regression check verifies the computed dashboard styles and live signals
 in Chromium to avoid imposing a host-dependent speed threshold in CI.
 
+### Traced signals and wire activity
+
+The WebGL pass now sends nine floats per segment instead of repeating
+the same data for four vertices. A shared buffer supplies the four
+corners. In a separate Chromium comparison, five 660 × 450 readbacks
+were pixel-identical to the previous renderer. These used straight and
+routed wires, a missing endpoint, changing activity and four zoom levels
+from 0.25 to 2.25. The browser regression checks wire attributes after
+the rectangle pass when zooming. It also verifies that zoom alone does
+not redraw the legend and that a theme or size change repaints it.
+
+On the Game Boy Level 1 scene in Chromium, a probe counted 3,060 operations
+in 45 traced schematic callbacks. Separating the counters showed four
+render requests and 64 legend operations per frame. A second probe compared
+nine hardware frames before and after panel batching. The worker received
+36 requests before and nine after. The legend cleared 36 times before and
+zero after. With tracing off, all nine live signal updates still appeared
+without painting wires. In the debugger test, four samples still reach the
+trace and watch views. The final one supplies the panel state.
+
+The traced waveform probe included text, fills and strokes. Before batching
+it counted 214,843 operations over 45 updates, about 4,774 per update.
+After batching it counted 559 over 13 updates, exactly 43 per update for
+the same signals. A 1,201-sample unit test checks every visible edge and
+the level entering the plot. The Apple II browser test recorded 7,822
+strokes for 11 signals over 15 refreshes before the fix. It now requires
+at most 345, including the axis and grid lines. These counts measure
+rendering work. They do not measure the simulator's clock rate.
+
 ## Acceptance criteria
 
 Hidden waveform, terminal, editor, memory, source and schematic panels perform
@@ -174,3 +220,5 @@ current contents. Tests cover toggling without requiring an external ROM.
 - A hidden host has no usable dimensions. Fit the viewport after it is shown.
 - A test that only checks for no work could pass if the view were broken.
   Confirm writes from active surfaces and exercise a second activation.
+- Combining draws can hide missing edges or wires. Check the path points,
+  routed segment data and WebGL state as well as the number of draws.
