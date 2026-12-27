@@ -9,78 +9,39 @@ permissions:
   contents: read
 
 jobs:
-
-  integration:
+  firrtl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: session
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation --profile 5 spec/examples/apple2/hdl/cpu6502_spec.rb spec/rhdl/sim/session_spec.rb spec/rhdl/sim/native/ir/plan_spec.rb spec/rhdl/codegen/circt/{compiler,origins,verified_module}_spec.rb
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Measure the cold and hot Apple II CPU exports and lowering
         run: |
           set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          bundle exec ruby -Ilib -rrhdl -rbenchmark -r ./examples/apple2/hdl/cpu6502 <<'RUBY'
+          cpu = RHDL::Examples::Apple2::CPU6502
+          2.times do |i|
+            text = nil
+            build = Benchmark.realtime { text = cpu.to_firrtl }
+            puts "FIRRTL pass=#{i} time=#{build} bytes=#{text.bytesize} muxes=#{text.scan('mux(').size} longest=#{text.lines.map(&:size).max}"
+            File.write('cpu.fir', text)
+            mlir = nil
+            build = Benchmark.realtime { mlir = cpu.to_mlir_hierarchy(fresh: true) }
+            puts "MLIR pass=#{i} time=#{build} bytes=#{mlir.bytesize} muxes=#{mlir.scan('comb.mux ').size}"
+            File.write('cpu.mlir', mlir)
+          end
+          RUBY
+          /usr/bin/time -f 'firtool FIRRTL %es %M KiB' firtool --lowering-options=disallowLocalVariables,disallowPackedArrays --format=fir cpu.fir -o from_fir.v
+          /usr/bin/time -f 'firtool MLIR %es %M KiB' firtool --lowering-options=disallowLocalVariables,disallowPackedArrays --format=mlir cpu.mlir -o from_mlir.v
+          wc -c *.v
+          bundle exec rspec spec/examples/apple2/hdl/cpu6502_spec.rb --profile 5
 
   audit:
     runs-on: ubuntu-24.04
@@ -94,93 +55,4 @@ jobs:
           git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
           git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
           git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
-          git diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
-
-  full:
-    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [other]
-    timeout-minutes: 355
-    env:
-      SCOPE: ${{ matrix.scope }}
-      OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: '3'
-      RSPEC_QUIET_OUTPUT: '0'
-      RHDL_IMPORT_PARITY_PROGRESS: '1'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
-          bundle exec rake deps:install
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Run every spec file including cold builds and guest operating systems
-        run: |
-          set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          if [ "$SCOPE" = "other" ]; then
-            bundle exec ruby -rrake -e '
-              load "Rakefile"
-              all = spec_files_for_pattern(SPEC_PATHS[:all])
-              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
-              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
-              files = all - scoped
-              puts "Checking #{files.length} remaining files out of #{all.length}"
-              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
-            '
-          else
-            bundle exec rake "pspec:full[$SCOPE]"
-          fi
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'

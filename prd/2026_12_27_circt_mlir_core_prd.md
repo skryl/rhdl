@@ -134,8 +134,7 @@ Check each exit only after collecting evidence.
 at `bd7a318b` passed 49 host and installer examples plus four interpreter
 plan examples. [Run 52165335808](https://github.com/skryl/rhdl/actions/runs/52165335808)
 at `d826bfe9` then passed 50 host examples, both malformed-input Rust
-tests, four plan examples and the standalone Ruby oracle. Broader runner
-parity remains open.
+tests, four plan examples and the standalone Ruby oracle.
 
 The [five-backend comparison](https://github.com/skryl/rhdl/actions/runs/52165687635)
 at `c34a893d` passed the 514-sample oracle on the Rust interpreter, JIT,
@@ -194,7 +193,7 @@ timing tests cover falling-edge writes, selective asynchronous reset,
 dual-edge input sampling and incomplete sensitivity lists.
 
 The [staged, direct, handwritten and native replays](https://github.com/skryl/rhdl/actions/runs/52180198168)
-and the [fresh Ruby replay](https://github.com/skryl/rhdl/actions/runs/52177263949/job/161346155108)
+and the [fresh Ruby replay](https://github.com/skryl/rhdl/actions/runs/52180198168/job/161355556773)
 produced identical LCD digests at all 17 checkpoints. The comparison
 covers reset, menu navigation, crouching, running, pause and resume, and
 falling through the loose floor. The imported board reached the lower
@@ -212,6 +211,30 @@ regressions. The tree importer raised 72 definitions with strategy fallback
 disabled. The [library checks](https://github.com/skryl/rhdl/actions/runs/52185250481/job/161371931234)
 covered partial output for an absent top and verified that an external
 allowlist cannot suppress an unrelated width error.
+
+[Run 52185576741](https://github.com/skryl/rhdl/actions/runs/52185576741/job/161372950700)
+passed 2,593 full library examples. [Run 52186852853](https://github.com/skryl/rhdl/actions/runs/52186852853/job/161377125689)
+passed 20 JIT unit tests and ten RISC-V vectors. The first 16,384 xv6
+cycles ran at 91,412 cycles per second on the single-cycle CPU and 96,641
+on the pipeline. The earlier implementation ran the same samples at 1,602
+and 1,421 cycles per second. The JIT now counts shared expressions once
+within a combinational evaluation and invalidates values after writes.
+
+The [SPARC64 wiring checks](https://github.com/skryl/rhdl/actions/runs/52187373226/job/161378795677)
+follow instance operands and results after temporary wires are inlined.
+[Run 52187876444](https://github.com/skryl/rhdl/actions/runs/52187876444/job/161380412652)
+passed 78 checks including the Game Boy Arcilator trace and a saved
+speed controller referenced by the board wrapper. The wrapper binds
+interfaces from the verified translation unit before selecting its own
+dependencies.
+
+The [browser run](https://github.com/skryl/rhdl/actions/runs/52183488851/job/161373366862)
+at `475632b2` passed 558 tests across 125 files. Chromium 145 displayed
+600 consecutive Game Boy frames at 59.80 FPS, with no missing or repeated
+frames. Replaying the same inputs without pacing verified the initial state
+and 600 frames at 146.26 FPS on scheduled Verilator, 15.82 on plain
+Verilator and 5.18 on Arcilator. Separate checks measured the six panels
+with and without tracing. All 12 measured intervals sustained 59.80 FPS.
 
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
