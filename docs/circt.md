@@ -196,6 +196,14 @@ For remaining LLHD processes the host matches the observed signals and
 their prior values by SSA identity. It keeps an asynchronous reset only on
 the registers assigned in the reset arm. For a direct input sampled on
 both edges of one clock, it uses two edge-triggered registers and a mux.
+A zero extension on an unsigned loop index can be removed when the limit
+fits the narrower type. CIRCT still has to prove a static trip count.
+
+The [AO486 RAM models](../examples/common/memories) keep writes synchronous
+and reset a packed flag for each word. A cleared word reads as zero until
+it is written. Masked writes merge against that zero value so the first
+partial write cannot reveal stale bytes. The [RAM regression](../spec/examples/ao486/import/shared_memory_primitives_spec.rb)
+checks this at address 253 through direct import and regenerated Ruby.
 
 The supported profile models settled two-state hardware. Real delays,
 unmatched event controls and unresolved multiple drivers produce errors.
@@ -203,7 +211,10 @@ Use `wired_or: ['module_name.bus_name']` only when the source establishes
 wired OR semantics. The Game Boy importer lists the six sprite buses for
 which inactive drivers reduce to zero. The compatibility reader remains
 available for historical arrow signatures, explicitly requested fragment
-cleanup and diagnostics on incomplete translation units.
+cleanup and diagnostics on incomplete translation units. An absent top
+in an otherwise valid library produces a closure diagnostic and retains
+the typed definitions for partial output. A verifier error in a complete
+unit is fatal even when the caller has listed external modules.
 
 Raising is optional. To test regeneration, use
 `RHDL::Codegen.raise_circt_components(design, strict: true)`, then compile

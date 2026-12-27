@@ -193,6 +193,26 @@ normalization for direct import, CLI raising and ARC preparation. The
 timing tests cover falling-edge writes, selective asynchronous reset,
 dual-edge input sampling and incomplete sensitivity lists.
 
+The [staged, direct, handwritten and native replays](https://github.com/skryl/rhdl/actions/runs/52180198168)
+and the [fresh Ruby replay](https://github.com/skryl/rhdl/actions/runs/52177263949/job/161346155108)
+produced identical LCD digests at all 17 checkpoints. The comparison
+covers reset, menu navigation, crouching, running, pause and resume, and
+falling through the loose floor. The imported board reached the lower
+chamber at 808,658,176 system clocks. Both handwritten runs reached it
+at 101,082,272 dots. Only the LCD values are compared across boards.
+
+[Run 52184388725](https://github.com/skryl/rhdl/actions/runs/52184388725/job/161369131952)
+checked the SR latch after canonicalization and a fresh round trip.
+[Run 52184505048](https://github.com/skryl/rhdl/actions/runs/52184505048/job/161369508651)
+matched 65,536 observations of the AO486 RAM models against the preceding
+implementation. This included asynchronous pulses, address stalls, independent
+clocks and masked writes. [Run 52184860724](https://github.com/skryl/rhdl/actions/runs/52184860724)
+passed 22 AO486 import and memory tests plus the narrow-loop and event
+regressions. The tree importer raised 72 definitions with strategy fallback
+disabled. The [library checks](https://github.com/skryl/rhdl/actions/runs/52185250481/job/161371931234)
+covered partial output for an absent top and verified that an external
+allowlist cannot suppress an unrelated width error.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace
