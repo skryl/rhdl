@@ -99,20 +99,27 @@ Top-level commands (`rhdl --help`):
 - `tui`
 - `diagram`
 - `export`
+- `import`
 - `gates`
 - `examples`
 - `disk`
 - `generate`
 - `clean`
 - `regenerate`
+- `hygiene`
 
 `rhdl examples` subcommands:
 - `mos6502`
 - `apple2`
 - `gameboy`
 - `riscv`
+- `ao486`
+- `sparc64`
 
 Notes:
+- `rhdl examples apple2` defaults to Ruby. Use `--mode ir --sim compile` for native execution.
+- `rhdl examples gameboy import` and `rhdl examples ao486 import` require `--out DIR`.
+- `rhdl examples sparc64 import` defaults to the W1 top.
 - `rhdl examples gameboy` execs `examples/gameboy/bin/gameboy`.
 - `rhdl examples riscv` execs `examples/riscv/bin/riscv`.
 - RISC-V defaults to `--mode ir --sim compile`.

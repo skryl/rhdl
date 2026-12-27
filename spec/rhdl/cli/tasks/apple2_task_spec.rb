@@ -127,6 +127,29 @@ RSpec.describe RHDL::CLI::Tasks::Apple2Task do
     end
   end
 
+  describe 'rhdl examples apple2' do
+    {
+      [] => [],
+      %w[--mode hdl] => [],
+      %w[--mode ruby] => [],
+      %w[--mode hdl --sim jit] => %w[-m ir --sim jit],
+      %w[--mode ir --sim interpret] => %w[-m ir --sim interpret],
+      %w[--mode circt] => %w[-m circt]
+    }.each do |arguments, forwarded|
+      it "launches the standalone demo with #{arguments.empty? ? 'the default Ruby mode' : arguments.join(' ')}" do
+        root = RHDL::CLI::Config.project_root
+        stub_const('ARGV', %w[examples apple2 --demo] + arguments)
+        expect(described_class).to receive(:new).and_wrap_original do |factory, options|
+          factory.call(options).tap do |task|
+            expect(task).to receive(:exec).with(File.join(root, 'examples/apple2/bin/apple2'), *forwarded, '--demo')
+          end
+        end
+
+        load File.join(root, 'exe/rhdl'), true
+      end
+    end
+  end
+
   describe '#run' do
     context 'with clean option' do
       it 'cleans ROM output files without error' do
