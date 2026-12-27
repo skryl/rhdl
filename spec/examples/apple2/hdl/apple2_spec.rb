@@ -666,9 +666,8 @@ RSpec.describe 'Apple II Simulator Modes' do
   ROM_PATH2 = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
 
   # IR-only simulator mode configurations (Ruby is too slow)
-  # Note: Interpreter disabled for now
   IR_SIMULATOR_MODES = [
-    # { name: 'interpret', backend: :interpreter },
+    { name: 'interpret', backend: :interpreter },
     { name: 'jit', backend: :jit },
     { name: 'compile', backend: :compiler }
   ]

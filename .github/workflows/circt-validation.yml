@@ -19,10 +19,31 @@ jobs:
           for crate in ir_interpreter ir_compiler ir_jit; do
             cargo test --locked --manifest-path lib/rhdl/sim/native/ir/$crate/Cargo.toml
           done
-  boundary:
+
+  integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: apple2
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -37,27 +58,36 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Inspect Apple II reset registers and probes
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
-          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen <<'RUBY'
-          require_relative 'examples/apple2/hdl'
-          unit = RHDL::Examples::Apple2::Apple2.to_circt_design
-          circt = RHDL::Codegen::CIRCT
-          unit.mlir.lines.grep(/firreg.*(?:pc_reg|addr_reg)|(?:pc_reg|addr_reg).*firreg/).each { |line| puts line[0,240] }
-          flat = circt::TypedView.lower(unit)
-          [unit.flat, flat].each do |view|
-            p view.regs.select { |v| v.name.to_s.match?(/cpu__.*(?:addr|pc)/) }.map { |v| [v.name,v.width,v.initial_value,v.reset_value,v.startup_value] }
-            p view.nets.select { |v| v.name.to_s.match?(/cpu__.*(?:addr_reg|pc_reg)/) }.map(&:name)
-            p view.assigns.select { |a| a.target.to_s.match?(/cpu__.*(?:addr_reg|pc_reg)/) }.map { |a| [a.target,a.expr.class,a.expr.respond_to?(:name) && a.expr.name] }
-          end
-          unit.hierarchy.values.each do |mod|
-            mod.operations.select { |op| op.name.include?('reg') && (op.attributes.to_s+op.origins.to_s).match?(/addr_reg|pc_reg/) }.each { |op| p [op.attributes,op.origins.map(&:name)] }
-          end
-          RUBY
-      - name: Check benchmark selection
-        run: bundle exec rspec spec/rhdl/cli/tasks/benchmark_task_spec.rb --example 'benchmarks the same binary'
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}

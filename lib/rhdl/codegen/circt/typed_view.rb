@@ -85,16 +85,20 @@ module RHDL
         # The generated register can have a suffix to keep it distinct from
         # its output port. Bind public probe names after resolving the circuit
         # so they never affect how data, clocks or resets are connected.
+        def probe_label(op)
+          names = op.origins.map(&:name).uniq
+          return unless names.one? && names.first.match?(/\Arhdl\.[a-zA-Z_][a-zA-Z0-9_]*\z/)
+
+          names.first.delete_prefix('rhdl.')
+        end
+
         def expose_probes
           named = {}
           @mod.operations.each do |op|
             next unless op.results.one?
 
-            names = op.origins.map(&:name).uniq
-            next unless names.one? && names.first.match?(/\Arhdl\.[a-zA-Z_][a-zA-Z0-9_]*\z/)
-
-            label = names.first.delete_prefix('rhdl.')
-            next if @names.key?("#{@prefix}#{label}")
+            label = probe_label(op)
+            next if !label || @names.key?("#{@prefix}#{label}")
 
             named[label] = named.key?(label) ? nil : @values[op.results.first.id]
           end
@@ -152,6 +156,13 @@ module RHDL
 
             name = op.attributes['name'].to_s
             name = "reg_#{result.id}" if name.empty?
+            # A generated private register can be observed before the first
+            # evaluate after reset. Give the storage its source name instead
+            # of exposing a combinational copy that still contains zero.
+            source = probe_label(op)
+            if source && name == "#{source}_q" && !@names.key?("#{@prefix}#{source}")
+              name = source
+            end
             @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
           when 'hw.instance'
             child = @hierarchy.fetch(op.attributes.fetch('moduleName'))

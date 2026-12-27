@@ -86,6 +86,24 @@ RSpec.describe 'Native binary plans' do
     end
   end
 
+  it 'exposes internal register storage immediately after reset, before combinational evaluation' do
+    text = <<~MLIR
+      hw.module @Cpu(in %clk : !seq.clock, in %reset : i1, in %d : i16, out q : i16) {
+        %vector = hw.constant 65532 : i16
+        %addr_q = seq.firreg %d clock %clk reset async %reset, %vector : i16 loc("rhdl.addr"("cpu.rb":12:3))
+        hw.output %addr_q : i16
+      }
+    MLIR
+    design = circt::Design.from_mlir(text)
+    sim = native::Simulator.new(circt::Design.from_mlir(design.bytecode))
+    sim.reset
+    expect(sim.peek('addr')).to eq(0xfffc)
+    sim.evaluate
+    expect(sim.peek('q')).to eq(0xfffc)
+  ensure
+    sim&.close
+  end
+
   it 'rejects stale identities, sizes, payloads and versions before creating a simulator' do
     bytes = native::Plan.compile(ruby_register, backend: :interpreter).bytes
     [bytes[0...-1], bytes + 'x', bytes.dup.tap { |b| b.setbyte(4, 99) },

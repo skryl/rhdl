@@ -41,7 +41,10 @@ mod tests {
     }
 
     fn core() -> CoreSimulator {
-        CoreSimulator::new("hw.module @test(in %clk : i1) {\n  hw.output\n}").unwrap()
+        // This fixture exercises interrupt frames without compiling a CPU.
+        CoreSimulator::new(r#"{"circt_json_version":1,"modules":[{
+            "name":"test","ports":[{"name":"clk","direction":"in","width":1}]
+        }]}"#).unwrap()
     }
 
     #[test]
