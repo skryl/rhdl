@@ -63,7 +63,8 @@ and any unresolved limitations in the report.
 - [x] Reproduce and explain the display shortfall
 - [x] Bounded worker transport and clock with lifecycle tests
 - [x] Validate the complete live path under independent control replay
-- [ ] Document measurements and pass the integrated gates
+- [x] Document measurements, host conditions, and outstanding timing variance
+- [ ] Meet the strict native cadence gate and verify the integrated web suite
 
 ## Implementation and early verification
 
@@ -182,9 +183,9 @@ The following checks passed on this revision.
   after at least 140,904 emulated dots and before another complete
   20,000-dot batch elapsed.
 
-The interpreter initially has no portable state export. This revision
-uses the inline fallback for that backend. Adding and verifying safe
-live-state transfer for the interpreter is a separate follow-up.
+The initial worker revision used the inline fallback for the interpreter
+until its portable state format became available. See [interpreter state
+transfer](#interpreter-state-transfer) for the updated checks.
 
 ## Native cadence trials
 
@@ -296,3 +297,56 @@ compiler modules and interpreter changed along with the source stamp.
 * All 27 native Game Boy bus and runner examples passed after rebuilding
   the interpreter, JIT and compiler. All 36 schedule generation and web
   task examples passed.
+
+The compiler checkpoint generator also ran from reset on the new WASM.
+The unchanged firmware and cartridge reached all three scenes. The run
+covered 57,333,752 dots including the final 1,024-dot resume check. The
+306,619-byte bundle matched the tracked `pop.checkpoints` file byte
+for byte, SHA-256
+`42e4f18def7ac08106bedc659519b668e6c88713be22fc168a8db725d7ba5f77`.
+
+In the first full Chromium suite, 23 of 24 cases passed. The only
+failure was in `cpu8bit_programs.test.ts`. That test stepped the CPU
+from the memory tab, then read a hidden screen. Switching to the I/O
+tab before reading that screen made the same case pass. The
+[cross-runner worker changes](2026_12_27_web_simulation_workers_prd.md)
+include the corresponding test correction.
+
+## Production retest after interpreter support
+
+Two further production runs used the same 600-frame command, ordinary
+headless Chromium settings and scheduled Verilator. The browser had
+three reserved logical CPUs. Other simulation workloads shared one CPU.
+The container did not throttle CPU time during either live run or its
+direct scheduled replay. Both runs clocked 42,134,400 dots and presented
+all 600 new frame IDs without a gap or duplicate.
+
+| Measurement | First run | Second run |
+| --- | ---: | ---: |
+| Live duration | 10,196.515 ms | 10,549.505 ms |
+| Model, canvas and observed FPS | 58.844 | 56.875 |
+| Direct replay FPS | 99.48 | 95.25 |
+| Drift from DMG clock | +150.891 ms | +503.881 ms |
+| Time in worker WASM clock calls | 7,230.7 ms | 6,401.4 ms |
+| Callback intervals under 24 ms / 24–42 ms / 42 ms or longer | 591 / 6 / 4 | 592 / 3 / 7 |
+| Longest interval between new images | 83.755 ms | 164.985 ms |
+| Idle callbacks waiting for the model / after completion | 0 / 1 | 0 / 2 |
+| Median time from completed clock to observation | 55.17 ms | 56.42 ms |
+| Down, Right input to worker clock | 29.93, 1.09 ms | 1.58, 0.99 ms |
+| Down, Right input to observed FF8B response | 66.595, 66.395 ms | 66.590, 66.550 ms |
+| Native timing gate | Failed | Failed |
+
+Both runs matched scheduled Verilator, stock Verilator and Arcilator at
+all 601 boundaries, including the initial image. Each comparison checked
+the entire LCD hash, PC, FF8B and frame ID. Both commands failed only
+the native timing assertion. The stock and Arcilator replays shared CPU
+time with other jobs after the timed section.
+
+The model finished each measured image at least 18.6 ms before its
+observation. Long gaps in browser callbacks limited delivery despite
+simulation headroom. Two additional diagnostic runs compared Chromium
+with `--disable-frame-rate-limit` and with its normal refresh settings.
+They delivered 58.953 and 58.827 FPS, respectively. Raising the callback
+rate gave 397 idle callbacks but still left three gaps of at least 42 ms.
+These two diagnostics omitted the reference replays and do not count
+toward acceptance.

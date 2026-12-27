@@ -179,6 +179,20 @@ host gave 29.57 visible FPS in a separate 600-period run. Both presented
 every hardware frame. See the [measurement report](../prd/2026_12_27_gameboy_browser_performance_prd.md)
 for timing, clock counts and host conditions.
 
+The worker version presented **58.84 and 56.87 FPS** in two 600-period
+trials on three reserved logical CPUs of the same host. The corresponding
+direct replays ran at 99.48 and 95.25 FPS. Every LCD frame reached the
+canvas once and appeared in the animation callback observations. Both
+runs missed the stricter native timing target. Gaps between callbacks
+reached 84 and 165 ms, even with frames ready to display.
+
+The worker can prepare up to three frames in advance. In these trials
+the four direction changes reached a hardware clock call in 0.99–29.93 ms.
+The benchmark observed the guest's response in FF8B after 66.39–66.60 ms.
+This includes the queue, the game's input polling and the wait for the
+next sampled VBlank. See the [native clock report](../prd/2026_12_27_gameboy_native_clock_prd.md)
+for the individual trials and browser timing limits.
+
 ## Backend Selection Guide
 
 ### When to Use Each Backend
