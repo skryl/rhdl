@@ -147,6 +147,20 @@ differed from the 1,100,899-byte input core. After firtool and the
 runner's Verilator preparation, the resulting 581,769 bytes of RTL
 matched the file used by the running gameplay comparison.
 
+The longer LCD test exposed a debugger error in both Arcilator builds.
+At cycle 39,996 the CPU read `0xfe` from cartridge address `0x0101`.
+Arcilator returned `0x18` from `n166_q`, the previous T80 input byte.
+Before flattening, the runner now adds one `arc.tap` on the `GBse`
+input `DI` to a separate simulation copy. The resulting signal
+`gb_core/cpu/DI` is an eight-bit wire. The original staged and
+wrapped-core MLIR files remained byte-identical to their previous
+versions. Both builds returned `0xfe` on the read and `0xff` while
+idle, and drew two frames in 1,200,000 cycles. All 144 rows of the
+last frame matched the expected 160 alternating pixels. Both original
+LCD examples passed again on a separate import. This covered staged,
+normalized and freshly raised Verilator, both Arcilator sources, and
+the native compiler running the raised Ruby hierarchy.
+
 ## Implementation Checklist
 - [x] Phase 1 scaffold added and wired.
 - [x] Phase 2 Verilator normalization + trace harness implemented.

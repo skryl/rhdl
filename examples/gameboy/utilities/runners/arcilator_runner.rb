@@ -111,6 +111,7 @@ module RHDL
           gb_core_boot_rom_enabled: { names: ['gb_core/boot_rom_enabled', 'gb_core/rt_tmp_22_1'], preferred_type: 'register', required: false },
           gb_core_boot_q: { name: 'gb_core/boot_rom/rt_tmp_1_8', preferred_type: 'register', required: false },
           **Import::CpuProbes::PATHS.transform_values { |name| { name: name, preferred_type: 'register', required: false } },
+          gb_core_cpu_di: { name: 'gb_core/cpu/DI', preferred_type: 'wire', required: false },
           speed_ctrl_ce: { names: ['lcd_ce', 'speed_ctrl/rt_tmp_1_1'], preferred_type: 'output', required: false },
           speed_ctrl_ce_n: { name: 'speed_ctrl/rt_tmp_2_1', preferred_type: 'register', required: false },
           speed_ctrl_ce_2x: { name: 'speed_ctrl/rt_tmp_3_1', preferred_type: 'register', required: false },
@@ -956,6 +957,7 @@ module RHDL
               else
                 core_mlir_path
               end
+            mlir_input_path = tap_cpu_input(mlir_input_path) if using_import_wrapper?
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: mlir_input_path,
               work_dir: arc_dir,
@@ -1042,6 +1044,19 @@ module RHDL
         def build_rhdl_mlir!(mlir_path:)
           File.write(mlir_path, rhdl_component_class.to_mlir_hierarchy(top_name: rhdl_top_module_name, fresh: true))
           mlir_path
+        end
+
+        # GHDL's n166_q holds the previous T80 byte. Tap the live CPU
+        # port before flattening so Arc qualifies it as gb_core/cpu/DI.
+        # Keep the imported source and saved core free of debug operations.
+        def tap_cpu_input(mlir_path)
+          source = File.read(mlir_path)
+          header = /^[ \t]*hw\.module (?:private )?@GBse\([^\n]*\bin %DI : i8\b[^\n]*\{\n/
+          return mlir_path unless source.match?(header)
+
+          observed = File.join(build_dir, 'gameboy_observed.mlir')
+          File.write(observed, source.sub(header) { |line| line + "    arc.tap %DI {names = [\"DI\"]} : i8\n" })
+          observed
         end
 
         def run_arcilator!(arc_mlir_path:, state_path:, ll_path:, log_path:)

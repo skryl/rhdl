@@ -184,7 +184,9 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           { 'name' => 'lcd_on', 'type' => 'wire', 'offset' => 18, 'numBits' => 1 },
           { 'name' => 'lcd_on', 'type' => 'output', 'offset' => 118, 'numBits' => 1 },
           { 'name' => 'boot_rom_addr', 'type' => 'wire', 'offset' => 19, 'numBits' => 8 },
-          { 'name' => 'boot_rom_addr', 'type' => 'output', 'offset' => 119, 'numBits' => 8 }
+          { 'name' => 'boot_rom_addr', 'type' => 'output', 'offset' => 119, 'numBits' => 8 },
+          { 'name' => 'gb_core/cpu/n166_q', 'type' => 'register', 'offset' => 20, 'numBits' => 8 },
+          { 'name' => 'gb_core/cpu/DI', 'type' => 'wire', 'offset' => 21, 'numBits' => 8 }
         ]
 
         File.write(
@@ -211,6 +213,30 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         expect(info.fetch(:signals).fetch(:lcd_vsync)).to include(type: 'wire', offset: 17)
         expect(info.fetch(:signals).fetch(:cart_rd)).to include(type: 'wire', offset: 12)
         expect(info.fetch(:signals).fetch(:boot_rom_addr)).to include(type: 'wire', offset: 19)
+        expect(info.fetch(:signals).fetch(:gb_core_cpu_di)).to include(type: 'wire', offset: 21)
+      end
+    end
+  end
+
+  describe 'imported CPU bus observation' do
+    it 'taps the live GBse data input in the simulation copy and leaves other modules untouched' do
+      Dir.mktmpdir('rhdl_gameboy_observed') do |dir|
+        source = <<~MLIR
+          hw.module private @GBse(in %CLK_n : i1, in %DI : i8, out y : i8) {
+            hw.output %DI : i8
+          }
+        MLIR
+        original = File.join(dir, 'original.mlir')
+        File.write(original, source)
+        runner = described_class.allocate
+        allow(runner).to receive(:build_dir).and_return(dir)
+        observed = File.read(runner.send(:tap_cpu_input, original))
+        expect(observed).to include('arc.tap %DI {names = ["DI"]} : i8')
+        expect(File.read(original)).to eq(source)
+
+        other = source.sub('@GBse', '@Other')
+        File.write(original, other)
+        expect(File.read(runner.send(:tap_cpu_input, original))).to eq(other)
       end
     end
   end

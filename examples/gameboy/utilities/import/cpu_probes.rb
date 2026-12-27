@@ -14,7 +14,6 @@ module RHDL
             gb_core_cpu_tstate: 'gb_core/cpu/u0/n1799',
             gb_core_cpu_mcycle: 'gb_core/cpu/u0/n1800',
             gb_core_cpu_addr: 'gb_core/cpu/u0/n1836',
-            gb_core_cpu_di: 'gb_core/cpu/n166',
             gb_core_cpu_do: 'gb_core/cpu/u0/n1837',
             gb_core_cpu_m1_n: 'gb_core/cpu/u0/n1834',
             gb_core_cpu_mreq_n: 'gb_core/cpu/n169',
