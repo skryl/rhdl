@@ -3,4 +3,3 @@
 /lib/*.dylib
 /lib/*.dll
 /lib/*.bundle
-Cargo.lock

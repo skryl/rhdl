@@ -180,7 +180,7 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
           FileUtils.mkdir_p([File.dirname(source), File.dirname(target)])
           File.binwrite(source, 'rebuilt')
           File.binwrite(target, 'original')
-          allow(task).to receive(:system).with('cargo build --release').and_return(true)
+          expect(task).to receive(:system).with('cargo', 'build', '--locked', '--release').and_return(true)
 
           File.open(target, 'rb') do |loaded|
             capture_stdout { task.send(:build_extension, :ir_compiler, ext) }
@@ -198,7 +198,7 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
 
           allow(task).to receive(:ensure_dir)
           allow(task).to receive(:puts_header)
-          allow(task).to receive(:system).with('cargo build --release').and_return(true)
+          expect(task).to receive(:system).with('cargo', 'build', '--locked', '--release').and_return(true)
           allow(task).to receive(:src_lib_path).with(ext).and_return(lib_path)
           allow(task).to receive(:dst_lib_path).with(ext).and_return(lib_path)
           allow(FileUtils).to receive(:cp)

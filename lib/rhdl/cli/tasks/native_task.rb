@@ -155,7 +155,7 @@ module RHDL
           ensure_dir(lib_dir)
 
           Dir.chdir(ext[:ext_dir]) do
-            unless system('cargo build --release')
+            unless system('cargo', 'build', '--locked', '--release')
               raise "Cargo build failed for #{ext[:name]}!"
             end
           end

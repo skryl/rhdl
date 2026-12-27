@@ -26,8 +26,8 @@
 *.dylib
 .arcilator*
 .verilator*
-/examples/mos6502/utilities/isa_simulator_native/target/
-/examples/mos6502/utilities/isa_simulator_native/lib/
+/examples/mos6502/utilities/simulators/isa_simulator_native/target/
+/examples/mos6502/utilities/simulators/isa_simulator_native/lib/
 
 # Native extension build artifacts (sim/native/netlist)
 lib/rhdl/sim/native/netlist/netlist_interpreter/target/

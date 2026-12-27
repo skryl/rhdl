@@ -22,6 +22,14 @@ RSpec.describe 'RHDL gem' do
     expect(fiddle.requirement).to be_satisfied_by(Gem::Version.new('1.1.1'))
   end
 
+  it 'ships a lockfile beside each native crate and no orphaned locks' do
+    manifests = gemspec.files.grep(%r{/Cargo\.toml\z})
+    expect(manifests).to include('examples/mos6502/utilities/simulators/isa_simulator_native/Cargo.toml')
+    expect(gemspec.files.grep(%r{/Cargo\.lock\z})).to match_array(
+      manifests.map { |path| path.sub(/\.toml\z/, '.lock') }
+    )
+  end
+
   it 'includes the library and example assets without vendoring submodules or generated builds' do
     files = gemspec.files
     expect(files).to include('exe/rhdl', 'lib/rhdl.rb', 'examples/gameboy/bin/gameboy',

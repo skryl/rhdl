@@ -21,6 +21,10 @@ CIRCT. Native execution requires the selected Rust extension.
 bundle exec rake native:build native:check
 ```
 
+Native builds use `cargo build --locked --release`. Each crate ships its
+own `Cargo.lock` beside `Cargo.toml`. When changing a Rust dependency, update
+and commit the corresponding lockfile with the manifest.
+
 ## Commands Overview
 
 | Command | Description |
