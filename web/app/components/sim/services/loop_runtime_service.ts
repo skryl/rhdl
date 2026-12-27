@@ -69,6 +69,68 @@ function parsePositiveInt(raw: Unsafe, fallback: Unsafe) {
   return Math.max(1, parsed);
 }
 
+type Slice = (timestamp?: number) => void;
+type Schedule = (run: Slice) => void;
+
+function queueClockTask(run: Slice) {
+  const { scheduler } = globalThis as typeof globalThis & {
+    scheduler?: { postTask: (task: Slice) => Promise<void> };
+  };
+  if (scheduler?.postTask) void scheduler.postTask(run);
+  else setTimeout(run, 0);
+}
+
+// Clocks can run faster than repaints. Give input handlers a chance between
+// bounded WASM calls and preserve requestAnimationFrame throttling when hidden.
+export function scheduleRunFrame(
+  runtime: { gameboy?: { pendingSlice?: Slice; paintPending?: boolean } | null }, requestFrame: Schedule, runFrame: Slice,
+  queueTask: Schedule = globalThis.document?.hidden === false ? queueClockTask : requestFrame,
+  present?: Slice
+) {
+  const board = runtime.gameboy;
+  if (!board) {
+    requestFrame(runFrame);
+    return;
+  }
+  const next = (timestamp?: number) => {
+    if (runtime.gameboy !== board || board.pendingSlice !== next) return;
+    board.pendingSlice = undefined;
+    runFrame(timestamp);
+  };
+  board.pendingSlice = next;
+  // Clock the next batch while the browser paints. If hardware reaches
+  // VBlank again first, keep that frame on the board until the previous
+  // canvas update has had a paint opportunity. Queue work outside RAF.
+  const submit = () => {
+    if (runtime.gameboy !== board || board.pendingSlice !== next) return;
+    if (present) {
+      present();
+      if (queueTask !== requestFrame) {
+        board.paintPending = true;
+        requestFrame(() => { board.paintPending = false; });
+      }
+    }
+    queueTask(next);
+  };
+  if (present && board.paintPending && queueTask !== requestFrame) {
+    requestFrame(() => queueTask(submit));
+  } else {
+    submit();
+  }
+}
+
+// Autoload runs before the DOM bindings exist. Use the same transition for
+// that path and for a click on Run, with a single scheduled frame.
+export function startSimulation({
+  runtime, state, resetThroughputSampling, setRunningState, refreshStatus, requestFrame, runFrame
+}: Unsafe) {
+  if (!runtime.sim || state.running) return;
+  resetThroughputSampling?.();
+  setRunningState(true);
+  refreshStatus();
+  scheduleRunFrame(runtime, requestFrame, runFrame);
+}
+
 export function parseStepTickCount(rawValue: Unsafe) {
   return parsePositiveInt(rawValue, 1);
 }
@@ -114,12 +176,12 @@ export function shouldRefreshUiAfterRun({
   isComponentTabActive,
   traceFollowEnabled = true
 }: Unsafe = {}) {
-  if (traceFollowEnabled) {
+  if (!state.running || hit) {
     return true;
   }
-  return !state.running
-    || !!hit
-    || state.uiCyclesPending >= uiEvery
+  return traceFollowEnabled && (
+    state.uiCyclesPending >= uiEvery
     || state.activeTab === 'memoryTab'
-    || isComponentTabActive();
+    || isComponentTabActive()
+  );
 }

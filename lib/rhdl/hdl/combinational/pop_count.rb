@@ -12,9 +12,7 @@ module RHDL
       output :count, width: :out_width
 
       behavior do
-        # Count 1 bits by adding all individual bits
-        # For 8 bits: count = a[0] + a[1] + a[2] + a[3] + a[4] + a[5] + a[6] + a[7]
-        count <= a[0] + a[1] + a[2] + a[3] + a[4] + a[5] + a[6] + a[7]
+        count <= port_width(:a).times.map { |i| a[i] }.reduce(:+)
       end
     end
   end

@@ -2,15 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
 
-import {
-  createStaticServer,
-  resolveWebRoot,
-  serverBaseUrl
-} from './browser_test_harness';
-
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
+import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
 type GraphViewport = {
   x?: number;
@@ -23,6 +15,7 @@ type UxState = {
     graph?: {
       canvas?: unknown;
       viewport?: GraphViewport;
+      renderList?: { wires: { bendPoints?: unknown[] }[] };
     };
   };
 };
@@ -61,40 +54,20 @@ function readGraphViewport(page: Page): Promise<ViewportSnapshot | null> {
 }
 
 test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 180000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  let layouts = 0;
+  page.on('worker', worker => {
+    if (worker.url().endsWith('/elk-worker.min.js')) layouts++;
+  });
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {
@@ -108,14 +81,9 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
     consoleErrors.push(text);
   });
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#simStatus', { timeout: 20000 });
-
-  await page.click('#loadRunnerBtn');
-  await page.waitForFunction(() => {
-    const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('Apple II System Runner');
-  }, null, { timeout: 120000 });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+  await waitForApple2Startup(page);
+  assert.equal(layouts, 0, 'loading the board alone should not start the layout engine');
 
   let point: CanvasPoint | null = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -128,7 +96,8 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
     await page.waitForFunction(() => {
       const graph = (window as WindowWithUxState).__RHDL_UX_STATE__?.components?.graph;
       const viewport = graph?.viewport;
-      return !!graph?.canvas && !!viewport && Number.isFinite(Number(viewport.scale));
+      return !!graph?.canvas && !!viewport && Number.isFinite(Number(viewport.scale))
+        && graph.renderList?.wires.some(wire => (wire.bendPoints?.length ?? 0) >= 2);
     }, null, { timeout: 120000 });
 
     point = await page.evaluate(() => {
@@ -156,6 +125,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   }
 
   assert.ok(point && point.width > 30 && point.height > 30, 'schematic canvas should be present');
+  assert.equal(layouts, 1, 'compute the initial diagram in a dedicated ELK worker');
   assert.equal(point.onScreen, true, 'schematic interaction point should be on screen');
   assert.equal(point.targetIsCanvas, true, 'schematic interaction point should target the canvas');
 
@@ -240,6 +210,7 @@ test('schematic viewer supports wheel zoom and drag pan in browser', { timeout: 
   }, null, { timeout: 120000 });
   const deepZoomOutViewport = await readGraphViewport(page);
   assert.ok(deepZoomOutViewport && deepZoomOutViewport.scale < 0.2, 'zoom-out button should support scales below previous floor');
+  assert.equal(layouts, 1, 'viewport changes should reuse the routed geometry');
 
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join(' | ')}`);

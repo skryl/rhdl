@@ -28,7 +28,8 @@ LINUX_LIVE_UART = ENV.fetch('RHDL_LINUX_LIVE_UART', '1') != '0'
 LINUX_FAIL_FAST_MARKERS = begin
   raw = ENV.fetch(
     'RHDL_LINUX_FAIL_FAST_MARKERS',
-    'Kernel panic - not syncing:,VFS: Unable to mount root fs,Unable to mount root fs,No working init found'
+    'Kernel panic - not syncing:,VFS: Unable to mount root fs,Unable to mount root fs,No working init found,' \
+    'BUG: scheduling while atomic'
   )
   raw.split(',').map(&:strip).reject(&:empty?)
 end.freeze
@@ -51,7 +52,7 @@ LINUX_SHELL_MARKERS = begin
   markers.empty? ? ['# '] : markers
 end.freeze
 
-LINUX_BOOT_BACKEND = RHDL::Codegen::IR::IR_COMPILER_AVAILABLE ? :compile : nil
+LINUX_BOOT_BACKEND = RHDL::Sim::Native::IR::COMPILER_AVAILABLE ? :compile : nil
 
 RSpec.shared_examples 'linux boot milestones' do |core:, boot_cycles:, milestone_cycles:, timeout_seconds:|
   let(:runner) { RHDL::Examples::RISCV::HeadlessRunner.new(mode: :ir, sim: LINUX_BOOT_BACKEND, core: core) }

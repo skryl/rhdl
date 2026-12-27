@@ -70,7 +70,7 @@ export class LiveVcdParser {
       }
       const bits = m[1].replace(/[xz]/gi, '0');
       const id = m[2];
-      const value = bits.length > 30 ? Number.parseInt(bits.slice(-30), 2) : Number.parseInt(bits, 2);
+      const value = Number.parseInt(bits.slice(-32), 2);
       this.record(id, Number.isFinite(value) ? value : 0);
       return;
     }

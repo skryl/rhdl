@@ -12,7 +12,11 @@
 
 # RHDL
 
-RHDL is a Domain Specific Language (DSL) for designing hardware using Ruby's flexible syntax and exporting to synthesizable Verilog. It provides Ruby developers with a comfortable environment to create hardware designs leveraging Ruby's metaprogramming capabilities.
+RHDL is a Ruby DSL for designing and simulating digital hardware. Run a
+component directly in Ruby, or compile its hierarchy to verified CIRCT MLIR.
+The compiled design drives Verilog export, native simulation, gate-level
+synthesis and schematics. RHDL can also import HDL and raise it into Ruby
+components.
 
 Demo: [Web Simulator](https://skryl.github.io/rhdl)
 
@@ -34,9 +38,10 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 |----------|-------------|
 | [Overview](docs/overview.md) | Introduction to the HDL framework |
 | [CLI Reference](docs/cli.md) | Command line interface reference |
-| [DSL Guide](docs/dsl.md) | DSL reference for synthesizable components |
+| [DSL Guide](docs/dsl.md) | Synthesizable components, [clocked cases and priority selection](docs/dsl.md#clocked-cases-and-priority-selection) |
 | [Components](docs/components.md) | Complete reference for all HDL components |
 | [Simulation](docs/simulation.md) | Core simulation engine infrastructure |
+| [CIRCT migration](docs/circt.md) | Toolchain, changed APIs and compiled designs |
 | [Export](docs/export.md) | Verilog and gate-level export |
 | [Gate-Level Backend](docs/gate_level_backend.md) | Gate-level synthesis and simulation |
 | [Diagrams](docs/diagrams.md) | Multi-level circuit diagrams |
@@ -44,33 +49,64 @@ Demo: [Web Simulator](https://skryl.github.io/rhdl)
 | [8-bit CPU](docs/8bit_cpu.md) | Sample 8-bit CPU reference |
 | [MOS 6502](docs/mos6502_cpu.md) | MOS 6502 CPU implementation |
 | [Apple II](docs/apple2.md) | Apple II emulation |
-| [Game Boy](docs/gameboy.md) | Game Boy (DMG/GBC/SGB) emulation |
+| [Game Boy](docs/gameboy.md) | DMG gameplay, hardware models and import workflow |
 | [RISC-V + Linux/xv6](docs/riscv.md) | RISC-V RV32I CPU implementation with Linux and xv6 build/boot workflows |
-| [Web Simulator](docs/web_simulator.md) | Browser simulator (WASM + VCD + Apple II runner) |
+| [Web Simulator](docs/web_simulator.md) | Browser simulator, VCD tracing, Apple II, Game Boy and RISC-V |
 
 ## Web Simulator
 
-RHDL includes a browser-based simulator with WASM backends, live VCD tracing, Apple II runner tooling, memory dump workflows, and component/source exploration.
+The [browser simulator](docs/web_simulator.md#simulation-workers) runs
+the hardware clock in a Web Worker while the page handles controls and
+display updates. Switching tabs pauses rendering in the hidden panel.
+The debugger supports breakpoints, memory inspection,
+VCD export and source exploration. Open **Components** for live signal
+values or **Schematic** for the [interactive circuit diagram](docs/web_simulator.md#schematic-renderer).
 
-- Demo: [https://skryl.github.io/rhdl](https://skryl.github.io/rhdl)
-- Docs: [Web Simulator Guide](docs/web_simulator.md)
+- [Open the simulator](https://skryl.github.io/rhdl/) with the default Apple II preset.
+- [Play Prince of Persia](https://skryl.github.io/rhdl/?runner=gameboy) on the handwritten Game Boy.
+- [Inspect signals or save a VCD](docs/web_simulator.md#panel-visibility-and-tracing), including sampled board pins on Arcilator and Verilator.
+- [Build and test the simulator](docs/web_simulator.md) from a checkout.
 
 ## Quick Start
 
 ### Installation
 
+The gem requires Ruby 3.1 or later. CI uses Ruby 3.3. From a source
+checkout, install the gems and check the CLI.
+
 ```bash
 gem install bundler -v '~> 2.5'
 bundle install
+bundle exec rhdl --help
 ```
+
+Pure Ruby simulation works after `bundle install`. Compiling a new design for
+Verilog, native simulation, schematics or gate-level synthesis requires CIRCT
+`firtool-1.143.0`. Install the pinned tools before compiling. To run
+the native backends, also install stable Rust and build the extensions.
+
+```bash
+bundle exec rake deps:circt
+export PATH="$HOME/.local/bin:$PATH"
+# On Linux, if the loader cannot find the CIRCT libraries
+export LD_LIBRARY_PATH="$HOME/.local/lib:$LD_LIBRARY_PATH"
+bundle exec rake native:build native:check
+```
+
+A compatible runtime JSON payload can run with the matching native backend
+without CIRCT. See the [CIRCT migration guide](docs/circt.md) for examples,
+including how to move from the earlier Ruby IR APIs. Run `rhdl` commands
+below as `bundle exec rhdl` from the checkout.
 
 ### Defining Components with the DSL
 
-RHDL provides several DSL constructs for synthesizable hardware:
+These components use the combinational, sequential, memory and state machine DSLs.
 
 #### Combinational Logic
 
 ```ruby
+require 'rhdl'
+
 class SimpleALU < RHDL::Sim::Component
   input :a, width: 8
   input :b, width: 8
@@ -91,7 +127,11 @@ end
 #### Sequential Logic
 
 ```ruby
+require 'rhdl'
+
 class Counter < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
   input :clk
   input :rst
   input :en
@@ -106,6 +146,8 @@ end
 #### Memory Components
 
 ```ruby
+require 'rhdl'
+
 class RAM256x8 < RHDL::Sim::Component
   include RHDL::DSL::Memory
 
@@ -124,6 +166,8 @@ end
 #### State Machines
 
 ```ruby
+require 'rhdl'
+
 class TrafficLight < RHDL::Sim::SequentialComponent
   include RHDL::DSL::StateMachine
 
@@ -157,26 +201,32 @@ end
 
 #### Hierarchical Components
 
-Build complex components from sub-components using `instance`, `wire`, and `port`:
+Connect an ALU to a register using `instance`, `wire` and `port`.
 
 ```ruby
+require 'rhdl'
+
 class MyDatapath < RHDL::Sim::Component
   input :clk
   input :rst
   input :a, width: 8
   input :b, width: 8
+  input :op, width: 4
+  input :en
   output :result, width: 8
 
   # Internal wire
   wire :alu_out, width: 8
 
   # Sub-component instances
-  instance :alu, ALU, width: 8
-  instance :reg, Register, width: 8
+  instance :alu, RHDL::HDL::ALU, width: 8
+  instance :reg, RHDL::HDL::Register, width: 8
 
   # Port connections
   port :a => [:alu, :a]
   port :b => [:alu, :b]
+  port :op => [:alu, :op]
+  port :en => [:reg, :en]
   port [:alu, :result] => :alu_out
   port :alu_out => [:reg, :d]
   port :clk => [:reg, :clk]
@@ -187,38 +237,25 @@ end
 
 ### Exporting to Verilog
 
+Compile a library component once. Save the complete MLIR hierarchy, a native
+runtime payload and the Verilog generated by `firtool`.
+
 ```ruby
 require 'rhdl'
 
-# Export a component to Verilog
-component = MyComponent.new
-verilog_code = RHDL::Export.verilog(component)
-
-# Or use the class method
-verilog_code = MyComponent.to_verilog
-
-# Batch export with CLI
-# rhdl export --all
-# rhdl export --all --scope lib
+design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'adder')
+File.write('adder.mlir', design.mlir)
+File.write('adder.json', design.runtime_json)
+RHDL::Codegen.write_verilog(design, path: 'adder.v')
 ```
 
-**Generated Verilog example:**
-
-```verilog
-module simple_alu(
-  input [7:0] a,
-  input [7:0] b,
-  input [1:0] op,
-  output [7:0] result
-);
-  assign result = (op == 2'd0) ? (a + b) :
-                  (op == 2'd1) ? (a - b) :
-                  (op == 2'd2) ? (a & b) :
-                  (a | b);
-endmodule
-```
+For a design with children, `design.mlir` and `MyDatapath.to_mlir_hierarchy`
+include all referenced modules. `MyDatapath.to_ir` returns the top module's
+MLIR text. See [Export](docs/export.md) for the CLI and Ruby APIs.
 
 ### Simulation
+
+Use the Ruby reference simulator to check a component without compiling it.
 
 ```ruby
 require 'rhdl'
@@ -235,14 +272,16 @@ puts alu.get_output(:result)  # => 15
 
 ## Examples
 
-RHDL includes four comprehensive example implementations demonstrating the framework's capabilities for building complex hardware systems.
+The example systems include handwritten components and designs imported from HDL.
 
 | Example | Type | CPU | Description |
 |---------|------|-----|-------------|
 | [MOS 6502](docs/mos6502_cpu.md) | Processor | 8-bit | Classic 1970s microprocessor |
 | [Apple II](docs/apple2.md) | Computer | 6502 | Complete 1977 personal computer |
-| [Game Boy](docs/gameboy.md) | Console | SM83 | Nintendo handheld (DMG/GBC/SGB) |
+| [Game Boy](docs/gameboy.md) | Console | SM83 | DMG gameplay on handwritten and imported designs |
 | [RISC-V](docs/riscv.md) | Processor | 32-bit | RV32I cores with xv6 readiness and UART/virtio validation |
+| [SPARC64](examples/sparc64/README.md) | Processor | 64-bit | W1 and T1 import and multicore verification |
+| [AO486](docs/cli.md#examples-ao486-command) | Processor | x86 | CIRCT import, CPU parity and DOS runner |
 
 ### MOS 6502 CPU
 
@@ -281,17 +320,17 @@ rhdl examples mos6502 --karateka       # Play Karateka game
 
 **Quick Example:**
 ```ruby
-require_relative 'examples/mos6502/cpu'
+require 'rhdl'
+require_relative 'examples/mos6502/hdl/harness'
 
-cpu = MOS6502::CPU.new
-cpu.assemble_and_load(<<~ASM, 0x8000)
-  LDA #$42      ; Load 0x42 into accumulator
-  STA $00       ; Store to zero page
-  BRK           ; Break
+cpu = RHDL::Examples::MOS6502::Harness.new
+cpu.assemble_and_load(<<~'ASM', 0x8000)
+  LDA #$42
+  STA $00
+  BRK
 ASM
-cpu.reset
-cpu.run
-puts cpu.status_string  # A:42 X:00 Y:00 SP:FD PC:8006
+cpu.run(2)
+puts cpu.read_mem(0)  # => 66
 ```
 
 ### Apple II
@@ -329,7 +368,27 @@ rhdl examples apple2 --demo                   # Run demo program
 
 ### Game Boy
 
-Nintendo Game Boy emulation based on MiSTer reference, supporting DMG, GBC, and SGB modes.
+The CLI defaults to the handwritten RHDL model in `examples/gameboy/hdl/`.
+For comparison with MiSTer, generate the [imported model](docs/gameboy.md#importing-the-reference-design)
+and select it with `--source examples/gameboy/import`. The
+[runtime parity checks](docs/gameboy.md#runtime-parity) compare backends.
+The [Prince of Persia test](docs/gameboy.md#prince-of-persia-gameplay) plays
+through the start of Level 1 with scripted controller input.
+
+To use the [Game Boy web runner](docs/web_simulator.md#game-boy-runner) locally, run
+`bundle exec rake web:check web:start` and open
+[Game Boy on localhost](http://localhost:8080/?runner=gameboy).
+The handwritten board runs Prince of Persia on Verilator by default.
+A Web Worker clocks the live circuit while the browser handles controls
+and presents each completed LCD frame. The clock targets the original
+DMG cadence of about 59.73 Hz. Playback slows if the browser cannot
+present each frame in time.
+**Scheduled Verilator** optimizes DMG clock batches. Uncheck it to switch
+to ordinary Verilator evaluation while keeping the same game state.
+Use the on-screen pad or the arrow keys, **Z** and **X** for A and B,
+**Enter** for Start and **Shift** for Select. Hold **Right** at the New
+game menu, choose **Level 1** to start in the dungeon or choose **DMG boot**
+to run the firmware from reset.
 
 ```
 +-----------------------------------------------------------------------+
@@ -354,10 +413,13 @@ Nintendo Game Boy emulation based on MiSTer reference, supporting DMG, GBC, and 
 
 **CLI Options:**
 ```bash
-rhdl examples gameboy cpu_instrs.gb            # Run test ROM
-rhdl examples gameboy --demo                   # Run demo display
+rhdl examples gameboy examples/gameboy/software/roms/cpu_instrs.gb  # Run test ROM
+rhdl examples gameboy --demo                   # Enable the LCD and idle
 rhdl examples gameboy --pop                    # Load Prince of Persia ROM
-rhdl examples gameboy game.gb --audio          # Enable audio
+rhdl examples gameboy --audio --pop            # Enable audio
+rhdl examples gameboy import --out examples/gameboy/import # Regenerate examples/gameboy/import from the reference HDL
+rhdl examples gameboy --mode verilog --source examples/gameboy/import --top Gameboy --use-rhdl-source --pop
+rhdl examples gameboy --mode circt --source examples/gameboy/import --use-normalized-source --pop
 ```
 
 ### RISC-V RV32I
@@ -399,9 +461,10 @@ Modern 32-bit RISC-V processor with single-cycle and 5-stage pipelined implement
 
 **Usage:**
 ```ruby
+require 'rhdl'
 require_relative 'examples/riscv/hdl/ir_harness'
 
-harness = RHDL::Examples::RISCV::IRHarness.new(backend: :jit, allow_fallback: false)
+harness = RHDL::Examples::RISCV::IRHarness.new(backend: :jit)
 harness.load_program([
   0x00500093,  # addi x1, x0, 5
   0x00A00113,  # addi x2, x0, 10
@@ -429,6 +492,7 @@ rhdl examples riscv --core single path/to/program.bin
 rhdl examples riscv -d --io uart path/to/program.bin
 
 # Launch xv6 (forces UART mode automatically)
+git submodule update --init --recursive examples/riscv/software/xv6
 ./examples/riscv/software/build_xv6.sh
 rhdl examples riscv --xv6 -d
 rhdl examples riscv --xv6 --mode verilog
@@ -463,25 +527,20 @@ See each example's documentation for complete details on architecture, instructi
 
 ```
 rhdl/
-├── lib/rhdl/           # Core library
-│   ├── dsl.rb          # HDL DSL for component definitions
-│   ├── export/         # Verilog export backends
-│   ├── simulation/     # Simulation engine
-│   ├── hdl/            # HDL component library
-│   │   ├── gates.rb, sequential.rb, arithmetic.rb, ...
-│   │   └── cpu/        # HDL CPU implementation
-│   ├── debug/          # Signal probing & debugging
-│   ├── tui/            # Terminal GUI
-│   └── diagram/        # Diagram rendering
-├── examples/           # Example implementations
-│   ├── mos6502/        # MOS 6502 CPU (8-bit, 189+ tests)
-│   ├── apple2/         # Apple II computer emulation
-│   ├── gameboy/        # Game Boy (DMG/GBC/SGB)
-│   └── riscv/          # RISC-V RV32I CPU (single + pipelined)
-├── export/             # Generated output files
-│   ├── verilog/        # Generated Verilog
-│   └── gates/          # Gate-level JSON netlists
-└── docs/               # Documentation
+├── lib/rhdl/
+│   ├── dsl/              # Ruby component definitions and elaboration
+│   ├── codegen/circt/    # CIRCT designs, verification and import
+│   ├── codegen/netlist/  # Gate-level lowering
+│   ├── sim/              # Ruby simulator and native backends
+│   ├── hdl/              # Component library
+│   ├── cli/              # Commands and build tasks
+│   ├── debug/            # Signal probing and debugging
+│   ├── tui/              # Terminal interface
+│   └── diagram/          # Diagram rendering
+├── examples/             # Systems, import workflows and runners
+├── spec/                 # Component, backend and integration tests
+├── web/                  # Browser simulator and checked-in WASM
+└── docs/                 # Guides and API reference
 ```
 
 ## Command Line Interface
@@ -501,6 +560,14 @@ rhdl diagram RHDL::HDL::ALU --format svg # Single component diagram
 # Verilog export
 rhdl export --all                        # Export all components
 rhdl export --lang verilog --out ./out RHDL::HDL::Counter
+rhdl export --lang verilog --tool firtool --out ./out RHDL::HDL::Counter  # uses the pinned firtool release
+
+# CIRCT import/raise
+rhdl import --mode verilog --input ./cpu.v --out ./generated   # requires circt-verilog
+rhdl import --mode mixed --manifest ./import.yml --out ./generated # requires ghdl + circt-verilog
+rhdl import --mode mixed --input ./rtl/top.sv --top top --out ./generated # mixed autoscan fallback when manifest omitted
+rhdl import --mode circt --input ./cpu.mlir --out ./generated
+rhdl import --mode circt --input ./soc.mlir --out ./generated --top soc_top --extern pll --report ./generated/import_report.json
 
 # Gate-level synthesis
 rhdl gates --export                      # Export to JSON netlists
@@ -509,107 +576,82 @@ rhdl gates --stats                       # Show synthesis statistics
 # Example emulators
 rhdl examples apple2 --demo              # Run Apple II demo mode
 rhdl examples gameboy --demo             # Run Game Boy demo mode
+rhdl examples gameboy import --out examples/gameboy/import             # Regenerate Game Boy imported HDL tree
 rhdl examples riscv --xv6 -d             # Run RISC-V xv6 with debug panel
 ```
 
 ## Execution Backends
 
-RHDL provides multiple simulation backends with different performance/flexibility tradeoffs:
-
 ### Behavioral Simulation (Ruby)
 
-Pure Ruby execution at the behavior block level. Best for development and debugging.
+Use `set_input`, `propagate` and `get_output` as in the
+[simulation example](#simulation). This path runs the Ruby component directly.
+
+### IR-Level Simulation (Word-Level)
+
+Run the `adder.json` saved in [Exporting to Verilog](#exporting-to-verilog)
+with the native interpreter. A compatible JSON payload only needs the native
+backend. Passing a new component through the compiler or loading MLIR requires
+the pinned CIRCT tools.
 
 ```ruby
-sim = RHDL::Sim::Simulator.new
-sim.add_component(alu)
-sim.add_clock(clk)
-sim.run(100)  # 100 clock cycles
+require 'rhdl'
+require 'rhdl/sim/native/ir/simulator'
+
+sim = RHDL::Sim::Native::IR::Simulator.new(File.read('adder.json'), backend: :interpreter)
+begin
+  sim.poke('a', 1)
+  sim.poke('b', 1)
+  sim.poke('cin', 0)
+  sim.evaluate
+  p [sim.peek('sum'), sim.peek('cout')]  # => [0, 1]
+ensure
+  sim.close
+end
 ```
 
 ### Gate-Level (Netlist) Simulation
 
-Simulates primitive gate netlists (AND, OR, XOR, NOT, MUX, DFF). Four backend options:
-
-| Backend | Speed | Startup | Use Case |
-|---------|-------|---------|----------|
-| Ruby SimCPU | 22K iter/s | Immediate | Development, small circuits |
-| Rust Interpreter | 427K iter/s (20x) | Immediate | Functional verification |
-| Rust JIT (Cranelift) | 50-100M gates/s | 0.1-0.5s | Fast interactive simulation |
-| Rust Compiler (SIMD) | 100M+ gates/s | 1-2s | Maximum throughput, batch testing |
-
-The compiler supports AVX2/AVX512 for 256-512 parallel test vectors.
+Lower the same adder to primitive gates. Netlist ports include the top
+module name, and each lane represents an independent test vector.
 
 ```ruby
-ir = RHDL::Codegen::Netlist::Lower.from_components([alu])
-sim = RHDL::Codegen::Netlist::NetlistSimulator.new(ir, backend: :interpreter, lanes: 64)
-sim.poke('a', 0xFF)
-sim.evaluate
-result = sim.peek('y')
+require 'rhdl'
+
+design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'adder')
+sim = RHDL::Sim.gate_level(design, backend: :interpreter, lanes: 1)
+begin
+  sim.poke('adder.a', 1)
+  sim.poke('adder.b', 1)
+  sim.poke('adder.cin', 0)
+  sim.evaluate
+  p [sim.peek('adder.sum'), sim.peek('adder.cout')]  # => [0, 1]
+ensure
+  sim.close
+end
 ```
 
-### IR-Level Simulation (Word-Level)
-
-Word-level bytecode simulation for complex designs like CPUs:
-
-| Backend | Speed | Startup | Use Case |
-|---------|-------|---------|----------|
-| Interpreter | 60K cycles/s | Immediate | Interactive CPU debugging |
-| JIT (Cranelift) | 600K cycles/s (10x) | 0.1-0.5s | Moderate simulations |
-| AOT Compiler | 2.3M cycles/s (38x) | 0.5-2s | Long simulations, games |
-
-```ruby
-sim = RHDL::Codegen::IR::IrSimulator.new(ir_json, backend: :jit)
-sim.compile
-sim.run_ticks(1_000_000)
-```
+Both native simulators support `:interpreter`, `:jit` and `:compiler`. Build
+the selected backend before running it. See [Simulation](docs/simulation.md)
+and the [gate-level guide](docs/gate_level_backend.md).
 
 ### Verilog Export & External Simulation
 
-Export components to Verilog for synthesis or simulation with industry-standard tools:
-
-```ruby
-# Export component to Verilog
-verilog_code = RHDL::Codegen.verilog(component)
-File.write('alu.v', verilog_code)
-```
-
-**External simulators:**
-
-| Tool | Speed | Use Case |
-|------|-------|----------|
-| iverilog | ~100K cycles/s | Functional verification, golden reference |
-| Verilator | ~5.7M cycles/s | High-performance RTL simulation, benchmarking |
-| CIRCT/MLIR (Arcilator) | Workload-dependent | Native RTL simulation from FIRRTL/MLIR flows |
+Check the exported Verilog with Icarus Verilog or Verilator.
 
 ```bash
-# Compile and run with iverilog
-iverilog -o sim alu.v testbench.v && vvp sim
-
-# Compile with Verilator for maximum performance
-verilator --cc alu.v --exe testbench.cpp
-
-# Compile FIRRTL/MLIR with CIRCT + Arcilator
-firtool design.fir --ir-hw -o design.mlir
-arcilator design.mlir --state-file=state.json -o design.ll
+iverilog -g2012 -tnull adder.v
+verilator --lint-only adder.v
 ```
 
-When iverilog is installed, RHDL automatically runs gate-level verification tests comparing synthesized Verilog against behavioral simulation.
-
-### Building Native Extensions
-
-```bash
-rake native:build    # Build all Rust extensions
-rake native:check    # Check availability
-```
-
-All backends include automatic fallback to Ruby when native extensions aren't available.
-
-See [Simulation](docs/simulation.md) and [Gate-Level Backend](docs/gate_level_backend.md) for complete details.
+The [CLI reference](docs/cli.md) lists examples with Verilator (`--mode verilog`)
+and Arcilator (`--mode circt`) runners.
 
 ## Performance Benchmarks
 
-RHDL includes benchmarking tasks to measure simulation performance across backends:
+RHDL includes benchmarking tasks to measure simulation performance across backends.
+The [Game Boy web benchmark](docs/performance.md#game-boy-in-chromium) requires
+the web dependencies and Playwright Chromium.
 
 ```bash
 rake bench:native[gates]             # Benchmark gate-level simulation
@@ -619,6 +661,7 @@ rake bench:native[apple2,cycles]     # Benchmark Apple II full system
 rake bench:native[gameboy,frames]    # Benchmark GameBoy with Prince of Persia
 rake bench:web[apple2,cycles] # Benchmark Apple II web WASM backends
 rake bench:web[riscv,cycles]  # Benchmark RISC-V web WASM backends
+rake 'bench:web[gameboy,3]'  # Compare Level 1 in Chromium, three samples per backend
 ```
 
 **Sample Results (1M cycles):**
@@ -639,31 +682,75 @@ See [Performance Guide](docs/performance.md) for detailed benchmarks and optimiz
 
 ## Rake Tasks
 
+Start with a single test or the smallest [test level](docs/circt.md#test-levels)
+that covers the change. Bare `rake`, `rake spec` and `rake pspec` run the
+short suite. Each larger level includes the smaller ones.
+
+| Level | Ruby | Browser, from `web/` |
+| --- | --- | --- |
+| Short | `bundle exec rake spec:short` for fast checks | `bun run test:short` for unit tests |
+| Med | `bundle exec rake pspec:med` for routine integration | `bun run test:med` for units and ordinary Chromium flows |
+| Full | `bundle exec rake pspec:full` for all hardware checks including slow opt-ins | `bun run test:full` for all tests including xv6 boots and the Ruby terminal |
+
+Use `spec` for one process or `pspec` for parallel workers. See the
+[verification guide](docs/circt.md#verify-the-transition) and
+[browser prerequisites](docs/web_simulator.md#run-tests) before running
+the longer checks.
+
 ```bash
-# Testing
-bundle exec rake spec                  # Run all tests
-bundle exec rake spec[riscv]           # Run RISC-V specs
-bundle exec rake pspec                 # Run tests in parallel
-bundle exec rake pspec[riscv]          # Run RISC-V specs in parallel
+# Scope the test level to the affected code
+bundle exec rspec spec/rhdl/cli/rakefile_interface_spec.rb
+bundle exec rake 'spec:short[gameboy]'
+bundle exec rake 'pspec:med[riscv]'
+bundle exec rake 'pspec:full[ao486]'   # Includes long builds and boots
 
 # Test and simulation benchmarks
 bundle exec rake spec:bench[riscv,20]  # Benchmark 20 RISC-V spec files
-bundle exec rake bench:native[ir,5000000]     # Benchmark IR runners
-bundle exec rake bench:native[gates]          # Benchmark gate-level simulation
+bundle exec rake spec:bench[ao486,20] # Benchmark 20 AO486 spec files
+bundle exec rake spec:bench[gameboy,20] # Benchmark 20 Game Boy spec files
+bundle exec rake bench:native[ir,5000000]      # Benchmark IR runners
+bundle exec rake bench:native[gates]           # Benchmark gate-level simulation
 bundle exec rake bench:native[cpu8bit,5000000] # Benchmark 8-bit CPU compiler vs arcilator_gpu
 bundle exec rake bench:web[apple2]     # Benchmark Apple II web compiler vs arcilator vs verilator
 bundle exec rake bench:web[riscv]      # Benchmark RISC-V web compiler vs arcilator vs verilator
+bundle exec rake 'bench:web[gameboy]' # Compare Game Boy circuit and UI frame rates in Chromium
 
 # Dependency checks
+bundle exec rake deps:install           # Install missing tools, including CIRCT firtool-1.143.0 and its LLVM tools
 bundle exec rake deps:check             # General dependency status
 bundle exec rake deps:check_gpu         # Fail-fast ArcToGPU toolchain check
-RHDL_ENABLE_ARCILATOR_GPU=1 bundle exec rspec spec/examples/8bit/hdl/cpu/arcilator_gpu_parity_spec.rb # Enable ArcToGPU parity test
+RHDL_ENABLE_ARCILATOR_GPU=1 bundle exec rspec spec/examples/8bit/hdl/cpu/arcilator_gpu_parity_spec.rb # Require actual ArcToGPU parity on a supported host
 
 # Native backends
 bundle exec rake native:build          # Build native extensions
 bundle exec rake native:check          # Check extension availability
 
+# AO486 import/parity workflow (CLI)
+git submodule update --init --recursive examples/ao486/reference
+bundle exec exe/rhdl examples ao486 --bios --dos --headless # Print the first stable DOS prompt and continue until Ctrl+C
+bundle exec exe/rhdl examples ao486 -m verilog --bios --dos --headless --cycles 100000 # Run AO486 on the Verilator-backed path using the shared mode naming
+bundle exec exe/rhdl examples ao486 -m circt --bios --dos -d -s 5000 # Run AO486 on the Arcilator-backed path with boxed debug output
+bundle exec exe/rhdl examples ao486 -m verilog --bios --dos-disk1 examples/ao486/software/bin/msdos622_boot.img --headless --cycles 100000 # Run the patched verbose MS-DOS 6.22 boot disk explicitly
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import # Import rtl/ao486/ao486.v via CIRCT and regenerate examples/ao486/import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --strategy stubbed # Force a stubbed CPU-top baseline import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --report tmp/ao486_import_report.json # Emit AO486 import report JSON for the default CPU-top tree import
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --no-keep-structure # Keep flat output layout
+bundle exec exe/rhdl examples ao486 import --out examples/ao486/import --strict # Require the AO486 strict gate to pass
+bundle exec exe/rhdl examples ao486 parity # Run bounded Verilog (Verilator) vs raised RHDL (IR) parity harness
+bundle exec exe/rhdl examples ao486 verify # Run AO486 importer + parity + import-path verification specs
+
+# SPARC64 import workflow (CLI)
+bundle exec exe/rhdl examples sparc64 import # Import the SPARC64 top-level baseline and regenerate examples/sparc64/import
+bundle exec exe/rhdl examples sparc64 import --workspace tmp/sparc64_ws --keep-workspace # Keep staged import artifacts for debugging
+bundle exec exe/rhdl examples sparc64 import --top sparc --top-file examples/sparc64/reference/T1-CPU/rtl/sparc.v # Import the core top instead of the default board-level W1 top
+
+# Game Boy import workflow
+bundle exec exe/rhdl examples gameboy import --out examples/gameboy/import # Import the Game Boy reference HDL and regenerate examples/gameboy/import
+bundle exec exe/rhdl examples gameboy import --out examples/gameboy/import --auto-stub-modules # Import with simulation-safe stubs for wrapper-disabled subsystems
+bundle exec ruby examples/gameboy/bin/gb import --out examples/gameboy/import --workspace tmp/gameboy_ws --keep-workspace --no-strict # Keep import artifacts for debugging and allow non-strict import
+
 # Web simulator
+bundle exec rake web:check             # Verify shipped simulator/design pairs and the production bundle
 bundle exec rake web:build             # Generate web simulator WASM artifacts
 bundle exec rake web:generate          # Generate web fixtures/artifacts
 bundle exec rake web:bundle            # Bundle web app + runtime assets with Bun (web/dist/)

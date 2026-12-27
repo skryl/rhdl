@@ -1,10 +1,24 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 require_relative '../../../../examples/apple2/utilities/runners/arcilator_runner'
 
 RSpec.describe RHDL::Examples::Apple2::ArcilatorRunner do
   let(:runner) { described_class.allocate }
+
+  it 'allocates the state size reported by arcilator for large Apple II memories' do
+    Dir.mktmpdir do |dir|
+      stub_const("#{described_class}::BUILD_DIR", dir)
+      state = [{ name: 'apple2_apple2', numStateBytes: 233472, states: [] }]
+      File.write(File.join(dir, 'apple2_state.json'), JSON.generate(state))
+      wrapper = File.join(dir, 'arc_wrapper.cpp')
+
+      runner.send(:write_cpp_wrapper, wrapper)
+
+      expect(File.read(wrapper)).to include('#define STATE_SIZE 233472')
+    end
+  end
 
   describe 'architecture-aware arcilator build commands' do
     it 'adds a macOS arm64 target triple to clang compile commands' do

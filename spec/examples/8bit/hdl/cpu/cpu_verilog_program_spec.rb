@@ -8,7 +8,6 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
   end
 
   # Test helper to run a program in both Ruby simulation and Verilog simulation
-  # expected_acc: if provided, compare Verilog ACC against this value (skip Ruby comparison)
   def run_program_comparison(name:, program:, initial_memory: {}, expected_memory:, expected_acc: nil, max_cycles: 100)
     base_dir = File.join("tmp/hdl_cpu_test", name)
     FileUtils.mkdir_p(base_dir)
@@ -39,45 +38,20 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
     # Parse Verilog results
     verilog_results = parse_verilog_output(result[:stdout], expected_memory.keys)
 
-    # Compare results
+    expect(ruby_results[:halted]).to be_truthy, "Ruby CPU did not halt"
     expect(verilog_results[:halted]).to eq(1), "Verilog CPU did not halt"
-
-    # Compare ACC against expected value if provided, otherwise against Ruby
-    if expected_acc
-      expect(verilog_results[:acc]).to eq(expected_acc),
-        "ACC mismatch: Verilog=#{verilog_results[:acc]}, Expected=#{expected_acc}"
-    else
-      expect(verilog_results[:acc]).to eq(ruby_results[:acc]),
-        "ACC mismatch: Verilog=#{verilog_results[:acc]}, Ruby=#{ruby_results[:acc]}"
-    end
-
-    expected_memory.each do |addr, expected_val|
-      verilog_val = verilog_results[:memory][addr]
-      ruby_val = ruby_results[:memory][addr]
-      expect(verilog_val).to eq(expected_val),
-        "Memory[0x#{addr.to_s(16)}] mismatch: Verilog=#{verilog_val}, Ruby=#{ruby_val}, Expected=#{expected_val}"
-    end
+    expect(verilog_results[:pc]).to eq(ruby_results[:pc])
+    expect(verilog_results[:acc]).to eq(ruby_results[:acc])
+    expect(verilog_results[:acc]).to eq(expected_acc) if expected_acc
+    expect(ruby_results[:memory]).to eq(expected_memory)
+    expect(verilog_results[:memory]).to eq(expected_memory)
 
     { ruby: ruby_results, verilog: verilog_results, ruby_cycles: ruby_cycles }
   end
 
   def write_verilog_modules(base_dir)
-    # Write all required modules
-    modules = {
-      'cpu_instruction_decoder.v' => RHDL::HDL::CPU::InstructionDecoder.to_verilog,
-      'cpu_control_unit.v' => RHDL::HDL::CPU::ControlUnit.to_verilog,
-      'alu.v' => RHDL::HDL::ALU.to_verilog,
-      'program_counter.v' => RHDL::HDL::ProgramCounter.to_verilog,
-      'register.v' => RHDL::HDL::Register.to_verilog,
-      'stack_pointer.v' => RHDL::HDL::StackPointer.to_verilog,
-      'd_flip_flop.v' => RHDL::HDL::DFlipFlop.to_verilog,
-      'mux2.v' => RHDL::HDL::Mux2.to_verilog,
-      'cpu.v' => RHDL::HDL::CPU::CPU.to_verilog
-    }
-
-    modules.each do |filename, content|
-      File.write(File.join(base_dir, filename), content)
-    end
+    # CPU.to_verilog is hierarchical and already contains submodule definitions.
+    File.write(File.join(base_dir, 'cpu.v'), RHDL::HDL::CPU::CPU.to_verilog)
   end
 
   def write_cpu_testbench(base_dir, program:, initial_memory:, check_addrs:, max_cycles:)
@@ -99,7 +73,7 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
       module tb;
         reg clk;
         reg rst;
-        reg [7:0] mem_data_in;
+        wire [7:0] mem_data_in;
 
         wire [7:0] mem_data_out;
         wire [15:0] mem_addr;
@@ -147,9 +121,7 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
       #{mem_init}
         end
 
-        always @(*) begin
-          mem_data_in = mem[mem_addr];
-        end
+        assign mem_data_in = mem[mem_addr];
 
         always @(posedge clk) begin
           if (mem_write_en) begin
@@ -171,11 +143,12 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
           rst = 1;
           cycle_count = 0;
 
-          @(posedge clk);
+          // Hold reset for a couple of edges so sequential state initializes.
+          repeat (2) @(negedge clk);
           rst = 0;
 
-          while (!halted && cycle_count < #{max_cycles}) begin
-            @(posedge clk);
+          while ((halted !== 1'b1) && cycle_count < #{max_cycles}) begin
+            @(negedge clk);
             cycle_count = cycle_count + 1;
           end
 
@@ -189,10 +162,7 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
   end
 
   def compile_and_run_verilog(base_dir)
-    verilog_files = %w[
-      cpu_instruction_decoder.v cpu_control_unit.v alu.v program_counter.v register.v
-      stack_pointer.v d_flip_flop.v mux2.v cpu.v tb.v
-    ]
+    verilog_files = %w[cpu.v tb.v]
 
     compile_cmd = ["iverilog", "-g2012", "-o", "sim.out"] + verilog_files
     compile_result = run_command(compile_cmd, base_dir)
@@ -286,66 +256,18 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Fibonacci sequence program' do
     it 'computes first 6 Fibonacci numbers' do
-      # Compute Fibonacci: F(0)=1, F(1)=1, F(2)=2, F(3)=3, F(4)=5, F(5)=8
-      # Store at addresses 16-21
-      # Uses address 14 for loop counter, 15 for temp
-      #
-      # Algorithm:
-      #   mem[16] = 1 (F0)
-      #   mem[17] = 1 (F1)
-      #   for i = 2 to 5:
-      #     mem[16+i] = mem[16+i-1] + mem[16+i-2]
-      #
-      # Implementation using available instructions:
-      # We'll compute manually for simplicity since we don't have indexed addressing
-
-      program = [
-        # Initialize F(0) and F(1)
-        0xA0, 0x01,  # 0: LDI 1
-        0x21, 0x10,  # 2: STA 16 (extended STA)
-        0x21, 0x11,  # 4: STA 17
-
-        # Compute F(2) = F(1) + F(0) = 1 + 1 = 2
-        0x10,        # 6: LDA 16 (actually loads from nibble address 0, need to fix)
-        # Let's use a simpler approach - compute in sequence
-        0x11,        # 6: LDA from addr 1 - won't work as expected
-
-        # Simplified: just compute step by step using known addresses
-        # F(2) = F(0) + F(1)
-        0xA0, 0x01,  # 6: LDI 1  (F0)
-        0x21, 0x10,  # 8: STA 16
-        0xA0, 0x01,  # 10: LDI 1 (F1)
-        0x21, 0x11,  # 12: STA 17
-
-        # F(2) = 1 + 1 = 2
-        0x21, 0x0F,  # 14: STA 15 (temp = F1 = 1)
-        0xA0, 0x01,  # 16: LDI 1 (load F0)
-        0x3F,        # 18: ADD 15 (ACC = F0 + F1)
-        0x21, 0x12,  # 19: STA 18 (F2 = 2)
-
-        # F(3) = F(1) + F(2) = 1 + 2 = 3
-        0xA0, 0x01,  # 21: LDI 1 (F1)
-        0x21, 0x0F,  # 23: STA 15 (temp)
-        0xA0, 0x02,  # 25: LDI 2 (F2)
-        0x3F,        # 27: ADD 15
-        0x21, 0x13,  # 28: STA 19 (F3 = 3)
-
-        # F(4) = F(2) + F(3) = 2 + 3 = 5
-        0xA0, 0x02,  # 30: LDI 2 (F2)
-        0x21, 0x0F,  # 32: STA 15
-        0xA0, 0x03,  # 34: LDI 3 (F3)
-        0x3F,        # 36: ADD 15
-        0x21, 0x14,  # 37: STA 20 (F4 = 5)
-
-        # F(5) = F(3) + F(4) = 3 + 5 = 8
-        0xA0, 0x03,  # 39: LDI 3 (F3)
-        0x21, 0x0F,  # 41: STA 15
-        0xA0, 0x05,  # 43: LDI 5 (F4)
-        0x3F,        # 45: ADD 15
-        0x21, 0x15,  # 46: STA 21 (F5 = 8)
-
-        0xF0         # 48: HLT
-      ]
+      # Skip over the nibble-addressed scratch byte and the result array.
+      program = [0xF9, 0x00, 0x20].fill(0, 3...32) # JMP_LONG 32
+      program.concat([0xA0, 1, 0x21, 16, 0x21, 17]) # F(0) = F(1) = 1
+      4.times do |i|
+        program.concat([
+          0x2F,             # STA 15, save F(i+1)
+          0x11, 16 + i,     # LDA F(i)
+          0x3F,             # ADD 15
+          0x21, 18 + i      # STA F(i+2)
+        ])
+      end
+      program << 0xF0
 
       result = run_program_comparison(
         name: 'fibonacci',
@@ -367,39 +289,20 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Multiplication program' do
     it 'multiplies 6 * 7 using repeated addition' do
-      # Multiply 6 * 7 = 42 using repeated addition
-      # mem[10] = multiplier (7), mem[11] = result (0), mem[12] = counter (6)
-      # mem[13] = 1 (decrement value)
+      # Data at 10..13 must not overwrite the loop in this unified memory.
       program = [
-        # Initialize
-        0xA0, 0x00,  # 0: LDI 0
-        0x2B,        # 2: STA 11 (result = 0)
-        0xA0, 0x06,  # 3: LDI 6
-        0x2C,        # 5: STA 12 (counter = 6)
-        0xA0, 0x07,  # 6: LDI 7
-        0x2A,        # 8: STA 10 (multiplier = 7)
-        0xA0, 0x01,  # 9: LDI 1
-        0x2D,        # 11: STA 13 (decrement = 1)
-
-        # Loop start (addr 12)
-        0x1B,        # 12: LDA 11 (load result)
-        0x3A,        # 13: ADD 10 (add multiplier)
-        0x2B,        # 14: STA 11 (store result)
-        0x1C,        # 15: LDA 12 (load counter)
-        0x4D,        # 16: SUB 13 (decrement)
-        0x2C,        # 17: STA 12 (store counter)
-        0x9C,        # 18: JNZ 12 (loop if counter != 0)
-
-        # Done
-        0x1B,        # 19: LDA 11 (load result to ACC for verification)
-        0xF0         # 20: HLT
+        0x1B, 0x3A, 0x2B, # result += multiplier
+        0x1C, 0x4D, 0x2C, # counter -= 1
+        0x90,             # JNZ 0
+        0x1B, 0xF0        # LDA result, HLT
       ]
 
       result = run_program_comparison(
         name: 'multiply',
+        initial_memory: { 10 => 7, 11 => 0, 12 => 6, 13 => 1 },
         program: program,
         expected_memory: { 10 => 7, 11 => 42, 12 => 0, 13 => 1 },
-        expected_acc: 42,  # Ruby harness has a bug, use expected ACC directly
+        expected_acc: 42,
         max_cycles: 200
       )
 
@@ -409,34 +312,21 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Factorial program' do
     it 'computes 5! = 120' do
-      # Compute 5! = 120 using the MUL instruction
-      # Start with ACC = 1, multiply by 2, 3, 4, 5
       program = [
-        # Setup multipliers in memory
-        0xA0, 0x02,  # 0: LDI 2
-        0x2A,        # 2: STA 10
-        0xA0, 0x03,  # 3: LDI 3
-        0x2B,        # 5: STA 11
-        0xA0, 0x04,  # 6: LDI 4
-        0x2C,        # 8: STA 12
-        0xA0, 0x05,  # 9: LDI 5
-        0x2D,        # 11: STA 13
-
-        # Compute factorial
-        0xA0, 0x01,  # 12: LDI 1 (start with 1)
-        0xF1, 0x0A,  # 14: MUL 10 (1 * 2 = 2)
-        0xF1, 0x0B,  # 16: MUL 11 (2 * 3 = 6)
-        0xF1, 0x0C,  # 18: MUL 12 (6 * 4 = 24)
-        0xF1, 0x0D,  # 20: MUL 13 (24 * 5 = 120)
-        0x2E,        # 22: STA 14 (store result)
-        0xF0         # 23: HLT
+        0xA0, 1,          # LDI 1
+        0xF1, 0x20,       # MUL 2
+        0xF1, 0x21,       # MUL 3
+        0xF1, 0x22,       # MUL 4
+        0xF1, 0x23,       # MUL 5
+        0x2E, 0xF0        # STA 14, HLT
       ]
 
       result = run_program_comparison(
         name: 'factorial',
+        initial_memory: { 0x20 => 2, 0x21 => 3, 0x22 => 4, 0x23 => 5 },
         program: program,
         expected_memory: { 14 => 120 },
-        expected_acc: 120,  # Ruby harness has a MUL bug, use expected ACC directly
+        expected_acc: 120,
         max_cycles: 50
       )
 
@@ -459,7 +349,7 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
         name: 'division',
         program: program,
         expected_memory: { 10 => 7, 11 => 14 },
-        max_cycles: 20
+        max_cycles: 25
       )
 
       expect(result[:verilog][:acc]).to eq(14)
@@ -468,42 +358,19 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Bitwise operations program' do
     it 'performs AND, OR, XOR, NOT operations' do
-      # Test: 0xAA AND 0x0F = 0x0A
-      #       0xAA OR  0x0F = 0xAF
-      #       0xAA XOR 0x0F = 0xA5
-      #       NOT 0xAA = 0x55
-      program = [
-        # Setup operands
-        0xA0, 0xAA,  # 0: LDI 0xAA
-        0x2A,        # 2: STA 10
-        0xA0, 0x0F,  # 3: LDI 0x0F
-        0x2B,        # 5: STA 11
-
-        # AND
-        0xA0, 0xAA,  # 6: LDI 0xAA
-        0x5B,        # 8: AND 11
-        0x2C,        # 9: STA 12 (0x0A)
-
-        # OR
-        0xA0, 0xAA,  # 10: LDI 0xAA
-        0x6B,        # 12: OR 11
-        0x2D,        # 13: STA 13 (0xAF)
-
-        # XOR
-        0xA0, 0xAA,  # 14: LDI 0xAA
-        0x7B,        # 16: XOR 11
-        0x2E,        # 17: STA 14 (0xA5)
-
-        # NOT
-        0xA0, 0xAA,  # 18: LDI 0xAA
-        0xF2,        # 20: NOT
-        0x2F,        # 21: STA 15 (0x55)
-
-        0xF0         # 22: HLT
-      ]
+      # Use a separate code region so that STA 10..15 cannot modify operands.
+      program = [0xF9, 0, 0x10].fill(0, 3...16)
+      program.concat([
+        0x1A, 0x5B, 0x2C, # AND
+        0x1A, 0x6B, 0x2D, # OR
+        0x1A, 0x7B, 0x2E, # XOR
+        0x1A, 0xF2, 0x2F, # NOT
+        0xF0
+      ])
 
       result = run_program_comparison(
         name: 'bitwise',
+        initial_memory: { 10 => 0xAA, 11 => 0x0F },
         program: program,
         expected_memory: {
           10 => 0xAA,
@@ -513,7 +380,7 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
           14 => 0xA5,  # XOR result
           15 => 0x55   # NOT result
         },
-        max_cycles: 50
+        max_cycles: 60
       )
 
       expect(result[:verilog][:acc]).to eq(0x55)
@@ -522,33 +389,20 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Conditional branching program' do
     it 'correctly handles JZ and JNZ branches' do
-      # Test JZ: if ACC==0, jump to store 0x11
-      # Test JNZ: if ACC!=0, jump to store 0x33
-      # Note: Nibble-encoded jumps can only target addresses 0-15
       program = [
-        # Test JZ when zero
-        0xA0, 0x00,  # 0: LDI 0
-        0x85,        # 2: JZ 5 (should jump since ACC=0)
-        0xB9,        # 3: JMP 9 (skip the JZ target, shouldn't reach)
-        0x00,        # 4: NOP
-        0xA0, 0x11,  # 5: LDI 0x11 (JZ landed here)
-        0x2A,        # 7: STA 10
-
-        # Test JNZ when non-zero
-        0xA0, 0x01,  # 8: LDI 1
-        0x9C,        # 10: JNZ 12 (should jump since ACC=1)
-        0xBF,        # 11: JMP 15 (skip the JNZ target, shouldn't reach)
-        0xA0, 0x33,  # 12: LDI 0x33 (JNZ landed here)
-        0x2B,        # 14: STA 11
-        0xF0         # 15: HLT
+        0xA0, 0x00, 0x84, 0xF0, # 0: JZ 4, halt early on failure
+        0xA0, 0x11, 0x2A,       # 4: STA 10
+        0x9C, 0xF0,             # 7: JNZ 12, halt early on failure
+        0, 0, 0,                # 9: gap for data
+        0xA0, 0x33, 0x2B, 0xF0  # 12: STA 11, HLT
       ]
 
       result = run_program_comparison(
         name: 'branching',
         program: program,
         expected_memory: { 10 => 0x11, 11 => 0x33 },
-        expected_acc: 0x33,  # Ruby harness has branching bug, use expected ACC directly
-        max_cycles: 30
+        expected_acc: 0x33,
+        max_cycles: 40
       )
     end
   end
@@ -568,16 +422,15 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
         0x00,        # 7: NOP (padding)
 
         # Subroutine at addr 8: double ACC
-        0x1A,        # 8: LDA 10 (load value)
-        0x3A,        # 9: ADD 10 (double it)
-        0xD0,        # 10: RET
+        0x3A,        # 8: ADD 10 (double it)
+        0xD0         # 9: RET before the data at address 10
       ]
 
       result = run_program_comparison(
         name: 'subroutine',
         program: program,
         expected_memory: { 10 => 21, 11 => 42 },
-        expected_acc: 42,  # Ruby harness has CALL/RET bug, use expected ACC directly
+        expected_acc: 42,
         max_cycles: 30
       )
 
@@ -587,41 +440,23 @@ RSpec.describe 'HDL CPU Verilog Program Execution', :slow do
 
   describe 'Compare instruction program' do
     it 'correctly compares values and sets zero flag' do
-      # Test CMP instruction by comparing equal and non-equal values
-      # Note: Nibble-encoded jumps can only target addresses 0-15
       program = [
-        # Setup: store 42 in memory[10]
-        0xA0, 0x2A,  # 0: LDI 42
-        0x2A,        # 2: STA 10
-
-        # Test CMP equal: 42 == 42
-        0xA0, 0x2A,  # 3: LDI 42
-        0xF3, 0x0A,  # 5: CMP 10 (42 - 42 = 0, zero flag set)
-        0x89,        # 7: JZ 9 (should jump since zero flag is set)
-        0xBE,        # 8: JMP 14 (shouldn't reach - skip to HLT if JZ fails)
-        0xA0, 0x01,  # 9: LDI 1 (equal case: store 1)
-        0x2B,        # 11: STA 11
-
-        # Test CMP not equal: 1 != 42
-        0xA0, 0x01,  # 12: LDI 1
-        0xF3, 0x0A,  # 14: CMP 10 (1 - 42 != 0, zero flag clear)
-        # Since addresses > 15 aren't reachable with nibble encoding,
-        # we put the result directly after CMP
-        # We'll store 2 to mem[12] unconditionally since we expect to reach here
-
-        0xF0         # 16: HLT
+        0xA0, 42, 0xF3, 0x20,  # 0: compare 42 with 42
+        0x86, 0xF0,            # 4: JZ 6
+        0xA0, 1, 0xF3, 0x20,   # 6: compare 1 with 42
+        0x9C, 0xF0,            # 10: JNZ 12
+        0x21, 0x21, 0xF0       # 12: store preserved ACC, HLT
       ]
 
       result = run_program_comparison(
         name: 'compare',
         program: program,
-        expected_memory: { 10 => 42, 11 => 1 },
-        expected_acc: 1,  # ACC has the CMP result (1 - 42 = 215 in 8-bit)
-        max_cycles: 30
+        initial_memory: { 0x20 => 42 },
+        expected_memory: { 0x20 => 42, 0x21 => 1 },
+        expected_acc: 1,
+        max_cycles: 40
       )
-
-      # Additional verification: the JZ should have jumped, storing 1 in mem[11]
-      expect(result[:verilog][:memory][11]).to eq(1)
+      expect(result[:verilog][:memory][0x21]).to eq(1)
     end
   end
 end

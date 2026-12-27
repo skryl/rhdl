@@ -1,4 +1,5 @@
 import { getBackendDef } from './backend_defs';
+import { SampledPinTrace } from './sampled_pin_trace';
 
 const SIM_CAP_SIGNAL_INDEX = 1 << 0;
 const SIM_CAP_FORCED_CLOCK = 1 << 1;
@@ -15,6 +16,7 @@ const SIM_SIGNAL_PEEK = 2;
 const SIM_SIGNAL_POKE = 3;
 const SIM_SIGNAL_PEEK_INDEX = 4;
 const SIM_SIGNAL_POKE_INDEX = 5;
+const SIM_SIGNAL_WIDTH = 6;
 
 const SIM_EXEC_EVALUATE = 0;
 const SIM_EXEC_TICK = 1;
@@ -75,10 +77,12 @@ const RUNNER_MEM_FLAG_MAPPED = 1;
 
 const RUNNER_RUN_MODE_BASIC = 0;
 const RUNNER_RUN_MODE_FULL = 1;
+const RUNNER_RUN_MODE_GAMEBOY_FRAME = 2;
 
 const RUNNER_CONTROL_SET_RESET_VECTOR = 0;
 const RUNNER_CONTROL_RESET_SPEAKER_TOGGLES = 1;
 const RUNNER_CONTROL_RESET_LCD = 2;
+const RUNNER_CONTROL_GAMEBOY_SCHEDULE = 7;
 
 const RUNNER_PROBE_KIND = 0;
 const RUNNER_PROBE_IS_MODE = 1;
@@ -96,7 +100,20 @@ const RUNNER_PROBE_RISCV_UART_TX_LEN = 17;
 
 const RUNNER_CONTROL_CLEAR_UART_TX = 6;
 
+// Apple II Arcilator aligns each allocation to eight bytes and can
+// rewind only the last block. Include padding in both calls so nested
+// allocations leave no gap between a signal name and its result.
+function allocationSize(bytes: number) {
+  return Math.max(1, Math.ceil(bytes / 8)) * 8;
+}
+
 export class WasmIrSimulator {
+  // Board adapters use these stamps to reject unpublished worker results
+  // after an intervening debugger write, reset, explicit step or ROM load.
+  revision = 0;
+  mediaRevision = 0;
+  private readonly pinTrace?: SampledPinTrace;
+
   [key: string]: Unsafe;
 
   constructor(instance: Unsafe, irJson: Unsafe, backend = 'interpreter', subCycles = 14) {
@@ -124,9 +141,10 @@ export class WasmIrSimulator {
 
     const jsonBytes = this.encoder.encode(irJson);
     const jsonPtr = this.alloc(jsonBytes.length);
-    const errOutPtr = this.alloc(4);
+    let errOutPtr = 0;
 
     try {
+      errOutPtr = this.alloc(4);
       this.u8().set(jsonBytes, jsonPtr);
       this.u32().set([0], errOutPtr >>> 2);
 
@@ -142,6 +160,11 @@ export class WasmIrSimulator {
       }
 
       this.features = this.readCoreFeatures();
+      if (this.backend.sampledPins) {
+        this.pinTrace = new SampledPinTrace(this, irJson);
+        this.features.sampledPins = true;
+        this.features.hasLiveTrace = true;
+      }
 
       if (this.features.requiresCompile) {
         const compileErrOut = this.alloc(4);
@@ -162,8 +185,8 @@ export class WasmIrSimulator {
         }
       }
     } finally {
-      this.dealloc(jsonPtr, jsonBytes.length);
       this.dealloc(errOutPtr, 4);
+      this.dealloc(jsonPtr, jsonBytes.length);
     }
   }
 
@@ -244,13 +267,15 @@ export class WasmIrSimulator {
     return new Uint32Array(this.memoryBuffer());
   }
 
-  alloc(size: Unsafe) {
-    return this.e.sim_wasm_alloc(Math.max(1, size));
+  alloc(size: number) {
+    const ptr = this.e.sim_wasm_alloc(allocationSize(size));
+    if (!ptr) throw new Error(`Simulator could not allocate ${size} bytes in WASM memory`);
+    return ptr;
   }
 
   dealloc(ptr: Unsafe, size: Unsafe) {
     if (ptr) {
-      this.e.sim_wasm_dealloc(ptr, Math.max(1, size));
+      this.e.sim_wasm_dealloc(ptr, allocationSize(size));
     }
   }
 
@@ -316,6 +341,7 @@ export class WasmIrSimulator {
   }
 
   simSignal(op: Unsafe, { name = null, idx = 0, value = 0 }: Unsafe = {}) {
+    if (op === SIM_SIGNAL_POKE || op === SIM_SIGNAL_POKE_INDEX) this.revision++;
     const invoke = (namePtr: Unsafe) => {
       const outPtr = this.alloc(8);
       try {
@@ -342,6 +368,7 @@ export class WasmIrSimulator {
   }
 
   simExec(op: Unsafe, arg0 = 0, arg1 = 0, errorOutPtr = 0) {
+    if (op <= SIM_EXEC_RUN_TICKS && op !== SIM_EXEC_GET_CLOCK_LIST_IDX) this.revision++;
     const outPtr = this.alloc(8);
     try {
       this.u8().fill(0, outPtr, outPtr + 8);
@@ -437,6 +464,11 @@ export class WasmIrSimulator {
     return result.ok ? (result.value | 0) : -1;
   }
 
+  signal_width(name: string) {
+    const result = this.simSignal(SIM_SIGNAL_WIDTH, { name });
+    return result.ok ? result.value : null;
+  }
+
   has_signal(name: Unsafe) {
     return this.simSignal(SIM_SIGNAL_HAS, { name }).value !== 0;
   }
@@ -457,6 +489,32 @@ export class WasmIrSimulator {
     return this.simSignal(SIM_SIGNAL_PEEK_INDEX, { idx }).value;
   }
 
+  // The same ABI as peek_by_idx, with one result slot per signal and a
+  // single allocation for the whole batch. Only the copied values leave
+  // the worker. Some backends expose additional signals by name alone.
+  peekSignals(names: string[], indices: number[]) {
+    const signals = new Uint32Array(indices.length);
+    if (!indices.length) return signals;
+    const bytes = indices.length * 8;
+    const ptr = this.alloc(bytes);
+    try {
+      this.u8().fill(0, ptr, ptr + bytes);
+      for (let i = 0; i < indices.length; i++) {
+        const index = indices[i];
+        if (index < 0) signals[i] = this.peek(names[i]);
+        else this.e.sim_signal(this.ctx, SIM_SIGNAL_PEEK_INDEX, 0, index, 0, ptr + 8 * i);
+      }
+      // Calls above can grow WASM memory, invalidating existing views.
+      const values = new DataView(this.memoryBuffer(), ptr, bytes);
+      for (let i = 0; i < indices.length; i++) {
+        if (indices[i] >= 0) signals[i] = values.getUint32(8 * i, true);
+      }
+      return signals;
+    } finally {
+      this.dealloc(ptr, bytes);
+    }
+  }
+
   tick_forced() {
     this.simExec(SIM_EXEC_TICK_FORCED);
     this.captureTraceIfEnabled();
@@ -472,10 +530,12 @@ export class WasmIrSimulator {
   }
 
   trace_enabled() {
+    if (this.pinTrace) return this.pinTrace.enabled;
     return this.simTrace(SIM_TRACE_ENABLED).value !== 0;
   }
 
   trace_capture() {
+    if (this.pinTrace) return this.pinTrace.capture();
     this.simTrace(SIM_TRACE_CAPTURE);
   }
 
@@ -608,35 +668,43 @@ export class WasmIrSimulator {
   }
 
   trace_start() {
+    if (this.pinTrace) return this.pinTrace.start();
     this.traceSnapshot = '';
     return this.simTrace(SIM_TRACE_START).ok;
   }
 
   trace_start_streaming(path: Unsafe) {
+    if (this.pinTrace) return false;
     return this.simTrace(SIM_TRACE_START_STREAMING, path).ok;
   }
 
   trace_stop() {
+    if (this.pinTrace) return this.pinTrace.stop();
     this.simTrace(SIM_TRACE_STOP);
   }
 
   trace_add_signal(name: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.add(name);
     return this.simTrace(SIM_TRACE_ADD_SIGNAL, name).ok;
   }
 
   trace_add_signals_matching(pattern: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.addMatching(pattern);
     return this.simTrace(SIM_TRACE_ADD_SIGNALS_MATCHING, pattern).value | 0;
   }
 
   trace_all_signals() {
+    if (this.pinTrace) return this.pinTrace.addMatching('');
     this.simTrace(SIM_TRACE_ALL_SIGNALS);
   }
 
   trace_clear_signals() {
+    if (this.pinTrace) return this.pinTrace.clearSignals();
     this.simTrace(SIM_TRACE_CLEAR_SIGNALS);
   }
 
   trace_take_live_vcd() {
+    if (this.pinTrace) return this.pinTrace.takeLive();
     const chunk = this.simBlob(SIM_BLOB_TRACE_TAKE_LIVE_VCD);
     if (chunk) {
       return chunk;
@@ -656,27 +724,33 @@ export class WasmIrSimulator {
   }
 
   trace_to_vcd() {
+    if (this.pinTrace) return this.pinTrace.toVcd();
     return this.simBlob(SIM_BLOB_TRACE_TO_VCD);
   }
 
   trace_clear() {
+    if (this.pinTrace) return this.pinTrace.clear();
     this.simTrace(SIM_TRACE_CLEAR);
     this.traceSnapshot = '';
   }
 
   trace_change_count() {
+    if (this.pinTrace) return this.pinTrace.changes;
     return this.simTrace(SIM_TRACE_CHANGE_COUNT).value >>> 0;
   }
 
   trace_signal_count() {
+    if (this.pinTrace) return this.pinTrace.count;
     return this.simTrace(SIM_TRACE_SIGNAL_COUNT).value >>> 0;
   }
 
   trace_set_timescale(timescale: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.setTimescale(timescale);
     return this.simTrace(SIM_TRACE_SET_TIMESCALE, timescale).ok;
   }
 
   trace_set_module_name(name: Unsafe) {
+    if (this.pinTrace) return this.pinTrace.setModuleName(name);
     return this.simTrace(SIM_TRACE_SET_MODULE_NAME, name).ok;
   }
 
@@ -766,6 +840,10 @@ export class WasmIrSimulator {
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
       return 0;
     }
+    if (op !== RUNNER_MEM_OP_READ) {
+      this.revision++;
+      if (space === RUNNER_MEM_SPACE_ROM || space === RUNNER_MEM_SPACE_BOOT_ROM) this.mediaRevision++;
+    }
     return this.withAllocatedBytes(bytes, (ptr: Unsafe, len: Unsafe) => (
       this.e.runner_mem(
         this.ctx,
@@ -779,7 +857,7 @@ export class WasmIrSimulator {
     ));
   }
 
-  runnerMemRead(space: Unsafe, offset: Unsafe, length: Unsafe, flags = 0) {
+  runnerMemRead(space: Unsafe, offset: Unsafe, length: Unsafe, flags = 0, reuse?: Uint8Array) {
     if (!this.hasExport('runner_mem')) {
       return new Uint8Array(0);
     }
@@ -798,6 +876,12 @@ export class WasmIrSimulator {
         len,
         Number(flags) >>> 0
       ) >>> 0;
+      // A worker may return its previous transfer buffer. Native memory
+      // still stays private, only the reported bytes leave the instance.
+      if (reuse && reuse.byteLength === readLen) {
+        reuse.set(this.u8().subarray(ptr, ptr + readLen));
+        return reuse;
+      }
       return new Uint8Array(this.memoryBuffer().slice(ptr, ptr + readLen));
     } finally {
       this.dealloc(ptr, len);
@@ -874,10 +958,17 @@ export class WasmIrSimulator {
     ) !== 0;
   }
 
-  runner_run_cycles(cycles: Unsafe, keyData = 0, keyReady = false) {
+  runner_set_gameboy_schedule(enabled: boolean): boolean {
+    return this.backend.id === 'verilator' && this.hasExport('runner_control')
+      && this.runner_kind() === 'gameboy'
+      && this.e.runner_control(this.ctx, RUNNER_CONTROL_GAMEBOY_SCHEDULE, enabled ? 1 : 0, 0) !== 0;
+  }
+
+  runner_run_cycles(cycles: Unsafe, keyData = 0, keyReady = false, stopAtGameBoyFrame = false) {
     if (!this.hasExport('runner_run')) {
       return null;
     }
+    this.revision++;
     const resultSize = 20;
     const resultPtr = this.alloc(resultSize);
     try {
@@ -887,7 +978,9 @@ export class WasmIrSimulator {
         Math.max(0, Number.parseInt(cycles, 10) || 0),
         Number(keyData) & 0xFF,
         keyReady ? 1 : 0,
-        RUNNER_RUN_MODE_BASIC,
+        stopAtGameBoyFrame && (this.backend.id === 'verilator' || this.backend.id === 'arcilator')
+          ? RUNNER_RUN_MODE_GAMEBOY_FRAME
+          : RUNNER_RUN_MODE_BASIC,
         resultPtr
       );
       if (ok === 0) {
@@ -899,7 +992,8 @@ export class WasmIrSimulator {
         text_dirty: result.text_dirty,
         key_cleared: result.key_cleared,
         cycles_run: result.cycles_run,
-        speaker_toggles: result.speaker_toggles
+        speaker_toggles: result.speaker_toggles,
+        ...(stopAtGameBoyFrame ? { frames_completed: result.frames_completed } : {})
       };
     } finally {
       this.dealloc(resultPtr, resultSize);
@@ -910,6 +1004,7 @@ export class WasmIrSimulator {
     if (!this.hasExport('runner_run')) {
       return { cycles_run: 0, frames_completed: 0 };
     }
+    this.revision++;
     const resultSize = 20;
     const resultPtr = this.alloc(resultSize);
     try {
@@ -995,12 +1090,12 @@ export class WasmIrSimulator {
     );
   }
 
-  runner_framebuffer() {
+  runner_framebuffer(reuse?: Uint8Array) {
     const len = this.runnerProbe(RUNNER_PROBE_FRAMEBUFFER_LEN) >>> 0;
     if (len === 0) {
       return new Uint8Array(0);
     }
-    return this.runnerMemRead(RUNNER_MEM_SPACE_FRAMEBUFFER, 0, len, 0);
+    return this.runnerMemRead(RUNNER_MEM_SPACE_FRAMEBUFFER, 0, len, 0, reuse);
   }
 
   runner_frame_count() {
@@ -1073,6 +1168,7 @@ export class WasmIrSimulator {
   }
 
   runner_reset_lcd() {
+    this.revision++;
     if (this.hasExport('runner_control')) {
       this.e.runner_control(this.ctx, RUNNER_CONTROL_RESET_LCD, 0, 0);
     }

@@ -249,7 +249,7 @@ export interface RegistryLazyGettersOptions extends ControllerRegistryOptions {
   currentComponentSourceText: () => string;
   destroyComponentGraph: () => void;
   refreshStatus: () => void;
-  stepSimulation: () => void;
+  stepSimulation: () => Promise<void>;
   addWatchSignal: (name: string) => unknown;
   removeWatchSignal: (name: string) => unknown;
   clearAllWatches: () => void;

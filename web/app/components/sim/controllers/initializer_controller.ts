@@ -1,7 +1,9 @@
+import { WorkerSimulator } from '../runtime/worker_simulator';
 import {
   resolveInitializationContext,
   resetSimulatorSession,
   seedDefaultWatchSignals,
+  loadDefaultSrcmapAsset,
   initializeApple2Mode
 } from '../services/initializer_runtime_service';
 
@@ -133,7 +135,30 @@ export function createSimInitializerController({
     });
   }
 
+  let generation = 0;
+  let opening: WorkerSimulator | undefined;
+
+  function handleWorkerFailure(sim: WorkerSimulator, error: Error) {
+    if (runtime.sim !== sim) return;
+    setRunningState(false);
+    runtime.sim = null;
+    runtime.irMeta = null;
+    updateApple2SpeakerAudio(0, 0);
+    appStore.dispatch(storeActions.watchClear());
+    appStore.dispatch(storeActions.breakpointClear());
+    renderWatchList();
+    renderBreakpointList();
+    refreshWatchTable();
+    runtime.workerError = 'Simulation worker stopped. Reload the runner. ' + error.message;
+    refreshStatus();
+    log(runtime.workerError);
+  }
+
   async function initializeSimulator(options: Unsafe = {}) {
+    const request = ++generation;
+    opening?.destroy();
+    opening = undefined;
+    const isCurrent = () => request === generation;
     const shouldYieldToUi = options.yieldToUi === true;
     const deferComponentExplorerRebuild = options.deferComponentExplorerRebuild === true;
     const transferChunkBytes = Number.parseInt(options.transferChunkBytes, 10);
@@ -142,6 +167,8 @@ export function createSimInitializerController({
       : undefined;
     if (shouldYieldToUi) {
       await waitForUiPaint();
+      // Resolving the context also updates the visible source editor.
+      if (!isCurrent()) return false;
     }
     const initContext = resolveInitializationContext({
       options,
@@ -165,6 +192,8 @@ export function createSimInitializerController({
       explorerSource,
       explorerMeta
     } = initContext;
+    const gameBoy = preset.io?.api === 'gameboy';
+    if (!isCurrent()) return false;
     setRunnerPresetState(preset.id);
     setComponentSourceBundle(options.componentSourceBundle || null);
     setComponentSchematicBundle(options.componentSchematicBundle || null);
@@ -172,20 +201,28 @@ export function createSimInitializerController({
     try {
       if (shouldYieldToUi) {
         await waitForUiPaint();
+        if (!isCurrent()) return false;
       }
       // Always re-resolve backend instance so runner-specific compiler wasm paths
       // (e.g. mos6502/gameboy/cpu8bit) are honored when switching presets.
-      await ensureBackendInstance(state.backend);
+      const backend = state.backend;
+      const selectedInstance = await ensureBackendInstance(backend);
       if (shouldYieldToUi) {
         await waitForUiPaint();
       }
+      if (!isCurrent()) return false;
+      dom.gameboyPanel?.sync(null, false, false);
+      const useWorker = !gameBoy && typeof document !== 'undefined';
+      const traceEnabled = resolveTraceEnabledOnLoad(preset);
+      runtime.workerFallback = false;
+      runtime.workerError = null;
       resetSimulatorSession({
         runtime,
         state,
         appStore,
         storeActions,
-        createSimulator,
-        backend: state.backend,
+        createSimulator: useWorker ? () => null : createSimulator,
+        backend,
         simJson,
         simMeta,
         setCycleState,
@@ -195,23 +232,68 @@ export function createSimInitializerController({
         setMemoryDumpStatus,
         setMemoryResetVectorInput
       });
-      if (shouldYieldToUi) {
+      if (shouldYieldToUi && !gameBoy) {
         await waitForUiPaint();
+        if (!isCurrent()) return false;
       }
 
-    initializeTrace({ enabled: true });
+      let metadata;
+      if (useWorker) {
+        const instance = selectedInstance ?? runtime.instance;
+        try {
+          if (typeof Worker === 'undefined') throw new Error('Web Workers are unavailable.');
+          const candidate: WorkerSimulator = new WorkerSimulator(
+            { instance, ir: simJson, backend },
+            {
+              preset, names: simMeta.names, clocks: simMeta.clockCandidates ?? simMeta.clocks,
+              baseURL: document.baseURI, transferChunkBytes: parsedChunkBytes, traceEnabled
+            },
+            error => handleWorkerFailure(candidate, error)
+          );
+          opening = candidate;
+          metadata = await candidate.boot();
+          if (!isCurrent()) return false;
+          const context = { apple2: { sourceMap: null } };
+          await loadDefaultSrcmapAsset({ state: context, preset, fetchImpl, log });
+          if (!isCurrent()) return false;
+          if (candidate.closed) throw new Error('Worker closed during startup.');
+          runtime.sim = candidate;
+          opening = undefined;
+          Object.assign(state.apple2, metadata.io, context.apple2);
+          for (const message of metadata.log) log(message);
+        } catch (error) {
+          if (!isCurrent()) return false;
+          opening?.destroy();
+          opening = undefined;
+          metadata = undefined;
+          runtime.workerFallback = true;
+          log('Simulation worker unavailable at startup. Using the main thread. ' +
+            (error instanceof Error ? error.message : String(error)));
+          runtime.sim = createSimulator(instance, simJson, backend);
+        }
+      }
+
+      initializeTrace({ enabled: traceEnabled });
       populateClockSelect();
       seedDefaultWatchSignals({ runtime, simMeta, addWatchSignal, selectedClock });
-      await initializeApple2Mode({
-        runtime,
-        state,
-        preset,
-        addWatchSignal,
-        transferChunkBytes: parsedChunkBytes,
-        yieldControl: shouldYieldToUi ? waitForUiPaint : null,
-        fetchImpl,
-        log
-      });
+      if (metadata) {
+        for (const name of metadata.watches) addWatchSignal(name);
+      } else {
+        const initialized = await initializeApple2Mode({
+          runtime,
+          simJson,
+          state,
+          preset,
+          addWatchSignal,
+          isCurrent,
+          transferChunkBytes: parsedChunkBytes,
+          yieldControl: shouldYieldToUi ? waitForUiPaint : null,
+          fetchImpl,
+          log
+        });
+        if (!isCurrent() || initialized === false) return false;
+      }
+      if (gameBoy && runtime.gameboy) setCycleState(runtime.gameboy.startDots);
 
       renderWatchList();
       renderBreakpointList();
@@ -230,7 +312,19 @@ export function createSimInitializerController({
       refreshStatus();
       log('Simulator initialized');
     } catch (err) {
-      log(`Initialization failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (!isCurrent()) return false;
+      const message = `Initialization failed: ${err instanceof Error ? err.message : String(err)}`;
+      log(message);
+      if (gameBoy || typeof document !== 'undefined') {
+        if (!runtime.sim) {
+          runtime.irMeta = null;
+          appStore.dispatch(storeActions.watchClear());
+          renderWatchList();
+          refreshStatus();
+        }
+        if (dom.simStatus) dom.simStatus.textContent = message;
+        return false;
+      }
     }
   }
 

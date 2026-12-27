@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'rhdl'
+require 'benchmark'
+require 'etc'
 
 RSpec.describe 'RISC-V HDL Runners' do
   before(:all) do
@@ -11,6 +13,8 @@ RSpec.describe 'RISC-V HDL Runners' do
     if @verilator_available || @arcilator_available
       require_relative '../../../../examples/riscv/utilities/runners/headless_runner'
       require_relative '../../../../examples/riscv/utilities/assembler'
+      require_relative '../../../../examples/riscv/utilities/runners/verilator_runner' if @verilator_available
+      require_relative '../../../../examples/riscv/utilities/runners/arcilator_runner' if @arcilator_available
     end
   end
 
@@ -42,6 +46,18 @@ RSpec.describe 'RISC-V HDL Runners' do
           "Missing method: #{method}"
       end
     end
+
+    it 'rejects native libraries that do not expose the standardized RISC-V runner ABI' do
+      skip 'Verilator not available' unless @verilator_available
+
+      runner = RHDL::Examples::RISCV::VerilogRunner.allocate
+      sim = instance_double('Sim', runner_supported?: false, close: true)
+
+      expect(sim).to receive(:close)
+      expect do
+        runner.send(:ensure_runner_abi!, sim, expected_kind: :riscv, backend_label: 'RISC-V Verilator')
+      end.to raise_error(RuntimeError, /runner ABI/)
+    end
   end
 
   describe 'ArcilatorRunner' do
@@ -72,10 +88,22 @@ RSpec.describe 'RISC-V HDL Runners' do
           "Missing method: #{method}"
       end
     end
+
+    it 'rejects native libraries with the wrong runner kind' do
+      skip 'Arcilator not available' unless @arcilator_available
+
+      runner = RHDL::Examples::RISCV::ArcilatorRunner.allocate
+      sim = instance_double('Sim', runner_supported?: true, runner_kind: :apple2, close: true)
+
+      expect(sim).to receive(:close)
+      expect do
+        runner.send(:ensure_runner_abi!, sim, expected_kind: :riscv, backend_label: 'RISC-V Arcilator')
+      end.to raise_error(RuntimeError, /expected :riscv/i)
+    end
   end
 
   describe 'HeadlessRunner integration' do
-    it 'creates verilator-backed runner' do
+    it 'creates verilator-backed runner', timeout: 180 do
       skip 'Verilator not available' unless @verilator_available
 
       runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :verilog)
@@ -87,7 +115,28 @@ RSpec.describe 'RISC-V HDL Runners' do
       skip "Verilator backend unavailable: #{e.message}"
     end
 
-    it 'creates arcilator-backed runner' do
+    it 'forwards threads to the verilator-backed runner' do
+      skip 'Verilator not available' unless @verilator_available
+
+      fake_cpu = instance_double(
+        'RHDL::Examples::RISCV::VerilogRunner',
+        native?: true,
+        simulator_type: :hdl_verilator,
+        backend: :verilator,
+        sim: instance_double('Sim')
+      )
+      allow(RHDL::Examples::RISCV::VerilogRunner).to receive(:new).and_return(fake_cpu)
+
+      runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :verilog, threads: 4)
+
+      expect(runner.cpu).to eq(fake_cpu)
+      expect(RHDL::Examples::RISCV::VerilogRunner).to have_received(:new).with(
+        mem_size: RHDL::Examples::RISCV::HeadlessRunner::DEFAULT_MEM_SIZE,
+        threads: 4
+      )
+    end
+
+    it 'creates arcilator-backed runner', timeout: 120 do
       skip 'Arcilator not available' unless @arcilator_available
 
       runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :circt)
@@ -97,6 +146,23 @@ RSpec.describe 'RISC-V HDL Runners' do
       expect(runner.cpu.simulator_type).to eq(:hdl_arcilator)
     rescue LoadError, RuntimeError => e
       skip "Arcilator backend unavailable: #{e.message}"
+    end
+
+    it 'exposes the native sim object uniformly when the backend has one' do
+      skip 'Arcilator not available' unless @arcilator_available
+
+      fake_sim = instance_double('Sim')
+      fake_cpu = instance_double(
+        'RHDL::Examples::RISCV::ArcilatorRunner',
+        native?: true,
+        simulator_type: :hdl_arcilator,
+        backend: :arcilator,
+        sim: fake_sim
+      )
+      allow(RHDL::Examples::RISCV::ArcilatorRunner).to receive(:new).and_return(fake_cpu)
+
+      runner = RHDL::Examples::RISCV::HeadlessRunner.new(mode: :circt)
+      expect(runner.sim).to eq(fake_sim)
     end
 
     it 'creates ruby-backed runner' do
@@ -178,6 +244,23 @@ RSpec.describe 'RISC-V HDL Runners' do
       expect(word).to eq(program[0])
     end
 
+    it 'loads kernel literals through the ROM ABI into both memory views' do
+      sim = create_runner.sim
+      base = 0x8000_0000
+      image = [asm.lw(1, 0, 8), asm.addi(2, 1, 1), 0x0bad_f00d].pack('V*')
+      expect(sim.runner_load_rom(image, base)).to be(true)
+      expect(sim.runner_read_memory(base, image.bytesize, mapped: false)).to eq(image.bytes)
+      expect(sim.runner_set_reset_vector(base)).to be_truthy
+      sim.reset
+      sim.runner_run_cycles(2)
+      expect(sim.peek('debug_pc')).to eq(base + 8)
+      sim.poke('debug_reg_addr', 2)
+      sim.evaluate
+      expect(sim.peek('debug_reg_data')).to eq(0x0bad_f00e)
+    ensure
+      sim&.close
+    end
+
     it 'loads and reads data memory' do
       runner = create_runner
       runner.load_data([0xDEAD_BEEF], 0x100)
@@ -255,11 +338,60 @@ RSpec.describe 'RISC-V HDL Runners' do
   end
 
   context 'with VerilogRunner', :slow do
+    let(:asm) { RHDL::Examples::RISCV::Assembler }
+
     before do
       skip 'Verilator not available' unless @verilator_available
     end
 
     include_examples 'RISC-V HDL backend', :VerilogRunner
+
+    # The two thread counts require independent cold C++ builds.
+    it 'benchmarks default Verilator against a --threads 4 build on the same workload', timeout: 420 do
+      skip 'Need at least 4 host CPUs for a meaningful threaded comparison' if Etc.nprocessors < 4
+
+      bench_cycles = Integer(ENV.fetch('RHDL_RISCV_VERILATOR_BENCH_CYCLES', '200000'), 10)
+      program = [
+        asm.addi(1, 0, 0),
+        asm.addi(2, 0, 1),
+        asm.addi(3, 0, 200),
+        asm.add(1, 1, 2),
+        asm.xori(2, 2, 0x55),
+        asm.addi(3, 3, -1),
+        asm.bne(3, 0, -12),
+        asm.jal(0, -16)
+      ]
+
+      single = RHDL::Examples::RISCV::VerilogRunner.new(mem_size: 4096)
+      threaded = RHDL::Examples::RISCV::VerilogRunner.new(mem_size: 4096, threads: 4)
+
+      [single, threaded].each do |runner|
+        runner.load_program(program)
+        runner.reset!
+        runner.run_cycles(1024)
+        runner.load_program(program)
+        runner.reset!
+      end
+
+      single_time = Benchmark.measure { single.run_cycles(bench_cycles) }
+      threaded_time = Benchmark.measure { threaded.run_cycles(bench_cycles) }
+
+      expect(threaded.read_pc).to eq(single.read_pc)
+      [1, 2, 3].each do |reg|
+        expect(threaded.read_reg(reg)).to eq(single.read_reg(reg))
+      end
+
+      puts "\n" + "=" * 60
+      puts "RISC-V Verilator Thread Benchmark (#{bench_cycles} cycles)"
+      puts "=" * 60
+      puts "Verilator default:     #{single_time.real.round(4)}s (#{(bench_cycles / single_time.real).round(0)} cycles/s)"
+      puts "Verilator --threads 4: #{threaded_time.real.round(4)}s (#{(bench_cycles / threaded_time.real).round(0)} cycles/s)"
+      puts "Ratio (threads/default): #{(threaded_time.real / single_time.real).round(3)}x"
+      puts "=" * 60
+
+      expect(single_time.real).to be > 0
+      expect(threaded_time.real).to be > 0
+    end
   end
 
   context 'with ArcilatorRunner', :slow do

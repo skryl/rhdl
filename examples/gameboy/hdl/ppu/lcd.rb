@@ -62,10 +62,10 @@ module RHDL
       lcd_clk <= ce
 
       # Sync signals (active low)
-      lcd_hsync <= ~(h_counter >= lit(SCREEN_WIDTH + 8, width: 9)) &
-                   (h_counter < lit(SCREEN_WIDTH + 8 + 32, width: 9))
-      lcd_vsync <= ~(v_counter >= lit(SCREEN_HEIGHT + 1, width: 8)) &
-                   (v_counter < lit(SCREEN_HEIGHT + 1 + 4, width: 8))
+      lcd_hsync <= ~((h_counter >= lit(SCREEN_WIDTH + 8, width: 9)) &
+                     (h_counter < lit(SCREEN_WIDTH + 8 + 32, width: 9)))
+      lcd_vsync <= ~((v_counter >= lit(SCREEN_HEIGHT + 1, width: 8)) &
+                     (v_counter < lit(SCREEN_HEIGHT + 1 + 4, width: 8)))
 
       # RGB output
       lcd_r <= mux(visible_area, pixel_data[4..0], lit(0, width: 5))
@@ -77,23 +77,13 @@ module RHDL
       h_counter: 0,
       v_counter: 0
     } do
-      # Horizontal counter
-      h_counter <= mux(ce & lcd_on,
-                       mux(h_counter == lit(DOTS_PER_LINE - 1, width: 9),
-                           lit(0, width: 9),
-                           h_counter + lit(1, width: 9)),
-                       h_counter)
-
-      # Vertical counter
-      v_counter <= mux(ce & lcd_on & (h_counter == lit(DOTS_PER_LINE - 1, width: 9)),
-                       mux(v_counter == lit(LINES_PER_FRAME - 1, width: 8),
-                           lit(0, width: 8),
-                           v_counter + lit(1, width: 8)),
-                       v_counter)
-
-      # Reset counters when LCD is turned off
-      h_counter <= mux(~lcd_on, lit(0, width: 9), h_counter)
-      v_counter <= mux(~lcd_on, lit(0, width: 8), v_counter)
+      # Assign each register once. LCD off takes priority over clock enable.
+      end_of_line = h_counter == lit(DOTS_PER_LINE - 1, width: 9)
+      end_of_frame = v_counter == lit(LINES_PER_FRAME - 1, width: 8)
+      next_h = mux(end_of_line, lit(0, width: 9), h_counter + lit(1, width: 9))
+      next_v = mux(end_of_frame, lit(0, width: 8), v_counter + lit(1, width: 8))
+      h_counter <= mux(lcd_on, mux(ce, next_h, h_counter), lit(0, width: 9))
+      v_counter <= mux(lcd_on, mux(ce & end_of_line, next_v, v_counter), lit(0, width: 8))
     end
       end
     end

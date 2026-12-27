@@ -75,6 +75,10 @@ rescue LoadError
   # Bundler not available, skip gem tasks
 end
 require 'rbconfig'
+require 'timeout'
+require 'io/wait'
+require_relative 'spec/support/spec_levels'
+require_relative 'spec/support/suite_loaders'
 
 # =============================================================================
 # CLI Task Loading
@@ -83,6 +87,181 @@ require 'rbconfig'
 # Load CLI tasks for shared functionality
 def load_cli_tasks
   require_relative 'lib/rhdl/cli'
+end
+
+WRAPPED_SPEC_RESULTS = []
+
+def rspec_cmd
+  binstub = File.expand_path('bin/rspec', __dir__)
+  return [binstub] if File.executable?(binstub)
+
+  ['ruby', '-Ilib', '-S', 'rspec']
+end
+
+def spec_files_for_pattern(pattern)
+  return [pattern] if File.file?(pattern)
+
+  Dir.glob(File.join(pattern, '**', '*_spec.rb')).grep_v(SuiteLoaders::PATTERN).sort
+end
+
+# Mirrored import specs share one expensive source inventory per system.
+# Preserve the exact file list and process isolation for all other specs.
+def wrapped_spec_groups(files)
+  files.group_by { |file| file[%r{\A.*?/examples/[^/]+/import/unit/}] || file }
+end
+
+def wrapped_spec_timeout(file_count, env: ENV)
+  # Examples retain their individual RSpec deadlines. The outer watchdog
+  # must also accommodate the long, explicitly enabled hardware suites.
+  default = if env['INCLUDE_SLOW_TESTS']
+              4 * 60 * 60
+            elsif file_count > 1
+              60 * 60
+            else
+              600
+            end
+  Integer(env.fetch('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS', default))
+end
+
+# An explicit process limit remains absolute. By default, let RSpec
+# announce each example's own timeout over a pipe, independent of stdout.
+def spawn_wrapped_rspec(group)
+  cmd = [*rspec_cmd, *group, '--format', 'progress']
+  return [spawn(*cmd), nil] if ENV.key?('RHDL_WRAPPED_SPEC_TIMEOUT_SECONDS')
+
+  reader, writer = IO.pipe
+  env = { 'RHDL_WRAPPED_SPEC_PROGRESS_FD' => writer.fileno.to_s }
+  pid = spawn(env, *cmd, writer => writer)
+  [pid, reader]
+ensure
+  writer&.close
+  reader&.close unless pid
+end
+
+def wait_for_wrapped_rspec(pid, progress, timeout)
+  budget = timeout
+  if progress
+    loop do
+      raise Timeout::Error unless progress.wait_readable(budget)
+
+      limit = progress.gets
+      break unless limit
+
+      # Give RSpec time to report a failed example and clean up its resources.
+      budget = [timeout, limit.to_i + 60].max
+    end
+  end
+  Timeout.timeout(budget) { Process.wait2(pid).last }
+rescue Timeout::Error
+  raise Timeout::Error, "timeout after #{budget}s"
+end
+
+def run_wrapped_rspec(scope, pattern)
+  files = spec_files_for_pattern(pattern)
+  result = {
+    scope: scope,
+    pattern: pattern,
+    files: files,
+    failed_files: [],
+    crashed_files: []
+  }
+
+  if files.empty?
+    result[:crashed_files] << {
+      file: pattern,
+      status: nil,
+      reason: 'no files matched'
+    }
+    puts "No spec files matched '#{pattern}'."
+    return result
+  end
+
+  wrapped_spec_groups(files).each do |file, group|
+    puts "==> #{file}"
+    timeout = wrapped_spec_timeout(group.size)
+    pid, progress = spawn_wrapped_rspec(group)
+    status = nil
+    timeout_reason = nil
+
+    begin
+      status = wait_for_wrapped_rspec(pid, progress, timeout)
+    rescue Timeout::Error => error
+      timeout_reason = error.message
+      begin
+        Process.kill('TERM', pid)
+      rescue Errno::ESRCH
+        nil
+      end
+      begin
+        Timeout.timeout(5) do
+          _, status = Process.wait2(pid)
+        end
+      rescue Timeout::Error
+        begin
+          Process.kill('KILL', pid)
+        rescue Errno::ESRCH
+          nil
+        end
+        _, status = Process.wait2(pid) rescue [nil, nil]
+      rescue Errno::ECHILD
+        nil
+      end
+    ensure
+      progress&.close
+    end
+
+    next if !timeout_reason && status&.success?
+
+    entry = { file: file, status: status }
+    if timeout_reason
+      entry[:reason] = timeout_reason
+      result[:crashed_files] << entry
+    elsif status&.signaled? || (status&.exitstatus && status.exitstatus != 1)
+      result[:crashed_files] << entry
+    else
+      result[:failed_files] << entry
+    end
+  end
+
+  return result if result[:failed_files].empty? && result[:crashed_files].empty?
+
+  puts "\nWrapped spec summary for #{scope}:"
+  puts "  failed files: #{result[:failed_files].size}"
+  result[:failed_files].each do |entry|
+    puts "    FAIL  #{entry[:file]}"
+  end
+  puts "  crashed files: #{result[:crashed_files].size}"
+  result[:crashed_files].each do |entry|
+    status = entry[:status]
+    detail =
+      if entry[:reason]
+        entry[:reason]
+      elsif status&.signaled?
+        "signal #{status.termsig}"
+      elsif status&.exitstatus
+        "exit #{status.exitstatus}"
+      else
+        'unknown'
+      end
+    puts "    CRASH #{entry[:file]} (#{detail})"
+  end
+
+  result
+end
+
+at_exit do
+  next if $!
+
+  failed_results = WRAPPED_SPEC_RESULTS.select do |result|
+    result[:failed_files].any? || result[:crashed_files].any?
+  end
+  next if failed_results.empty?
+
+  puts "\nAggregate wrapped spec failure summary:"
+  failed_results.each do |result|
+    puts "  #{result[:scope]}: #{result[:failed_files].size} failed files, #{result[:crashed_files].size} crashed files"
+  end
+  exit 1
 end
 
 # =============================================================================
@@ -114,22 +293,31 @@ namespace :build do
 end
 
 namespace :native do
-  desc "Build the native ISA simulator Rust extension"
+  desc "Build native simulator extensions"
   task :build, [:target] do |_t, args|
-    load_cli_tasks
+    require_relative 'lib/rhdl/cli/tasks/native_task'
     RHDL::CLI::Tasks::NativeTask.new(build: true, target: args[:target]).run
   end
 
   desc "Clean native extension build artifacts"
   task :clean, [:target] do |_t, args|
-    load_cli_tasks
+    require_relative 'lib/rhdl/cli/tasks/native_task'
     RHDL::CLI::Tasks::NativeTask.new(clean: true, target: args[:target]).run
   end
 
-  desc "Check if native extension is available"
+  desc "Check native simulator availability"
   task :check, [:target] do |_t, args|
+    require_relative 'lib/rhdl/cli/tasks/native_task'
+    task = RHDL::CLI::Tasks::NativeTask.new(check: true, target: args[:target])
+    raise 'One or more native extensions are unavailable' unless task.run
+  end
+end
+
+namespace :hygiene do
+  desc "Run repository hygiene checks"
+  task :check do
     load_cli_tasks
-    RHDL::CLI::Tasks::NativeTask.new(check: true, target: args[:target]).run
+    RHDL::CLI::Tasks::HygieneTask.new.run
   end
 end
 
@@ -142,245 +330,137 @@ SPEC_PATHS = {
   all: 'spec/',
   lib: 'spec/rhdl/',
   hdl: 'spec/rhdl/hdl/',
+  ao486: 'spec/examples/ao486/',
+  gameboy: 'spec/examples/gameboy/',
   mos6502: 'spec/examples/mos6502/',
   apple2: 'spec/examples/apple2/',
-  riscv: 'spec/examples/riscv/'
+  riscv: 'spec/examples/riscv/',
+  sparc64: 'spec/examples/sparc64/'
 }.freeze
 
-# RSpec tasks
-begin
-  require "rspec/core/rake_task"
+def spec_scope(scope)
+  name = (scope || 'all').to_sym
+  pattern = SPEC_PATHS.fetch(name) { abort "Unknown scope #{name}. Use #{SPEC_PATHS.keys.join(', ')}." }
+  [name, pattern]
+end
 
-  desc "Run specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
-  task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
-    }
-    pattern = patterns[scope]
-
-    if pattern.nil?
-      puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-      exit 1
-    end
-
-    sh "bin/rspec #{pattern} --format progress"
-  end
-  
-  namespace :spec do
-    # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
-    task :bench, [:scope, :count] => 'build:setup:binstubs' do |_, args|
-      load_cli_tasks
-
-      scope = (args[:scope] || 'all').to_sym
-      count = args[:count]&.to_i || 20
-
-      patterns = {
-        all: SPEC_PATHS[:all],
-        lib: SPEC_PATHS[:lib],
-        hdl: SPEC_PATHS[:hdl],
-        mos6502: SPEC_PATHS[:mos6502],
-        apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv]
-      }
-      pattern = patterns[scope]
-
-      if pattern.nil?
-        puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-        exit 1
-      end
-
-      RHDL::CLI::Tasks::BenchmarkTask.new(
-        type: :tests,
-        count: count,
-        pattern: pattern
-      ).run
-    end
-
-    namespace :bench do
-      desc "Run full test timing analysis (detailed per-file timing)"
-      task :timing => 'build:setup:binstubs' do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
-      end
-
-      desc "Quick benchmark of test categories"
-      task :quick => 'build:setup:binstubs' do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
-      end
-    end
-  end
-
+def parallel_rspec_cmd
+  require 'parallel_tests'
+  binstub = File.expand_path('bin/parallel_rspec', __dir__)
+  File.executable?(binstub) ? [binstub] : %w[bundle exec parallel_rspec]
 rescue LoadError
-  desc "Run specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
-  task :spec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
-    }
-    pattern = patterns[scope]
+  abort 'parallel_tests gem not installed. Run bundle install.'
+end
 
-    if pattern.nil?
-      puts "Unknown spec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-      exit 1
+def run_parallel_rspec(args, test_options: '--format progress', env: {})
+  opts = [ENV['RUBYOPT'], '-W0'].compact.join(' ')
+  sh env.merge('RUBYOPT' => opts), *parallel_rspec_cmd, '--quiet',
+     '--exclude-pattern', SuiteLoaders::PATTERN.source, '--test-options', test_options,
+     *args, verbose: env.empty?
+end
+
+%i[spec pspec].each do |runner|
+  desc "Run short tests#{' in parallel' if runner == :pspec}, or all regular specs in an explicit scope"
+  task runner, [:scope] => 'build:setup:binstubs' do |_, args|
+    # Preserve explicit scopes and the previous slow-test opt-in.
+    if args[:scope].nil? && ENV['INCLUDE_SLOW_TESTS'] != '1'
+      Rake::Task["#{runner}:short"].invoke
+      next
     end
 
-    sh "ruby -Ilib -S rspec #{pattern} --format progress"
+    scope, pattern = spec_scope(args[:scope])
+    if runner == :pspec
+      run_parallel_rspec([pattern])
+    else
+      WRAPPED_SPEC_RESULTS << run_wrapped_rspec(scope, pattern)
+    end
   end
 
-  namespace :spec do
-    # Benchmark tasks
-    desc "Benchmark specs by scope (all, lib, hdl, mos6502, apple2, riscv)"
-    task :bench, [:scope, :count] do |_, args|
-      load_cli_tasks
+  # Level runs share one RSpec process per worker. An explicit spec[scope]
+  # above still isolates individual files for the crash-reporting wrapper.
+  namespace runner do
+    SpecLevels::LEVELS.each do |level|
+      desc "Run the #{level} test suite#{' in parallel' if runner == :pspec} (optional scope)"
+      task level, [:scope] => 'build:setup:binstubs' do |_, args|
+        scope, pattern = spec_scope(args[:scope])
+        files = SpecLevels.select(spec_files_for_pattern(pattern), level)
+        abort "No #{level} specs for #{scope}" if files.empty?
 
-      scope = (args[:scope] || 'all').to_sym
-      count = args[:count]&.to_i || 20
-
-      patterns = {
-        all: SPEC_PATHS[:all],
-        lib: SPEC_PATHS[:lib],
-        hdl: SPEC_PATHS[:hdl],
-        mos6502: SPEC_PATHS[:mos6502],
-        apple2: SPEC_PATHS[:apple2],
-        riscv: SPEC_PATHS[:riscv]
-      }
-      pattern = patterns[scope]
-
-      if pattern.nil?
-        puts "Unknown spec benchmark scope '#{scope}'."
-        puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-        exit 1
-      end
-
-      RHDL::CLI::Tasks::BenchmarkTask.new(
-        type: :tests,
-        count: count,
-        pattern: pattern
-      ).run
-    end
-
-    namespace :bench do
-      desc "Run full test timing analysis (detailed per-file timing)"
-      task :timing do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
-      end
-
-      desc "Quick benchmark of test categories"
-      task :quick do
-        load_cli_tasks
-        RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
+        puts "#{runner}:#{level} (#{scope}) — #{files.size} spec files"
+        env = SpecLevels.environment(level)
+        if runner == :pspec
+          run_parallel_rspec(files, env: env)
+        else
+          sh env, *rspec_cmd, *files, '--format', 'progress', verbose: false
+        end
       end
     end
   end
 end
 
-# =============================================================================
-# Parallel Test Tasks (pspec namespace)
-# =============================================================================
+namespace :spec do
+  desc "Benchmark specs by scope (#{SPEC_PATHS.keys.join(', ')})"
+  task :bench, [:scope, :count] => 'build:setup:binstubs' do |_, args|
+    load_cli_tasks
+    _, pattern = spec_scope(args[:scope])
+    RHDL::CLI::Tasks::BenchmarkTask.new(
+      type: :tests,
+      count: args[:count]&.to_i || 20,
+      pattern: pattern
+    ).run
+  end
 
-begin
-  require 'parallel_tests'
+  namespace :bench do
+    desc "Run full test timing analysis (detailed per-file timing)"
+    task :timing => 'build:setup:binstubs' do
+      load_cli_tasks
+      RHDL::CLI::Tasks::BenchmarkTask.new(type: :timing).run
+    end
 
-  # Helper to find the parallel_rspec command
-  def parallel_rspec_cmd
-    binstub = File.expand_path('bin/parallel_rspec', __dir__)
-    if File.executable?(binstub)
-      binstub
+    desc "Quick benchmark of test categories"
+    task :quick => 'build:setup:binstubs' do
+      load_cli_tasks
+      RHDL::CLI::Tasks::BenchmarkTask.new(type: :quick).run
+    end
+  end
+end
+
+namespace :pspec do
+  desc "Run tests with specific number of processes"
+  task :n, [:count] do |_, args|
+    count = args[:count] || ENV['PARALLEL_TEST_PROCESSORS']
+    options = count ? ['-n', count.to_s] : []
+    run_parallel_rspec([*options, SPEC_PATHS[:all]])
+  end
+
+  desc "Run the specs and record test file runtimes for pspec:balanced"
+  task :prepare do
+    require 'tmpdir'
+    FileUtils.mkdir_p('tmp')
+    Dir.mktmpdir('pspec-', 'tmp') do |dir|
+      # Each RSpec worker opens its own formatter output in truncate mode.
+      # Publish the combined timings only after every worker succeeds.
+      options = "--format progress --require parallel_tests/rspec/runtime_logger " \
+                "--format ParallelTests::RSpec::RuntimeLogger --out #{dir}/worker-$TEST_ENV_NUMBER.log"
+      run_parallel_rspec(['--group-by', 'filesize', SPEC_PATHS[:all]], test_options: options)
+      timings = Dir.glob("#{dir}/worker-*.log").sort.map { |file| File.read(file) }.join
+      abort 'No parallel spec timings were recorded' if timings.empty?
+
+      File.write("#{dir}/timings.log", timings)
+      File.rename("#{dir}/timings.log", 'tmp/parallel_runtime_rspec.log')
+    end
+  end
+
+  desc "Run tests with runtime-based grouping for better balance"
+  task :balanced do
+    runtime_log = 'tmp/parallel_runtime_rspec.log'
+    if File.exist?(runtime_log)
+      run_parallel_rspec(['--group-by', 'runtime', '--runtime-log', runtime_log, SPEC_PATHS[:all]])
     else
-      'bundle exec parallel_rspec'
+      puts "No runtime log found. Run 'rake pspec:prepare' first for optimal balancing."
+      puts "Falling back to file-count based grouping..."
+      Rake::Task['pspec'].invoke('all')
     end
-  end
-
-  # Force compact dot output for parallel runs, independent of .rspec defaults.
-  def run_parallel_rspec(args)
-    sh "RUBYOPT=-W0 #{parallel_rspec_cmd} --quiet --test-options '--format progress' #{args}"
-  end
-
-  desc "Run specs in parallel by scope (all, lib, hdl, mos6502, apple2, riscv)"
-  task :pspec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
-    }
-    pattern = patterns[scope]
-
-    if pattern.nil?
-      puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-      exit 1
-    end
-
-    run_parallel_rspec(pattern)
-  end
-
-  namespace :pspec do
-    desc "Run tests with specific number of processes"
-    task :n, [:count] do |_, args|
-      count = args[:count] || ENV['PARALLEL_TEST_PROCESSORS'] || Parallel.processor_count
-      run_parallel_rspec("-n #{count} #{SPEC_PATHS[:all]}")
-    end
-
-    desc "Prepare parallel test database (record test file runtimes)"
-    task :prepare do
-      FileUtils.mkdir_p('tmp')
-      run_parallel_rspec("--record-runtime #{SPEC_PATHS[:all]}")
-    end
-
-    desc "Run tests with runtime-based grouping for better balance"
-    task :balanced do
-      runtime_log = 'tmp/parallel_runtime_rspec.log'
-      if File.exist?(runtime_log)
-        run_parallel_rspec("--group-by runtime --runtime-log #{runtime_log} #{SPEC_PATHS[:all]}")
-      else
-        puts "No runtime log found. Run 'rake pspec:prepare' first for optimal balancing."
-        puts "Falling back to file-count based grouping..."
-        Rake::Task['pspec'].invoke
-      end
-    end
-  end
-
-rescue LoadError
-  desc "Run tests in parallel (requires parallel_tests gem)"
-  task :pspec, [:scope] => 'build:setup:binstubs' do |_, args|
-    scope = (args[:scope] || 'all').to_sym
-    patterns = {
-      all: SPEC_PATHS[:all],
-      lib: SPEC_PATHS[:lib],
-      hdl: SPEC_PATHS[:hdl],
-      mos6502: SPEC_PATHS[:mos6502],
-      apple2: SPEC_PATHS[:apple2],
-      riscv: SPEC_PATHS[:riscv]
-    }
-
-    if patterns[scope].nil?
-      puts "Unknown pspec scope '#{scope}'."
-      puts "Available scopes: all, lib, hdl, mos6502, apple2, riscv"
-    end
-
-    abort "parallel_tests gem not installed. Run: bundle install"
   end
 end
 
@@ -394,7 +474,13 @@ end
 
 # Dependency Management
 namespace :deps do
-  desc "Check and install test dependencies (iverilog, verilator, CIRCT tools)"
+  desc "Install and verify the pinned CIRCT distribution"
+  task :circt do
+    load_cli_tasks
+    RHDL::CLI::Tasks::DepsTask.new.install_circt
+  end
+
+  desc "Check and install test dependencies (iverilog, verilator, firtool, arcilator, circt-verilog, llc)"
   task :install do
     load_cli_tasks
     RHDL::CLI::Tasks::DepsTask.new.run
@@ -450,7 +536,7 @@ namespace :bench do
     end
   end
 
-  desc "Run web benchmarks by scope (apple2, riscv)"
+  desc "Run web benchmarks by scope (apple2, riscv, gameboy). Game Boy count selects six-frame samples"
   task :web, [:scope, :count] do |_, args|
     load_cli_tasks
 
@@ -464,16 +550,22 @@ namespace :bench do
     when :riscv
       cycles = count || 100_000
       RHDL::CLI::Tasks::BenchmarkTask.new(type: :web_riscv, cycles: cycles).run
+    when :gameboy
+      Rake::Task['web:generate'].invoke
+      Rake::Task['web:bundle:prod'].invoke
+      Dir.chdir(File.join(__dir__, 'web')) do
+        sh 'bun', 'run', 'bench:gameboy', (count || 3).to_s
+      end
     else
       puts "Unknown web benchmark scope '#{scope}'."
-      puts "Available scopes: apple2, riscv"
+      puts "Available scopes: apple2, riscv, gameboy"
       exit 1
     end
   end
 end
 
 # Default task
-task default: :spec
+task default: 'spec:short'
 
 # =============================================================================
 # Native Extension Tasks
@@ -488,13 +580,9 @@ namespace :web do
   web_node_modules_dir = File.join(web_dir, 'node_modules')
 
   install_web_dependencies = lambda do
-    has_node_modules = if File.directory?(web_node_modules_dir)
-      Dir.entries(web_node_modules_dir).size > 2
-    else
-      false
-    end
-
-    return if has_node_modules
+    # A checkout can already have node_modules from before the checkpoint
+    # validator was added. Both the verifier and the browser import SHA-256.
+    return if File.file?(File.join(web_node_modules_dir, '@noble', 'hashes', 'sha2.js'))
 
     Dir.chdir(web_dir) do
       sh 'bun install --frozen-lockfile'
@@ -522,13 +610,8 @@ namespace :web do
       File.join(web_dir, 'bun.lock')
     ]
 
-    inject_live_reload_client = lambda do
-      index_path = File.join(web_root, 'index.html')
-      next unless File.file?(index_path)
-
-      html = File.read(index_path)
-      marker = 'window.__RHDLLiveReloadPoll'
-      next if html.include?(marker)
+    with_live_reload_client = lambda do |html|
+      next html if html.include?('window.__RHDLLiveReloadPoll')
 
       snippet = <<~HTML
         <script>
@@ -559,11 +642,10 @@ namespace :web do
       HTML
 
       if html.include?('</body>')
-        html.sub!('</body>', "#{snippet}\n  </body>")
+        html.sub('</body>', "#{snippet}\n  </body>")
       else
-        html << "\n#{snippet}\n"
+        "#{html}\n#{snippet}\n"
       end
-      File.write(index_path, html)
     end
 
     snapshot_watch_inputs = lambda do
@@ -601,7 +683,6 @@ namespace :web do
       Dir.chdir(web_dir) do
         sh 'bun run build'
       end
-      inject_live_reload_client.call if watch_enabled
     end
 
     unless File.directory?(web_root) && File.file?(File.join(web_root, 'index.html'))
@@ -610,10 +691,18 @@ namespace :web do
     puts "Starting web server at http://#{host}:#{port} (root: #{web_root})"
     puts '[web] Watching for changes with auto-reload enabled.' if watch_enabled
 
-    headers_callback = proc do |_req, res|
+    request_callback = proc do |req, res|
       res['Cross-Origin-Opener-Policy'] = 'same-origin'
       res['Cross-Origin-Embedder-Policy'] = 'require-corp'
       res['Cross-Origin-Resource-Policy'] = 'same-origin'
+
+      # Keep the build output usable by static servers and browser tests while watching.
+      next unless watch_enabled && %w[GET HEAD].include?(req.request_method) && %w[/ /index.html].include?(req.path)
+
+      res['Content-Type'] = 'text/html; charset=utf-8'
+      res['Cache-Control'] = 'no-store'
+      res.body = with_live_reload_client.call(File.read(File.join(web_root, 'index.html')))
+      raise WEBrick::HTTPStatus::OK
     end
 
     server = WEBrick::HTTPServer.new(
@@ -622,7 +711,7 @@ namespace :web do
       DocumentRoot: web_root,
       AccessLog: [],
       Logger: WEBrick::Log.new($stderr, WEBrick::Log::WARN),
-      RequestCallback: headers_callback
+      RequestCallback: request_callback
     )
     server.mount_proc('/__rhdl_live_reload_version') do |_req, res|
       version = live_reload_mutex.synchronize { live_reload_version }
@@ -655,7 +744,6 @@ namespace :web do
           end
 
           if build_ok
-            inject_live_reload_client.call
             live_reload_mutex.synchronize { live_reload_version += 1 }
             version = live_reload_mutex.synchronize { live_reload_version }
             puts "[web] Rebuild complete (reload version #{version})."
@@ -694,6 +782,40 @@ namespace :web do
   task :build do
     load_cli_tasks
     RHDL::CLI::Tasks::WebGenerateTask.new.run_build
+  end
+
+  desc "Build optional mruby and mirb terminal assets with Emscripten"
+  task :mruby do
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_mruby
+  end
+
+  desc "Verify checked-in WASM binaries against freshly compiled CIRCT designs"
+  task :verify do
+    install_web_dependencies.call
+    load_cli_tasks
+    RHDL::CLI::Tasks::WebGenerateTask.new.run_verify
+  end
+
+  desc "Verify shipped simulators and compare the production bundle with the checked-in hashes"
+  task check: %w[web:verify web:generate web:bundle:prod] do
+    require 'digest/sha2'
+    require 'json'
+
+    stamp = JSON.parse(File.read(File.join(web_dir, 'assets/pkg/.web_build_stamp')))
+    stamp.fetch('outputs').each do |name, expected|
+      path = File.join(web_dir, 'dist/assets/pkg', name)
+      next if Digest::SHA256.file(path).hexdigest == expected
+
+      raise "Bundled simulator #{name} does not match the checked-in build stamp"
+    end
+    %w[dmg_boot.bin pop.gb pop.checkpoints pop.arcilator.checkpoints pop.verilator.checkpoints].each do |file|
+      path = File.join('assets/fixtures/gameboy/roms', file)
+      next if FileUtils.compare_file(File.join(web_dir, path), File.join(web_dir, 'dist', path))
+
+      raise "Missing or stale bundled Game Boy asset #{file}"
+    end
+    puts "[web] Verified #{stamp.fetch('outputs').size} bundled simulators and the Game Boy cartridge, firmware and checkpoints."
   end
 
   desc "Generate web simulator artifacts (IR, schematics, Ruby/Verilog source bundles)"

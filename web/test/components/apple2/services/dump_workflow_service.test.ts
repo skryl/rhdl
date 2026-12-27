@@ -119,10 +119,11 @@ test('apple2 dump workflow service loads binary dump bytes from an asset path', 
     options: { label?: string; resetAfterLoad?: boolean };
   }> = [];
   const statusMessages: string[] = [];
+  const runtime = { sim: {} };
   const service = createApple2DumpWorkflowService({
     dom: {},
     state: { memory: {}, apple2: {} },
-    runtime: { sim: {} },
+    runtime,
     APPLE2_RAM_BYTES: 64 * 1024,
     KARATEKA_PC: 0xB82A,
     dumpStorageService: { save: () => true, load: () => null },
@@ -158,6 +159,15 @@ test('apple2 dump workflow service loads binary dump bytes from an asset path', 
   assert.deepEqual(Array.from(loaded[0].bytes), [0x41, 0x42, 0x43]);
   assert.equal(loaded[0].offset, '0x1000');
   assert.equal(loaded[0].options.label, 'sample.bin');
+  assert.equal(statusMessages.length, 0);
+
+  const lateAsset = service.loadApple2DumpOrSnapshotAssetPath('old.bin', '0x1000');
+  const lateFile = service.loadApple2DumpOrSnapshotFile({
+    name: 'old.bin', arrayBuffer: async () => Uint8Array.of(22).buffer
+  }, '0x1000');
+  runtime.sim = {};
+  assert.deepEqual(await Promise.all([lateAsset, lateFile]), [false, false]);
+  assert.equal(loaded.length, 1, 'old requests must not touch the new runner');
   assert.equal(statusMessages.length, 0);
 });
 

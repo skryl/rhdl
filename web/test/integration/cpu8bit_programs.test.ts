@@ -4,24 +4,15 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { Page } from 'playwright';
 
-import {
-  createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
-} from './browser_test_harness';
-
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
+import { startBrowserTest } from './browser_test_harness';
 
 async function switchInterpreterBackend(page: Page) {
   await page.selectOption('#backendSelect', 'interpreter');
-  await page.dispatchEvent('#backendSelect', 'change');
   await page.waitForFunction(() => {
     const backend = (document.querySelector('#backendSelect') as HTMLSelectElement)?.value || '';
     const runner = document.querySelector('#runnerStatus')?.textContent || '';
     const sim = document.querySelector('#simStatus')?.textContent || '';
-    return backend === 'interpreter'
+    return !!document.querySelector('#loadRunnerBtn:enabled') && backend === 'interpreter'
       && runner.includes('CPU (examples/8bit/hdl/cpu)')
       && runner.includes('Interpreter')
       && sim.includes('Cycle 0');
@@ -40,7 +31,7 @@ async function loadCpuRunner(page: Page) {
   await page.click('#loadRunnerBtn');
   await page.waitForFunction(() => {
     const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('CPU (examples/8bit/hdl/cpu)');
+    return !!document.querySelector('#loadRunnerBtn:enabled') && text.includes('CPU (examples/8bit/hdl/cpu)');
   }, null, { timeout: 120000 });
   await page.waitForFunction(() => {
     const text = document.querySelector('#simStatus')?.textContent || '';
@@ -49,36 +40,14 @@ async function loadCpuRunner(page: Page) {
 }
 
 test('8bit cpu runner loads software binaries and renders expected screen output', { timeout: 180000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl, webRoot } = session;
   const repoRoot = path.resolve(webRoot, '..');
   const programsPath = path.join(repoRoot, 'examples', '8bit', 'software', 'programs.json');
   const programsConfig = JSON.parse(await readFile(programsPath, 'utf8'));
   const programs = Array.isArray(programsConfig.programs) ? programsConfig.programs : [];
   assert.ok(programs.length > 0, 'expected 8bit software programs');
-
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
 
   const page = await browser.newPage();
   const pageErrors: string[] = [];
@@ -86,9 +55,6 @@ test('8bit cpu runner loads software binaries and renders expected screen output
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {
@@ -97,7 +63,7 @@ test('8bit cpu runner loads software binaries and renders expected screen output
     }
   });
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#simStatus', { timeout: 20000 });
 
   for (const program of programs) {
@@ -129,10 +95,12 @@ test('8bit cpu runner loads software binaries and renders expected screen output
       return text.includes('Cycle 0');
     }, null, { timeout: 30000 });
 
+    await page.click('[data-tab="ioTab"]');
     await page.fill('#stepTicks', '4000');
     await page.click('#stepBtn');
 
     await page.waitForFunction(({ row, col, ch }) => {
+      if (!document.querySelector('#simStatus')?.textContent?.startsWith('Cycle 4000 |')) return false;
       const screenText = document.querySelector('#apple2TextScreen')?.textContent || '';
       const lines = screenText.split('\n');
       if (lines.length <= row) {

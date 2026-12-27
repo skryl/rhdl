@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/cpu/mcode'
 
 # SM83 Microcode Tests
 # Tests the Game Boy CPU instruction decoder and control signal generation
@@ -9,17 +10,7 @@ require 'spec_helper'
 # for each machine cycle and T-state of instruction execution.
 
 RSpec.describe 'SM83 MCode' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/gameboy'
-      @gameboy_available = true
-    rescue LoadError => e
-      @gameboy_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'GameBoy module not available' unless @gameboy_available
+  before do
     @mcode = RHDL::Examples::GameBoy::SM83_MCode.new('test_mcode')
     @mcode.set_input(:clk, 0)
     @mcode.set_input(:i_set, 0)      # Normal instruction set

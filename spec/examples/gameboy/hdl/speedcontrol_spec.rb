@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative 'component_clock'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
+require_relative '../../../../examples/gameboy/utilities/clock_enable_waveform'
 
 # Game Boy Speed Control Unit Tests
 # Tests the SpeedControl component for clock enable generation
@@ -13,10 +15,15 @@ require_relative '../../../../examples/gameboy/gameboy'
 # - ce:    4MHz clock enable
 # - ce_n:  4MHz inverted clock enable (180 degrees out of phase)
 # - ce_2x: 8MHz clock enable for GBC double speed mode
-#
-# In IR simulation, ce is always ~pause (no clock division).
 
 RSpec.describe 'GameBoy SpeedControl' do
+  def clock_cycle(component)
+    component.set_input(:clk_sys, 0)
+    component.propagate
+    component.set_input(:clk_sys, 1)
+    component.propagate
+  end
+
   describe 'Module Loading' do
     it 'defines the SpeedControl class' do
       expect(defined?(RHDL::Examples::GameBoy::SpeedControl)).to eq('constant')
@@ -29,7 +36,7 @@ RSpec.describe 'GameBoy SpeedControl' do
 
   describe 'SpeedControl Component Structure' do
     let(:speed_ctrl) { RHDL::Examples::GameBoy::SpeedControl.new('speedcontrol') }
-    let(:ir) { speed_ctrl.class.to_ir }
+    let(:ir) { speed_ctrl.class.to_flat_circt_nodes }
     let(:port_names) { ir.ports.map { |p| p.name.to_sym } }
 
     describe 'Input Ports (via IR)' do
@@ -79,7 +86,7 @@ RSpec.describe 'GameBoy SpeedControl' do
       end
 
       it 'can generate flattened IR' do
-        flat_ir = speed_ctrl.class.to_flat_ir
+        flat_ir = speed_ctrl.class.to_flat_circt_nodes
         expect(flat_ir).not_to be_nil
       end
 
@@ -91,23 +98,80 @@ RSpec.describe 'GameBoy SpeedControl' do
   end
 
   describe 'SpeedControl Behavior' do
-    # SpeedControl is a simple component that generates clock enables
-    # In the IR simulation, it simply outputs ~pause for all clock enables
+    let(:speed_ctrl) { RHDL::Examples::GameBoy::SpeedControl.new }
+
+    before do
+      speed_ctrl.set_input(:reset, 0)
+      speed_ctrl.set_input(:clk_sys, 0)
+      speed_ctrl.set_input(:pause, 0)
+      speed_ctrl.set_input(:speedup, 0)
+      speed_ctrl.set_input(:cart_act, 0)
+      speed_ctrl.set_input(:dma_on, 0)
+      speed_ctrl.propagate
+    end
 
     describe 'Clock Enable Logic' do
-      it 'documents that ce is inverse of pause signal' do
-        # This is the behavior defined in the component:
-        # ce <= ~pause
-        # ce_n <= ~pause
-        # ce_2x <= ~pause
-        # The behavior block implements this directly
-        expect(true).to eq(true)  # Documented behavior
+      it 'starts on the reference phase-0 waveform after reset' do
+        speed_ctrl.set_input(:reset, 1)
+        clock_cycle(speed_ctrl)
+        speed_ctrl.set_input(:reset, 0)
+        speed_ctrl.propagate
+
+        expect(speed_ctrl.get_output(:ce)).to eq(1)
+        expect(speed_ctrl.get_output(:ce_n)).to eq(0)
+        expect(speed_ctrl.get_output(:ce_2x)).to eq(1)
       end
 
-      it 'documents that all clock enables are tied together in simulation mode' do
-        # In IR simulation, all three outputs (ce, ce_n, ce_2x) are equal to ~pause
-        # This simplifies the simulation to run at 4MHz effective speed
-        expect(true).to eq(true)  # Documented behavior
+      it 'matches the shared 8-phase clock-enable waveform' do
+        speed_ctrl.set_input(:reset, 1)
+        clock_cycle(speed_ctrl)
+        speed_ctrl.set_input(:reset, 0)
+        speed_ctrl.propagate
+
+        sequence = []
+        8.times do
+          sequence << {
+            ce: speed_ctrl.get_output(:ce),
+            ce_n: speed_ctrl.get_output(:ce_n),
+            ce_2x: speed_ctrl.get_output(:ce_2x)
+          }
+          clock_cycle(speed_ctrl)
+        end
+
+        expect(sequence).to eq(
+          8.times.map { |phase| RHDL::Examples::GameBoy::ClockEnableWaveform.values_for_phase(phase) }
+        )
+      end
+
+      it 'runs one DMG clock per step in speedup mode and still respects pause' do
+        4.times { clock_cycle(speed_ctrl) }
+        speed_ctrl.set_input(:speedup, 1)
+        speed_ctrl.propagate
+        enables = -> { %i[ce ce_n ce_2x].map { |pin| speed_ctrl.get_output(pin) } }
+
+        9.times do
+          expect(enables.call).to eq([1, 0, 1])
+          clock_cycle(speed_ctrl)
+        end
+
+        speed_ctrl.set_input(:pause, 1)
+        speed_ctrl.propagate
+        expect(enables.call).to eq([0, 0, 0])
+        speed_ctrl.set_input(:speedup, 0)
+        speed_ctrl.set_input(:pause, 0)
+        speed_ctrl.propagate
+        expect(enables.call).to eq([1, 0, 1])
+        clock_cycle(speed_ctrl)
+        expect(enables.call).to eq([0, 0, 0])
+      end
+
+      it 'suppresses all clock enables while paused' do
+        speed_ctrl.set_input(:pause, 1)
+        speed_ctrl.propagate
+
+        expect(speed_ctrl.get_output(:ce)).to eq(0)
+        expect(speed_ctrl.get_output(:ce_n)).to eq(0)
+        expect(speed_ctrl.get_output(:ce_2x)).to eq(0)
       end
     end
   end
@@ -122,131 +186,152 @@ RSpec.describe 'GameBoy SpeedControl' do
     end
   end
 
-  # ============================================================================
-  # Missing functionality tests (from reference comparison)
-  # These tests verify features that should be implemented to match the
-  # MiSTer reference implementation (reference/rtl/speedcontrol.vhd)
-  # ============================================================================
-
-  describe 'Clock Divider' do
-    it 'uses 3-bit divider (0-7) for 8x clock division' do
-      # Reference: Proper clkdiv counter creates 8x division from system clock
-      pending 'Clock divider implementation'
-      fail
+  # The handwritten board uses the host step signal. The six-state
+  # SDRAM controller is tested in import/unit/speedcontrol_spec.rb.
+  describe 'Host step and divider boundaries' do
+    def with_controller(&block)
+      GameboyComponentClock.run(RHDL::Examples::GameBoy::SpeedControl, &block)
     end
 
+    def enables(driver)
+      %i[ce ce_n ce_2x].map { |pin| driver[pin] }
+    end
+
+    def normal(phase)
+      case phase % 8
+      when 0 then [1, 0, 1]
+      when 4 then [0, 1, 1]
+      else [0, 0, 0]
+      end
+    end
+
+    it 'wraps after eight clocks through cartridge and DMA activity' do
+      with_controller do |driver|
+        32.times do |phase|
+          driver.drive(cart_act: phase[1], dma_on: phase[3])
+          expect(enables(driver)).to eq(normal(phase))
+          driver.tick
+        end
+      end
+    end
+
+    it 'freezes each of the eight phases during pause and resumes without losing a pulse' do
+      with_controller do |driver|
+        16.times do |phase|
+          driver.drive(pause: 1)
+          3.times do
+            expect(enables(driver)).to eq([0, 0, 0])
+            driver.tick
+          end
+          driver.drive(pause: 0)
+          expect(enables(driver)).to eq(normal(phase))
+          driver.tick
+        end
+      end
+    end
+
+    it 'starts and releases host stepping immediately from every phase' do
+      with_controller do |driver|
+        8.times do |phase|
+          driver.tick(phase)
+          expect(enables(driver)).to eq(normal(phase))
+          driver.drive(speedup: 1)
+          4.times do
+            expect(enables(driver)).to eq([1, 0, 1])
+            driver.tick
+          end
+          driver.drive(speedup: 0)
+          expect(enables(driver)).to eq(normal(0))
+        end
+      end
+    end
+
+    it 'gives pause precedence over host stepping and resets the divider even when paused' do
+      with_controller do |driver|
+        driver.tick(4)
+        driver.tick(6, pause: 1, speedup: 1)
+        expect(enables(driver)).to eq([0, 0, 0])
+        driver.drive(pause: 0, speedup: 0)
+        expect(enables(driver)).to eq(normal(4))
+        driver.tick(reset: 1, pause: 1)
+        driver.drive(reset: 0, pause: 0)
+        expect(enables(driver)).to eq(normal(0))
+      end
+    end
+  end
+
+  describe 'Clock Divider' do
     it 'generates ce at clkdiv=0' do
-      # Reference: ce active when clkdiv reaches 0
-      pending 'ce generation at clkdiv=0'
-      fail
+      speed_ctrl = RHDL::Examples::GameBoy::SpeedControl.new
+      speed_ctrl.set_input(:reset, 1)
+      clock_cycle(speed_ctrl)
+      speed_ctrl.set_input(:reset, 0)
+      speed_ctrl.set_input(:pause, 0)
+      speed_ctrl.set_input(:speedup, 0)
+      speed_ctrl.set_input(:cart_act, 0)
+      speed_ctrl.set_input(:dma_on, 0)
+      speed_ctrl.propagate
+
+      expect(speed_ctrl.get_output(:ce)).to eq(1)
     end
 
     it 'generates ce_n at clkdiv=4 (180 degrees out of phase)' do
-      # Reference: ce and ce_n are 180 degrees out of phase
-      # Currently both are ~pause which is incorrect
-      pending 'ce_n 180 degree phase offset from ce'
-      fail
-    end
-  end
+      speed_ctrl = RHDL::Examples::GameBoy::SpeedControl.new
+      speed_ctrl.set_input(:reset, 1)
+      clock_cycle(speed_ctrl)
+      speed_ctrl.set_input(:reset, 0)
+      speed_ctrl.set_input(:pause, 0)
+      speed_ctrl.set_input(:speedup, 0)
+      speed_ctrl.set_input(:cart_act, 0)
+      speed_ctrl.set_input(:dma_on, 0)
+      speed_ctrl.propagate
 
-  describe 'State Machine' do
-    it 'has 6 states: NORMAL, PAUSED, FASTFORWARDSTART, FASTFORWARD, FASTFORWARDEND, RAMACCESS' do
-      # Reference: Full FSM with 6 states for different operating modes
-      pending 'Complete 6-state FSM implementation'
-      fail
-    end
+      4.times { clock_cycle(speed_ctrl) }
 
-    it 'transitions to PAUSED state when pause=1' do
-      # Reference: Pause transitions to PAUSED state
-      pending 'Pause state transition'
-      fail
-    end
-
-    it 'uses unpause_cnt for gradual pause exit (0-15)' do
-      # Reference: unpause_cnt counter for debouncing/gradual exit
-      pending 'Unpause counter implementation'
-      fail
-    end
-
-    it 'transitions to FASTFORWARD state when speedup=1' do
-      # Reference: Fast-forward mode with entry/exit delays
-      pending 'Fast-forward state transition'
-      fail
-    end
-
-    it 'uses fastforward_cnt for fast-forward timing' do
-      # Reference: fastforward_cnt counter for mode delays
-      pending 'Fast-forward counter implementation'
-      fail
-    end
-
-    it 'transitions to RAMACCESS state during SDRAM operations' do
-      # Reference: RAMACCESS state with sdram_busy counter
-      pending 'RAM access state implementation'
-      fail
-    end
-  end
-
-  describe 'RAM Access Handling' do
-    it 'tracks SDRAM busy with sdram_busy counter' do
-      # Reference: sdram_busy counter for memory access timing
-      pending 'SDRAM busy counter'
-      fail
-    end
-
-    it 'generates refresh signal for SDRAM' do
-      # Reference: refreshcnt for SDRAM refresh timing
-      pending 'SDRAM refresh signal generation'
-      fail
-    end
-
-    it 'outputs refresh signal' do
-      # Reference: refresh output for SDRAM controller
-      pending 'Refresh output signal'
-      fail
-    end
-  end
-
-  describe 'Fast-Forward Mode' do
-    it 'outputs ff_on signal when in fast-forward mode' do
-      # Reference: ff_on output indicates fast-forward active
-      pending 'ff_on output signal'
-      fail
-    end
-
-    it 'uses FASTFORWARDSTART state for entry delay' do
-      # Reference: Entry delay before full fast-forward
-      pending 'Fast-forward start delay'
-      fail
-    end
-
-    it 'uses FASTFORWARDEND state for exit delay' do
-      # Reference: Exit delay before returning to normal
-      pending 'Fast-forward end delay'
-      fail
+      expect(speed_ctrl.get_output(:ce)).to eq(0)
+      expect(speed_ctrl.get_output(:ce_n)).to eq(1)
     end
   end
 
   describe 'ce_2x Behavior' do
     it 'generates ce_2x at specific clkdiv phases for double-speed' do
-      # Reference: ce_2x only active at specific clkdiv values in various modes
-      # Currently always ~pause which is incorrect
-      pending 'ce_2x phase-specific generation'
-      fail
+      speed_ctrl = RHDL::Examples::GameBoy::SpeedControl.new
+      speed_ctrl.set_input(:reset, 1)
+      clock_cycle(speed_ctrl)
+      speed_ctrl.set_input(:reset, 0)
+      speed_ctrl.set_input(:pause, 0)
+      speed_ctrl.set_input(:speedup, 0)
+      speed_ctrl.set_input(:cart_act, 0)
+      speed_ctrl.set_input(:dma_on, 0)
+      speed_ctrl.propagate
+
+      phases = []
+      8.times do
+        phases << speed_ctrl.get_output(:ce_2x)
+        clock_cycle(speed_ctrl)
+      end
+
+      expect(phases).to eq([1, 0, 0, 0, 1, 0, 0, 0])
     end
 
     it 'ce_2x has different timing than ce' do
-      # Reference: ce_2x for GBC double-speed mode has specific timing
-      pending 'ce_2x distinct timing from ce'
-      fail
-    end
-  end
+      speed_ctrl = RHDL::Examples::GameBoy::SpeedControl.new
+      speed_ctrl.set_input(:reset, 1)
+      clock_cycle(speed_ctrl)
+      speed_ctrl.set_input(:reset, 0)
+      speed_ctrl.set_input(:pause, 0)
+      speed_ctrl.set_input(:speedup, 0)
+      speed_ctrl.set_input(:cart_act, 0)
+      speed_ctrl.set_input(:dma_on, 0)
+      speed_ctrl.propagate
 
-  describe 'Savestate Support' do
-    it 'has savestate interface' do
-      # Reference: SaveState bus signals for MiSTer
-      pending 'Savestate interface'
-      fail
+      values = []
+      8.times do
+        values << [speed_ctrl.get_output(:ce), speed_ctrl.get_output(:ce_n), speed_ctrl.get_output(:ce_2x)]
+        clock_cycle(speed_ctrl)
+      end
+
+      expect(values.uniq).to include([0, 1, 1])
     end
   end
 end

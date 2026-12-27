@@ -69,8 +69,8 @@ export async function fetchTextAsset(path: string, label = 'asset', fetchImpl: t
     }
   }
 
-  const lastRequestUrl = lastResponse?.url || requestUrls[requestUrls.length - 1] || path;
-  throw new Error(`${label} load failed (${failures.join(', ') || `No usable fetch URL for ${lastRequestUrl}`})`);
+  const status = lastResponse ? ` (${lastResponse.status})` : '';
+  throw new Error(`${label} load failed${status} ${failures.join(', ') || `No usable fetch URL for ${path}`}`);
 
 }
 

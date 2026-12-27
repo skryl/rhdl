@@ -8,7 +8,10 @@ on:
     paths:
       - '.github/workflows/pages.yml'
       - 'web/**'
-      - 'lib/rhdl/codegen/ir/sim/**'
+      - 'lib/rhdl/**'
+      - 'examples/**'
+      - 'Rakefile'
+      - 'Gemfile*'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +29,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -42,21 +47,14 @@ jobs:
         working-directory: web
         run: bun install --frozen-lockfile
 
-      - name: Generate web assets
-        run: bundle exec rake web:generate
-
-      - name: Bundle web UI
-        run: bundle exec rake web:bundle
-
-      - name: Verify WASM artifacts
+      - name: Install the pinned CIRCT tools
         run: |
-          set -euo pipefail
-          test -f web/dist/assets/pkg/ir_interpreter.wasm
-          test -f web/dist/assets/pkg/ir_compiler.wasm
-          test -f web/dist/assets/pkg/apple2_arcilator.wasm
-          test -f web/dist/assets/pkg/riscv_arcilator.wasm
-          test -f web/dist/assets/pkg/apple2_verilator.wasm
-          test -f web/dist/assets/pkg/riscv_verilator.wasm
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Verify checked-in simulators and package the production site
+        run: bundle exec rake web:check
 
       - name: Assemble Pages artifact
         run: |

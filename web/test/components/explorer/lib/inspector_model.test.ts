@@ -2,11 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  findComponentSourceEntry,
   summarizeExpr,
   componentSignalLookup,
   resolveNodeSignalRef,
   collectExprSignalNames
 } from '../../../../app/components/explorer/lib/inspector_model';
+
+test('the inspector selects the bound module before the unspecialized source class', () => {
+  const narrow = { module_name: 'invert__4', component_class: 'Invert', verilog_source: 'input [3:0] a' };
+  const wide = { module_name: 'invert__8', component_class: 'Invert', verilog_source: 'input [7:0] a' };
+  const state = { components: {
+    sourceBundleByClass: new Map([['Invert', wide]]),
+    sourceBundleByModule: new Map([['invert__4', narrow], ['invert__8', wide]])
+  } } as unknown as Parameters<typeof findComponentSourceEntry>[0];
+  const node = { name: 'small', rawRef: { component_class: 'Invert', name: 'invert__4' } } as unknown as Parameters<typeof findComponentSourceEntry>[1];
+  assert.equal(findComponentSourceEntry(state, node), narrow);
+});
 
 test('explorer inspector model summarizeExpr handles core shapes', () => {
   assert.equal(summarizeExpr({ op: '+', left: { name: 'a' }, right: { value: 1, width: 8 } }), 'a + lit(1:8)');

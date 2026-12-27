@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/cpu/registers'
 
 # SM83 Registers Tests
 # Tests the Game Boy CPU register file
@@ -17,17 +18,7 @@ require 'spec_helper'
 # Note: No IX, IY index registers unlike Z80
 
 RSpec.describe 'SM83 Registers' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/gameboy'
-      @gameboy_available = true
-    rescue LoadError => e
-      @gameboy_available = false
-    end
-  end
-
-  before(:each) do
-    skip 'GameBoy module not available' unless @gameboy_available
+  before do
     @regs = RHDL::Examples::GameBoy::SM83_Registers.new('test_regs')
     reset_all_write_enables
     @regs.set_input(:cen, 1)  # Clock enable

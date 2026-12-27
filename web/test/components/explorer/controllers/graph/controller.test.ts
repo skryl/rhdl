@@ -88,3 +88,30 @@ test('explorer graph controller exposes viewport reset action', () => {
   assert.equal(typeof controller.resetComponentGraphViewport, 'function');
   assert.equal(controller.resetComponentGraphViewport(), false);
 });
+
+test('simulation polls update signal values without rebuilding static graph details', () => {
+  let traced = false;
+  let liveReads = 0;
+  let connectionReads = 0;
+  let visualReads = 0;
+  const focus = { id: 'top' };
+  const graph = createNoopGraphController({
+    runtime: { sim: { trace_enabled: () => traced } },
+    currentSelectedComponentNode() { visualReads++; return focus; },
+    currentComponentGraphFocusNode: () => focus,
+    renderComponentLiveSignals: () => { liveReads++; },
+    renderComponentConnections: () => { connectionReads++; }
+  });
+  graph.refreshGraphSignals();
+  graph.refreshGraphSignals();
+  assert.equal(visualReads, 0, 'static wires do not need live updates');
+  traced = true;
+  graph.refreshGraphSignals();
+  assert.equal(visualReads, 1);
+  traced = false;
+  graph.refreshGraphSignals();
+  graph.refreshGraphSignals();
+  assert.equal(visualReads, 2, 'remove stale activity once when tracing stops');
+  assert.equal(liveReads, 5);
+  assert.equal(connectionReads, 0);
+});

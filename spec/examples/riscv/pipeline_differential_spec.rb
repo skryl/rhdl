@@ -12,17 +12,17 @@ RSpec.describe 'RISC-V pipeline differential: OS-boot critical scenarios', timeo
   let(:asm) { RHDL::Examples::RISCV::Assembler }
 
   before(:each) do
-    skip 'IR JIT not available' unless RHDL::Codegen::IR::IR_JIT_AVAILABLE
+    skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
   end
 
   # -- Harness construction helpers ------------------------------------------
 
   def build_single
-    RHDL::Examples::RISCV::IRHarness.new(mem_size: 65_536, backend: :jit, allow_fallback: false)
+    RHDL::Examples::RISCV::IRHarness.new(mem_size: 65_536, backend: :jit)
   end
 
   def build_pipeline
-    RHDL::Examples::RISCV::Pipeline::IRHarness.new('diff_test', mem_size: 65_536, backend: :jit, allow_fallback: false)
+    RHDL::Examples::RISCV::Pipeline::IRHarness.new('diff_test', mem_size: 65_536, backend: :jit)
   end
 
   # Polymorphic data-memory helpers (the two harnesses expose different names).
@@ -67,6 +67,45 @@ RSpec.describe 'RISC-V pipeline differential: OS-boot critical scenarios', timeo
   #           returns via MRET.  Verify all registers match.
   # -----------------------------------------------------------------------
   describe 'timer interrupt with MRET return' do
+    it 'takes a pending interrupt on a load despite an immediately dependent instruction' do
+      # A pending timer becomes eligible immediately after the mstatus write.
+      # The load and decrement are the sequence used by Linux task_rq_unlock.
+      program = [
+        asm.addi(1, 0, 0x400),
+        asm.csrrw(0, 0x305, 1), # mtvec
+        asm.addi(1, 0, 0x80),
+        asm.csrrw(0, 0x304, 1), # enable machine timer interrupts
+        asm.lui(4, 1),
+        asm.addi(1, 0, 8),
+        asm.csrrw(0, 0x300, 1), # set global MIE
+        asm.lw(15, 4, 4),       # 0x1C
+        asm.addi(15, 15, -1),
+        asm.sw(15, 4, 4),
+        asm.jal(0, 0)
+      ]
+      handler = [
+        asm.csrrs(28, 0x341, 0), # mepc
+        asm.csrrs(29, 0x342, 0), # mcause
+        asm.csrrw(0, 0x304, 0), # disable the timer before returning
+        asm.mret
+      ]
+
+      [build_single, build_pipeline].each do |cpu|
+        cpu.load_program(program, 0)
+        cpu.load_program(handler, 0x400)
+        cpu.reset!
+        write_data_word(cpu, 0x1004, 2)
+        cpu.set_interrupts(timer: true)
+        cpu.run_cycles(60)
+        aggregate_failures(cpu.class.name) do
+          expect(cpu.read_reg(28)).to eq(0x1C)
+          expect(cpu.read_reg(29)).to eq(0x8000_0007)
+          expect(cpu.read_reg(15)).to eq(1)
+          expect(read_data_word(cpu, 0x1004)).to eq(1)
+        end
+      end
+    end
+
     it 'matches register state after timer interrupt fires during sequential execution' do
       # Main program:
       #   0x000: Setup mtvec, enable MIE + MTIE, then execute a sequence of

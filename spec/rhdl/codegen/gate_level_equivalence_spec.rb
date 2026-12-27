@@ -24,7 +24,7 @@ RSpec.describe 'Gate-level backend equivalence' do
 
   it 'matches full adder outputs' do
     adder = RHDL::HDL::FullAdder.new('fa')
-    sim = RHDL::Export.gate_level([adder], backend: :interpreter, lanes: lanes, name: 'full_adder')
+    sim = RHDL::Sim.gate_level([adder], backend: :interpreter, lanes: lanes, name: 'full_adder')
 
     vectors = lanes.times.map do
       { a: rng.rand(2), b: rng.rand(2), cin: rng.rand(2) }
@@ -52,7 +52,7 @@ RSpec.describe 'Gate-level backend equivalence' do
 
   it 'matches ripple adder outputs' do
     adder = RHDL::HDL::RippleCarryAdder.new('ra', width: 8)
-    sim = RHDL::Export.gate_level([adder], backend: :interpreter, lanes: lanes, name: 'ripple_adder')
+    sim = RHDL::Sim.gate_level([adder], backend: :interpreter, lanes: lanes, name: 'ripple_adder')
 
     vectors = lanes.times.map do
       { a: rng.rand(256), b: rng.rand(256), cin: rng.rand(2) }
@@ -86,7 +86,7 @@ RSpec.describe 'Gate-level backend equivalence' do
 
   it 'matches register outputs over cycles' do
     gate_dffs = 8.times.map { |i| RHDL::HDL::DFlipFlop.new("reg#{i}") }
-    sim = RHDL::Export.gate_level(gate_dffs, backend: :interpreter, lanes: lanes, name: 'register')
+    sim = RHDL::Sim.gate_level(gate_dffs, backend: :interpreter, lanes: lanes, name: 'register')
 
     ref_sims = lanes.times.map do
       dffs = 8.times.map { |i| RHDL::HDL::DFlipFlop.new("reg#{i}") }
@@ -153,7 +153,7 @@ RSpec.describe 'Gate-level backend equivalence' do
     RHDL::Sim::Component.connect(adder.outputs[:sum], mux.inputs[:b])
     RHDL::Sim::Component.connect(mux.outputs[:y], dff.inputs[:d])
 
-    sim = RHDL::Export.gate_level([mux, adder, dff], backend: :interpreter, lanes: lanes, name: 'muxed_path')
+    sim = RHDL::Sim.gate_level([mux, adder, dff], backend: :interpreter, lanes: lanes, name: 'muxed_path')
 
     ref_sims = lanes.times.map do
       mux_ref = RHDL::HDL::Mux2.new('mux', width: 1)
@@ -207,26 +207,29 @@ RSpec.describe 'Gate-level backend equivalence' do
     end
   end
 
-  it 'has a GPU backend parity stub when enabled' do
-    skip 'GPU backend not requested' unless ENV.fetch('RHDL_TEST_GPU', '0') == '1'
-    skip 'GPU backend not available' unless RHDL::Export::Structure::SimGPU.available?
+  it 'executes one bound adder on every supported native netlist backend' do
+    design = RHDL::HDL::FullAdder.to_circt_design(top_name: 'fa')
+    a, b, cin = 3.times.map { pack_scalar_mask(Array.new(lanes) { rng.rand(2) }) }
 
-    adder = RHDL::HDL::FullAdder.new('fa')
-    gpu_sim = RHDL::Export.gate_level([adder], backend: :gpu, lanes: lanes, name: 'gpu_parity')
-    cpu_sim = RHDL::Export.gate_level([adder], backend: :cpu, lanes: lanes, name: 'cpu_parity')
+    { interpreter: :interpret, jit: :jit, compiler: :compile }.each do |backend, expected|
+      sim = RHDL::Sim.gate_level(design, backend: backend, lanes: lanes)
+      expect(sim.backend).to eq(expected)
+      sim.poke('fa.a', a)
+      sim.poke('fa.b', b)
+      sim.poke('fa.cin', cin)
+      sim.evaluate
+      expect(sim.peek('fa.sum')).to eq(a ^ b ^ cin)
+      expect(sim.peek('fa.cout')).to eq((a & b) | (a & cin) | (b & cin))
+    ensure
+      sim&.close
+    end
+  end
 
-    values = lanes.times.map { rng.rand(2) }
-    cpu_sim.poke('fa.a', pack_scalar_mask(values))
-    cpu_sim.poke('fa.b', 0)
-    cpu_sim.poke('fa.cin', 0)
-    cpu_sim.evaluate
-
-    gpu_sim.poke('fa.a', pack_scalar_mask(values))
-    gpu_sim.poke('fa.b', 0)
-    gpu_sim.poke('fa.cin', 0)
-    gpu_sim.evaluate
-
-    expect(gpu_sim.peek('fa.sum')).to eq(cpu_sim.peek('fa.sum'))
+  it 'reports unsupported backends before trying to elaborate a design' do
+    %i[cpu gpu].each do |backend|
+      expect { RHDL::Sim.gate_level(nil, backend: backend) }
+        .to raise_error(ArgumentError, /Unknown backend: #{backend}.*interpreter.*jit.*compiler/)
+    end
   end
 end
 
@@ -250,7 +253,7 @@ RSpec.describe 'Netlist Simulator Modes', :slow do
   end
 
   def create_simulator(backend, components, name)
-    RHDL::Export.gate_level(components, backend: backend, lanes: lanes, name: name)
+    RHDL::Sim.gate_level(components, backend: backend, lanes: lanes, name: name)
   rescue LoadError, RuntimeError => e
     skip "#{backend} backend not available: #{e.message}"
   end

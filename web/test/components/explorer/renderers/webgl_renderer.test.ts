@@ -117,7 +117,7 @@ function readFirstLineWidth(glCalls: GlCall[]) {
   const lineBufferUpload = glCalls.find((call) => (
     call.method === 'bufferData'
     && call.args?.[1] instanceof Float32Array
-    && call.args[1].length >= 10
+    && call.args[1].length >= 9
   ));
   if (!lineBufferUpload) {
     return 0;
@@ -155,26 +155,53 @@ test('render calls GL functions (clear, bindBuffer, drawArrays/drawElements)', (
   assert.ok(glCalls.some(c => c.method === 'useProgram'), 'should call gl.useProgram');
 });
 
-test('render resets line attribute divisors before drawing wires', () => {
+test('one wire pass preserves the per-segment layout after the rectangle pass', () => {
   const { canvas, glCalls } = createMockCanvas(true);
   const renderer = createWebGLRenderer(canvas)!;
   const rl = makeRenderList(3);
   const viewport = { x: 0, y: 0, scale: 1 };
 
   renderer.render(rl, viewport, makePalette());
+  glCalls.length = 0;
+  renderer.render(rl, viewport, makePalette());
 
-  const firstLineDraw = glCalls.findIndex((call) => call.method === 'drawArrays' && call.args[0] === 5);
-  assert.ok(firstLineDraw >= 0, 'wire pass should issue TRIANGLE_STRIP draws');
+  const firstLineDraw = glCalls.findIndex((call) => call.method === 'drawArraysInstanced' && call.args[0] === 5);
+  assert.ok(firstLineDraw >= 0, 'wire pass should issue an instanced TRIANGLE_STRIP draw');
+  assert.deepEqual(glCalls[firstLineDraw].args, [5, 0, 4, 2]);
 
   for (const location of [0, 1, 2, 3, 4]) {
     const divisorCall = glCalls.findIndex((call) => (
       call.method === 'vertexAttribDivisor' &&
       call.args[0] === location &&
-      call.args[1] === 0
+      call.args[1] === (location === 4 ? 0 : 1)
     ));
-    assert.ok(divisorCall >= 0, `line attribute ${location} should reset divisor to 0`);
+    assert.ok(divisorCall >= 0, `wrong divisor for line attribute ${location}`);
     assert.ok(divisorCall < firstLineDraw, `line attribute ${location} divisor reset must happen before drawing wires`);
   }
+});
+
+test('one strip instance per routed or straight segment keeps coordinates and activity colors', () => {
+  const { canvas, glCalls } = createMockCanvas(true);
+  const renderer = createWebGLRenderer(canvas)!;
+  const rl = makeRenderList(4);
+  rl.wires[0].bendPoints = [{ x: 5, y: 9 }, { x: 8, y: 9 }, { x: 8, y: 23 }];
+  rl.wires[0].active = true;
+  rl.wires[2].sourceId = 'absent';
+  const corners = glCalls.find(call => call.method === 'bufferData' &&
+    call.args[1] instanceof Float32Array && call.args[1].length === 4);
+  assert.deepEqual(corners?.args[1], Float32Array.of(0, 1, 2, 3));
+  glCalls.length = 0;
+  renderer.render(rl, { x: 0, y: 0, scale: 1 }, makePalette());
+  const draws = glCalls.filter(c => c.method.startsWith('draw') && c.args[0] === 5);
+  assert.equal(draws.length, 1);
+  assert.deepEqual(draws[0].args, [5, 0, 4, 3]);
+  const lines = glCalls.find(c => c.method === 'bufferData')!.args[1] as Float32Array;
+  assert.equal(lines.length, 3 * 9);
+  assert.deepEqual(Array.from(lines.slice(0, 4)), [5, 9, 8, 9]);
+  assert.deepEqual(Array.from(lines.slice(9, 13)), [8, 9, 8, 23]);
+  assert.deepEqual(Array.from(lines.slice(18, 22)), [200, 80, 500, 100]);
+  assert.deepEqual(lines.slice(4, 9), lines.slice(13, 18));
+  assert.notDeepEqual(lines.slice(4, 8), lines.slice(22, 26));
 });
 
 test('render attenuates wire widths while zoomed out', () => {

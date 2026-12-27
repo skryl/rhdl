@@ -214,22 +214,36 @@ export function bindMemoryBindings({
     apple2.setMemoryDumpStatus(`Selected ${label}: ${file.name} (${file.size} bytes)`);
   });
 
-  listeners.on(dom.memoryWriteBtn, 'click', () => {
+  listeners.on(dom.memoryWriteBtn, 'click', async () => {
     if (!runtime.sim || !apple2.isUiEnabled()) {
       return;
     }
 
-    const addr = util.parseHexOrDec(dom.memoryWriteAddr?.value, -1);
-    const value = util.parseHexOrDec(dom.memoryWriteValue?.value, -1);
-    if (addr < 0 || value < 0) {
+    const rawAddr = dom.memoryWriteAddr?.value;
+    const rawValue = dom.memoryWriteValue?.value;
+    const addr = util.parseHexOrDec(rawAddr, -1);
+    const value = util.parseHexOrDec(rawValue, -1);
+    // A mapped Game Boy transfer masks the address to 16 bits. Reject bad
+    // input before it aliases a different RAM byte or truncates the value.
+    const invalidGameBoyWrite = runtime.gameboy && (
+      addr > 0xffff || value > 0xff ||
+      ![rawAddr, rawValue].every(raw => /^(?:0x[\da-f]+|\d+)$/i.test(String(raw).trim()))
+    );
+    if (addr < 0 || value < 0 || invalidGameBoyWrite) {
       if (dom.memoryStatus) {
-        dom.memoryStatus.textContent = 'Invalid address or value';
+        dom.memoryStatus.textContent = runtime.gameboy
+          ? 'Enter a Game Boy address from 0 to 0xFFFF and a value from 0 to 0xFF.'
+          : 'Invalid address or value';
       }
       return;
     }
 
+    const target = runtime.sim;
     let ok = false;
-    if (typeof runtime.sim.memory_write_byte === 'function') {
+    if (target.advance) {
+      ok = await target.memory_write_byte(addr, value & 0xff, { mapped: true });
+      if (target !== runtime.sim) return;
+    } else if (typeof runtime.sim.memory_write_byte === 'function') {
       ok = runtime.sim.memory_write_byte(addr, value & 0xff, { mapped: true });
     } else if (typeof runtime.sim.memory_write === 'function') {
       ok = runtime.sim.memory_write(addr, new Uint8Array([value & 0xff]), { mapped: true });

@@ -306,8 +306,7 @@ RSpec.describe RHDL::Examples::Apple2::CharacterROM do
         dout: { direction: 'out', width: 5 }
       }
 
-      # Test vectors for first 64 addresses (8 characters)
-      test_vectors = (0...64).map do |addr|
+      test_vectors = (0...512).map do |addr|
         { inputs: { addr: addr } }
       end
 
@@ -320,10 +319,7 @@ RSpec.describe RHDL::Examples::Apple2::CharacterROM do
         clock_name: 'clk'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
     end
@@ -348,10 +344,7 @@ RSpec.describe RHDL::Examples::Apple2::CharacterROM do
         clock_name: 'clk'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
     end

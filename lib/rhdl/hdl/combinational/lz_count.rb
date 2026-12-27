@@ -14,20 +14,15 @@ module RHDL
 
       behavior do
         w = param(:width)
-        val = a.value
-
-        # Count leading zeros from MSB
-        lz_count = 0
-        (w - 1).downto(0) do |i|
-          if (val >> i) & 1 == 0
-            lz_count += 1
-          else
-            break
-          end
+        bits = param(:out_width)
+        # More significant set bits take precedence. Every decision is a
+        # hardware mux, including during synthesis.
+        result = lit(w, width: bits)
+        w.times do |i|
+          result = mux(a[i], lit(w - i - 1, width: bits), result)
         end
-
-        count <= lz_count
-        all_zero <= (val == 0 ? 1 : 0)
+        count <= result
+        all_zero <= (a == lit(0, width: w))
       end
     end
   end

@@ -1,3 +1,5 @@
+import { setDomProperty } from '../../../core/lib/dom_updates';
+
 function requireFn(name: string, fn: unknown) {
   if (typeof fn !== 'function') {
     throw new Error(`createApple2UiStateService requires function: ${name}`);
@@ -27,6 +29,16 @@ export function createApple2UiStateService({
   requireFn('refreshWatchTable', refreshWatchTable);
   requireFn('refreshStatus', refreshStatus);
 
+  // The Game Boy debugger supports mapped RAM inspection and direct writes.
+  // Its cartridge and boot ROM are managed by the I/O panel.
+  const dumpControls = [
+    dom.memoryDumpFile, dom.memoryDumpAssetPath, dom.memoryDumpOffset, dom.memoryDumpLoadBtn,
+    dom.memoryDumpSaveBtn, dom.memorySnapshotSaveBtn, dom.memoryDumpLoadLastBtn,
+    dom.loadKaratekaBtn, dom.memoryResetVector, dom.memoryResetBtn
+  ].filter(Boolean);
+  let disabledForGameBoy: Array<{ disabled: boolean }> | null = null;
+  const gameBoyNotice = 'Game Boy supports memory inspection and RAM writes. Use the I/O tab to open a cartridge or restart.';
+
   function isApple2UiEnabled() {
     return state.apple2.enabled && !!runtime.sim;
   }
@@ -40,23 +52,28 @@ export function createApple2UiStateService({
       : runtime.sim?.runner_kind?.() === 'apple2';
     const supportsColor = supportsHires;
     const supportsSound = ioConfig.sound ? ioConfig.sound.enabled !== false : true;
-    if (dom.toggleHires) {
-      dom.toggleHires.checked = !!state.apple2.displayHires && supportsHires;
-      dom.toggleHires.disabled = !active || !supportsHires;
-    }
-    if (dom.toggleColor) {
-      dom.toggleColor.checked = !!state.apple2.displayColor && supportsColor;
-      dom.toggleColor.disabled = !active || !supportsColor || !state.apple2.displayHires;
-    }
-    if (dom.toggleSound) {
-      dom.toggleSound.checked = !!state.apple2.soundEnabled;
-      dom.toggleSound.disabled = !active || !supportsSound;
-    }
-    if (dom.apple2TextScreen) {
-      dom.apple2TextScreen.hidden = active && supportsHires && state.apple2.displayHires;
-    }
-    if (dom.apple2HiresCanvas) {
-      dom.apple2HiresCanvas.hidden = !(active && supportsHires && state.apple2.displayHires);
+    const hires = supportsHires && !!state.apple2.displayHires;
+    setDomProperty(dom.toggleHires, 'checked', hires);
+    setDomProperty(dom.toggleHires, 'disabled', !active || !supportsHires);
+    setDomProperty(dom.toggleColor, 'checked', !!state.apple2.displayColor && supportsColor);
+    setDomProperty(dom.toggleColor, 'disabled', !active || !supportsColor || !state.apple2.displayHires);
+    setDomProperty(dom.toggleSound, 'checked', !!state.apple2.soundEnabled);
+    setDomProperty(dom.toggleSound, 'disabled', !active || !supportsSound);
+    setDomProperty(dom.apple2TextScreen, 'hidden', active && (displayMode === 'gameboy' || hires));
+    setDomProperty(dom.apple2HiresCanvas, 'hidden', !(active && hires));
+    const gameBoy = ioConfig.api === 'gameboy';
+    if (gameBoy) {
+      if (!disabledForGameBoy) {
+        disabledForGameBoy = dumpControls.filter(control => !control.disabled);
+        for (const control of disabledForGameBoy) control.disabled = true;
+        if (dom.memoryDumpAssetTree) dom.memoryDumpAssetTree.inert = true;
+      }
+      if (dom.memoryDumpStatus?.textContent !== gameBoyNotice) setMemoryDumpStatus(gameBoyNotice);
+    } else if (disabledForGameBoy) {
+      for (const control of disabledForGameBoy) control.disabled = false;
+      disabledForGameBoy = null;
+      if (dom.memoryDumpAssetTree) dom.memoryDumpAssetTree.inert = false;
+      if (dom.memoryDumpStatus?.textContent === gameBoyNotice) setMemoryDumpStatus('');
     }
   }
 

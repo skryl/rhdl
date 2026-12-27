@@ -69,3 +69,31 @@ test('explorer inspector resolveNodeSignalRef resolves live names from lookup', 
     valueKey: 'top.clk'
   });
 });
+
+test('layout and viewport changes reuse static connections until a source or selection changes', () => {
+  const schematicBundleByPath = new Map();
+  let renders = 0;
+  const controller = createExplorerInspectorController({
+    dom: {},
+    state: { components: { schematicBundleByPath } } as unknown as Parameters<typeof createExplorerInspectorController>[0]['state'],
+    runtime: {},
+    ...createNoopRenderers(),
+    renderComponentConnectionsView: () => { renders++; }
+  });
+  const node = {
+    id: 'top', parentId: null, name: 'top', kind: 'module', path: 'top',
+    pathTokens: ['top'], children: [], signals: [], rawRef: null, _signalKeys: new Set<string>()
+  };
+  controller.renderComponentConnections(node);
+  controller.renderComponentConnections(node);
+  assert.equal(renders, 1, 'same node after layout');
+  schematicBundleByPath.set('top', { schematic: { wires: [] } });
+  controller.renderComponentConnections(node);
+  assert.equal(renders, 2, 'schematic arrived after first render');
+  const replacement = { ...node };
+  controller.renderComponentConnections(replacement);
+  assert.equal(renders, 3, 'same path in refreshed model');
+  controller.renderComponentConnections(null);
+  controller.renderComponentConnections(replacement);
+  assert.equal(renders, 4, 're-entering after view was cleared');
+});

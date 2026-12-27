@@ -1,0 +1,66 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'pathname'
+
+require_relative '../../../../../lib/rhdl/cli/tasks/import_task'
+require_relative 'support'
+
+RSpec.describe 'GameBoy import staged Verilog mapping', slow: true do
+  include GameBoyImportUnitSupport
+
+  before(:context) do
+    @fixture = build_gameboy_import_fixture
+  end
+
+  after(:context) do
+    cleanup_gameboy_import_fixture(@fixture)
+  end
+
+  def fixture
+    @fixture
+  end
+
+  def component_manifest
+    component_provenance_entries(fixture[:report])
+  end
+
+  it 'covers the full imported module inventory with deterministic component metadata' do
+    manifest_names = component_manifest.map { |entry| entry.fetch('module_name') }.sort
+    imported_names = imported_component_names(fixture)
+
+    expect(imported_names).to include(fixture[:report].fetch('top'))
+    expect(manifest_names).to eq(imported_names)
+  end
+
+  def assert_staged_module_matches_source(module_name, expected)
+    component = component_provenance_by_module(fixture[:report]).fetch(module_name)
+    staged_path = component.fetch('staged_verilog_path')
+    staged_module_name = component.fetch('staged_verilog_module_name')
+
+    expect(File.file?(staged_path)).to be(true), staged_path
+    expect(module_names_in_file(staged_path)).to include(staged_module_name)
+    expect(staged_module_name).to eq(module_name)
+
+    actual = semantic_signature_for_module(fixture[:modules_by_name].fetch(module_name))
+    expect(actual).to eq(expected.fetch(module_name))
+  end
+
+  it 'preserves staged Verilog semantics for every imported module', timeout: 240 do
+    expected = regenerated_module_signatures(fixture)
+    expect(expected.keys.sort).to eq(fixture[:modules_by_name].keys.sort)
+    each_imported_component(fixture) do |module_name|
+      assert_staged_module_matches_source(module_name, expected)
+    end
+  end
+
+  it 'preserves keep-structure relative layout for source-backed components' do
+    component_manifest.each do |component|
+      rel = component['keep_structure_relative_path']
+      next if rel.nil? || rel.empty?
+
+      raised_path = component.fetch('raised_rhdl_path')
+      expect(Pathname.new(raised_path).cleanpath.to_s).to end_with(rel.sub(/\.[^.]+\z/, '.rb'))
+    end
+  end
+end

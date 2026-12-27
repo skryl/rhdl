@@ -14,7 +14,6 @@ type BuildGraphKeyOptions = {
   theme?: string;
   focusNode: GraphKeyFocusNode;
   showChildren?: boolean;
-  elkAvailable?: boolean;
 };
 
 function asState(value: unknown): Parameters<typeof createExplorerGraphRuntimeService>[0]['state'] {
@@ -57,8 +56,8 @@ function createService(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function buildGraphKey({ sourceKey = 'k', theme = 'default', focusNode, showChildren = true, elkAvailable = true }: BuildGraphKeyOptions) {
-  return `${sourceKey}:d3:${theme}:none:${focusNode.id}:${showChildren ? 1 : 0}:${focusNode.children.length}:${focusNode.signals.length}:${elkAvailable ? 1 : 0}`;
+function buildGraphKey({ sourceKey = 'k', theme = 'default', focusNode, showChildren = true }: BuildGraphKeyOptions) {
+  return `${sourceKey}:d3:${theme}:none:${focusNode.id}:${showChildren ? 1 : 0}:${focusNode.children.length}:${focusNode.signals.length}`;
 }
 
 test('explorer graph runtime service resets graph runtime state on destroy', () => {
@@ -242,6 +241,11 @@ test('renderComponentVisual builds schematic graph asynchronously and reports lo
   assert.equal(createCalls, 0, 'graph build should be deferred to async task');
   assert.equal(componentVisual.textContent, 'Loading schematic...');
 
+  state.activeTab = 'ioTab';
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(createCalls, 0, 'leaving the tab cancels the deferred layout');
+  state.activeTab = 'componentGraphTab';
+  service.renderComponentVisual({ node: focusNode, model, rerender: () => { rerenderCalls++; } });
   for (let i = 0; i < 8 && !state.components.graph; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

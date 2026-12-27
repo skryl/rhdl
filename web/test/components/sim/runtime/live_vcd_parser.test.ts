@@ -26,3 +26,11 @@ test('LiveVcdParser ingests vector changes and truncates old points', () => {
     { t: 3, v: 3 }
   ]);
 });
+
+test('LiveVcdParser preserves both high address bits from the 32-bit simulator ABI', () => {
+  const parser = new LiveVcdParser();
+  parser.ingest('$var wire 32 ! pc $end\n#0\nb10000000000000000000000000000100 !\n');
+  assert.equal(parser.value('pc'), 0x80000004);
+  parser.ingest('#1\nb11111111111111111111111111111111 !\n');
+  assert.equal(parser.value('pc'), 0xffffffff);
+});

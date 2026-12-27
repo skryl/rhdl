@@ -293,10 +293,10 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
     end
 
     # Game regions where Karateka executes (including IO for soft switch access)
-    GAME_REGIONS = [:rom, :high_ram, :user, :zp_stack, :io].freeze
+    game_regions = [:rom, :high_ram, :user, :zp_stack, :io].freeze
 
     # Cycles to run for each test (enough to verify execution)
-    KARATEKA_TEST_CYCLES = 10_000
+    karateka_test_cycles = 10_000
 
     # Fewer cycles for slower backends
     KARATEKA_SLOW_CYCLES = 2_000
@@ -309,7 +309,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
       }
     end
 
-    shared_examples 'karateka pc progression' do |mode, sim, cycles = KARATEKA_TEST_CYCLES|
+    shared_examples 'karateka pc progression' do |mode, sim, cycles = karateka_test_cycles|
       it "advances PC through game regions with #{mode}/#{sim}" do
         skip 'Karateka resources not available' unless @karateka_available
 
@@ -339,9 +339,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
     end
 
@@ -389,9 +389,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
 
       it 'marks screen dirty on HIRES writes with verilator' do
@@ -438,9 +438,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           "PC should change during execution, but stayed at #{pc_samples.first.to_s(16)}"
 
         # Verify visited game regions
-        game_regions_visited = regions_visited & GAME_REGIONS.to_set
+        game_regions_visited = regions_visited & game_regions.to_set
         expect(game_regions_visited).not_to be_empty,
-          "Should visit game regions #{GAME_REGIONS}, but only visited #{regions_visited.to_a}"
+          "Should visit game regions #{game_regions}, but only visited #{regions_visited.to_a}"
       end
 
       it 'marks screen dirty on HIRES writes with arcilator' do
@@ -456,7 +456,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
       end
     end
 
-    context 'cross-backend comparison', :slow do
+    context 'cross-backend comparison', :slow, timeout: 3600 do
       MIN_TOTAL_CYCLES = 20_000_000
 
       def run_task_sample_interval
@@ -502,48 +502,43 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         }
       end
 
-      # Helper to collect PC and opcode sequences from a backend
-      def collect_sequences(runner, samples: run_task_total_samples, interval: run_task_sample_interval)
-        runner.reset
-        pc_sequence = []
-        page_sequence = []  # PC pages (256-byte granularity)
-        region_sequence = []
-        opcode_sequence = []
+      # Each backend runs the same 20M cycles once. Share only the captured
+      # values between assertions, never mutable simulator state.
+      before(:context) { @captures = {} }
 
-        samples.times do
-          runner.run_steps(interval)
-          pc = runner.cpu_state[:pc]
-          pc_sequence << pc
-          page_sequence << (pc >> 8)  # 256-byte page
-          region_sequence << pc_region(pc)
-          # Read opcode at current PC
-          opcode = runner.read(pc) & 0xFF
-          opcode_sequence << opcode
+      def capture(backend)
+        @captures[backend] ||= begin
+          runner = if %i[jit compile].include?(backend)
+                     described_class.with_karateka(mode: :ir, sim: backend)
+                   else
+                     described_class.with_karateka(mode: backend)
+                   end
+          runner.reset
+          sample_points = (1..run_task_total_samples).map { |i| i * run_task_sample_interval }
+          video_points = (1..run_task_hires_total_samples).map { |i| i * run_task_hires_sample_interval }
+          results = { pcs: [], opcodes: [], color: [], memory: [] }
+          elapsed = 0
+
+          (sample_points | video_points).sort.each do |cycle|
+            runner.run_steps(cycle - elapsed)
+            elapsed = cycle
+            if sample_points.include?(cycle)
+              pc = runner.cpu_state[:pc]
+              results[:pcs] << pc
+              results[:opcodes] << (runner.read(pc) & 0xFF)
+            end
+            next unless video_points.include?(cycle)
+
+            rendered = runner.render_hires_color(chars_wide: 70)
+            results[:color] << Digest::SHA256.hexdigest(rendered)
+            results[:memory] << {
+              text: checksum_memory_range(runner, 0x0400, 0x0400),
+              hires_page1: checksum_memory_range(runner, 0x2000, 0x2000),
+              hires_page2: checksum_memory_range(runner, 0x4000, 0x2000)
+            }
+          end
+          results.each_value(&:freeze).freeze
         end
-
-        {
-          pcs: pc_sequence,
-          pages: page_sequence,
-          regions: region_sequence,
-          opcodes: opcode_sequence,
-          final_pc: pc_sequence.last,
-          unique_pcs: pc_sequence.uniq.length,
-          unique_pages: page_sequence.uniq.length
-        }
-      end
-
-      # Helper to collect rendered HIRES color output signatures from a backend
-      def collect_hires_color_signatures(runner, samples: run_task_hires_total_samples, interval: run_task_hires_sample_interval, chars_wide: 70)
-        runner.reset
-        signatures = []
-
-        samples.times do
-          runner.run_steps(interval)
-          rendered = runner.render_hires_color(chars_wide: chars_wide)
-          signatures << Digest::SHA256.hexdigest(rendered)
-        end
-
-        signatures
       end
 
       def checksum_memory_range(runner, start_addr, length)
@@ -552,23 +547,6 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
           checksum = ((checksum * 33) + (runner.read(start_addr + offset) & 0xFF)) & 0xFFFFFFFF
         end
         checksum
-      end
-
-      # Helper to collect text/hires memory signatures from a backend
-      def collect_video_memory_signatures(runner, samples: run_task_hires_total_samples, interval: run_task_hires_sample_interval)
-        runner.reset
-        signatures = []
-
-        samples.times do
-          runner.run_steps(interval)
-          signatures << {
-            text: checksum_memory_range(runner, 0x0400, 0x0400),
-            hires_page1: checksum_memory_range(runner, 0x2000, 0x2000),
-            hires_page2: checksum_memory_range(runner, 0x4000, 0x2000)
-          }
-        end
-
-        signatures
       end
 
       # Find longest common subsequence length
@@ -602,45 +580,11 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         (lcs.to_f / max_len * 100).round(1)
       end
 
-      # Helper to run all backends and collect sequences
-      def run_all_backends_with_sequences(samples: run_task_total_samples, interval: run_task_sample_interval)
-        results = {}
-        selected = requested_backends
-
-        backends = []
-        backends << [:ir, :jit] if selected[:jit]
-        backends << [:ir, :compile] if selected[:compile]
-
-        backends.each do |mode, sim|
-          begin
-            runner = described_class.with_karateka(mode: mode, sim: sim)
-            results["#{mode}/#{sim}"] = collect_sequences(runner, samples: samples, interval: interval)
-          rescue LoadError, StandardError
-            next
-          end
-        end
-
-        # Add verilator if available
-        if @verilator_available && selected[:verilog]
-          begin
-            runner = described_class.with_karateka(mode: :verilog)
-            results['verilog'] = collect_sequences(runner, samples: samples, interval: interval)
-          rescue LoadError, StandardError
-            # Skip if verilator fails
-          end
-        end
-
-        # Add arcilator if available
-        if @arcilator_available && selected[:circt]
-          begin
-            runner = described_class.with_karateka(mode: :circt)
-            results['circt'] = collect_sequences(runner, samples: samples, interval: interval)
-          rescue LoadError, StandardError
-            # Skip if arcilator fails
-          end
-        end
-
-        results
+      def run_all_backends_with_sequences
+        backends = requested_backends.select { |_, enabled| enabled }.keys
+        backends.delete(:verilog) unless @verilator_available
+        backends.delete(:circt) unless @arcilator_available
+        backends.to_h { |backend| [backend, capture(backend)] }
       end
 
       it 'all backends have identical PC sequences' do
@@ -701,11 +645,8 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         skip 'Compile backend not selected' unless selected[:compile]
         skip 'Verilog backend not selected' unless selected[:verilog]
 
-        compile_runner = described_class.with_karateka(mode: :ir, sim: :compile)
-        verilog_runner = described_class.with_karateka(mode: :verilog)
-
-        compile_signatures = collect_hires_color_signatures(compile_runner)
-        verilog_signatures = collect_hires_color_signatures(verilog_runner)
+        compile_signatures = capture(:compile)[:color]
+        verilog_signatures = capture(:verilog)[:color]
 
         first_diff = compile_signatures.zip(verilog_signatures).find_index { |a, b| a != b }
         expect(first_diff).to be_nil,
@@ -720,11 +661,8 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         skip 'Compile backend not selected' unless selected[:compile]
         skip 'Arcilator backend not selected' unless selected[:circt]
 
-        compile_runner = described_class.with_karateka(mode: :ir, sim: :compile)
-        arcilator_runner = described_class.with_karateka(mode: :circt)
-
-        compile_signatures = collect_hires_color_signatures(compile_runner)
-        arcilator_signatures = collect_hires_color_signatures(arcilator_runner)
+        compile_signatures = capture(:compile)[:color]
+        arcilator_signatures = capture(:circt)[:color]
 
         first_diff = compile_signatures.zip(arcilator_signatures).find_index { |a, b| a != b }
         expect(first_diff).to be_nil,
@@ -739,11 +677,8 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         skip 'Compile backend not selected' unless selected[:compile]
         skip 'Verilog backend not selected' unless selected[:verilog]
 
-        compile_runner = described_class.with_karateka(mode: :ir, sim: :compile)
-        verilog_runner = described_class.with_karateka(mode: :verilog)
-
-        compile_signatures = collect_video_memory_signatures(compile_runner)
-        verilog_signatures = collect_video_memory_signatures(verilog_runner)
+        compile_signatures = capture(:compile)[:memory]
+        verilog_signatures = capture(:verilog)[:memory]
 
         first_diff = compile_signatures.zip(verilog_signatures).find_index { |a, b| a != b }
         diff_message = if first_diff
@@ -763,11 +698,8 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner do
         skip 'Compile backend not selected' unless selected[:compile]
         skip 'Arcilator backend not selected' unless selected[:circt]
 
-        compile_runner = described_class.with_karateka(mode: :ir, sim: :compile)
-        arcilator_runner = described_class.with_karateka(mode: :circt)
-
-        compile_signatures = collect_video_memory_signatures(compile_runner)
-        arcilator_signatures = collect_video_memory_signatures(arcilator_runner)
+        compile_signatures = capture(:compile)[:memory]
+        arcilator_signatures = capture(:circt)[:memory]
 
         first_diff = compile_signatures.zip(arcilator_signatures).find_index { |a, b| a != b }
         diff_message = if first_diff

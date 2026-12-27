@@ -54,6 +54,7 @@ export interface RunnerDomRefs {
 }
 
 export interface SimDomRefs {
+  gameboyPanel?: import('../components/gameboy/ui/panel').GameBoyPanel | null;
   initBtn: DomElement;
   resetBtn: DomElement;
   stepBtn: DomElement;

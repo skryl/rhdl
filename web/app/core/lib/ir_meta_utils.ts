@@ -14,7 +14,17 @@ function asIrObject(value: unknown): IrModel {
 }
 
 export function parseIrMeta(irJson: string): IrMetaModel {
-  const ir = asIrObject(JSON.parse(irJson));
+  const payload = asIrObject(JSON.parse(irJson));
+  let ir = payload;
+  if ('circt_json_version' in payload) {
+    if (payload.circt_json_version !== 1) {
+      throw new Error('Unsupported CIRCT runtime version');
+    }
+    if (!Array.isArray(payload.modules) || !payload.modules[0] || typeof payload.modules[0] !== 'object') {
+      throw new Error('CIRCT runtime has no module');
+    }
+    ir = asIrObject(payload.modules[0]);
+  }
   const widths = new Map<string, number>();
   const signalInfo = new Map<string, IrSignalInfoModel>();
   const names: string[] = [];

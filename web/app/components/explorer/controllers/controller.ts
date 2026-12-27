@@ -4,6 +4,7 @@ import { createExplorerGraphController } from './graph/controller';
 import { resolveComponentRefreshPlan } from './refresh_plan';
 import {
   renderComponentTreeRows,
+  renderInspectorSignals,
   renderComponentInspectorView
 } from '../ui/outline_panel';
 import {
@@ -120,6 +121,16 @@ export function createComponentExplorerController({
     return state.activeTab === 'componentTab' || state.activeTab === 'componentGraphTab';
   }
 
+  function refreshComponentSignals(): void {
+    const plan = resolveComponentRefreshPlan(state.activeTab);
+    if (plan.renderInspector) {
+      const node = modelController.currentSelectedComponentNode();
+      renderInspectorSignals(dom, inspectorController.sampleInspectorSignals(node));
+    } else if (plan.renderGraph) {
+      graphController.refreshGraphSignals();
+    }
+  }
+
   function refreshActiveComponentTab(): void {
     const plan = resolveComponentRefreshPlan(state.activeTab);
     if (plan.renderInspector) {
@@ -182,6 +193,7 @@ export function createComponentExplorerController({
     isComponentTabActive,
     renderComponentViews,
     refreshActiveComponentTab,
+    refreshComponentSignals,
     zoomComponentGraphIn,
     zoomComponentGraphOut,
     resetComponentGraphViewport,

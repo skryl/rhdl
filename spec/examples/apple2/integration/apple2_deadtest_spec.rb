@@ -1,47 +1,47 @@
 # frozen_string_literal: true
 
-require 'fileutils'
-require 'open-uri'
-require_relative '../../../../examples/mos6502/utilities/apple2/harness'
+require 'digest'
+require 'spec_helper'
+require_relative '../../../../examples/mos6502/utilities/runners/netlist_runner'
 
-RSpec.describe 'Apple ][ dead test ROM', skip: 'Requires network access to download ROM' do
-  DEADTEST_URL = 'https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin'
-  FIXTURE_DIR = File.join(__dir__, 'fixtures', 'apple2')
-  FIXTURE_PATH = File.join(FIXTURE_DIR, 'apple2dead.bin')
+RSpec.describe 'Apple ][ dead test ROM on the compiled MOS6502 netlist', timeout: 240 do
+  before(:context) do
+    # CI supplies the v1.0.1 image. Local specs never download a ROM.
+    path = ENV.fetch('RHDL_APPLE2_DEADTEST_ROM') do
+      fixture = File.join(__dir__, 'fixtures', 'apple2', 'apple2dead.bin')
+      skip 'Set RHDL_APPLE2_DEADTEST_ROM to apple2dead.bin v1.0.1' unless File.file?(fixture)
 
-  def load_deadtest_rom
-    FileUtils.mkdir_p(FIXTURE_DIR)
-    unless File.exist?(FIXTURE_PATH)
-      URI.open(DEADTEST_URL) do |remote|
-        File.open(FIXTURE_PATH, 'wb') { |file| file.write(remote.read) }
-      end
+      fixture
     end
-    File.binread(FIXTURE_PATH)
-  end
+    rom = File.binread(path)
+    expect(Digest::SHA256.hexdigest(rom)).to eq('b335049f0362880212e2a618fa688c6dcf950da89ec5dd0438404f7b413055ab')
 
-  def boot_deadtest
-    runner = Apple2Harness::Runner.new
-    runner.load_rom(load_deadtest_rom, base_addr: 0xF800)
+    # Observe one uninterrupted diagnostic boot at the original deadlines.
+    runner = RHDL::Examples::MOS6502::NetlistRunner.new(:compiler)
+    expect(runner.native?).to be(true)
+    runner.load_rom(rom, base_addr: 0xF800)
     runner.reset
-    runner
+    runner.run_steps(50_000)
+    @speaker_toggles = runner.bus.speaker_toggles
+    runner.run_steps(30_000)
+    @text_switch = runner.bus.soft_switch_accessed?(0xC051)
+    @text_mode = runner.bus.video[:text]
+    runner.run_steps(40_000)
+    @text_page_written = runner.bus.text_page_written?
+  ensure
+    runner&.sim&.close
   end
 
   it 'beeps the speaker after reset' do
-    runner = boot_deadtest
-    runner.run_until(max_cycles: 50_000) { runner.bus.speaker_toggles.positive? }
-    expect(runner.bus.speaker_toggles).to be > 0
+    expect(@speaker_toggles).to be > 0
   end
 
   it 'enters text mode via soft switches' do
-    runner = boot_deadtest
-    runner.run_until(max_cycles: 80_000) { runner.bus.soft_switch_accessed?(0xC051) }
-    expect(runner.bus.soft_switch_accessed?(0xC051)).to be(true)
-    expect(runner.bus.video[:text]).to be(true)
+    expect(@text_switch).to be(true)
+    expect(@text_mode).to be(true)
   end
 
   it 'writes to text page memory' do
-    runner = boot_deadtest
-    runner.run_steps(120_000)
-    expect(runner.bus.text_page_written?).to be(true)
+    expect(@text_page_written).to be(true)
   end
 end

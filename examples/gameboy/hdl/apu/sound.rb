@@ -1,252 +1,271 @@
-# Game Boy APU (Audio Processing Unit)
-# Corresponds to: reference/rtl/gbc_snd.vhd
-#
-# The APU contains 4 sound channels:
-# - Channel 1: Square wave with sweep
-# - Channel 2: Square wave
-# - Channel 3: Programmable wave
-# - Channel 4: Noise
-#
-# Audio registers: FF10-FF3F
-# - FF10-FF14: Channel 1 (Sweep/Square)
-# - FF15-FF19: Channel 2 (Square) - FF15 unused
-# - FF1A-FF1E: Channel 3 (Wave)
-# - FF1F-FF23: Channel 4 (Noise) - FF1F unused
-# - FF24: Master volume
-# - FF25: Channel panning
-# - FF26: Sound on/off
-# - FF30-FF3F: Wave pattern RAM
+# frozen_string_literal: true
 
 require_relative '../../../../lib/rhdl'
-require_relative '../../../../lib/rhdl/dsl/behavior'
-require_relative '../../../../lib/rhdl/dsl/sequential'
+require_relative '../../../../lib/rhdl/dsl/memory'
+require_relative 'channel_square'
+require_relative 'channel_wave'
+require_relative 'channel_noise'
+require_relative 'dac'
 
 module RHDL
   module Examples
     module GameBoy
+      # The CPU addresses bytes. Channel 3 reads the upper nibble first.
+      class WaveRam < RHDL::HDL::SequentialComponent
+        include RHDL::DSL::Memory
+
+        input :clk
+        input :write
+        input :address, width: 4
+        input :data, width: 8
+        input :playback_address, width: 4
+        output :read_data, width: 8
+        output :playback_data, width: 8
+
+        # Boot contents as read through FF30..FF3F on the reference board.
+        POWER_ON = [
+          0x84, 0x40, 0x43, 0xaa, 0x2d, 0x78, 0x92, 0x3c,
+          0x60, 0x59, 0x59, 0xb0, 0x34, 0xb8, 0x2e, 0xda
+        ].freeze
+
+        memory :samples, depth: 16, width: 8, initial: POWER_ON do |m|
+          m.write_port clock: :clk, enable: :write, addr: :address, data: :data
+          m.async_read_port addr: :address, output: :read_data
+          m.async_read_port addr: :playback_address, output: :playback_data
+        end
+      end
+
+      # Sound uses offsets from FF10. CE is 8,388,608 Hz in both CPU modes.
       class Sound < RHDL::HDL::SequentialComponent
-    include RHDL::DSL::Behavior
-    include RHDL::DSL::Sequential
+        include RHDL::DSL::Behavior
+        include RHDL::DSL::Sequential
 
-    input :clk
-    input :ce              # 8MHz clock enable (for GBC double speed)
-    input :reset
+        input :clk
+        input :ce
+        input :reset
+        input :is_gbc
+        input :remove_pops
+        input :s1_read
+        input :s1_write
+        input :s1_addr, width: 7
+        input :s1_writedata, width: 8
+        output :s1_readdata, width: 8
+        output :snd_left, width: 16
+        output :snd_right, width: 16
 
-    input :is_gbc          # Game Boy Color mode
-    input :remove_pops     # Anti-pop filter enable
+        # Register offset and bits that always read high.
+        REGISTERS = {
+          nr10: [0x00, 0x80], nr11: [0x01, 0x3f], nr12: [0x02, 0x00],
+          nr13: [0x03, 0xff], nr14: [0x04, 0xbf],
+          nr21: [0x06, 0x3f], nr22: [0x07, 0x00], nr23: [0x08, 0xff], nr24: [0x09, 0xbf],
+          nr30: [0x0a, 0x7f], nr31: [0x0b, 0xff], nr32: [0x0c, 0x9f],
+          nr33: [0x0d, 0xff], nr34: [0x0e, 0xbf],
+          nr41: [0x10, 0xff], nr42: [0x11, 0x00], nr43: [0x12, 0x00], nr44: [0x13, 0xbf],
+          nr50: [0x14, 0x00], nr51: [0x15, 0x00]
+        }.freeze
+        CHANNELS = { 1 => :channel1, 2 => :channel2, 3 => :channel3, 4 => :channel4 }.freeze
 
-    # CPU interface
-    input :s1_read
-    input :s1_write
-    input :s1_addr, width: 7     # Address (00-3F maps to FF10-FF3F)
-    output :s1_readdata, width: 8
-    input :s1_writedata, width: 8
+        REGISTERS.each_key { |name| wire name, width: 8 }
+        wire :powered
+        wire :write_held
+        wire :write_pulse
+        wire :channel_reset
+        wire :phase
+        wire :divider, width: 13
+        wire :tick_2mhz
+        wire :tick_1mhz
+        wire :frame_pending
+        wire :frame_tick
+        wire :frame_seq, width: 3
+        wire :wave_write
+        wire :wave_address, width: 4
+        wire :wave_position, width: 5
+        wire :playback_address, width: 4
+        wire :wave_byte, width: 8
+        wire :wave_read, width: 8
+        wire :wave_sample, width: 4
+        wire :no_sweep, width: 8
 
-    # Audio output (16-bit signed stereo)
-    output :snd_left, width: 16
-    output :snd_right, width: 16
+        instance :channel1, ChannelSquare, has_sweep: true
+        instance :channel2, ChannelSquare, has_sweep: false
+        instance :channel3, ChannelWave
+        instance :channel4, ChannelNoise
+        instance :wave_ram, WaveRam
 
-    # Internal registers
-    # NR10-NR14 (Channel 1 - Sweep/Square)
-    wire :nr10, width: 8   # Sweep
-    wire :nr11, width: 8   # Length/Duty
-    wire :nr12, width: 8   # Envelope
-    wire :nr13, width: 8   # Frequency low
-    wire :nr14, width: 8   # Frequency high / Control
+        CHANNELS.each do |i, unit|
+          dac = :"dac#{i}"
+          instance dac, AudioDac
+          wire :"dac_on#{i}"
+          wire :"analog#{i}", width: 9
+          wire :"ch#{i}_out", width: 4
+          wire :"ch#{i}_on"
+          wire :"delay#{i}", width: 3
+          wire :"start#{i}"
+          wire :"length_load#{i}"
+          wire :"extra#{i}"
 
-    # NR21-NR24 (Channel 2 - Square)
-    wire :nr21, width: 8   # Length/Duty
-    wire :nr22, width: 8   # Envelope
-    wire :nr23, width: 8   # Frequency low
-    wire :nr24, width: 8   # Frequency high / Control
+          port :clk => [[unit, :clk], [dac, :clk]]
+          port :ce => [[unit, :ce], [dac, :ce]]
+          port :channel_reset => [unit, :reset]
+          port :frame_seq => [unit, :frame_seq]
+          port :frame_tick => [unit, :frame_tick]
+          port :s1_writedata => [unit, :write_data]
+          port :"start#{i}" => [unit, :trigger]
+          port :"length_load#{i}" => [unit, :length_load]
+          port :"extra#{i}" => [unit, :length_extra]
+          port (i == 3 ? :tick_2mhz : :tick_1mhz) => [unit, :timer_tick]
+          port [unit, :output] => :"ch#{i}_out"
+          port [unit, :enabled] => :"ch#{i}_on"
+          port :reset => [dac, :reset]
+          port :remove_pops => [dac, :remove_pops]
+          port :"dac_on#{i}" => [dac, :active]
+          port :"ch#{i}_out" => [dac, :sample]
+          port [dac, :level] => :"analog#{i}"
 
-    # NR30-NR34 (Channel 3 - Wave)
-    wire :nr30, width: 8   # DAC enable
-    wire :nr31, width: 8   # Length
-    wire :nr32, width: 8   # Volume
-    wire :nr33, width: 8   # Frequency low
-    wire :nr34, width: 8   # Frequency high / Control
+          unless i == 3
+            wire :"envelope_write#{i}"
+            port :"envelope_write#{i}" => [unit, :envelope_write]
+            port :"nr#{i}2" => [unit, :envelope]
+          end
 
-    # NR41-NR44 (Channel 4 - Noise)
-    wire :nr41, width: 8   # Length
-    wire :nr42, width: 8   # Envelope
-    wire :nr43, width: 8   # Polynomial counter
-    wire :nr44, width: 8   # Control
+          if i <= 2
+            wire :"busy#{i}"
+            wire :"pitch_write#{i}"
+            port :"nr#{i}1" => [unit, :length_duty]
+            port :"busy#{i}" => [unit, :trigger_busy]
+            port :"pitch_write#{i}" => [unit, :frequency_write]
+          else
+            port :"nr#{i}1" => [unit, :length_reg]
+          end
+          if i <= 3
+            port :"nr#{i}3" => [unit, :freq_lo]
+            port :"nr#{i}4" => [unit, :freq_hi]
+          end
+        end
 
-    # NR50-NR52 (Master control)
-    wire :nr50, width: 8   # Master volume
-    wire :nr51, width: 8   # Channel panning
-    wire :nr52, width: 8   # Sound on/off
+        port :nr10 => [:channel1, :sweep_reg]
+        port :no_sweep => [:channel2, :sweep_reg]
+        port :nr30 => [:channel3, :dac_enable]
+        port :nr32 => [:channel3, :volume_reg]
+        port :nr43 => [:channel4, :poly_reg]
+        port :nr44 => [:channel4, :control]
 
-    # Channel outputs (4-bit each)
-    wire :ch1_out, width: 4
-    wire :ch2_out, width: 4
-    wire :ch3_out, width: 4
-    wire :ch4_out, width: 4
+        port :clk => [:wave_ram, :clk]
+        port :wave_write => [:wave_ram, :write]
+        port :wave_address => [:wave_ram, :address]
+        port :s1_writedata => [:wave_ram, :data]
+        port :playback_address => [:wave_ram, :playback_address]
+        port [:wave_ram, :read_data] => :wave_read
+        port [:wave_ram, :playback_data] => :wave_byte
+        port [:channel3, :wave_ram_addr] => :wave_position
+        port :wave_sample => [:channel3, :wave_ram_data]
 
-    # Frame sequencer (512Hz)
-    wire :frame_seq, width: 3
-    wire :frame_seq_clk
+        behavior do
+          channel_reset <= reset | ~powered
+          write_pulse <= ce & s1_write & ~write_held
+          tick_2mhz <= phase & divider[0]
+          tick_1mhz <= phase & (divider[1..0] == lit(3, width: 2))
+          no_sweep <= lit(0, width: 8)
+          CHANNELS.each_key do |i|
+            length_offset = REGISTERS.fetch(:"nr#{i}1").first
+            send(:"length_load#{i}") <= (write_pulse & (s1_addr == lit(length_offset, width: 7)))
+            if i == 3
+              dac_on3 <= powered & nr30[7]
+            else
+              env = send(:"nr#{i}2")
+              send(:"dac_on#{i}") <= (powered & (env[7..3] != lit(0, width: 5)))
+              send(:"envelope_write#{i}") <= (write_pulse & (s1_addr == lit(length_offset + 1, width: 7)))
+            end
+            next unless i <= 2
 
-    # Channel enable flags
-    wire :ch1_on
-    wire :ch2_on
-    wire :ch3_on
-    wire :ch4_on
+            send(:"busy#{i}") <= (send(:"delay#{i}") != lit(0, width: 3))
+            frequency_address = (s1_addr == lit(length_offset + 2, width: 7)) |
+                                (s1_addr == lit(length_offset + 3, width: 7))
+            send(:"pitch_write#{i}") <= (write_pulse & frequency_address)
+          end
 
-    # Sub-component instances
-    instance :channel1, ChannelSquare, has_sweep: true
-    instance :channel2, ChannelSquare, has_sweep: false
-    instance :channel3, ChannelWave
-    instance :channel4, ChannelNoise
+          wave_region = s1_addr[6..4] == lit(2, width: 3)
+          wave_write <= write_pulse & wave_region
+          playback_address <= wave_position[4..1]
+          wave_address <= mux(ch3_on, wave_position[4..1], s1_addr[3..0])
+          wave_sample <= mux(wave_position[0], wave_byte[3..0], wave_byte[7..4])
 
-    # Clock distribution
-    port :clk => [[:channel1, :clk], [:channel2, :clk], [:channel3, :clk], [:channel4, :clk]]
-    port :ce => [[:channel1, :ce], [:channel2, :ce], [:channel3, :ce], [:channel4, :ce]]
+          data = REGISTERS.to_h do |name, (offset, mask)|
+            [offset, send(name) | lit(mask, width: 8)]
+          end
+          data[0x16] = cat(powered, lit(7, width: 3), ch4_on, ch3_on, ch2_on, ch1_on)
+          data[0x66] = mux(is_gbc, cat(ch2_out, ch1_out), lit(0xff, width: 8))
+          data[0x67] = mux(is_gbc, cat(ch4_out, ch3_out), lit(0xff, width: 8))
+          s1_readdata <= mux(wave_region, wave_read, case_select(s1_addr, data, default: lit(0xff, width: 8)))
 
-    # Frame sequencer to channels
-    port :frame_seq => [[:channel1, :frame_seq], [:channel2, :frame_seq],
-                        [:channel3, :frame_seq], [:channel4, :frame_seq]]
+          # Extend the four signed nine-bit DAC values before adding them.
+          levels = [analog1, analog2, analog3, analog4].map do |level|
+            cat(mux(level[8], lit(0x7f, width: 7), lit(0, width: 7)), level)
+          end
+          { snd_right: 0, snd_left: 4 }.each do |output, offset|
+            mixed = levels.each_with_index.map do |level, channel|
+              mux(nr51[offset + channel], level, lit(0, width: 16))
+            end.reduce(:+)
+            gain = cat(lit(0, width: 1), nr50[offset + 2..offset]) + lit(1, width: 4)
+            volume = mixed * gain
+            send(output) <= mux(remove_pops, volume << lit(1, width: 1), volume)
+          end
+        end
 
-    # Channel outputs
-    port [:channel1, :output] => :ch1_out
-    port [:channel2, :output] => :ch2_out
-    port [:channel3, :output] => :ch3_out
-    port [:channel4, :output] => :ch4_out
+        RESET = REGISTERS.transform_values { 0 }.merge(
+          powered: 0, write_held: 0, phase: 0, divider: 0,
+          frame_seq: 0, frame_tick: 0, frame_pending: 0
+        ).merge(CHANNELS.keys.flat_map { |i| [:"delay#{i}", :"start#{i}", :"extra#{i}"] }.to_h { |name| [name, 0] }).freeze
 
-    # Channel status
-    port [:channel1, :enabled] => :ch1_on
-    port [:channel2, :enabled] => :ch2_on
-    port [:channel3, :enabled] => :ch3_on
-    port [:channel4, :enabled] => :ch4_on
+        sequential clock: :clk, reset: :reset, reset_values: RESET do
+          zero = lit(0, width: 1)
+          off = write_pulse & (s1_addr == lit(0x16, width: 7)) & ~s1_writedata[7]
+          write_held <= mux(ce, s1_write, write_held)
+          powered <= mux(write_pulse & (s1_addr == lit(0x16, width: 7)), s1_writedata[7], powered)
 
-    behavior do
-      # Sound master on/off
-      sound_on = nr52[7]
+          REGISTERS.each do |name, (offset, _)|
+            register = send(name)
+            update = write_pulse & powered & (s1_addr == lit(offset, width: 7))
+            register <= mux(off, lit(0, width: 8), mux(update, s1_writedata, register))
+          end
 
-      # Calculate left/right mix
-      # Each channel can be routed to L/R independently via NR51
-      left_ch1 = mux(nr51[4] & ch1_on, ch1_out, lit(0, width: 4))
-      left_ch2 = mux(nr51[5] & ch2_on, ch2_out, lit(0, width: 4))
-      left_ch3 = mux(nr51[6] & ch3_on, ch3_out, lit(0, width: 4))
-      left_ch4 = mux(nr51[7] & ch4_on, ch4_out, lit(0, width: 4))
+          # Divide the double-rate enable to 4 MHz. Carry from the 13-bit
+          # counter is latched before dispatching the frame sequencer step.
+          phase <= mux(ce, ~phase, phase)
+          base = ce & phase
+          overflow = phase & (divider == lit(0x1fff, width: 13))
+          next_divider = mux(base, divider + lit(1, width: 13), divider)
+          divider <= mux(powered, next_divider, lit(0, width: 13))
+          frame_pending <= powered & mux(ce, overflow, frame_pending)
+          frame_tick <= powered & mux(ce, frame_pending, frame_tick)
+          step = mux(ce & frame_tick, frame_seq + lit(1, width: 3), frame_seq)
+          frame_seq <= mux(powered, step, lit(0, width: 3))
 
-      right_ch1 = mux(nr51[0] & ch1_on, ch1_out, lit(0, width: 4))
-      right_ch2 = mux(nr51[1] & ch2_on, ch2_out, lit(0, width: 4))
-      right_ch3 = mux(nr51[2] & ch3_on, ch3_out, lit(0, width: 4))
-      right_ch4 = mux(nr51[3] & ch4_on, ch4_out, lit(0, width: 4))
-
-      # Mix channels (simple sum, could overflow - reference uses DAC model)
-      left_mix = cat(lit(0, width: 2), left_ch1) + cat(lit(0, width: 2), left_ch2) +
-                 cat(lit(0, width: 2), left_ch3) + cat(lit(0, width: 2), left_ch4)
-      right_mix = cat(lit(0, width: 2), right_ch1) + cat(lit(0, width: 2), right_ch2) +
-                  cat(lit(0, width: 2), right_ch3) + cat(lit(0, width: 2), right_ch4)
-
-      # Apply master volume (NR50 bits 6-4 left, 2-0 right)
-      left_vol = nr50[6..4] + lit(1, width: 4)
-      right_vol = nr50[2..0] + lit(1, width: 4)
-
-      # Scale to 16-bit output
-      snd_left <= mux(sound_on,
-                      cat(left_mix, lit(0, width: 10)) * cat(lit(0, width: 12), left_vol),
-                      lit(0, width: 16))
-      snd_right <= mux(sound_on,
-                       cat(right_mix, lit(0, width: 10)) * cat(lit(0, width: 12), right_vol),
-                       lit(0, width: 16))
-
-      # CPU read data
-      s1_readdata <= case_select(s1_addr, {
-        0x00 => nr10 | lit(0x80, width: 8),
-        0x01 => nr11 | lit(0x3F, width: 8),
-        0x02 => nr12,
-        0x03 => lit(0xFF, width: 8),  # NR13 write-only
-        0x04 => nr14 | lit(0xBF, width: 8),
-        0x05 => lit(0xFF, width: 8),  # Unused
-        0x06 => nr21 | lit(0x3F, width: 8),
-        0x07 => nr22,
-        0x08 => lit(0xFF, width: 8),  # NR23 write-only
-        0x09 => nr24 | lit(0xBF, width: 8),
-        0x0A => nr30 | lit(0x7F, width: 8),
-        0x0B => lit(0xFF, width: 8),  # NR31 write-only
-        0x0C => nr32 | lit(0x9F, width: 8),
-        0x0D => lit(0xFF, width: 8),  # NR33 write-only
-        0x0E => nr34 | lit(0xBF, width: 8),
-        0x0F => lit(0xFF, width: 8),  # Unused
-        0x10 => lit(0xFF, width: 8),  # NR41 write-only
-        0x11 => nr42,
-        0x12 => nr43,
-        0x13 => nr44 | lit(0xBF, width: 8),
-        0x14 => nr50,
-        0x15 => nr51,
-        0x16 => cat(nr52[7], lit(0b0111, width: 4), ch4_on, ch3_on, ch2_on, ch1_on)
-      }, default: lit(0xFF, width: 8))
-    end
-
-    sequential clock: :clk, reset: :reset, reset_values: {
-      nr10: 0x80, nr11: 0x3F, nr12: 0x00, nr13: 0x00, nr14: 0xBF,
-      nr21: 0x3F, nr22: 0x00, nr23: 0x00, nr24: 0xBF,
-      nr30: 0x7F, nr31: 0xFF, nr32: 0x9F, nr33: 0x00, nr34: 0xBF,
-      nr41: 0xFF, nr42: 0x00, nr43: 0x00, nr44: 0xBF,
-      nr50: 0x77, nr51: 0xF3, nr52: 0xF1,
-      frame_seq: 0
-    } do
-      # Frame sequencer (512Hz from 4MHz / 8192)
-      # Steps through 0-7, triggering various events:
-      # 0: Length
-      # 2: Length, Sweep
-      # 4: Length
-      # 6: Length, Sweep
-      # 7: Envelope
-
-      # Register writes
-      nr10 <= mux(ce & s1_write & (s1_addr == lit(0x00, width: 7)) & nr52[7],
-                  s1_writedata, nr10)
-      nr11 <= mux(ce & s1_write & (s1_addr == lit(0x01, width: 7)) & nr52[7],
-                  s1_writedata, nr11)
-      nr12 <= mux(ce & s1_write & (s1_addr == lit(0x02, width: 7)) & nr52[7],
-                  s1_writedata, nr12)
-      nr13 <= mux(ce & s1_write & (s1_addr == lit(0x03, width: 7)) & nr52[7],
-                  s1_writedata, nr13)
-      nr14 <= mux(ce & s1_write & (s1_addr == lit(0x04, width: 7)) & nr52[7],
-                  s1_writedata, nr14)
-
-      nr21 <= mux(ce & s1_write & (s1_addr == lit(0x06, width: 7)) & nr52[7],
-                  s1_writedata, nr21)
-      nr22 <= mux(ce & s1_write & (s1_addr == lit(0x07, width: 7)) & nr52[7],
-                  s1_writedata, nr22)
-      nr23 <= mux(ce & s1_write & (s1_addr == lit(0x08, width: 7)) & nr52[7],
-                  s1_writedata, nr23)
-      nr24 <= mux(ce & s1_write & (s1_addr == lit(0x09, width: 7)) & nr52[7],
-                  s1_writedata, nr24)
-
-      nr30 <= mux(ce & s1_write & (s1_addr == lit(0x0A, width: 7)) & nr52[7],
-                  s1_writedata, nr30)
-      nr31 <= mux(ce & s1_write & (s1_addr == lit(0x0B, width: 7)) & nr52[7],
-                  s1_writedata, nr31)
-      nr32 <= mux(ce & s1_write & (s1_addr == lit(0x0C, width: 7)) & nr52[7],
-                  s1_writedata, nr32)
-      nr33 <= mux(ce & s1_write & (s1_addr == lit(0x0D, width: 7)) & nr52[7],
-                  s1_writedata, nr33)
-      nr34 <= mux(ce & s1_write & (s1_addr == lit(0x0E, width: 7)) & nr52[7],
-                  s1_writedata, nr34)
-
-      nr41 <= mux(ce & s1_write & (s1_addr == lit(0x10, width: 7)) & nr52[7],
-                  s1_writedata, nr41)
-      nr42 <= mux(ce & s1_write & (s1_addr == lit(0x11, width: 7)) & nr52[7],
-                  s1_writedata, nr42)
-      nr43 <= mux(ce & s1_write & (s1_addr == lit(0x12, width: 7)) & nr52[7],
-                  s1_writedata, nr43)
-      nr44 <= mux(ce & s1_write & (s1_addr == lit(0x13, width: 7)) & nr52[7],
-                  s1_writedata, nr44)
-
-      nr50 <= mux(ce & s1_write & (s1_addr == lit(0x14, width: 7)) & nr52[7],
-                  s1_writedata, nr50)
-      nr51 <= mux(ce & s1_write & (s1_addr == lit(0x15, width: 7)) & nr52[7],
-                  s1_writedata, nr51)
-      nr52 <= mux(ce & s1_write & (s1_addr == lit(0x16, width: 7)),
-                  cat(s1_writedata[7], lit(0, width: 7)),  # Only bit 7 writable
-                  nr52)
-    end
+          # A trigger stays asserted for its countdown, drops on the
+          # following 2 MHz tick, then starts the channel on the next CE.
+          CHANNELS.each_key do |i|
+            control = :"nr#{i}4"
+            command = write_pulse & (s1_addr == lit(REGISTERS.fetch(control).first, width: 7))
+            delay = send(:"delay#{i}")
+            active = send(:"ch#{i}_on")
+            short = lit(3, width: 3)
+            long = lit(5, width: 3)
+            initial = case i
+                      when 3 then short
+                      when 4 then mux(active, long, short)
+                      else mux(active, short, long)
+                      end
+            count = mux(tick_2mhz & (delay != lit(0, width: 3)), delay - lit(1, width: 3), delay)
+            next_count = mux(command, mux(s1_writedata[7], initial, lit(0, width: 3)), count)
+            delay <= mux(powered, mux(ce, next_count, delay), lit(0, width: 3))
+            start = send(:"start#{i}")
+            strobe = tick_2mhz & (delay == lit(1, width: 3)) & ~command
+            start <= powered & mux(ce, strobe, start)
+            extra = send(:"extra#{i}")
+            edge = command & s1_writedata[6] & ~send(control)[6] & frame_seq[0]
+            extra <= mux(powered, mux(ce, edge, extra), zero)
+          end
+        end
       end
     end
   end

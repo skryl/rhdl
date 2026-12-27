@@ -96,7 +96,7 @@ export function createSimStatusRuntimeService({
     const backendDef = getBackendDef(state.backend);
     if (!runtime.sim) {
       return {
-        simStatus: 'Simulator not initialized',
+        simStatus: runtime.workerError || 'Simulator not initialized',
         traceStatus: 'Trace disabled',
         backendStatus: `Backend: ${backendDef.id}`,
         runnerStatus: 'Runner not initialized',
@@ -121,9 +121,12 @@ export function createSimStatusRuntimeService({
       ` ${state.running ? '| RUNNING' : '| PAUSED'}`;
     const traceStatus =
       `Trace ${runtime.sim.trace_enabled() ? 'enabled' : 'disabled'}` +
-      ` | changes ${runtime.sim.trace_change_count()}`;
+      ` | changes ${runtime.sim.trace_change_count()}` +
+      (runtime.sim.features.sampledPins ? ' | pins sampled per batch' : '');
 
     const notes = [];
+    if (runtime.workerFallback || runtime.gameboy?.usingFallback) notes.push('main thread fallback');
+    else if (runtime.sim.advance || runtime.gameboy?.canDebug) notes.push('worker');
     if (!runtime.sim.features.hasSignalIndex) {
       notes.push('name-mode');
     }

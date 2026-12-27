@@ -6,22 +6,26 @@
 require_relative '../apple2/harness'
 require_relative 'isa_runner'
 require_relative 'ruby_runner'
+require 'rhdl/sim/native/headless_trace'
+require_relative '../../../common/runner_input'
 
 module RHDL
   module Examples
     module MOS6502
       class HeadlessRunner
+        include RHDL::Sim::Native::HeadlessTrace
         attr_reader :runner, :mode, :sim_backend
 
         # @param mode [Symbol] :isa, :ruby, :ir, :netlist, :verilog
         # @param sim [Symbol, nil]
         #   :isa    -> :native or :ruby
         #   :ruby   -> :ruby
-        #   :ir     -> :interpret, :jit, :compile
+        #   :ir, :netlist -> :interpret, :jit, :compile
         #   :verilog -> ignored (nil)
-        def initialize(mode: :isa, sim: nil)
+        def initialize(mode: :isa, sim: nil, threads: 1)
           @mode = mode
           @sim_backend = sim || default_backend(mode)
+          @threads = RHDL::Codegen::Verilog::VerilogSimulator.normalize_threads(threads)
 
           @runner = case mode
                     when :isa
@@ -33,10 +37,11 @@ module RHDL
                       require_relative 'ir_runner'
                       RHDL::Examples::MOS6502::IrRunner.new(normalize_ir_backend(@sim_backend))
                     when :netlist
-                      raise "Netlist mode not yet implemented for MOS6502"
+                      require_relative 'netlist_runner'
+                      NetlistRunner.new(@sim_backend)
                     when :verilog
                       require_relative 'verilator_runner'
-                      RHDL::Examples::MOS6502::VerilogRunner.new
+                      RHDL::Examples::MOS6502::VerilogRunner.new(threads: @threads)
                     else
                       raise "Unknown mode: #{mode}. Valid modes: isa, ruby, ir, netlist, verilog"
                     end
@@ -44,13 +49,13 @@ module RHDL
 
         # Load ROM into memory
         def load_rom(path_or_bytes, base_addr: 0xF800)
-          bytes = path_or_bytes.is_a?(String) && File.exist?(path_or_bytes) ? File.binread(path_or_bytes) : path_or_bytes
+          bytes = RunnerInput.bytes(path_or_bytes)
           @runner.load_rom(bytes, base_addr: base_addr)
         end
 
         # Load program into RAM
         def load_program(path_or_bytes, base_addr: 0x0800)
-          bytes = path_or_bytes.is_a?(String) && File.exist?(path_or_bytes) ? File.binread(path_or_bytes) : path_or_bytes
+          bytes = RunnerInput.bytes(path_or_bytes)
           @runner.load_ram(bytes, base_addr: base_addr)
         end
 

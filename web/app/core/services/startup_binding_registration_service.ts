@@ -175,6 +175,7 @@ export function createStartupBindingRegistrationService({
     registerUiBinding(
       toTeardown(bindCoreBindingsFn({
         dom: resolvedDom,
+        runtime: resolvedRuntime,
         state: resolvedState,
         shell: {
           setSidebarCollapsed: shell.setSidebarCollapsed,

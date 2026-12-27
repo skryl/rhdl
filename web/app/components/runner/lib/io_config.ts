@@ -140,7 +140,8 @@ function legacyApple2IoConfig(preset: Unsafe = {}) {
     },
     rom: {
       path: asString(preset.romPath, null as Unsafe),
-      offset: 0xD000,
+      // runner_load_rom addresses the ROM itself, mapped at $D000 by the Apple II.
+      offset: 0,
       isRom: true
     },
     pcSignalCandidates: ['pc_debug', 'cpu__debug_pc', 'reg_pc'],

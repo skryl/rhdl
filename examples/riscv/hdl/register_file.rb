@@ -16,6 +16,8 @@ module RHDL
     include RHDL::DSL::Sequential
     include RHDL::DSL::Memory
 
+    parameter :forwarding, default: false
+
     input :clk
     input :rst
 
@@ -57,22 +59,17 @@ module RHDL
       rs3_raw = local(:rs3_raw, mem_read_expr(:regs, rs3_addr, width: 32), width: 32)
       debug_raw = local(:debug_raw, mem_read_expr(:regs, debug_raddr, width: 32), width: 32)
 
-      fwd_rs1 = local(:fwd_rs1,
-                      forwarding_en & rd_we & rd_nonzero & (rs1_addr == rd_addr),
-                      width: 1)
-      fwd_rs2 = local(:fwd_rs2,
-                      forwarding_en & rd_we & rd_nonzero & (rs2_addr == rd_addr),
-                      width: 1)
-      fwd_rs3 = local(:fwd_rs3,
-                      forwarding_en & rd_we & rd_nonzero & (rs3_addr == rd_addr),
-                      width: 1)
-
-      rs1_data <= mux(rs1_addr == lit(0, width: 5), lit(0, width: 32),
-                      mux(fwd_rs1, rd_data, rs1_raw))
-      rs2_data <= mux(rs2_addr == lit(0, width: 5), lit(0, width: 32),
-                      mux(fwd_rs2, rd_data, rs2_raw))
-      rs3_data <= mux(rs3_addr == lit(0, width: 5), lit(0, width: 32),
-                      mux(fwd_rs3, rd_data, rs3_raw))
+      # The single-cycle core feeds ALU results back into this write port.
+      # Instantiate a bypass only in the pipelined core, where it is acyclic.
+      if param(:forwarding)
+        bypass = local(:bypass, forwarding_en & rd_we & rd_nonzero, width: 1)
+        rs1_raw = mux(bypass & (rs1_addr == rd_addr), rd_data, rs1_raw)
+        rs2_raw = mux(bypass & (rs2_addr == rd_addr), rd_data, rs2_raw)
+        rs3_raw = mux(bypass & (rs3_addr == rd_addr), rd_data, rs3_raw)
+      end
+      rs1_data <= mux(rs1_addr == lit(0, width: 5), lit(0, width: 32), rs1_raw)
+      rs2_data <= mux(rs2_addr == lit(0, width: 5), lit(0, width: 32), rs2_raw)
+      rs3_data <= mux(rs3_addr == lit(0, width: 5), lit(0, width: 32), rs3_raw)
       debug_rdata <= mux(debug_raddr == lit(0, width: 5), lit(0, width: 32), debug_raw)
 
       debug_x1 <= mem_read_expr(:regs, lit(1, width: 5), width: 32)
@@ -82,7 +79,7 @@ module RHDL
     end
 
     def initialize(name = nil, forwarding: false)
-      super(name)
+      super(name, forwarding: forwarding)
       # Internal register storage
       @regs = Array.new(32, 0)
       @regs[0] = 0  # x0 always 0

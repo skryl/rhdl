@@ -123,11 +123,11 @@ export function createApple2DumpWorkflowService({
     return { dumpStart, dumpLength, dumpReadMapped };
   }
 
-  function readDumpWindowBytes() {
+  async function readDumpWindowBytes() {
     const { dumpStart, dumpLength, dumpReadMapped } = dumpWindowConfig();
     if (typeof runtime.sim.memory_read === 'function') {
       return {
-        bytes: runtime.sim.memory_read(dumpStart, dumpLength, { mapped: dumpReadMapped }),
+        bytes: await runtime.sim.memory_read(dumpStart, dumpLength, { mapped: dumpReadMapped }),
         dumpStart
       };
     }
@@ -139,7 +139,9 @@ export function createApple2DumpWorkflowService({
       return false;
     }
 
-    const { bytes, dumpStart } = readDumpWindowBytes();
+    const target = runtime.sim;
+    const { bytes, dumpStart } = await readDumpWindowBytes();
+    if (target !== runtime.sim) return false;
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
       setMemoryDumpStatus('Save failed: RAM read returned no data.');
       return false;
@@ -182,7 +184,9 @@ export function createApple2DumpWorkflowService({
       return false;
     }
 
-    const { bytes, dumpStart } = readDumpWindowBytes();
+    const target = runtime.sim;
+    const { bytes, dumpStart } = await readDumpWindowBytes();
+    if (target !== runtime.sim) return false;
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
       setMemoryDumpStatus('Snapshot failed: RAM read returned no data.');
       return false;
@@ -230,7 +234,8 @@ export function createApple2DumpWorkflowService({
     return parts[parts.length - 1] || token;
   }
 
-  async function loadApple2Snapshot(snapshot: ParsedApple2Snapshot) {
+  async function loadApple2Snapshot(snapshot: ParsedApple2Snapshot, description = 'Snapshot') {
+    const target = runtime.sim;
     if (!snapshot) {
       return false;
     }
@@ -243,6 +248,7 @@ export function createApple2DumpWorkflowService({
     let resetAfterLoad = false;
     if (snapshot.startPc != null) {
       pcStatus = (await romResetService.applySnapshotStartPc(snapshot.startPc)) as PcStatus;
+      if (target !== runtime.sim) return false;
       resetAfterLoad = !!pcStatus.applied;
       if (pcStatus?.pc != null) {
         setMemoryResetVectorInput(pcStatus.pc);
@@ -256,8 +262,9 @@ export function createApple2DumpWorkflowService({
       resetAfterLoad
     });
 
+    if (target !== runtime.sim) return false;
     if (loaded && pcStatus && !pcStatus.applied) {
-      const warn = `Snapshot requested PC=$${hexWord(pcStatus.pc)} but could not apply it (${pcStatus.reason}).`;
+      const warn = `${description} requested PC=$${hexWord(pcStatus.pc)} but could not apply it (${pcStatus.reason}).`;
       log(warn);
       if (dom.memoryDumpStatus) {
         dom.memoryDumpStatus.textContent = `${dom.memoryDumpStatus.textContent} ${warn}`;
@@ -267,6 +274,7 @@ export function createApple2DumpWorkflowService({
   }
 
   async function loadApple2DumpOrSnapshotFile(file: FileLike, offsetRaw: unknown) {
+    const target = runtime.sim;
     if (!file) {
       setMemoryDumpStatus('Select a dump/snapshot file first.');
       return false;
@@ -278,6 +286,7 @@ export function createApple2DumpWorkflowService({
         return false;
       }
       const snapshot = parseApple2SnapshotText(await file.text());
+      if (target !== runtime.sim) return false;
       if (!snapshot) {
         setMemoryDumpStatus(`Invalid snapshot file: ${file.name}`);
         return false;
@@ -290,10 +299,12 @@ export function createApple2DumpWorkflowService({
       return false;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: file.name });
+    if (target !== runtime.sim) return false;
+    return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: file.name, rawProgram: /\.bin$/i.test(file.name) });
   }
 
   async function loadApple2DumpOrSnapshotAssetPath(assetPath: string, offsetRaw: unknown) {
+    const target = runtime.sim;
     const pathToken = String(assetPath || '').trim();
     if (!pathToken) {
       setMemoryDumpStatus('Select an asset path first.');
@@ -302,6 +313,7 @@ export function createApple2DumpWorkflowService({
 
     try {
       const response = await fetchImpl(pathToken);
+      if (target !== runtime.sim) return false;
       if (!response?.ok) {
         const status = response ? response.status : 'n/a';
         throw new Error(`asset fetch failed (${status})`);
@@ -313,6 +325,7 @@ export function createApple2DumpWorkflowService({
           return false;
         }
         const snapshot = parseApple2SnapshotText(await response.text());
+        if (target !== runtime.sim) return false;
         if (!snapshot) {
           setMemoryDumpStatus(`Invalid snapshot asset: ${pathToken}`);
           return false;
@@ -324,8 +337,10 @@ export function createApple2DumpWorkflowService({
         throw new Error('asset response missing arrayBuffer()');
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: basenameFromPath(pathToken) });
+      if (target !== runtime.sim) return false;
+      return loadApple2MemoryDumpBytes(bytes, offsetRaw, { label: basenameFromPath(pathToken), rawProgram: /\.bin$/i.test(pathToken) });
     } catch (err: unknown) {
+      if (target !== runtime.sim) return false;
       const msg = `Asset load failed (${pathToken}): ${formatError(err)}`;
       setMemoryDumpStatus(msg);
       log(msg);
@@ -345,35 +360,7 @@ export function createApple2DumpWorkflowService({
       return false;
     }
 
-    if (dom.memoryDumpOffset) {
-      dom.memoryDumpOffset.value = `0x${hexWord(source.offset)}`;
-    }
-
-    let pcStatus: PcStatus | null = null;
-    let resetAfterLoad = false;
-    if (source.startPc != null) {
-      pcStatus = (await romResetService.applySnapshotStartPc(source.startPc)) as PcStatus;
-      resetAfterLoad = !!pcStatus.applied;
-      if (pcStatus?.pc != null) {
-        setMemoryResetVectorInput(pcStatus.pc);
-      }
-    }
-
-    const suffix = source.savedAtIso ? ` @ ${source.savedAtIso}` : '';
-    const pcSuffix = pcStatus?.pc != null ? ` (PC=$${hexWord(pcStatus.pc)})` : '';
-    const loaded = await loadApple2MemoryDumpBytes(source.bytes, source.offset, {
-      label: `${source.label}${suffix}${pcSuffix}`,
-      resetAfterLoad
-    });
-
-    if (loaded && pcStatus && !pcStatus.applied) {
-      const warn = `Saved dump requested PC=$${hexWord(pcStatus.pc)} but could not apply it (${pcStatus.reason}).`;
-      log(warn);
-      if (dom.memoryDumpStatus) {
-        dom.memoryDumpStatus.textContent = `${dom.memoryDumpStatus.textContent} ${warn}`;
-      }
-    }
-    return loaded;
+    return loadApple2Snapshot(source, 'Saved dump');
   }
 
   async function loadKaratekaDump() {
@@ -388,6 +375,7 @@ export function createApple2DumpWorkflowService({
       return;
     }
 
+    const target = runtime.sim;
     try {
       const [romResp, dumpResp, metaResp] = await Promise.all([
         fetchImpl(`${fixtureRoot}/memory/appleiigo.rom`),
@@ -415,9 +403,11 @@ export function createApple2DumpWorkflowService({
         throw new Error('rom response missing arrayBuffer()');
       }
       const romBytes = new Uint8Array(await romResp.arrayBuffer());
+      if (target !== runtime.sim) return false;
       state.apple2.baseRomBytes = new Uint8Array(romBytes);
       const patchedRom = romResetService.patchApple2ResetVector(romBytes, startPc);
-      const romLoaded = runtime.sim.runner_load_rom(patchedRom);
+      const romLoaded = await target.runner_load_rom(patchedRom);
+      if (target !== runtime.sim) return false;
       if (!romLoaded) {
         throw new Error('runner_load_rom returned false');
       }
@@ -427,12 +417,14 @@ export function createApple2DumpWorkflowService({
         throw new Error('dump response missing arrayBuffer()');
       }
       const dumpBytes = new Uint8Array(await dumpResp.arrayBuffer());
+      if (target !== runtime.sim) return false;
       await loadApple2MemoryDumpBytes(dumpBytes, 0, {
         resetAfterLoad: true,
         resetReleaseCycles: 0,
         label: `Karateka dump (PC=$${hexWord(startPc)})`
       });
     } catch (err: unknown) {
+      if (target !== runtime.sim) return false;
       const msg = `Karateka load failed: ${formatError(err)}`;
       setMemoryDumpStatus(msg);
       log(msg);

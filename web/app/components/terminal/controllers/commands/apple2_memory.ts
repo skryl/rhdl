@@ -70,7 +70,11 @@ export async function handleApple2MemoryCommand({ cmd, tokens, context }: unknow
     helpers.setUiInputValueById('memoryWriteAddr', addr);
     helpers.setUiInputValueById('memoryWriteValue', value);
     dom.memoryWriteBtn?.click();
+    if (context.runtime?.gameboy) return dom.memoryStatus?.textContent || 'Memory write unavailable';
     return `memory write requested @${addr}=${value}`;
+  }
+  if (context.runtime?.gameboy) {
+    throw new Error('Game Boy supports memory view, followpc and write. Use reset to restart the cartridge.');
   }
   if (sub === 'reset') {
     if (tokens[1]) {

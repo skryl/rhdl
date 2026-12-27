@@ -1,10 +1,10 @@
 # Sample 8-bit CPU
 
-This document provides comprehensive documentation for the 8-bit sample CPU implementation in RHDL, including architecture, instruction set, and datapath details.
+Use the [Ruby or native harness](#ruby-and-native-harnesses) to run a program on the sample CPU.
 
 ## Overview
 
-RHDL includes a complete 8-bit CPU with a gate-level HDL implementation in `examples/8bit/hdl/cpu/`. The architecture features:
+The 8-bit CPU is defined in [Ruby HDL](../examples/8bit/hdl/cpu/cpu.rb). Its datapath includes the following components.
 
 - 8-bit data bus and 16-bit address space (64KB addressable memory)
 - Single accumulator (ACC) register
@@ -50,12 +50,14 @@ RHDL includes a complete 8-bit CPU with a gate-level HDL implementation in `exam
 
 ## Datapath Components
 
+The declarations below come from the `CPU` class body.
+
 ### Program Counter (PC)
 
 16-bit register for instruction address.
 
 ```ruby
-@pc = ProgramCounter.new("pc", width: 16)
+instance :pc_reg, ProgramCounter, width: 16
 ```
 
 Operations:
@@ -68,7 +70,7 @@ Operations:
 8-bit main working register.
 
 ```ruby
-@acc = Register.new("acc", width: 8)
+instance :acc, Register, width: 8
 ```
 
 All arithmetic and logical operations use the accumulator as one operand and store results back.
@@ -78,7 +80,7 @@ All arithmetic and logical operations use the accumulator as one operand and sto
 8-bit arithmetic logic unit.
 
 ```ruby
-@alu = ALU.new("alu", width: 8)
+instance :alu, ALU, width: 8
 ```
 
 Supports:
@@ -91,7 +93,7 @@ Supports:
 8-bit stack pointer initialized to 0xFF.
 
 ```ruby
-@sp = StackPointer.new("sp", width: 8, initial: 0xFF)
+instance :sp, StackPointer, width: 8, initial_rhdl: 0xFF
 ```
 
 Stack grows downward:
@@ -103,31 +105,35 @@ Stack grows downward:
 Decodes opcode byte to control signals.
 
 ```ruby
-@decoder = InstructionDecoder.new("decoder")
+instance :decoder, InstructionDecoder
 ```
 
 ## Instruction Set
 
 ### Nibble-Encoded Instructions
 
-For operands 0x00-0x0F, the value is encoded in the low nibble of the opcode byte. For operands > 0x0F, a second byte is used.
+The [decoder](../examples/8bit/hdl/cpu/instruction_decoder.rb) takes
+`n` from the low four bits of a single opcode byte. LDA and STA reserve
+the values 0 and 1 for indirect and direct addressing. CALL reserves
+0 for its two-byte form. Use the long jumps below for destinations
+outside the first 16 bytes.
 
 | Instruction | Description | Encoding | Format |
 |-------------|-------------|----------|---------|
 | NOP | No operation | 0x00 | 1 byte |
-| LDA addr | Load accumulator from memory | 0x1n / 0x10 0xnn | Nibble / Direct |
+| LDA addr | Load accumulator from memory | 0x1n / 0x11 0xnn | Nibble / Direct |
 | STA addr | Store accumulator to memory | 0x2n / 0x21 0xnn | Nibble / Direct |
-| ADD addr | Add memory to accumulator | 0x3n / 0x30 0xnn | Nibble / Direct |
-| SUB addr | Subtract memory from accumulator | 0x4n / 0x40 0xnn | Nibble / Direct |
-| AND addr | Logical AND memory with accumulator | 0x5n / 0x50 0xnn | Nibble / Direct |
-| OR addr | Logical OR memory with accumulator | 0x6n / 0x60 0xnn | Nibble / Direct |
-| XOR addr | Logical XOR memory with accumulator | 0x7n / 0x70 0xnn | Nibble / Direct |
-| JZ addr | Jump if zero flag is set (8-bit) | 0x8n / 0x80 0xnn | Nibble / Direct |
-| JNZ addr | Jump if zero flag is clear (8-bit) | 0x9n / 0x90 0xnn | Nibble / Direct |
-| JMP addr | Unconditional jump (8-bit) | 0xBn / 0xB0 0xnn | Nibble / Direct |
+| ADD addr | Add memory to accumulator | 0x3n | 1 byte |
+| SUB addr | Subtract memory from accumulator | 0x4n | 1 byte |
+| AND addr | Logical AND memory with accumulator | 0x5n | 1 byte |
+| OR addr | Logical OR memory with accumulator | 0x6n | 1 byte |
+| XOR addr | Logical XOR memory with accumulator | 0x7n | 1 byte |
+| JZ addr | Jump if zero flag is set | 0x8n | 1 byte |
+| JNZ addr | Jump if zero flag is clear | 0x9n | 1 byte |
+| JMP addr | Unconditional jump | 0xBn | 1 byte |
 | CALL addr | Call subroutine | 0xCn / 0xC0 0xnn | Nibble / Direct |
 | RET | Return from subroutine | 0xD0 | 1 byte |
-| DIV addr | Divide accumulator by memory | 0xEn / 0xE0 0xnn | Nibble / Direct |
+| DIV addr | Divide accumulator by memory | 0xEn | 1 byte |
 
 ### Multi-Byte Instructions
 
@@ -151,6 +157,7 @@ For operands 0x00-0x0F, the value is encoded in the low nibble of the opcode byt
 
 | Instruction | Description | Encoding | Format |
 |-------------|-------------|----------|---------|
+| LDA [hi,lo] | Load via indirect addressing | 0x10 0xHH 0xLL | 3 bytes |
 | STA [hi,lo] | Store via indirect addressing | 0x20 0xHH 0xLL | 3 bytes |
 
 ## Control Signals
@@ -227,73 +234,64 @@ end
 
 ## Using the CPU
 
-### With CPUAdapter
+### Ruby and native harnesses
 
-The `CPUAdapter` provides a clean interface for running programs:
+The Ruby harness connects the CPU's memory interface and drives its clock.
+For a native run, install the [CIRCT tools and Rust extensions](circt.md#install-the-compiler)
+and use `RHDL::HDL::CPU::FastHarness.new(nil, sim: :compile)`.
 
 ```ruby
 require 'rhdl'
 
-memory = MemorySimulator::Memory.new
-cpu = RHDL::HDL::CPU::CPUAdapter.new(memory)
-
-# Load a program: LDI 42, HLT
-cpu.memory.load([0xA0, 0x2A, 0xF0], 0)
-
-# Run until halted
-until cpu.halted
-  cpu.step
-end
-
-puts cpu.acc  # => 42
+cpu = RHDL::HDL::CPU::Harness.new
+cpu.memory.load([0xA0, 0x2A, 0x21, 0x40, 0xF0], 0)  # LDI 42, STA $40, HLT
+cpu.pc = 0
+cpu.run(300)
+p [cpu.halted, cpu.acc, cpu.memory.read(0x40)]  # => [true, 42, 42]
 ```
 
-### CPUAdapter Interface
+The [GPU parity check](circt.md#hardware-and-browser-checks) runs a
+store program on the native compiler and verifies ArcToGPU on supported
+hosts.
+
+### Harness Interface
 
 | Method | Description |
 |--------|-------------|
-| `reset` | Reset CPU to initial state |
-| `step` | Execute one instruction |
-| `acc` | Get accumulator value |
-| `pc` | Get program counter |
-| `sp` | Get stack pointer |
-| `halted` | Check if CPU is halted |
-| `zero_flag` | Get zero flag state |
-| `memory` | Access memory adapter |
+| `reset` | Reset the CPU |
+| `step` | Execute one instruction in the Ruby harness |
+| `run(max_cycles)` | Clock the CPU up to the limit or until HALT |
+| `acc`, `pc`, `sp` | Read the accumulator, program counter or stack pointer |
+| `halted`, `zero_flag` | Read CPU status |
+| `memory` | Access the memory adapter |
 
 ### Direct CPU Access
 
-For lower-level control, access the CPU component through port methods:
+The CPU accepts `mem_data_in` and drives the memory address, write data
+and read/write enables. Use the harness for program execution.
 
 ```ruby
-cpu = RHDL::HDL::CPU::CPU.new("cpu")
+require 'rhdl'
 
-# Reset
+cpu = RHDL::HDL::CPU::CPU.new('cpu')
 cpu.set_input(:rst, 1)
-cpu.set_input(:clk, 0); cpu.propagate
-cpu.set_input(:clk, 1); cpu.propagate
-cpu.set_input(:clk, 0); cpu.propagate
-cpu.set_input(:rst, 0); cpu.propagate
-
-# Set instruction and propagate
-cpu.set_input(:instruction, 0xA0)  # LDI opcode
-cpu.set_input(:zero_flag_in, 0)
+cpu.set_input(:mem_data_in, 0)
+[0, 1, 0].each do |level|
+  cpu.set_input(:clk, level)
+  cpu.propagate
+end
+cpu.set_input(:rst, 0)
 cpu.propagate
-
-# Read control signals from decoder outputs
-puts cpu.get_output(:dec_alu_op)    # ALU operation
-puts cpu.get_output(:dec_reg_write) # Register write enable
-puts cpu.get_output(:pc_out)        # Program counter value
-puts cpu.get_output(:acc_out)       # Accumulator value
+p [cpu.get_output(:pc_out), cpu.get_output(:acc_out)]  # => [0, 0]
 ```
-
-For complete program execution, use the Harness which manages memory and control flow.
 
 ## Programming with the Assembler
 
-RHDL includes an assembler for writing programs:
+Use the assembler in the source checkout to encode a program.
 
 ```ruby
+require_relative 'spec/support/cpu_assembler'
+
 # Basic program at address 0x0
 program = Assembler.build do |p|
   p.label :start
@@ -330,6 +328,9 @@ p.instr :JZ_LONG, :target          # Conditional jump with 16-bit address
 ### Simple Addition
 
 ```ruby
+require 'rhdl'
+
+cpu = RHDL::HDL::CPU::Harness.new
 program = [
   0xA0, 0x05,  # LDI 5
   0x2A,        # STA 10
@@ -338,12 +339,17 @@ program = [
   0x2B,        # STA 11
   0xF0         # HLT
 ]
-# Result: memory[10]=5, memory[11]=8
+cpu.load_program(program)
+cpu.run(300)
+p [cpu.memory.read(10), cpu.memory.read(11)]  # => [5, 8]
 ```
 
 ### Countdown Loop
 
 ```ruby
+require 'rhdl'
+
+cpu = RHDL::HDL::CPU::Harness.new
 program = [
   0xA0, 0x05,  # LDI 5        ; Start at 5
   0x2F,        # STA 15       ; Store counter
@@ -351,13 +357,18 @@ program = [
   0x92,        # JNZ 2        ; Loop if not zero
   0xF0         # HLT
 ]
-memory[14] = 1  # Decrement value
-# Result: ACC=0 after 5 iterations
+cpu.memory.write(14, 1)
+cpu.load_program(program)
+cpu.run(300)
+p [cpu.halted, cpu.acc]  # => [true, 0]
 ```
 
 ### Subroutine Call
 
 ```ruby
+require 'rhdl'
+
+cpu = RHDL::HDL::CPU::Harness.new
 program = [
   0xA0, 0x05,  # 0: LDI 5
   0xC5,        # 2: CALL 5
@@ -366,19 +377,23 @@ program = [
   0x3F,        # 5: ADD 15    ; Subroutine
   0xD0         # 6: RET
 ]
-memory[15] = 10
-# Result: ACC = 5 + 10 = 15
+cpu.memory.write(15, 10)
+cpu.load_program(program)
+cpu.run(300)
+p [cpu.halted, cpu.acc]  # => [true, 15]
 ```
 
 ### Factorial Calculator
 
 ```ruby
-cpu = RHDL::HDL::CPU::CPUAdapter.new
+require 'rhdl'
+
+cpu = RHDL::HDL::CPU::Harness.new
 
 # Uses memory: 0x0D = decrement (1), 0x0E = N, 0x0F = result
 program = [
   0x1E,             # LDA 0x0E - Load N from memory
-  0x8C,             # JZ 0x0C - If zero, jump to halt
+  0x89,             # JZ 0x09 - If zero, jump to halt
   0xF1, 0x0F,       # MUL 0x0F - Multiply ACC by result
   0x2F,             # STA 0x0F - Store result
   0x1E,             # LDA 0x0E - Load N again
@@ -393,9 +408,9 @@ cpu.memory.write(0x0E, 5)   # N = 5
 cpu.memory.write(0x0F, 1)   # Result = 1
 cpu.memory.load(program, 0)
 
-until cpu.halted
-  cpu.step
-end
+cpu.pc = 0
+cpu.run(1_000)
+raise "Program did not halt" unless cpu.halted
 
 puts "5! = #{cpu.memory.read(0x0F)}"  # => 120
 ```

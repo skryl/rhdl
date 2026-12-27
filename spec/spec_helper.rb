@@ -24,6 +24,16 @@ RSPEC_SLOW_TIMEOUT = ENV.fetch('RSPEC_SLOW_TIMEOUT', 60).to_i
 RSPEC_QUIET_OUTPUT = ENV.fetch('RSPEC_QUIET_OUTPUT', '1') != '0'
 
 RSpec.configure do |config|
+  if (fd = ENV.delete('RHDL_WRAPPED_SPEC_PROGRESS_FD'))
+    progress = IO.for_fd(Integer(fd), 'w')
+    progress.close_on_exec = true
+    progress.sync = true
+  end
+
+  # This pattern affects directory discovery only. An explicit suite path
+  # still runs all its component specs.
+  config.exclude_pattern = SuiteLoaders::FILES.join(',') if config.exclude_pattern.empty?
+
   # Enable flags like --only-failures and --next-failure
   # Use process-specific status file for parallel test runs
   if ENV['TEST_ENV_NUMBER']
@@ -59,6 +69,8 @@ RSpec.configure do |config|
     else
       RSPEC_TEST_TIMEOUT
     end
+
+    progress&.write("#{timeout}\n")
 
     run_example = proc do
       if RSPEC_QUIET_OUTPUT && !example.metadata[:noisy_output]

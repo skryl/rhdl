@@ -13,22 +13,16 @@ module RHDL
         super(width)
       end
 
-      def to_ir
-        # Handle the :le operator (<=) which we renamed to avoid conflict
-        ir_op = @op == :le ? :<= : @op
-        RHDL::Codegen::IR::BinaryOp.new(
-          op: ir_op,
-          left: @left.to_ir,
-          right: resize_ir(@right.to_ir, @left.width),
-          width: @width
-        )
-      end
-
-      private
-
-      def resize_ir(ir_expr, target_width)
-        return ir_expr if ir_expr.width == target_width
-        RHDL::Codegen::IR::Resize.new(expr: ir_expr, width: target_width)
+      def to_ir(cache = nil)
+        memoize_ir(cache) do
+          ir_op = @op == :le ? :<= : @op
+          RHDL::Codegen::CIRCT::IR::BinaryOp.from_dsl(
+            op: ir_op,
+            left: @left.to_ir(cache),
+            right: @right.to_ir(cache),
+            width: @width
+          )
+        end
       end
     end
   end

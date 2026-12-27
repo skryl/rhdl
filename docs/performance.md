@@ -4,7 +4,10 @@ This guide covers RHDL's execution backends, their performance characteristics, 
 
 ## Execution Backends Overview
 
-RHDL provides multiple simulation backends with different performance/flexibility tradeoffs:
+The table gives illustrative execution rates. For a new native or RTL
+design, first install the [pinned compiler](circt.md#install-the-compiler).
+Measure cold compilation separately from a repeat run on an existing
+payload. Pure Ruby simulation requires no external compiler.
 
 | Backend | Type | Speed | Startup | Best For |
 |---------|------|-------|---------|----------|
@@ -24,8 +27,8 @@ RHDL includes rake tasks for benchmarking different system configurations:
 Benchmarks the MOS 6502 CPU running Karateka game code with memory bridging:
 
 ```bash
-rake bench[mos6502]             # Default: 5M cycles
-rake bench[mos6502,1000000]     # Custom: 1M cycles
+bundle exec rake bench:native[mos6502]             # Default: 5M cycles
+bundle exec rake bench:native[mos6502,1000000]     # Custom: 1M cycles
 ```
 
 **Sample Results (1M cycles):**
@@ -42,8 +45,8 @@ rake bench[mos6502,1000000]     # Custom: 1M cycles
 Benchmarks the complete Apple II system (CPU + memory + I/O) running Karateka:
 
 ```bash
-rake bench[apple2]              # Default: 5M cycles
-rake bench[apple2,1000000]      # Custom: 1M cycles
+bundle exec rake bench:native[apple2]              # Default: 5M cycles
+bundle exec rake bench:native[apple2,1000000]      # Custom: 1M cycles
 ```
 
 **Sample Results (1M cycles):**
@@ -60,8 +63,8 @@ rake bench[apple2,1000000]      # Custom: 1M cycles
 Benchmarks the GameBoy running Prince of Persia ROM for a specified number of frames:
 
 ```bash
-rake bench[gameboy]             # Default: 1000 frames
-rake bench[gameboy,100]         # Custom: 100 frames
+bundle exec rake bench:native[gameboy]             # Default: 1000 frames
+bundle exec rake bench:native[gameboy,100]         # Custom: 100 frames
 ```
 
 **Sample Results (100 frames / 7M cycles):**
@@ -78,19 +81,144 @@ The GameBoy runs at 4.19 MHz, so backends achieving >100% can run faster than re
 Benchmarks low-level gate simulation:
 
 ```bash
-rake bench:native[gates]        # Gate-level toggle benchmark
-rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
+bundle exec rake bench:native[gates]        # Gate-level toggle benchmark
+bundle exec rake bench:native[cpu8bit]      # 8-bit CPU FastHarness benchmark
 ```
 
 ### Web WASM Backend Benchmarks
 
-Benchmarks browser-style WASM execution paths for compiler vs arcilator vs verilator backends:
+The Apple II and RISC-V tasks benchmark the Rust compiler, Arcilator and Verilator WASM modules with Bun.
 
 ```bash
-rake bench:web[apple2]          # Apple II web WASM benchmark
-rake bench:web[apple2,5000000]  # Apple II custom cycle count
-rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
-rake bench:web[riscv,100000]    # RISC-V custom cycle count
+bundle exec rake bench:web[apple2]          # Apple II web WASM benchmark
+bundle exec rake bench:web[apple2,5000000]  # Apple II custom cycle count
+bundle exec rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
+bundle exec rake bench:web[riscv,100000]    # RISC-V custom cycle count
+```
+
+### Game Boy in Chromium
+
+The Game Boy benchmark uses the production web application in headless
+Chromium. Install the [build prerequisites](web_simulator.md#build-pipeline) first.
+
+```bash
+(cd web && bun install --frozen-lockfile && bunx playwright install chromium --only-shell)
+bundle exec rake 'bench:web[gameboy]'    # Three samples per backend
+bundle exec rake 'bench:web[gameboy,5]'  # Five samples per backend
+```
+
+The benchmark uses the handwritten Game Boy running Prince of Persia.
+Each backend restores its own Level 1 state. During warmup the game must
+sample Down and draw the expected image. A run fails if the PC, frame
+counter or SHA-256 of the complete 160 × 144 LCD diverges between backends
+at a comparison point.
+
+* `rawFps` is the median rate for six simulated frames per sample, with
+  70,224 dots per frame and up to 4,096 dots per call to the WASM runner.
+  The debugger and rendering are paused.
+* `uiFps` is the median rate of completed hardware frames with the normal
+  Run loop, display and debugger active. Each sample counts all hardware
+  frames completed by the first repaint after at least six frames.
+
+Use the same browser build and an idle machine when comparing changes.
+The output includes individual samples so scheduling delays are visible.
+
+#### Checking live Game Boy presentation
+
+The [live benchmark](../web/bench/gameboy_live_bench.ts) drives the focused
+Game Boy canvas with Right, Down and Right from Level 1. It uses the
+ordinary **I/O** tab with its live debugger, tracing off and the other
+panels hidden. Include the production bundle and Chromium prerequisites
+above.
+
+```bash
+bundle exec rake web:check
+(cd web && bun run bench:gameboy:live 180 24 30)
+(cd web && bun run bench:gameboy:live 600 24 native)
+```
+
+The first benchmark measures 180 complete frame periods following 24 warmup
+periods and requires 30 FPS. The second checks at least 600 periods at
+native DMG pace. It requires at least 60 direct frames/s of clock headroom
+and a live time within one refresh of the physical DMG clock. At
+4,194,304 dots/s and 70,224 dots per frame this means 59.7275 Hz.
+The expected 600-frame interval lasts about 10.046 seconds.
+
+A fourth argument selects `verilator` (default),
+`arcilator` or `compiler`. Use zero for the target to keep correctness
+checks while reporting a slower result.
+
+* `modelFps` divides the actual dot count by 70,224 and elapsed wall time.
+* `submittedFps` counts distinct hardware frame IDs sent to the LCD canvas.
+  `observedFps` counts IDs observed by animation callbacks. The first
+  observed ID starts the timer. Idle screens may have unchanged pixels.
+* `simulatedMs` totals the actual WASM clock calls. `clockSpanMs` measures
+  elapsed time between those boundary clocks, including any worker stalls.
+  `workerDots` counts all published worker clocks, including warmup.
+* `idleCallbacks` counts animation callbacks with no new LCD image. This
+  is normal when the monitor refresh rate exceeds the hardware rate.
+* `display.intervalsMs` includes every animation callback. The
+  `stats.intervalsMs` buckets count only intervals between fresh images.
+  On idle callbacks, `display.waitingForClock` counts how often the page
+  polled before the next complete frame finished computing. `afterClock`
+  counts the rest, which can include worker delivery and pacing delays.
+  The lead times measure the interval from the end of that frame's WASM
+  clock call to its observation by the benchmark.
+  Set `RHDL_GAMEBOY_IDLE_TRACE=1` to log each idle callback and the
+  next expected frame after the measurement. Positive `clockLagMs`
+  means the worker was still computing when the page polled. A negative
+  value gives the time since that clock call finished. This diagnostic
+  leaves hardware signal tracing off.
+* `p95FrameMs` and `longestFrameMs` measure intervals between observed IDs.
+  A positive target also requires no omitted or duplicated presentations.
+* `latency` reports time from each test key event to a clock batch with
+  the new pin levels and to the first sampled guest response at FF8B.
+* `directFps` times a separate replay of those exact controls and clock
+  offsets. Each comparison includes the full 160 × 144 image. Restoring the
+  initial state, hashing pixels and running comparison engines are outside
+  the live timing interval.
+
+The first scheduled Verilator implementation, with simulation and input
+on the main thread, delivered 45.01 visible FPS over 600 periods in
+Chromium 145 on two reserved AMD EPYC 9V74 logical CPUs. Direct replay
+reached 74.20 FPS. Limiting the browser to a single CPU on the shared
+host gave 29.57 visible FPS in a separate 600-period run. Both presented
+every hardware frame. See the [measurement report](../prd/2026_12_27_gameboy_browser_performance_prd.md)
+for timing, clock counts and host conditions.
+
+The worker version presented **58.84 and 56.87 FPS** in two 600-period
+trials on three reserved logical CPUs of the same host. The corresponding
+direct replays ran at 99.48 and 95.25 FPS. Every LCD frame reached the
+canvas once and appeared in the animation callback observations. Both
+runs missed the stricter native timing target. Gaps between callbacks
+reached 84 and 165 ms, even with frames ready to display.
+
+The worker can prepare up to three frames in advance. In these trials
+the four direction changes reached a hardware clock call in 0.99–29.93 ms.
+The benchmark observed the guest's response in FF8B after 66.39–66.60 ms.
+This includes the queue, the game's input polling and the wait for the
+next sampled VBlank. See the [native clock report](../prd/2026_12_27_gameboy_native_clock_prd.md)
+for the individual trials and browser timing limits.
+
+A later run with optimized live counters delivered **59.41 FPS** on the
+same three-CPU setup. Scheduled Verilator alone ran at 114.05 FPS. The
+browser presented all 600 new frames once each and took 54 ms longer
+than the DMG clock allows. That exceeds the one-frame timing tolerance.
+
+Three repeats on the integrated build at `337cbc9b` delivered **59.80,
+59.51 and 58.83 FPS**. The first passed the native timing check. The
+other two finished 37 and 153 ms late. All 1,800 new frames appeared
+once each. The three replays per trial matched every LCD image, frame
+ID, program counter and button sample. The results show that this host
+can reach native speed, with variation between runs.
+
+The [panel activity test](../web/test/integration/renderer_visibility.test.ts)
+checks the cost of live signal and wire updates separately. It counts
+draws, DOM updates, geometry copies and display requests, and exercises
+both trace settings. Run it from `web/` after building the simulator.
+
+```bash
+RHDL_REQUIRE_CHROMIUM=1 bun test test/integration/renderer_visibility.test.ts
 ```
 
 ## Backend Selection Guide
@@ -158,9 +286,8 @@ Slow ←────────────────────────
 Native backends require the Rust toolchain. Build all extensions with:
 
 ```bash
-rake native:build    # Build all Rust extensions
-rake native:check    # Verify availability
-rake native:clean    # Clean build artifacts
+bundle exec rake native:build    # Build all Rust extensions
+bundle exec rake native:check    # Verify availability
 ```
 
 The build process compiles:
@@ -191,12 +318,16 @@ When Verilator is available, it's automatically included in benchmark comparison
 
 ## Installing CIRCT/MLIR Tools
 
-CIRCT/MLIR flows use `firtool` and `arcilator`:
+Run `bundle exec rake deps:circt` to install and verify the pinned CIRCT tools on supported Linux and macOS hosts.
+The installer downloads `firtool-1.143.0` with its matching LLVM tools and checks the archive's SHA256 digest.
+If you already have a complete toolchain, the installer leaves it in place. Use the same release as CI
+to avoid differences in LLHD syntax or the Arcilator runtime interface.
 
 ```bash
-# Verify installation
+export PATH="$HOME/.local/bin:$PATH"
 firtool --version
 arcilator --version
+llc --version
 ```
 
 Availability and packaging vary by platform; see CIRCT release/install docs for your environment.

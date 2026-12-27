@@ -76,7 +76,7 @@ export function terminalHelpText() {
     '  watch <add NAME|remove NAME|clear|list>',
     '  bp <add NAME VALUE|remove NAME|clear|list>',
     '  io <hires|color|sound> <on|off|toggle>',
-    '  key <char|enter|backspace>',
+    '  key <char|enter|backspace> or key <right|left|up|down|a|b|start|select> on Game Boy',
     '  memory view [start] [len]',
     '  memory followpc <on|off|toggle>',
     '  memory write <addr> <value>',

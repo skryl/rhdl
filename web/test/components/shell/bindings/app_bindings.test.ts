@@ -20,10 +20,10 @@ function makeDom() {
     },
     terminalOutput: makeTarget(),
     themeSelect: makeTarget({ value: 'shenzhen' }),
-    backendSelect: makeTarget({ value: 'interpreter' }),
+    backendSelect: makeTarget({ value: 'interpreter', disabled: false }),
     simStatus: { textContent: '' },
     backendStatus: { textContent: '' },
-    runnerSelect: makeTarget({ value: 'generic' }),
+    runnerSelect: makeTarget({ value: 'generic', disabled: false }),
     loadSampleBtn: makeTarget(),
     sampleSelect: makeTarget({ value: '' }),
     irJson: { value: '' },
@@ -118,7 +118,7 @@ function makeBindings(dom: ReturnType<typeof makeDom>, overrides: BindingOverrid
   return { teardown, calls, state, resolveLoad };
 }
 
-test('load button shows loading state and disables while runner preset loads', async () => {
+test('loading a preset locks both selectors until its worker has started', async () => {
   const dom = makeDom();
   const { resolveLoad } = makeBindings(dom, { loadPresetDeferred: true });
 
@@ -126,6 +126,8 @@ test('load button shows loading state and disables while runner preset loads', a
   await Promise.resolve();
 
   assert.equal(dom.loadRunnerBtn.disabled, true);
+  assert.equal(dom.runnerSelect.disabled, true);
+  assert.equal(dom.backendSelect.disabled, true);
   assert.equal(dom.runnerStatus.textContent, 'Loading...');
 
   assert.ok(resolveLoad);
@@ -134,6 +136,23 @@ test('load button shows loading state and disables while runner preset loads', a
   await Promise.resolve();
 
   assert.equal(dom.loadRunnerBtn.disabled, false);
+  assert.equal(dom.runnerSelect.disabled, false);
+  assert.equal(dom.backendSelect.disabled, false);
+});
+
+test('a failed backend switch releases all three controls', async () => {
+  const dom = makeDom();
+  const { teardown } = makeBindings(dom, {
+    runner: { ensureBackendInstance: async () => { throw new Error('module unavailable'); } }
+  });
+  dom.backendSelect.value = 'compiler';
+  dom.backendSelect.dispatchEvent(new Event('change'));
+  const controls = [dom.runnerSelect, dom.backendSelect, dom.loadRunnerBtn];
+  assert.ok(controls.every(el => el.disabled));
+  await Promise.resolve();
+  assert.match(dom.simStatus.textContent, /module unavailable/);
+  assert.ok(controls.every(el => !el.disabled));
+  teardown();
 });
 
 test('runner selection applies preferred backend to backend selector and store state', () => {
@@ -176,5 +195,25 @@ test('runner selection applies preferred backend to backend selector and store s
     ['refreshStatus']
   ]);
 
+  teardown();
+});
+
+test('an explicit backend selection survives a runner change', async () => {
+  const dom = makeDom();
+  const { teardown, state } = makeBindings(dom, {
+    runtime: { instance: {} },
+    runner: {
+      getPreset: (id: string) => ({ id, preferredBackend: 'compiler', arcilatorWasmPath: 'rv.wasm' }),
+      updateIrSourceVisibility: () => {},
+      ensureBackendInstance: async () => {}
+    }
+  });
+  dom.backendSelect.value = 'arcilator';
+  dom.backendSelect.dispatchEvent(new Event('change'));
+  await Promise.resolve();
+  dom.runnerSelect.value = 'riscv';
+  dom.runnerSelect.dispatchEvent(new Event('change'));
+  assert.equal(dom.backendSelect.value, 'arcilator');
+  assert.equal(state.backend, 'arcilator');
   teardown();
 });

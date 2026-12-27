@@ -222,9 +222,9 @@ switch(opcode) {
 
 Pattern matching on hardware values.
 
-**RHDL Status:** Has `case_select` and `case_of` but less ergonomic.
-
-**Gap:** `case_select` requires hash syntax; `case_of` doesn't support multiple values per case.
+RHDL uses a hash for `case_select`. In a clocked block,
+[`case_of`](dsl.md#clocked-cases-and-priority-selection) accepts an
+array of keys for a shared value.
 
 ---
 
@@ -282,14 +282,13 @@ class MyModule extends Module with RequireAsyncReset { ... }
 
 Explicit control over reset type with type-safe reset signals.
 
-**RHDL Status:** Partial. Sequential DSL supports `reset_values` but no explicit async/sync distinction.
+The RHDL Sequential DSL selects reset timing per block. It defaults to
+`reset_kind: :async`. Reset signals are still ordinary single-bit signals,
+so the type system does not enforce timing across a hierarchy.
 
-**Gap:** No type-level distinction; reset behavior is implicit.
-
-**Recommendation:** Add reset type specifier:
 ```ruby
-sequential clock: :clk, reset: :rst, reset_type: :async do
-  ...
+sequential clock: :clk, reset: :rst, reset_kind: :sync, reset_values: { q: 0 } do
+  q <= d
 end
 ```
 

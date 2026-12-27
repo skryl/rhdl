@@ -246,11 +246,20 @@ export const SHELL_BASE_STYLE = String.raw`
     display: none;
   }
 
+  /* Keep this gradient independent of the backdrop. Filtering both full
+     panels on every signal update stalls software rendering on all tabs. */
   .panel {
     background: linear-gradient(180deg, rgba(13, 27, 45, 0.95), rgba(7, 14, 23, 0.98));
     border: 1px solid var(--line);
     border-radius: 14px;
-    backdrop-filter: blur(3px);
+  }
+
+  /* Repaint live readouts within their own bounds as the LCD advances. */
+  .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) :is(#simStatus, #apple2DebugBody),
+  .app-shell:has(#ioTab.active > #gameboyPanel:not([hidden])) > .panel,
+  #ioTab.active > #gameboyPanel:not([hidden]),
+  #ioTab.active > #gameboyPanel:not([hidden]) + .io-layout {
+    contain: layout paint;
   }
 
   .controls {
@@ -604,6 +613,16 @@ export const SHELL_BASE_STYLE = String.raw`
   #componentGraphTab.dashboard-layout-root {
     grid-template-rows: none;
     grid-auto-rows: auto;
+  }
+
+  #ioTab:has(> rhdl-gameboy:not([hidden])) :is(.io-display-panel, .io-keyboard-panel),
+  #ioTab:has(> rhdl-gameboy:not([hidden])) > .dashboard-row-resize-handle {
+    display: none;
+  }
+
+  #ioTab:has(> rhdl-gameboy:not([hidden])) {
+    grid-auto-rows: max-content;
+    align-content: start;
   }
 
   .io-layout {

@@ -159,12 +159,19 @@ export function createExplorerInspectorController({
     }
   }
 
+  // Layout completion updates the graph without changing its connections.
+  // Either a new model or a late schematic bundle can replace the rows.
+  let connections: { node: ComponentNode; entry: SchematicBundleEntry | null } | undefined;
+
   function renderComponentConnections(node: ComponentNode | null): void {
     if (!node) {
+      connections = undefined;
       clearComponentConnectionsView(dom, state.components.parseError || 'Select a component to inspect connections.');
       return;
     }
 
+    const entry = findComponentSchematicEntry(node);
+    if (connections?.node === node && connections.entry === entry) return;
     const rows = collectConnectionRowsModel(state, node);
     const maxRows = 420;
     renderComponentConnectionsView(
@@ -173,9 +180,10 @@ export function createExplorerInspectorController({
       rows.slice(0, maxRows),
       Math.max(0, rows.length - maxRows)
     );
+    connections = { node, entry };
   }
 
-  function renderComponentInspector(node: ComponentNode | null): void {
+  function sampleInspectorSignals(node: ComponentNode | null) {
     const signalRows: Array<ComponentSignal & { value: unknown }> = node
       ? node.signals.slice(0, componentSignalPreviewLimit).map((signal) => ({
         ...signal,
@@ -184,6 +192,11 @@ export function createExplorerInspectorController({
       : [];
     const hiddenSignalCount = node ? Math.max(0, node.signals.length - signalRows.length) : 0;
 
+    return { signalRows, hiddenSignalCount, formatValue };
+  }
+
+  function renderComponentInspector(node: ComponentNode | null): void {
+    const { signalRows, hiddenSignalCount } = sampleInspectorSignals(node);
     const codeTextRhdl = node
       ? (formatSourceBackedComponentCode(state, node, 'rhdl', state.components.model as ComponentModel | null)
         || formatComponentCode(node))
@@ -256,6 +269,7 @@ export function createExplorerInspectorController({
     findComponentSchematicEntry,
     summarizeExpr,
     renderComponentInspector,
+    sampleInspectorSignals,
     renderComponentLiveSignals,
     renderComponentConnections,
     createSchematicElements

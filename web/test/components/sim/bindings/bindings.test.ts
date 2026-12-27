@@ -175,3 +175,28 @@ test('bindSimBindings preserves current trace enabled state across reset', () =>
     ['initializeTrace', { enabled: true }]
   ]);
 });
+
+test('changing trace mode redraws only an open schematic, even while paused', () => {
+  let enabled = false;
+  const modes: boolean[] = [];
+  const state = { running: false, activeTab: 'componentGraphTab' };
+  const dom = { traceStartBtn: makeTarget(), traceStopBtn: makeTarget() };
+  const teardown = bindSimBindings({
+    dom,
+    state,
+    runtime: { sim: {
+      trace_start() { enabled = true; },
+      trace_capture() {},
+      trace_stop() { enabled = false; }
+    } },
+    sim: { drainTrace() {}, refreshStatus() {} },
+    components: { refreshActiveTab: () => modes.push(enabled) }
+  });
+  dom.traceStartBtn.dispatchEvent(new Event('click'));
+  dom.traceStopBtn.dispatchEvent(new Event('click'));
+  state.activeTab = 'ioTab';
+  dom.traceStartBtn.dispatchEvent(new Event('click'));
+  dom.traceStopBtn.dispatchEvent(new Event('click'));
+  teardown();
+  assert.deepEqual(modes, [true, false]);
+});

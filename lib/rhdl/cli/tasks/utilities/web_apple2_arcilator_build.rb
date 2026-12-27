@@ -2,13 +2,15 @@
 
 require 'json'
 require 'fileutils'
+require_relative 'web_arcilator_build'
+require 'rhdl/codegen/circt/tooling'
 
 module RHDL
   module CLI
     module Tasks
       # Builds an arcilator-compiled Apple II WASM module for the web simulator.
       #
-      # Pipeline: RHDL → FIRRTL → firtool (HW MLIR) → arcilator (LLVM IR) →
+      # Pipeline: RHDL → CIRCT MLIR → arcilator (LLVM IR) →
       #           clang --target=wasm32 + wasm-ld → apple2_arcilator.wasm
       #
       # The generated WASM module implements the WasmIrSimulator API and Apple II
@@ -18,7 +20,6 @@ module RHDL
         PROJECT_ROOT = File.expand_path('../../../../..', __dir__)
         BUILD_DIR = File.join(PROJECT_ROOT, 'web', 'build', 'arcilator', 'build')
         WRAPPER_SOURCE = File.join(BUILD_DIR, 'arc_wasm_wrapper.c')
-        FIRRTL_FILE = File.join(BUILD_DIR, 'apple2.fir')
         MLIR_FILE = File.join(BUILD_DIR, 'apple2_hw.mlir')
         LL_FILE = File.join(BUILD_DIR, 'apple2_arc.ll')
         STATE_FILE = File.join(BUILD_DIR, 'apple2_state.json')
@@ -28,7 +29,7 @@ module RHDL
         PKG_DIR = File.join(PROJECT_ROOT, 'web', 'assets', 'pkg')
         PKG_OUTPUT = File.join(PKG_DIR, 'apple2_arcilator.wasm')
 
-        REQUIRED_TOOLS = %w[firtool arcilator clang wasm-ld].freeze
+        REQUIRED_TOOLS = %w[arcilator circt-opt clang wasm-ld].freeze
 
         # State buffer size — generous allocation for Apple II design.
         # Arcilator packs all registers into a flat byte array; typical Apple II
@@ -39,6 +40,7 @@ module RHDL
         RAM_SIZE = 48 * 1024   # 48 KB main RAM ($0000-$BFFF)
         ROM_SIZE = 12 * 1024   # 12 KB ROM ($D000-$FFFF)
 
+        extend WebArcilatorBuild
         module_function
 
         # Build the arcilator Apple II WASM module.
@@ -55,8 +57,7 @@ module RHDL
 
           puts 'Building arcilator Apple II WASM module...'
 
-          export_firrtl
-          compile_firrtl_to_mlir
+          export_mlir
           compile_mlir_to_llvm_ir
           state = parse_state_json
           generate_c_wrapper(state)
@@ -79,50 +80,45 @@ module RHDL
           missing_tools.empty?
         end
 
-        # Export Apple II HDL to FIRRTL format.
-        def export_firrtl
-          puts '  Exporting Apple2 to FIRRTL...'
+        # Export Apple II HDL to CIRCT MLIR.
+        def export_mlir
+          puts '  Exporting Apple2 to CIRCT MLIR...'
           require File.join(PROJECT_ROOT, 'examples/apple2/hdl/apple2')
           require 'rhdl/codegen'
 
-          components = [
-            RHDL::Examples::Apple2::TimingGenerator,
-            RHDL::Examples::Apple2::VideoGenerator,
-            RHDL::Examples::Apple2::CharacterROM,
-            RHDL::Examples::Apple2::SpeakerToggle,
-            RHDL::Examples::Apple2::CPU6502,
-            RHDL::Examples::Apple2::DiskII,
-            RHDL::Examples::Apple2::DiskIIROM,
-            RHDL::Examples::Apple2::Keyboard,
-            RHDL::Examples::Apple2::PS2Controller,
-            RHDL::Examples::Apple2::Apple2
-          ]
-          module_defs = components.map(&:to_ir)
-          firrtl = RHDL::Codegen::CIRCT::FIRRTL.generate_hierarchy(module_defs, top_name: 'apple2_apple2')
-          File.write(FIRRTL_FILE, firrtl)
+          mlir = RHDL::Examples::Apple2::Apple2.to_mlir_hierarchy(top_name: 'apple2_apple2')
+          File.write(MLIR_FILE, mlir)
         end
 
-        # FIRRTL → HW+Comb+Seq MLIR via firtool.
-        def compile_firrtl_to_mlir
-          puts '  Compiling FIRRTL → MLIR (firtool)...'
-          run_tool!('firtool', FIRRTL_FILE, '--ir-hw', '-o', MLIR_FILE)
-        end
-
-        # MLIR → LLVM IR via arcilator.
         def compile_mlir_to_llvm_ir
+          puts '  Preparing ARC MLIR...'
+          prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
+            mlir_path: MLIR_FILE,
+            work_dir: File.join(BUILD_DIR, 'arc'),
+            base_name: 'apple2',
+            top: 'apple2_apple2'
+          )
+          raise "ARC preparation failed:\n#{prepared.dig(:arc, :stderr)}" unless prepared[:success]
+
           puts '  Compiling MLIR → LLVM IR (arcilator)...'
-          run_tool!('arcilator', MLIR_FILE, "--state-file=#{STATE_FILE}", '-o', LL_FILE)
+          # SIM_EXEC_RESET holds reset for 14 full clock cycles.
+          run_tool!(*RHDL::Codegen::CIRCT::Tooling.arcilator_command!(
+            mlir_path: prepared.fetch(:arcilator_input_mlir_path),
+            state_file: STATE_FILE,
+            out_path: LL_FILE,
+            extra_args: ['--async-resets-as-sync']
+          ))
         end
 
         # Parse arcilator state JSON to extract signal name→offset mappings.
         def parse_state_json
           puts '  Parsing arcilator state layout...'
           raw = JSON.parse(File.read(STATE_FILE))
-          mod = raw[0]
+          mod = raw.find { |entry| entry['name'] == 'apple2_apple2' } || raw.fetch(0)
           offsets = {}
           mod['states'].each { |s| offsets[s['name']] = { offset: s['offset'], num_bits: s['numBits'] || 1 } }
 
-          actual_size = mod['states'].map { |s| s['offset'] + ((s['numBits'] || 1) + 7) / 8 }.max || 0
+          actual_size = Integer(mod.fetch('numStateBytes'))
           puts "  State buffer: #{offsets.size} signals, #{actual_size} bytes used"
 
           { offsets: offsets, actual_size: actual_size }
@@ -186,23 +182,6 @@ module RHDL
         def install_wasm(dest_dir)
           dest = File.join(dest_dir, 'apple2_arcilator.wasm')
           FileUtils.cp(WASM_OUTPUT, dest)
-        end
-
-        # Rewrite LLVM IR target triple and data layout for wasm32.
-        def rewrite_llvm_ir_for_wasm32(ll_content)
-          lines = ll_content.lines.map do |line|
-            if line.start_with?('target datalayout')
-              "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\"\n"
-            elsif line.start_with?('target triple')
-              "target triple = \"wasm32-unknown-unknown\"\n"
-            elsif line.include?('i64') && line.include?('ptrtoint')
-              # Convert i64 ptrtoint to i32 for wasm32 pointer size
-              line.gsub(/ptrtoint\s+([^)]+)\s+to\s+i64/, 'ptrtoint \\1 to i32')
-            else
-              line
-            end
-          end
-          lines.join
         end
 
         # ---- C Wrapper Source Generator ----

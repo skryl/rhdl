@@ -1,3 +1,5 @@
+import { readMemoryWindow } from '../../sim/services/machine_io';
+
 function requireFn(name: string, fn: unknown) {
   if (typeof fn !== 'function') {
     throw new Error(`createApple2MemoryController requires function: ${name}`);
@@ -130,32 +132,28 @@ export function createApple2MemoryController({
       return new Uint8Array(0);
     }
 
-    const out = new Uint8Array(len);
-    const addrSpace = currentAddressSpace();
-    const useMapped = currentIoConfig().memory?.viewMapped !== false;
-    let addr = Math.max(0, Number(start) || 0) % addrSpace;
-    let cursor = 0;
-
-    while (cursor < len) {
-      const span = Math.min(len - cursor, Math.max(1, addrSpace - addr));
-      const chunk = typeof runtime.sim.memory_read === 'function'
-        ? runtime.sim.memory_read(addr, span, { mapped: useMapped })
-        : new Uint8Array(0);
-      if (chunk && chunk.length > 0) {
-        out.set(chunk.subarray(0, Math.min(span, chunk.length)), cursor);
-      }
-      cursor += span;
-      addr = (addr + span) % addrSpace;
+    const addressSpace = currentAddressSpace();
+    const mapped = currentIoConfig().memory?.viewMapped !== false;
+    const address = Math.max(0, Number(start) || 0) % addressSpace;
+    const sim = runtime.sim;
+    if (sim.advance) {
+      return sim.memory_read(address, len, { mapped, addressSpace }) as Promise<Uint8Array>;
     }
-
-    return out;
+    return readMemoryWindow((addr, count) =>
+      sim.memory_read?.(addr, count, { mapped }) ?? new Uint8Array(), address, len, addressSpace);
   }
 
   function hasSourceMap() {
     return !!state.apple2?.sourceMap;
   }
 
-  function refreshMemoryView() {
+  let revision = 0;
+  let lastMachine: unknown;
+  async function refreshMemoryView() {
+    const request = ++revision;
+    const sim = runtime.sim;
+    if (lastMachine !== sim) resetHighlightState();
+    lastMachine = sim;
     if (!dom.memoryDump || !runtime.sim) {
       resetHighlightState();
       renderMemoryPanel(dom, {
@@ -185,6 +183,20 @@ export function createApple2MemoryController({
       return;
     }
 
+    // The worker will service the read after its current batch. Use the
+    // PC and bus signals from that same boundary to choose the window.
+    const generation = sim.generation;
+    const stale = () => sim !== runtime.sim || request !== revision || generation !== sim.generation ||
+      (state.activeTab && state.activeTab !== 'memoryTab');
+    if (sim.pendingAdvance) {
+      try {
+        await sim.pendingAdvance;
+      } catch {
+        // The clock owner handles shutdown and reports worker errors.
+        return;
+      }
+      if (stale()) return;
+    }
     const addrSpace = currentAddressSpace();
     const maxLength = Math.max(1, Math.min(addrSpace, MAX_MEMORY_VIEW_LENGTH));
     let start = Math.max(0, parseHexOrDec(dom.memoryStart?.value, 0)) % addrSpace;
@@ -201,7 +213,17 @@ export function createApple2MemoryController({
       }
     }
 
-    const data = readApple2MappedMemory(start, length);
+    // Capture a coherent view once. One instruction of disassembly can
+    // require up to eight bytes, even when only one byte is displayed.
+    const access = detectCurrentMemoryAccess();
+    const window = readApple2MappedMemory(start, Math.max(8, length));
+    const bytes = window instanceof Uint8Array ? window : await window;
+    if (stale()) return;
+    const data = bytes.subarray(0, length);
+    const readFromWindow = (address: number, count: number) => {
+      const offset = (address - start + addrSpace) % addrSpace;
+      return bytes.subarray(offset, offset + count);
+    };
 
     if (!data || data.length === 0) {
       resetHighlightState();
@@ -219,7 +241,6 @@ export function createApple2MemoryController({
 
     const nowMs = Date.now();
     pruneExpiredHighlights(nowMs);
-    const access = detectCurrentMemoryAccess();
     if (access) {
       accessedByteExpiry.set(access.addr, {
         type: access.type,
@@ -282,7 +303,7 @@ export function createApple2MemoryController({
     let disasmLines = null;
     if (runnerKind === 'riscv' && typeof disassembleRiscvLinesWithMemory === 'function') {
       const rawLines = disassembleRiscvLinesWithMemory(
-        disasmStart, disasmLineCount, readApple2MappedMemory,
+        disasmStart, disasmLineCount, readFromWindow,
         { ...disasmOpts, structured: true }
       );
       disasmText = rawLines.map((l: Unsafe) => l.text ?? l).join('\n');
@@ -291,7 +312,7 @@ export function createApple2MemoryController({
       }
     } else if (runnerKind == null || runnerKind === 'apple2' || runnerKind === 'mos6502') {
       disasmText = disassemble6502LinesWithMemory(
-        disasmStart, disasmLineCount, readApple2MappedMemory, disasmOpts
+        disasmStart, disasmLineCount, readFromWindow, disasmOpts
       ).join('\n');
     } else {
       disasmText = `Disassembly unavailable for ${runnerKind} runner.`;

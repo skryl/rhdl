@@ -1,3 +1,4 @@
+import { startSimulation } from '../../components/sim/services/loop_runtime_service';
 import { RUNNER_PRESETS } from '../../components/runner/config/presets';
 import { formatValue } from '../lib/numeric_utils';
 import { waveformFontFamily, waveformPalette } from '../lib/theme_utils';
@@ -118,7 +119,7 @@ interface Apple2MemoryControllerLike {
 interface SimLoopControllerLike {
   queueApple2Key(value: unknown): void;
   runApple2Cycles(cycles: number): void;
-  stepSimulation(): void;
+  stepSimulation(): Promise<void>;
   runFrame(): void;
   resetThroughputSampling?: () => void;
 }
@@ -466,6 +467,10 @@ export function createControllerRegistry(
     refreshApple2Debug();
     refreshMemoryView();
 
+    if (defaults.runOnLoad && runtime.gameboy) {
+      startSimulation({ runtime, state, resetThroughputSampling, setRunningState, refreshStatus, requestFrame, runFrame });
+    }
+
     if (defaults.loadKaratekaDumpOnLoad && ioConfig.api === 'apple2') {
       await loadKaratekaDump();
     }
@@ -473,6 +478,13 @@ export function createControllerRegistry(
 
   function setActiveTab(tabId: string) {
     lazy.getShellStateController().setActiveTab(tabId);
+    // Refresh on entry even when paused or when trace-follow is disabled.
+    if (tabId === 'vcdTab' || tabId === 'editorTab') refreshWatchTable();
+    if (tabId === 'memoryTab') refreshMemoryView();
+    if (tabId === 'ioTab' && runtime.sim) {
+      refreshApple2Screen();
+      refreshApple2Debug();
+    }
   }
 
   function setSidebarCollapsed(collapsed: boolean) {
@@ -686,11 +698,11 @@ export function createControllerRegistry(
   }
 
   function refreshApple2Screen() {
-    lazy.getApple2VisualController().refreshApple2Screen();
+    if (state.activeTab === 'ioTab') lazy.getApple2VisualController().refreshApple2Screen();
   }
 
   function refreshApple2Debug() {
-    lazy.getApple2VisualController().refreshApple2Debug();
+    if (state.activeTab === 'ioTab') lazy.getApple2VisualController().refreshApple2Debug();
   }
 
   function getApple2ProgramCounter() {
@@ -702,7 +714,7 @@ export function createControllerRegistry(
   }
 
   function refreshMemoryView() {
-    lazy.getApple2MemoryController().refreshMemoryView();
+    if (state.activeTab === 'memoryTab') void lazy.getApple2MemoryController().refreshMemoryView();
   }
 
   function queueApple2Key(value: unknown) {
@@ -714,7 +726,7 @@ export function createControllerRegistry(
   }
 
   function stepSimulation() {
-    lazy.getSimLoopController().stepSimulation();
+    return lazy.getSimLoopController().stepSimulation();
   }
 
   function runFrame() {

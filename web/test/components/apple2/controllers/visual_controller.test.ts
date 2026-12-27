@@ -39,6 +39,118 @@ test('refreshApple2Screen renders disabled message when runner is unavailable', 
   assert.equal(ioCalls.length, 1);
 });
 
+function delayedDisplay() {
+  const screen = { textContent: 'previous' };
+  const requests: Array<(value: Uint8Array) => void> = [];
+  const makeSim = () => ({
+    generation: 0,
+    readScreen: () => new Promise<Uint8Array>(resolve => requests.push(resolve))
+  });
+  const runtime = { sim: makeSim() };
+  const state = {
+    activeTab: 'ioTab',
+    apple2: { ioConfig: { display: { mode: 'text', text: { width: 1, height: 1 } } } }
+  };
+  const { refreshApple2Screen: refresh } = createApple2VisualController({
+    dom: { apple2TextScreen: screen }, runtime, state,
+    isApple2UiEnabled: () => true, updateIoToggleUi() {}, renderApple2DebugRows() {},
+    apple2HiresLineAddress: (row: number) => row
+  });
+  return { screen, state, runtime, requests, refresh, makeSim };
+}
+
+test('coalesce display reads and ignore responses received after leaving I/O', async () => {
+  const { screen, state, requests, refresh } = delayedDisplay();
+  const pending = refresh();
+  for (let i = 0; i < 10; i++) refresh();
+  assert.equal(requests.length, 1);
+  state.activeTab = 'componentTab';
+  requests[0](Uint8Array.of(65));
+  await pending;
+  assert.equal(screen.textContent, 'previous');
+  assert.equal(requests.length, 1);
+  state.activeTab = 'ioTab';
+  const reopened = refresh();
+  requests[1](Uint8Array.of(66));
+  await reopened;
+  assert.equal(screen.textContent, 'B');
+});
+
+test('an older display read cannot overwrite the screen after a reset or machine switch', async () => {
+  const { screen, runtime, requests, refresh, makeSim } = delayedDisplay();
+  const old = refresh();
+  runtime.sim.generation++;
+  refresh();
+  requests[0](Uint8Array.of(65));
+  await old;
+  assert.equal(screen.textContent, 'previous');
+  assert.equal(requests.length, 2);
+  runtime.sim = makeSim();
+  const next = refresh();
+  requests[2](Uint8Array.of(67));
+  await next;
+  requests[1](Uint8Array.of(66));
+  await Promise.resolve();
+  assert.equal(screen.textContent, 'C');
+});
+
+test('a paused display mode change replaces a delayed graphics read with one text read', async () => {
+  const requests: Array<{ start: number; size: number; mapped: boolean; resolve: (bytes: Uint8Array) => void }> = [];
+  const sim = {
+    readScreen: (start: number, size: number, mapped: boolean) =>
+      new Promise<Uint8Array>(resolve => requests.push({ start, size, mapped, resolve }))
+  };
+  const screen = { textContent: 'previous' };
+  const state = {
+    activeTab: 'ioTab',
+    apple2: { displayHires: true, ioConfig: { display: { mode: 'apple2' } } }
+  };
+  let paints = 0;
+  const { refreshApple2Screen: refresh } = createApple2VisualController({
+    dom: {
+      apple2TextScreen: screen,
+      apple2HiresCanvas: { getContext() { paints++; return null; } }
+    },
+    runtime: { sim }, state, isApple2UiEnabled: () => true,
+    updateIoToggleUi() {}, renderApple2DebugRows() {}, apple2HiresLineAddress: () => 0
+  });
+  const graphics = refresh();
+  state.apple2.displayHires = false;
+  refresh();
+  refresh();
+  requests[0].resolve(new Uint8Array(0x2000));
+  await graphics;
+  assert.equal(paints, 0);
+  assert.deepEqual(requests.map(({ start, size, mapped }) => [start, size, mapped]), [
+    [0x2000, 0x2000, false], [0x400, 0x400, true]
+  ]);
+  requests[1].resolve(Uint8Array.of(65));
+  await Promise.resolve();
+  assert.ok(screen.textContent.startsWith('A'));
+});
+
+test('a stationary text display leaves the DOM alone until a character changes', () => {
+  let writes = 0;
+  let value = '';
+  const screen = {
+    get textContent() { return value; },
+    set textContent(text: string) { writes++; value = text; }
+  };
+  const byte = Uint8Array.of(65);
+  const { refreshApple2Screen: refresh } = createApple2VisualController({
+    dom: { apple2TextScreen: screen }, runtime: { sim: { memory_read: () => byte } },
+    state: { apple2: { ioConfig: { display: { mode: 'text', text: { width: 1, height: 1 } } } } },
+    isApple2UiEnabled: () => true, updateIoToggleUi() {}, renderApple2DebugRows() {}, apple2HiresLineAddress: () => 0
+  });
+  refresh();
+  refresh();
+  assert.equal(writes, 1);
+  byte[0] = 66;
+  refresh();
+  assert.equal(writes, 2);
+  assert.equal(value, 'B');
+});
+
 test('refreshApple2Debug renders disabled placeholder when runner is unavailable', () => {
   const { controller, debugCalls } = createHarness();
   controller.refreshApple2Debug();

@@ -445,15 +445,48 @@ sequential clock: :clk, reset: :rst, reset_values: { output: 0 } do
 end
 ```
 
-**Parameters:**
-- `clock:` (Symbol) - Clock signal name
-- `reset:` (Symbol, optional) - Reset signal name
-- `reset_values:` (Hash) - Values on reset `{ signal: value }`
+Use `include RHDL::DSL::Sequential` in a `SequentialComponent`. Include
+`RHDL::DSL::Behavior` when the class also declares combinational outputs.
+
+| Option | Meaning |
+| --- | --- |
+| `clock:` | The signal whose rising edge samples the block. |
+| `reset:` | Optional reset signal. |
+| `reset_kind:` | `:async` by default. Use `:sync` to sample reset only on the rising edge. |
+| `reset_active_low:` | Set to `true` or `false` to override polarity inferred from the name. For example, `rst_n` defaults to active low. |
+| `reset_values:` | A hash mapping each reset target to a constant or parameter. |
+| `initial_values:` | Optional initial register values. An explicit value overrides the reset value at startup without changing hardware reset behavior. |
+
+The flip-flop below resets immediately when `rst` rises. The register
+in the following example holds its previous value until the next rising
+clock edge. CIRCT import preserves this distinction for `seq.firreg` and
+treats the reset on `seq.compreg` as synchronous.
+
+### Clocked cases and priority selection
+
+In a `sequential` block, use `case_of` to select a value by key. An
+array groups keys that share a result. Use `if_chain` when conditions
+can overlap. The first true condition wins. Both expressions return
+zero on a miss unless you supply a default.
+
+```ruby
+sequential clock: :clk do
+  selected <= case_of(mode, [0, 3] => 19, 1 => 45, default: 66)
+  priority <= if_chain(width: 8).when_cond(mode == 1, 45).when_cond(mode < 3, 19).else_val(66)
+end
+```
+
+With a three-bit `mode` and eight-bit outputs, both registers take
+the value 45 when `mode` is 1. When `mode` is 3, `selected` takes
+19 and `priority` takes 66.
 
 ### D Flip-Flop
 
 ```ruby
 class DFlipFlop < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   input :d
   input :clk
   input :rst
@@ -475,6 +508,8 @@ end
 
 ```ruby
 class Register < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :d, width: :width
@@ -483,7 +518,7 @@ class Register < RHDL::Sim::SequentialComponent
   input :en, default: 0
   output :q, width: :width
 
-  sequential clock: :clk, reset: :rst, reset_values: { q: 0 } do
+  sequential clock: :clk, reset: :rst, reset_kind: :sync, reset_values: { q: 0 } do
     q <= mux(en, d, q)
   end
 end
@@ -493,6 +528,9 @@ end
 
 ```ruby
 class Counter < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :clk
@@ -527,6 +565,8 @@ end
 
 ```ruby
 class ProgramCounter < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 16
 
   input :clk
@@ -551,6 +591,9 @@ end
 
 ```ruby
 class ShiftRegister < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   parameter :width, default: 8
 
   input :clk
@@ -581,6 +624,9 @@ end
 
 ```ruby
 class JKFlipFlop < RHDL::Sim::SequentialComponent
+  include RHDL::DSL::Behavior
+  include RHDL::DSL::Sequential
+
   input :j
   input :k
   input :clk
@@ -1155,49 +1201,74 @@ end
 
 ### Verilog Export
 
+Install the [pinned CIRCT tools](circt.md) before compiling a design.
+`to_verilog` exports the complete dependency hierarchy with `firtool`.
+
 ```ruby
-# Single module
-verilog = MyComponent.to_verilog
+require 'rhdl'
 
-# With custom module name
-verilog = MyComponent.to_verilog(top_name: 'custom_name')
-
-# Complete hierarchy (all sub-modules)
-verilog = MyComponent.to_verilog_hierarchy
+verilog = RHDL::HDL::FullAdder.to_verilog
+custom = RHDL::HDL::FullAdder.to_verilog(top_name: 'adder')
 ```
 
 ### Module Naming
 
-Module names are automatically derived from Ruby class names:
+By default RHDL derives a snake-case name from the Ruby class. Use
+`verilog_module_name` to inspect it or `top_name:` to set the top name.
 
 ```ruby
-RHDL::HDL::ALU             # => "alu"
-RHDL::HDL::DualPortRAM     # => "dual_port_ram"
-MOS6502::InstructionDecoder # => "mos6502_instruction_decoder"
+RHDL::HDL::ALU.verilog_module_name          # => "alu"
+RHDL::HDL::DualPortRAM.verilog_module_name  # => "dual_port_ram"
 ```
 
 ### Intermediate Representation
 
 ```ruby
-# Generate IR for custom processing
-ir = MyComponent.to_ir
+require 'rhdl'
 
-ir.ports       # Port definitions
-ir.nets        # Wire declarations
-ir.regs        # Register declarations
-ir.assigns     # Continuous assignments
-ir.instances   # Sub-component instances
-ir.processes   # Sequential processes
-ir.memories    # Memory definitions
+component = RHDL::HDL::FullAdder
+design = component.to_circt_design(top_name: 'adder')
+mlir = design.mlir                  # Complete, verified hierarchy
+runtime_json = design.runtime_json  # Input for the native IR simulator
+top = design.top                    # Typed CIRCT module
 ```
 
-### FIRRTL Export
+Use `component.to_circt_nodes` for the typed top module or
+`component.to_flat_circt_nodes` for a flattened module. For a runtime
+payload with default parameters, use `component.to_circt_runtime_json`.
+
+### CIRCT/FIRRTL Export
+
+| Output | Top module | Complete hierarchy |
+|---|---|---|
+| CIRCT MLIR | `to_ir`, `to_mlir`, `to_circt` | `to_ir_hierarchy`, `to_mlir_hierarchy`, `to_circt_hierarchy` |
+| FIRRTL | `to_firrtl` | `to_firrtl_hierarchy` |
+
+A file that references child modules needs the complete hierarchy. Use
+`to_circt_design(fresh: true)` to regenerate MLIR from the Ruby components
+of an imported design.
+
+### CIRCT Import and Raise APIs
+
+This example raises an in-memory module into an isolated Ruby namespace,
+then generates a fresh verified design from the raised class.
 
 ```ruby
-# CIRCT FIRRTL format
-firrtl = MyComponent.to_firrtl
-firrtl = MyComponent.to_firrtl_hierarchy
+require 'rhdl'
+
+mlir = RHDL::HDL::FullAdder.to_mlir_hierarchy(top_name: 'adder')
+imported = RHDL::Codegen.import_circt_mlir(mlir, top: 'adder', strict: true)
+raised = RHDL::Codegen.raise_circt_components(
+  imported.modules, namespace: Module.new, top: 'adder', strict: true
+)
+adder = raised.components.fetch('adder')
+regenerated = adder.to_circt_design(top_name: 'adder', fresh: true)
 ```
+
+`RHDL::Codegen.raise_circt_sources` returns Ruby source strings.
+`RHDL::Codegen.raise_circt` writes files to `out_dir:`. The
+[CLI round trip](cli.md#export-and-reimport-an-adder) demonstrates how
+to raise a Verilog design and recompile the generated files.
 
 ---
 

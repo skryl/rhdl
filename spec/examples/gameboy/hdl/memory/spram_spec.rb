@@ -1,26 +1,12 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/memory/spram'
 
 # Game Boy Single-Port RAM (SPRAM) Tests
 # Tests the SPRAM component - simple single-port RAM with single clock domain
 
 RSpec.describe 'GameBoy SPRAM' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/gameboy'
-      require_relative '../../../../../examples/gameboy/hdl/memory/spram'
-      @component_available = defined?(RHDL::Examples::GameBoy::SPRAM)
-    rescue LoadError => e
-      @component_available = false
-      @load_error = e.message
-    end
-  end
-
-  before(:each) do
-    skip "SPRAM component not available: #{@load_error}" unless @component_available
-  end
-
   # Helper to perform a clock cycle
   def clock_cycle(spram)
     spram.set_input(:clock, 0)

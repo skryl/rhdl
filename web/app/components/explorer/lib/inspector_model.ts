@@ -58,6 +58,14 @@ export function findComponentSourceEntry(
 
   const raw = node.rawRef;
   const className = raw && typeof raw.component_class === 'string' ? raw.component_class.trim() : '';
+  // A single Ruby class can supply several parameterized modules.
+  for (const key of ['module_name', 'name', 'module']) {
+    const name = raw?.[key];
+    const entry = typeof name === 'string' ? byModule.get(name.trim()) : undefined;
+    if (entry && (!className || !entry.component_class || entry.component_class === className)) {
+      return entry;
+    }
+  }
   if (className && byClass.has(className)) {
     return byClass.get(className) || null;
   }

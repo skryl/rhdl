@@ -8,7 +8,8 @@ require_relative '../../../support/hdl_toolchain'
 
 RSpec.describe RHDL::Examples::Apple2::Keyboard do
   extend VhdlReferenceHelper
-  let(:keyboard) { described_class.new('keyboard') }
+  # Use the same fixed PS/2 hierarchy as the Apple II Ruby runner.
+  let(:keyboard) { described_class.new('keyboard').cache_combinational_behavior!(static_expressions: true) }
 
   # PS/2 scan codes (from reference keyboard.vhd)
   KEY_UP_CODE = 0xF0
@@ -159,14 +160,16 @@ RSpec.describe RHDL::Examples::Apple2::Keyboard do
         send_ps2_scancode(LEFT_SHIFT)
         100.times { clock_cycle }
 
-        # Shift should not generate key_pressed output
-        k = keyboard.get_output(:k)
-        # But internal shift state should be set
+        expect(keyboard.internal_signals.fetch(:shift).get).to eq(1)
+        expect(keyboard.get_output(:k) & 0x80).to eq(0)
       end
 
       it 'tracks right shift press' do
         send_ps2_scancode(RIGHT_SHIFT)
         100.times { clock_cycle }
+
+        expect(keyboard.internal_signals.fetch(:shift).get).to eq(1)
+        expect(keyboard.get_output(:k) & 0x80).to eq(0)
       end
 
       it 'produces shifted ASCII when shift is held' do
@@ -178,11 +181,7 @@ RSpec.describe RHDL::Examples::Apple2::Keyboard do
         send_ps2_scancode(SCAN_2)
         100.times { clock_cycle }
 
-        k = keyboard.get_output(:k)
-        ascii = k & 0x7F
-        # Reference: shifted '2' produces '@' (0x40)
-        # Note: actual mapping depends on ROM data
-        expect([0, 1]).to include((k >> 7) & 1)
+        expect(keyboard.get_output(:k)).to eq(0x80 | '@'.ord)
       end
 
       it 'clears shift on release' do
@@ -196,13 +195,11 @@ RSpec.describe RHDL::Examples::Apple2::Keyboard do
         send_ps2_scancode(LEFT_SHIFT)
         100.times { clock_cycle }
 
-        # Now press a key - should be unshifted
-        send_ps2_scancode(SCAN_A)
+        # The digit has a different shifted mapping. Both A entries are uppercase.
+        send_ps2_scancode(SCAN_2)
         100.times { clock_cycle }
 
-        k = keyboard.get_output(:k)
-        ascii = k & 0x7F
-        expect(ascii).to eq(0x41)  # 'A' (Apple II is uppercase only)
+        expect(keyboard.get_output(:k)).to eq(0x80 | '2'.ord)
       end
     end
 
@@ -220,11 +217,7 @@ RSpec.describe RHDL::Examples::Apple2::Keyboard do
         send_ps2_scancode(SCAN_A)
         100.times { clock_cycle }
 
-        k = keyboard.get_output(:k)
-        # When ctrl is held, only lower 5 bits of ASCII are used
-        # Ctrl-A = 0x01
-        ascii = k & 0x7F
-        expect(ascii & 0x1F).to be_between(0, 31)
+        expect(keyboard.get_output(:k)).to eq(0x80 | 0x01)
       end
     end
   end
@@ -523,23 +516,21 @@ RSpec.describe RHDL::Examples::Apple2::PS2Controller do
     end
 
     it 'matches reference PS/2 controller behavior for reset' do
-      # The PS/2 controller receives 11-bit frames and outputs 8-bit scan codes
-      # Test basic behavior of receiving scan codes
       ports = {
-        Clk: { direction: 'in', width: 1 },
-        Reset: { direction: 'in', width: 1 },
-        PS2_Clk: { direction: 'in', width: 1 },
-        PS2_Data: { direction: 'in', width: 1 },
-        Scan_Code: { direction: 'out', width: 8 },
-        Scan_DAV: { direction: 'out', width: 1 }
+        clk: { direction: 'in', width: 1 },
+        reset: { direction: 'in', width: 1 },
+        ps2_clk: { direction: 'in', width: 1 },
+        ps2_data: { direction: 'in', width: 1 },
+        # Reference-only handshake and error pins.
+        doread: { binding: "'0'" },
+        scan_err: { binding: 'open' },
+        scan_code: { direction: 'out', width: 8 },
+        scan_dav: { direction: 'out', width: 1 }
       }
 
-      # Test reset behavior
-      test_vectors = [
-        { inputs: { Reset: 1, PS2_Clk: 1, PS2_Data: 1 } },
-        { inputs: { Reset: 0, PS2_Clk: 1, PS2_Data: 1 } },
-        { inputs: { Reset: 0, PS2_Clk: 1, PS2_Data: 1 } }
-      ]
+      test_vectors = [1, 0, 0].map do |reset|
+        { inputs: { reset: reset, ps2_clk: 1, ps2_data: 1 } }
+      end
 
       result = run_comparison_test(
         ps2_ctrl,
@@ -547,13 +538,10 @@ RSpec.describe RHDL::Examples::Apple2::PS2Controller do
         ports: ports,
         test_vectors: test_vectors,
         base_dir: work_dir,
-        clock_name: 'Clk'
+        clock_name: 'clk'
       )
 
-      if result[:success] == false && result[:error]
-        skip "GHDL simulation failed: #{result[:error]}"
-      end
-
+      expect(result[:error]).to be_nil
       expect(result[:success]).to be(true),
         "Mismatches: #{result[:comparison][:mismatches].first(5).inspect}"
     end

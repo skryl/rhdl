@@ -85,10 +85,10 @@ module RHDL
         def add_common_args(exec_args)
           exec_args << "-d" if options[:debug]
 
-          # apple2 binary: --mode ruby|ir|netlist|verilog (default: ruby), --sim ruby|interpret|jit|compile
-          if options[:mode] && options[:mode] != :ruby
-            exec_args.push("-m", options[:mode].to_s)
-          end
+          # The CLI's legacy HDL mode predates the separate Ruby and IR runners.
+          mode = options[:mode] || :hdl
+          mode = %i[interpret jit compile].include?(options[:sim]) ? :ir : :ruby if mode == :hdl
+          exec_args.push('-m', mode.to_s) unless mode == :ruby
           if options[:sim] && options[:sim] != :ruby
             exec_args.push("--sim", options[:sim].to_s)
           end

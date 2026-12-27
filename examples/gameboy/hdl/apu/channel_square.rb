@@ -1,148 +1,118 @@
-# Game Boy Square Wave Channel
-# Corresponds to: parts of reference/rtl/gbc_snd.vhd
-#
-# Square wave channel with:
-# - Optional frequency sweep (Channel 1 only)
-# - 4 duty cycle patterns (12.5%, 25%, 50%, 75%)
-# - Volume envelope
-# - Length counter
+# frozen_string_literal: true
 
 require_relative '../../../../lib/rhdl'
-require_relative '../../../../lib/rhdl/dsl/behavior'
-require_relative '../../../../lib/rhdl/dsl/sequential'
+require_relative 'channel_timing'
 
 module RHDL
   module Examples
     module GameBoy
+      # Square channels 1 and 2. Only channel 1 has a frequency sweep.
       class ChannelSquare < RHDL::HDL::SequentialComponent
-    include RHDL::DSL::Behavior
-    include RHDL::DSL::Sequential
+        include RHDL::DSL::Behavior
+        include RHDL::DSL::Sequential
 
-    parameter :has_sweep, default: false
+        parameter :has_sweep, default: false
 
-    input :clk
-    input :ce
-    input :reset
+        input :clk
+        input :ce
+        input :reset
+        input :sweep_reg, width: 8
+        input :length_duty, width: 8
+        input :envelope, width: 8
+        input :freq_lo, width: 8
+        input :freq_hi, width: 8
+        input :frame_seq, width: 3
+        input :frame_tick
+        input :timer_tick, default: 1
+        input :trigger
+        input :trigger_busy
+        input :write_data, width: 8
+        input :length_load
+        input :length_extra
+        input :envelope_write
+        input :frequency_write
 
-    # Control registers
-    input :sweep_reg, width: 8    # NRx0 (if has_sweep)
-    input :length_duty, width: 8  # NRx1
-    input :envelope, width: 8     # NRx2
-    input :freq_lo, width: 8      # NRx3
-    input :freq_hi, width: 8      # NRx4
+        output :output, width: 4
+        output :enabled
 
-    # Frame sequencer (from APU)
-    input :frame_seq, width: 3
+        wire :playing
+        wire :dac_on
+        wire :frequency, width: 11
+        wire :timer, width: 11
+        wire :duty_pos, width: 3
+        wire :duty_pattern, width: 8
+        wire :suppressed
+        wire :volume, width: 4
+        wire :length_counter, width: 7
+        wire :envelope_timer, width: 3
+        wire :previous_envelope, width: 4
+        wire :apply_envelope
+        wire :sweep_timer, width: 3
+        wire :sweep_enabled
+        wire :sweep_overflow
+        wire :sweep_freq, width: 11
+        wire :sweep_applied
 
-    # Trigger
-    input :trigger
+        behavior do
+          dac_on <= (envelope[7..3] != lit(0, width: 5))
+          frequency <= cat(freq_hi[2..0], freq_lo)
+          sweep_enabled <= lit(param(:has_sweep) ? 1 : 0, width: 1) &
+                           (sweep_reg[2..0] != lit(0, width: 3))
+          # Phase 0 is the high bit of the reference duty pattern.
+          duty_pattern <= case_select(length_duty[7..6], {
+            0 => lit(0x01, width: 8), 1 => lit(0x81, width: 8),
+            2 => lit(0x87, width: 8), 3 => lit(0x7e, width: 8)
+          }, default: lit(0, width: 8))
+          enabled <= playing & dac_on
+          output <= mux(playing & dac_on & ~suppressed & duty_pattern[~duty_pos], volume, lit(0, width: 4))
+        end
 
-    # Outputs
-    output :output, width: 4
-    output :enabled
+        sequential clock: :clk, reset: :reset, reset_values: {
+          playing: 0, timer: 0, duty_pos: 0, suppressed: 1, volume: 0,
+          length_counter: 0, envelope_timer: 0, previous_envelope: 0, apply_envelope: 0, sweep_timer: 0,
+          sweep_freq: 0, sweep_applied: 0, sweep_overflow: 0
+        } do
+          length = ChannelTiming.remaining(self, capacity: 64, length_enable: freq_hi[6])
+          previous_envelope <= mux(ce & envelope_write, envelope[3..0], previous_envelope)
+          apply_envelope <= mux(ce, envelope_write, apply_envelope)
+          level, countdown = ChannelTiming.envelope(self)
+          length_counter <= mux(ce, length, length_counter)
+          volume <= mux(ce, level, volume)
+          envelope_timer <= mux(ce, countdown, envelope_timer)
+          active = trigger | (playing & (length != lit(0, width: 7)) & ~sweep_overflow)
+          playing <= mux(ce, dac_on & active, playing)
 
-    # Internal state
-    wire :frequency, width: 11    # 11-bit frequency
-    wire :timer, width: 12        # Frequency timer
-    wire :duty_pos, width: 3      # Duty cycle position (0-7)
-    wire :volume, width: 4        # Current volume
-    wire :length_counter, width: 6 # Length counter
-    wire :envelope_timer, width: 3 # Envelope timer
-    wire :sweep_timer, width: 3   # Sweep timer (if has_sweep)
-    wire :sweep_enabled          # Sweep active
-    wire :sweep_freq, width: 11  # Shadow frequency for sweep
+          # The 11-bit down counter holds period minus one. A restart
+          # retains oscillator phase and only a cold start mutes a sample.
+          running = timer_tick & playing & ~trigger_busy
+          advance = running & (timer == lit(0, width: 11))
+          pitch = mux(sweep_applied, sweep_freq, frequency)
+          tick = mux(advance, ~pitch, timer - lit(1, width: 11))
+          timer <= mux(ce, mux(trigger, ~frequency, mux(running, tick, timer)), timer)
+          duty_pos <= mux(ce & advance & ~trigger, duty_pos + lit(1, width: 3), duty_pos)
+          suppressed <= mux(ce, mux(trigger, ~playing, suppressed & ~advance), suppressed)
 
-    # Duty cycle patterns (indexed by duty[1:0] and duty_pos[2:0])
-    # 0: 00000001 (12.5%)
-    # 1: 10000001 (25%)
-    # 2: 10000111 (50%)
-    # 3: 01111110 (75%)
-    wire :duty_pattern, width: 8
-    wire :duty_bit
+          # Sweep on frame steps 2 and 6. A successful update performs
+          # the second overflow check against the newly calculated pitch.
+          period = sweep_reg[6..4]
+          shift = sweep_reg[2..0]
+          sweep = playing & frame_tick & (frame_seq[1..0] == lit(2, width: 2)) &
+                  sweep_enabled & (period != lit(0, width: 3))
+          due = sweep_timer == lit(1, width: 3)
+          counter = mux(due, period, sweep_timer - lit(1, width: 3))
+          sweep_timer <= mux(ce, mux(trigger, period, mux(sweep, counter, sweep_timer)), sweep_timer)
 
-    behavior do
-      # Extract frequency from registers
-      frequency <= cat(freq_hi[2..0], freq_lo)
-
-      # Duty cycle selection
-      duty = length_duty[7..6]
-      duty_pattern <= case_select(duty, {
-        0 => lit(0b00000001, width: 8),
-        1 => lit(0b10000001, width: 8),
-        2 => lit(0b10000111, width: 8),
-        3 => lit(0b01111110, width: 8)
-      }, default: lit(0b10000111, width: 8))
-
-      # Current duty bit (indexed by duty_pos)
-      duty_bit <= duty_pattern[duty_pos]
-
-      # DAC enabled if envelope start volume != 0 or envelope add mode
-      dac_enabled = (envelope[7..4] != lit(0, width: 4)) | envelope[3]
-
-      # Channel enabled
-      enabled <= dac_enabled & (length_counter > lit(0, width: 6))
-
-      # Output (0 if duty_bit low, volume if high)
-      output <= mux(enabled & duty_bit, volume, lit(0, width: 4))
-    end
-
-    sequential clock: :clk, reset: :reset, reset_values: {
-      timer: 0,
-      duty_pos: 0,
-      volume: 0,
-      length_counter: 0,
-      envelope_timer: 0,
-      sweep_timer: 0,
-      sweep_enabled: 0,
-      sweep_freq: 0
-    } do
-      # Frequency timer
-      timer <= mux(ce,
-                   mux(timer == lit(0, width: 12),
-                       cat(lit(0b1, width: 1), ~frequency),  # Reload: (2048 - freq) * 4
-                       timer - lit(1, width: 12)),
-                   timer)
-
-      # Advance duty position when timer expires
-      duty_pos <= mux(ce & (timer == lit(0, width: 12)),
-                      duty_pos + lit(1, width: 3),
-                      duty_pos)
-
-      # Length counter (clocked at 256Hz = frame_seq[0])
-      length_counter <= mux(frame_seq == lit(0, width: 3) & freq_hi[6] &
-                            (length_counter > lit(0, width: 6)),
-                            length_counter - lit(1, width: 6),
-                            length_counter)
-
-      # Envelope (clocked at 64Hz = frame_seq[7])
-      envelope_timer <= mux(frame_seq == lit(7, width: 3) & (envelope[2..0] != lit(0, width: 3)),
-                            mux(envelope_timer == lit(0, width: 3),
-                                envelope[2..0],
-                                envelope_timer - lit(1, width: 3)),
-                            envelope_timer)
-
-      # Adjust volume on envelope tick
-      volume <= mux(frame_seq == lit(7, width: 3) &
-                    (envelope[2..0] != lit(0, width: 3)) &
-                    (envelope_timer == lit(0, width: 3)),
-                    mux(envelope[3],  # Direction: 1=increase, 0=decrease
-                        mux(volume < lit(15, width: 4), volume + lit(1, width: 4), volume),
-                        mux(volume > lit(0, width: 4), volume - lit(1, width: 4), volume)),
-                    volume)
-
-      # Trigger handling
-      timer <= mux(trigger, cat(lit(0b1, width: 1), ~frequency), timer)
-      volume <= mux(trigger, envelope[7..4], volume)
-      envelope_timer <= mux(trigger, envelope[2..0], envelope_timer)
-      length_counter <= mux(trigger & (length_counter == lit(0, width: 6)),
-                            lit(64, width: 6),
-                            length_counter)
-
-      # Length load
-      length_counter <= mux(ce & trigger,
-                            lit(64, width: 6) - cat(lit(0, width: 2), length_duty[5..0]),
-                            length_counter)
-    end
+          original = cat(lit(0, width: 1), mux(trigger, frequency, sweep_freq))
+          delta = original >> shift
+          candidate = mux(sweep_reg[3], original - delta, original + delta)
+          following = candidate + (candidate >> shift)
+          update = sweep & due
+          overflow = ~sweep_reg[3] & ((trigger & sweep_enabled & candidate[11]) |
+                                       (update & (candidate[11] | following[11])))
+          sweep_overflow <= mux(ce, overflow, sweep_overflow)
+          sweep_freq <= mux(ce, mux(trigger, frequency, mux(update, candidate[10..0], sweep_freq)), sweep_freq)
+          sweep_applied <= mux(ce, ~trigger & ~frequency_write & (sweep_applied | update), sweep_applied)
+        end
       end
     end
   end

@@ -73,6 +73,11 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
         expect(runner.memory_sample).to have_key(:reset_vector)
       end
     end
+
+    it 'returns nil from sim when the active backend has no native sim object' do
+      runner = described_class.new
+      expect(runner.sim).to be_nil
+    end
   end
 
   describe 'IR mode with interpret backend' do
@@ -153,7 +158,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
 
   describe 'Netlist mode with interpret backend' do
     before(:each) do
-      skip 'Netlist Interpreter requires native extension' unless ir_interpreter_available?
+      skip 'Netlist Interpreter requires native extension' unless netlist_interpreter_available?
     end
 
     it 'creates netlist mode runner with interpret backend' do
@@ -171,7 +176,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
 
   describe 'Netlist mode with jit backend' do
     before(:each) do
-      skip 'Netlist JIT requires native extension' unless ir_jit_available?
+      skip 'Netlist JIT requires native extension' unless netlist_jit_available?
     end
 
     it 'creates netlist mode runner with jit backend' do
@@ -186,9 +191,9 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     end
   end
 
-  describe 'Netlist mode with compile backend' do
+  describe 'Netlist mode with compile backend', :slow, timeout: 240 do
     before(:each) do
-      skip 'Netlist Compiler requires native extension' unless ir_compiler_available?
+      skip 'Netlist Compiler requires native extension' unless netlist_compiler_available?
     end
 
     it 'creates netlist mode runner with compile backend' do
@@ -203,7 +208,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     end
   end
 
-  describe 'Verilog mode' do
+  describe 'Verilog mode', :slow, timeout: 240 do
     before(:each) do
       skip 'Verilator not available' unless HdlToolchain.verilator_available?
     end
@@ -217,6 +222,21 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     it 'sets native flag to true for verilog' do
       runner = described_class.new(mode: :verilog)
       expect(runner.native?).to be true
+    end
+
+    it 'exposes the native sim object uniformly' do
+      require_relative '../../../../examples/apple2/utilities/runners/verilator_runner'
+      fake_sim = instance_double('Sim')
+      fake_runner = instance_double(
+        'RHDL::Examples::Apple2::VerilogRunner',
+        native?: true,
+        simulator_type: :hdl_verilator,
+        sim: fake_sim
+      )
+      allow(RHDL::Examples::Apple2::VerilogRunner).to receive(:new).and_return(fake_runner)
+
+      runner = described_class.new(mode: :verilog)
+      expect(runner.sim).to eq(fake_sim)
     end
 
     it 'loads demo program into Verilator memory' do
@@ -262,7 +282,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     end
   end
 
-  describe 'CIRCT mode' do
+  describe 'CIRCT mode', :slow, timeout: 240 do
     before(:each) do
       skip 'Arcilator not available' unless arcilator_available?
     end
@@ -321,6 +341,28 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
     end
   end
 
+  %i[ruby ir netlist verilog circt].each do |mode|
+    it "reports the stack pointer and status from the CPU in #{mode} mode", timeout: 240 do
+      skip 'IR compiler unavailable' if mode == :ir && !ir_compiler_available?
+      skip 'Netlist compiler unavailable' if mode == :netlist && !netlist_compiler_available?
+      skip 'Verilator unavailable' if mode == :verilog && !HdlToolchain.verilator_available?
+      skip 'Arcilator unavailable' if mode == :circt && !arcilator_available?
+
+      backend = :compile if %i[ir netlist].include?(mode)
+      runner = described_class.new(mode: mode, sim: backend)
+      rom = Array.new(0x3000, 0xEA)
+      rom[0x2FFC, 2] = [0x00, 0xD0]
+      # LDX #$6D, TXS, SEC, JMP $D004. Hold both registers at known values.
+      rom[0, 7] = [0xA2, 0x6D, 0x9A, 0x38, 0x4C, 0x04, 0xD0]
+      runner.load_rom(rom.pack('C*'))
+      runner.reset
+      runner.run_steps(100)
+      expect(runner.cpu_state).to include(x: 0x6D, sp: 0x6D, p: 0x25, cycles: 100)
+    ensure
+      runner&.close
+    end
+  end
+
   describe 'runner interface' do
     it 'returns all cpu_state fields' do
       runner = described_class.with_demo
@@ -359,7 +401,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
   # Check if IR interpreter is available
   def ir_interpreter_available?
     require 'rhdl/codegen'
-    RHDL::Codegen::IR::IR_INTERPRETER_AVAILABLE
+    RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
   rescue LoadError, NameError
     false
   end
@@ -367,7 +409,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
   # Check if IR JIT is available
   def ir_jit_available?
     require 'rhdl/codegen'
-    RHDL::Codegen::IR::IR_JIT_AVAILABLE
+    RHDL::Sim::Native::IR::JIT_AVAILABLE
   rescue LoadError, NameError
     false
   end
@@ -375,7 +417,7 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
   # Check if IR Compiler is available
   def ir_compiler_available?
     require 'rhdl/codegen'
-    RHDL::Codegen::IR::IR_COMPILER_AVAILABLE
+    RHDL::Sim::Native::IR::COMPILER_AVAILABLE
   rescue LoadError, NameError
     false
   end
@@ -384,5 +426,29 @@ RSpec.describe RHDL::Examples::Apple2::HeadlessRunner, :slow do
   # Check if Arcilator is available
   def arcilator_available?
     %w[firtool arcilator llc].all? { |cmd| system("which #{cmd} > /dev/null 2>&1") }
+  end
+
+  # Check if native netlist interpreter is available
+  def netlist_interpreter_available?
+    require 'rhdl/codegen'
+    RHDL::Sim::Native::Netlist::INTERPRETER_AVAILABLE
+  rescue LoadError, NameError
+    false
+  end
+
+  # Check if native netlist JIT is available
+  def netlist_jit_available?
+    require 'rhdl/codegen'
+    RHDL::Sim::Native::Netlist::JIT_AVAILABLE
+  rescue LoadError, NameError
+    false
+  end
+
+  # Check if native netlist compiler is available
+  def netlist_compiler_available?
+    require 'rhdl/codegen'
+    RHDL::Sim::Native::Netlist::COMPILER_AVAILABLE
+  rescue LoadError, NameError
+    false
   end
 end

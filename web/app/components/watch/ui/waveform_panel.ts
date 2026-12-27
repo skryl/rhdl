@@ -1,5 +1,8 @@
 // @ts-expect-error no @types/p5
 import p5 from 'p5';
+import { observeWaveformChanges } from '../lib/waveform_updates';
+import { strokeWaveform } from '../lib/waveform_path';
+import { observeRenderVisibility } from '../../../core/lib/render_visibility';
 
 function requireFn(name: Unsafe, fn: Unsafe) {
   if (typeof fn !== 'function') {
@@ -36,11 +39,31 @@ export function setupWaveformP5({
 
   const sketch = (p: Unsafe) => {
     const leftPad = 170;
+    let unsubscribe: (() => void) | undefined;
+    let pendingFrame: number | undefined;
+
+    function requestDraw() {
+      if (!unsubscribe || pendingFrame !== undefined) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = undefined;
+        if (unsubscribe) p.redraw();
+      });
+    }
+
+    function suspend() {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+      pendingFrame = undefined;
+    }
 
     const resize = () => {
       const w = Math.max(300, hostElement.clientWidth);
       const h = Math.max(220, hostElement.clientHeight);
-      p.resizeCanvas(w, h);
+      if (w !== p.width || h !== p.height) {
+        p.resizeCanvas(w, h, true);
+        requestDraw();
+      }
     };
 
     p.setup = () => {
@@ -50,11 +73,26 @@ export function setupWaveformP5({
       runtime[runtimeKey] = p;
       p.textFont(waveformFontFamily(state.theme));
       p.textSize(11);
+      p.noLoop();
+      const disconnect = observeRenderVisibility(hostElement, visible => {
+        if (!visible) return suspend();
+        unsubscribe = observeWaveformChanges(runtime, requestDraw);
+        resize();
+        requestDraw();
+      });
+      p.registerMethod('remove', () => {
+        disconnect();
+        suspend();
+      });
     };
 
-    p.windowResized = resize;
+    p.windowResized = () => {
+      if (unsubscribe) resize();
+    };
 
     p.draw = () => {
+      // p5 calls draw once even if setup stopped the loop.
+      if (!unsubscribe) return;
       const palette = waveformPalette(state.theme);
       p.background(...palette.bg);
       p.stroke(...palette.axis);
@@ -108,34 +146,9 @@ export function setupWaveformP5({
         const fallback = runtime.parser.value(row.name);
         const initial = fallback == null ? Number(row.value) : fallback;
 
-        let prevT = startT;
-        let prevV = initial;
-
-        for (const sample of series) {
-          if (sample.t < startT) {
-            prevT = startT;
-            prevV = sample.v;
-            continue;
-          }
-
-          const x0 = xFor(prevT);
-          const x1 = xFor(sample.t);
-          const y0 = yFor(top, rowH, prevV, row.width);
-          const y1 = yFor(top, rowH, sample.v, row.width);
-
-          p.stroke(...palette.trace);
-          p.line(x0, y0, x1, y0);
-          p.line(x1, y0, x1, y1);
-
-          prevT = sample.t;
-          prevV = sample.v;
-        }
-
-        const xTail = xFor(prevT);
-        const xEnd = xFor(latest);
-        const yTail = yFor(top, rowH, prevV, row.width);
         p.stroke(...palette.trace);
-        p.line(xTail, yTail, xEnd, yTail);
+        strokeWaveform(p.drawingContext, series, startT, latest, initial, xFor,
+          value => yFor(top, rowH, value, row.width));
 
         p.noStroke();
         p.fill(...palette.value);

@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../component_clock'
 
 # MBC3 Memory Bank Controller Tests
 # Tests bank switching, RAM enable, and Real Time Clock (RTC)
 
 RSpec.describe 'RHDL::Examples::GameBoy::MBC3' do
   before(:all) do
-    require_relative '../../../../../examples/gameboy/gameboy'
+    require_relative '../../../../../examples/gameboy/hdl/gameboy'
   end
 
   # Helper to clock the component
@@ -27,28 +28,13 @@ RSpec.describe 'RHDL::Examples::GameBoy::MBC3' do
     component.set_input(:cpu_wr, 0)
   end
 
-  # Helper to tick the RTC clock (32.768 kHz)
-  def rtc_tick(component)
-    component.set_input(:ce_32k, 1)
-    clock_cycle(component)
-    component.set_input(:ce_32k, 0)
-    clock_cycle(component)
-  end
-
-  # Helper to advance RTC by N seconds
-  def advance_rtc_seconds(component, seconds)
-    # Need 32768 ticks for 1 second
-    (seconds * 32768).times do
-      rtc_tick(component)
-    end
-  end
-
   let(:mbc3) { RHDL::Examples::GameBoy::MBC3.new('mbc3') }
 
   before do
     # Initialize with default values
     mbc3.set_input(:clk, 0)
     mbc3.set_input(:ce, 1)
+    mbc3.set_input(:enable, 1)
     mbc3.set_input(:reset, 0)
     mbc3.set_input(:mbc30, 0)  # Standard MBC3
     mbc3.set_input(:cpu_addr, 0)
@@ -238,47 +224,6 @@ RSpec.describe 'RHDL::Examples::GameBoy::MBC3' do
     end
   end
 
-  describe 'RTC Latch Register (0x6000-0x7FFF)' do
-    it 'latches RTC on 0->1 transition' do
-      # First latch
-      write_register(mbc3, 0x6000, 0x00)
-      write_register(mbc3, 0x6000, 0x01)
-      # RTC values should be latched (all zeros initially)
-      expect(mbc3.get_output(:rtc_seconds)).to eq(0)
-    end
-
-    it 'does not latch on same value writes' do
-      write_register(mbc3, 0x6000, 0x01)
-      write_register(mbc3, 0x6000, 0x01)  # Same value, no latch
-      # RTC values unchanged
-    end
-
-    it 'does not latch on 1->0 transition' do
-      write_register(mbc3, 0x6000, 0x01)
-      write_register(mbc3, 0x6000, 0x00)  # No latch
-      # RTC values unchanged
-    end
-  end
-
-  describe 'RTC Counter Functionality' do
-    # Note: Full RTC testing requires many clock cycles
-    # These tests verify the basic mechanism
-
-    it 'increments RTC subseconds on ce_32k' do
-      # Run a few RTC ticks
-      10.times { rtc_tick(mbc3) }
-      # Latch and check that RTC is running
-      write_register(mbc3, 0x6000, 0x00)
-      write_register(mbc3, 0x6000, 0x01)
-      # At least something happened (hard to verify exact count)
-    end
-
-    it 'stops counting when halt flag is set' do
-      # Simulate setting halt flag would require RTC register writes
-      # This is a placeholder for that functionality
-    end
-  end
-
   describe 'RAM Enable with RTC Mode' do
     it 'disables RAM access in RTC mode' do
       mbc3.set_input(:has_ram, 1)
@@ -415,188 +360,203 @@ RSpec.describe 'RHDL::Examples::GameBoy::MBC3' do
     end
   end
 
-  describe 'RTC Day Counter' do
-    # The RTC can count up to 511 days before overflow
-
-    it 'has 9-bit day counter output' do
-      # The rtc_days output should be 9 bits wide
-      # Verifying by checking output is available
-      write_register(mbc3, 0x6000, 0x00)
-      write_register(mbc3, 0x6000, 0x01)
-      days = mbc3.get_output(:rtc_days)
-      expect(days).to be_a(Integer)
-      expect(days).to be >= 0
-      expect(days).to be <= 511
-    end
-  end
-
-  describe 'RTC Halt Flag' do
-    it 'has halt flag output' do
-      expect(mbc3.get_output(:rtc_halt)).to be_a(Integer)
-      expect([0, 1]).to include(mbc3.get_output(:rtc_halt))
-    end
-  end
-
-  describe 'RTC Overflow Flag' do
-    it 'has overflow flag output' do
-      expect(mbc3.get_output(:rtc_overflow)).to be_a(Integer)
-      expect([0, 1]).to include(mbc3.get_output(:rtc_overflow))
-    end
-  end
-
-  # ============================================================================
-  # Missing functionality tests (from reference comparison)
-  # These tests verify features that should be implemented to match the
-  # MiSTer reference implementation (reference/rtl/mappers/mbc3.v)
-  # ============================================================================
-
-  describe 'External RTC Time Sync' do
-    it 'accepts RTC_time input for host system time sync' do
-      # Reference: RTC_time[33] input for real-time synchronization
-      pending 'External RTC time input (RTC_time[33])'
-      fail
+  describe 'Cartridge bus and persistence' do
+    def with_mapper(**options, &block)
+      inputs = { enable: 1, ce: 1, rom_mask: 0x7f, ram_mask: 3, has_ram: 1, cart_mbc_type: 0x10 }
+      GameboyComponentClock.run(RHDL::Examples::GameBoy::MBC3, clock: :clk, **inputs.merge(options), &block)
     end
 
-    it 'syncs with host system time during play' do
-      # Reference: Enables proper time progression during emulation
-      pending 'RTC sync with host system time'
-      fail
-    end
-  end
-
-  describe 'RTC Timestamp Persistence' do
-    it 'outputs current Unix timestamp (RTC_timestampOut)' do
-      # Reference: RTC_timestampOut[32] for save file storage
-      pending 'RTC timestamp output for persistence'
-      fail
+    def write(mapper, addr, byte)
+      mapper.tick(cpu_addr: addr, cpu_wr: 1, cpu_rd: 0, cpu_di: byte)
+      mapper.drive(cpu_wr: 0)
     end
 
-    it 'outputs saved time for backup RAM (RTC_savedtimeOut)' do
-      # Reference: RTC_savedtimeOut[48] for full RTC state backup
-      pending 'RTC saved time output'
-      fail
+    def write_rtc(mapper, index, byte)
+      write(mapper, 0x4000, index)
+      write(mapper, 0xa000, byte)
     end
 
-    it 'outputs RTC in-use flag' do
-      # Reference: RTC_inuse tracks whether game actively uses RTC
-      pending 'RTC in-use flag output'
-      fail
-    end
-  end
-
-  describe 'RTC Backup/Restore' do
-    it 'accepts backup write enable signal (bk_rtc_wr)' do
-      # Reference: bk_rtc_wr input for loading RTC from savefile
-      pending 'RTC backup write enable input'
-      fail
+    def latch(mapper)
+      write(mapper, 0x6000, 0)
+      write(mapper, 0x6000, 1)
     end
 
-    it 'accepts backup address (bk_addr)' do
-      # Reference: bk_addr[17] for addressing RTC save data
-      pending 'RTC backup address input'
-      fail
+    def restore(mapper, timestamp:, state:)
+      [timestamp & 0xffff, timestamp >> 16, state & 0xffff, state >> 16, 0].each_with_index do |word, addr|
+        mapper.tick(bk_rtc_wr: 1, bk_addr: addr, bk_data: word)
+      end
+      mapper.tick(bk_rtc_wr: 0)
     end
 
-    it 'accepts backup data (bk_data)' do
-      # Reference: bk_data[16] for loading RTC state
-      pending 'RTC backup data input'
-      fail
+    it 'drives ROM and enabled external RAM reads only and masks disabled RAM data' do
+      with_mapper do |m|
+        m.drive(cpu_rd: 1, cpu_addr: 0x7fff, cram_di: 0x56)
+        expect(m[:cart_oe]).to eq(1)
+        m.drive(cpu_addr: 0xa123)
+        expect([m[:cart_oe], m[:cram_do]]).to eq([0, 0xff])
+        write(m, 0, 0x0a)
+        m.drive(cpu_rd: 1, cpu_addr: 0xbfff)
+        expect([m[:cart_oe], m[:cram_do]]).to eq([1, 0x56])
+        [0x8000, 0x9fff, 0xc000, 0xffff].each do |addr|
+          m.drive(cpu_addr: addr)
+          expect(m[:cart_oe]).to eq(0)
+        end
+        m.drive(cpu_addr: 0xa000, cpu_rd: 0, cpu_wr: 1)
+        expect(m[:cart_oe]).to eq(0)
+        m.drive(cpu_rd: 1, cpu_wr: 0, has_ram: 0)
+        expect([m[:cart_oe], m[:cram_do]]).to eq([0, 0xff])
+      end
     end
 
-    it 'restores RTC state from savefile on power-on' do
-      # Reference: Loads RTC from save file bytes 0-3 (timestamp) and 2-3 (saved time)
-      pending 'RTC restore from savefile'
-      fail
-    end
-  end
-
-  describe 'RTC Fast-Forward' do
-    it 'advances RTC quickly when loaded save is older than current time' do
-      # Reference: diffSeconds counter advances RTC at faster rate
-      pending 'RTC fast-forward for loaded saves'
-      fail
-    end
-
-    it 'uses fast-count mechanism to catch up' do
-      # Reference: diffSeconds_fast_count logic
-      pending 'RTC diffSeconds fast-count mechanism'
-      fail
-    end
-  end
-
-  describe 'RTC Register Read' do
-    it 'returns latched seconds via rtc_return mux' do
-      # Reference: rtc_return multiplexes latched RTC values
-      pending 'RTC register-addressed read via rtc_return'
-      fail
+    it 'allows a timer-only cartridge to select the latched clock without enabling RAM' do
+      with_mapper(has_ram: 0, cart_mbc_type: 0x0f) do |m|
+        expect(m[:rtc_inuse]).to eq(0)
+        write(m, 0, 0x0a)
+        write_rtc(m, 8, 37)
+        latch(m)
+        m.drive(cpu_rd: 1, cpu_addr: 0xb701, cram_di: 0x32)
+        expect([m[:cart_oe], m[:cram_do], m[:ram_enable], m[:rtc_inuse]]).to eq([1, 37, 0, 1])
+        write(m, 0, 0)
+        write(m, 0xa000, 13)
+        latch(m)
+        expect(m[:rtc_seconds]).to eq(37)
+        m.drive(cpu_rd: 1, cpu_addr: 0xa000)
+        expect([m[:cart_oe], m[:cram_do]]).to eq([0, 0xff])
+      end
     end
 
-    it 'returns proper control byte for day high register (0x0C)' do
-      # Reference: Control byte includes halt, overflow, and day MSB
-      pending 'RTC control byte read'
-      fail
-    end
-  end
-
-  describe 'Data Output Masking' do
-    it 'returns 0xFF for disabled RAM reads' do
-      # Reference: cram_do = ram_enabled ? cram_di : 8'hFF
-      pending 'Return 0xFF when RAM is disabled'
-      fail
-    end
-
-    it 'returns RTC register value when in RTC mode' do
-      # Reference: cram_do_r = rtc_return when in RTC mode
-      pending 'Return RTC register in RTC mode reads'
-      fail
-    end
-  end
-
-  describe 'Cart Output Enable' do
-    it 'has cart_oe output for bus control' do
-      # Reference: cart_oe output for tristate bus arbitration
-      pending 'cart_oe output for bus control'
-      fail
+    it 'reads all latched clock registers and packs day 8, halt and carry into the control byte' do
+      with_mapper do |m|
+        write(m, 0, 0x0a)
+        bytes = [52, 48, 22, 0xab, 0xc1]
+        bytes.each_with_index { |data, n| write_rtc(m, 8 + n, data) }
+        latch(m)
+        reads = (8..15).map do |index|
+          write(m, 0x4000, index)
+          m.drive(cpu_addr: 0xa000, cpu_rd: 1)
+          m[:cram_do]
+        end
+        expect(reads).to eq(bytes + [0xff] * 3)
+        expect([m[:rtc_days], m[:rtc_halt], m[:rtc_overflow]]).to eq([0x1ab, 1, 1])
+      end
     end
 
-    it 'asserts cart_oe during valid read cycles' do
-      # Reference: cart_oe = cart_rd AND (ROM access OR (RAM access AND enabled))
-      pending 'cart_oe assertion during reads'
-      fail
-    end
-  end
-
-  describe 'Savestate Support' do
-    it 'has savestate_load input' do
-      # Reference: savestate_load for MiSTer save/load
-      pending 'Savestate load input'
-      fail
-    end
-
-    it 'has savestate_data input for state restore' do
-      # Reference: savestate_data[16] input
-      pending 'Savestate data input'
-      fail
+    it 'latches only on an exact zero-to-one command and keeps the snapshot across live writes' do
+      with_mapper do |m|
+        write(m, 0, 0x0a)
+        write_rtc(m, 8, 14)
+        latch(m)
+        write_rtc(m, 8, 19)
+        [1, 0, 3, 0].each do |data|
+          write(m, 0x6000, data)
+          expect(m[:rtc_seconds]).to eq(14)
+        end
+        write(m, 0x7fff, 1)
+        expect(m[:rtc_seconds]).to eq(19)
+      end
     end
 
-    it 'has savestate_back output for state save' do
-      # Reference: savestate_back[16] output
-      pending 'Savestate back output'
-      fail
-    end
-  end
-
-  describe 'Multi-Mapper Enable' do
-    it 'has enable input for multi-mapper systems' do
-      # Reference: enable input for bus arbitration in multi-mapper designs
-      pending 'Enable input for multi-mapper support'
-      fail
+    it 'releases the data bus and ignores accesses and state loads while deselected' do
+      with_mapper(enable: 0) do |m|
+        write(m, 0, 0x0a)
+        write(m, 0x2000, 42)
+        m.tick(cpu_addr: 0x4000, cpu_rd: 1, savestate_load: 1, savestate_data: 0xc62a)
+        expect([m[:cart_oe], m[:ram_enable]]).to eq([0, 0])
+        m.tick(enable: 1, savestate_load: 0)
+        expect([m[:rom_bank], m[:ram_bank], m[:rtc_mode], m[:ram_enable]]).to eq([1, 0, 0, 0])
+      end
     end
 
-    it 'ignores operations when enable=0' do
-      # Reference: Mapper only responds when enabled
-      pending 'Ignore operations when disabled'
-      fail
+    it 'round trips bank, mode and RAM enable through the 16-bit mapper save bus' do
+      with_mapper do |m|
+        write(m, 0, 0x0a)
+        write(m, 0x2000, 42)
+        write(m, 0x4000, 3)
+        write(m, 0x4000, 8)
+        snapshot = m[:savestate_back]
+        expect(snapshot).to eq(0xc62a)
+        m.tick(reset: 1)
+        expect(m[:savestate_back]).to eq(1)
+        m.tick(reset: 0, ce: 0, savestate_load: 1, savestate_data: snapshot)
+        expect([m[:rom_bank], m[:ram_bank], m[:rtc_mode], m[:ram_enable]]).to eq([42, 3, 1, 0])
+        expect(m[:savestate_back]).to eq(snapshot)
+        m.tick(savestate_data: 0x842a)
+        expect([m[:ram_bank], m[:rtc_mode], m[:ram_enable]]).to eq([2, 0, 1])
+      end
+    end
+
+    it 'samples the host timestamp on each toggle and never overwrites the game clock with Unix time' do
+      with_mapper do |m|
+        m.tick(rtc_time: 0x1_65ab_1234)
+        expect(m[:rtc_timestamp_out]).to eq(0x65ab_1234)
+        m.tick(rtc_time: 0x1_65ab_5678)
+        expect(m[:rtc_timestamp_out]).to eq(0x65ab_1234)
+        m.tick(rtc_time: 0x65ab_5678)
+        expect(m[:rtc_timestamp_out]).to eq(0x65ab_5678)
+        expect(m[:rtc_savedtime_out]).to eq(0)
+      end
+    end
+
+    it 'stages four little-endian backup words, then restores hours, day and flags on the commit word' do
+      with_mapper do |m|
+        packed = 27 | (22 << 6) | (19 << 12) | (315 << 17) | (3 << 27)
+        m.tick(bk_rtc_wr: 0, bk_addr: 4, bk_data: 1)
+        expect(m[:rtc_inuse]).to eq(0)
+        m.tick(bk_rtc_wr: 1, bk_addr: 2, bk_data: packed & 0xffff)
+        m.tick(bk_addr: 3, bk_data: packed >> 16)
+        m.tick(bk_addr: 5, bk_data: 0)
+        expect(m[:rtc_savedtime_out]).to eq(0)
+        m.tick(bk_addr: 4)
+        m.tick(bk_rtc_wr: 0)
+        latch(m)
+        expect(m[:rtc_inuse]).to eq(1)
+        expect(m[:rtc_savedtime_out]).to eq(packed)
+        expect(%i[rtc_seconds rtc_minutes rtc_hours rtc_days rtc_overflow rtc_halt].map { |pin| m[pin] })
+          .to eq([27, 22, 19, 315, 1, 1])
+      end
+    end
+
+    it 'catches up an older save without 32 kHz strobes and stops after the exact elapsed seconds' do
+      with_mapper do |m|
+        m.tick(rtc_time: 0x1_1235_0002)
+        restore(m, timestamp: 0x1234_fffe, state: 58 | (59 << 6) | (23 << 12) | (511 << 17))
+        m.tick(12)
+        latch(m)
+        expect([m[:rtc_seconds], m[:rtc_minutes], m[:rtc_hours], m[:rtc_days]]).to eq([2, 0, 0, 0])
+        expect(m[:rtc_overflow]).to eq(1)
+        expect(m[:rtc_timestamp_out]).to eq(0x1235_0002)
+        expect(m[:rtc_savedtime_out]).to eq((1 << 27) | 2)
+        m.tick(10)
+        expect(m[:rtc_savedtime_out]).to eq((1 << 27) | 2)
+      end
+    end
+
+    it 'never runs backwards or advances a halted save during catch-up' do
+      with_mapper do |m|
+        m.tick(rtc_time: 0x1_0000_0100)
+        restore(m, timestamp: 0x105, state: 23)
+        m.tick(10)
+        expect(m[:rtc_savedtime_out]).to eq(23)
+        restore(m, timestamp: 0xff, state: (1 << 28) | 12)
+        m.tick(10)
+        expect(m[:rtc_savedtime_out]).to eq((1 << 28) | 12)
+      end
+    end
+
+    it 'ticks at exactly 32,768 enables per second and halts on command', timeout: 60 do
+      with_mapper(ruby: false) do |m|
+        write(m, 0, 0x0a)
+        write_rtc(m, 8, 59)
+        m.tick(32_767, ce_32k: 1)
+        expect(m[:rtc_savedtime_out]).to eq(59)
+        m.tick
+        expect(m[:rtc_savedtime_out]).to eq(1 << 6)
+        expect(m[:rtc_timestamp_out]).to eq(1)
+        m.drive(ce_32k: 0)
+        write_rtc(m, 12, 0x40)
+        m.tick(32_768, ce_32k: 1)
+        expect(m[:rtc_savedtime_out]).to eq((1 << 28) | (1 << 6))
+      end
     end
   end
 end

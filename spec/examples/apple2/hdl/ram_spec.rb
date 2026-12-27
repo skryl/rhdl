@@ -290,7 +290,7 @@ RSpec.describe RHDL::Examples::Apple2::RAM do
       FileUtils.rm_rf(work_dir) if work_dir && Dir.exist?(work_dir)
     end
 
-    it 'matches reference write-then-read behavior' do
+    def compare_ram(test_vectors)
       ports = {
         clk: { direction: 'in', width: 1 },
         cs: { direction: 'in', width: 1 },
@@ -299,44 +299,54 @@ RSpec.describe RHDL::Examples::Apple2::RAM do
         data_in: { direction: 'in', width: 8 },
         data_out: { direction: 'out', width: 8 }
       }
+      tb = generate_verilog_testbench('ram', ports, test_vectors)
+      result = run_iverilog_simulation([reference_verilog], tb, base_dir: work_dir)
+      expect(result[:error]).to be_nil
+      reference = result[:results].map { |cycle| cycle.fetch(:data_out) }
 
-      # Test write and read sequence
-      test_vectors = [
-        # Write 0xAA to address 0x100
-        { inputs: { cs: 1, we: 1, addr: 0x100, data_in: 0xAA } },
-        # Read back from address 0x100
-        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } },
-        # Write 0x55 to address 0x200
-        { inputs: { cs: 1, we: 1, addr: 0x200, data_in: 0x55 } },
-        # Read back from address 0x200
-        { inputs: { cs: 1, we: 0, addr: 0x200, data_in: 0 } },
-        # Read from address 0x100 again
-        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } }
-      ]
-
-      # Note: The reference uses data_in/data_out while RHDL uses din/dout
-      # This test assumes port names match - actual implementation may need adaptation
-      skip 'Port names differ between reference and RHDL implementation'
+      # ram.v registers the pre-write value and holds it when deselected.
+      # Sample RHDL's asynchronous output before each rising edge.
+      registered = nil
+      samples = test_vectors.map do |vector|
+        inputs = vector.fetch(:inputs)
+        ram.set_input(:clk, 0)
+        ram.set_input(:din, inputs.fetch(:data_in))
+        %i[cs we addr].each { |pin| ram.set_input(pin, inputs.fetch(pin)) }
+        ram.propagate
+        if inputs[:cs] == 1
+          registered = ram.get_output(:dout)
+        else
+          expect(ram.get_output(:dout)).to eq(0)
+        end
+        ram.set_input(:clk, 1)
+        ram.propagate
+        registered
+      end
+      expect(samples).to eq(reference)
+      reference
     end
 
-    it 'matches reference cs=0 behavior (no output)' do
-      ports = {
-        clk: { direction: 'in', width: 1 },
-        cs: { direction: 'in', width: 1 },
-        addr: { direction: 'in', width: 16 },
-        we: { direction: 'in', width: 1 },
-        data_in: { direction: 'in', width: 8 },
-        data_out: { direction: 'out', width: 8 }
-      }
-
-      # Test with cs=0 (chip not selected)
+    it 'matches reference write-then-read behavior' do
       test_vectors = [
+        { inputs: { cs: 1, we: 1, addr: 0x100, data_in: 0xAA } },
+        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } },
+        { inputs: { cs: 1, we: 1, addr: 0x200, data_in: 0x55 } },
+        { inputs: { cs: 1, we: 0, addr: 0x200, data_in: 0 } },
+        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } }
+      ]
+      expect(compare_ram(test_vectors)).to eq([0, 0xAA, 0, 0x55, 0xAA])
+    end
+
+    it 'ignores writes while deselected and reads the original byte on reselect' do
+      test_vectors = [
+        { inputs: { cs: 1, we: 1, addr: 0x100, data_in: 0x55 } },
+        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } },
         { inputs: { cs: 0, we: 0, addr: 0, data_in: 0 } },
         { inputs: { cs: 0, we: 1, addr: 0x100, data_in: 0xAA } },
-        { inputs: { cs: 0, we: 0, addr: 0x100, data_in: 0 } }
+        { inputs: { cs: 0, we: 0, addr: 0x100, data_in: 0 } },
+        { inputs: { cs: 1, we: 0, addr: 0x100, data_in: 0 } }
       ]
-
-      skip 'Port names differ between reference and RHDL implementation'
+      expect(compare_ram(test_vectors)).to eq([0, 0x55, 0x55, 0x55, 0x55, 0x55])
     end
   end
 end

@@ -1,22 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  createStaticServer,
-  resolveWebRoot,
-  serverBaseUrl
-} from './browser_test_harness';
+import { startBrowserTest, waitForApple2Startup } from './browser_test_harness';
 
 const WEBGL_LAUNCH_ARGS = ['--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
-
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
 
 type WireProbe = {
   wrappedContexts: number;
   lineDrawCalls: number;
-  lineDivisorZeroCalls: number;
+  maxSegments: number;
+  invalidWireDraws: number;
+  legendPaints: number;
+  duplicateLegends: number;
 };
 
 type UxState = {
@@ -24,7 +19,7 @@ type UxState = {
     graphRenderBackend?: string;
     graph?: {
       renderList?: {
-        wires?: unknown[];
+        wires?: { bendPoints?: unknown[] }[];
       };
     };
   };
@@ -39,43 +34,59 @@ type ProbeableWebGL2Context = WebGL2RenderingContext & {
   __rhdlWireProbeWrapped?: boolean;
 };
 
-test('schematic webgl renderer emits wire draws with line divisor resets', { timeout: 180000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true, args: WEBGL_LAUNCH_ARGS });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+test('schematic webgl renderer draws all wires with instanced segments and per-vertex corners', { timeout: 180000 }, async (t) => {
+  const session = await startBrowserTest(t, { args: WEBGL_LAUNCH_ARGS });
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage({ viewport: { width: 1920, height: 1600 } });
+  // Playwright checks button stability across rendered frames. On software
+  // WebGL those frames need the same budget as the panel and canvas below.
+  page.setDefaultTimeout(120000);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  // A rendering worker can load successfully and then fail to get a
+  // context on the transferred canvas. The page must recover a usable one.
+  let attempts = 0;
+  await page.route('**/schematic_render_worker.js', route => {
+    attempts++;
+    return route.fulfill({
+      contentType: 'application/javascript',
+      body: "self.onmessage = () => self.postMessage({ type: 'error', error: 'context unavailable' });"
+    });
+  });
 
   await page.addInitScript(() => {
     const probe: WireProbe = {
       wrappedContexts: 0,
       lineDrawCalls: 0,
-      lineDivisorZeroCalls: 0
+      maxSegments: 0,
+      invalidWireDraws: 0,
+      legendPaints: 0,
+      duplicateLegends: 0
     };
     (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__ = probe;
+    // Simulate a page where policy blocks creation of layout workers.
+    globalThis.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        if (String(url).endsWith('/elk-worker.min.js')) throw new Error('layout worker blocked');
+        super(url, options);
+      }
+    };
+
+    const seen = new WeakMap<HTMLCanvasElement, string>();
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function(...args) {
+      const canvas = this.canvas;
+      if (canvas.closest('#componentVisual') && canvas.style.position === 'absolute') {
+        const theme = document.querySelector<HTMLSelectElement>('#themeSelect')?.value;
+        const key = [canvas.width, canvas.height, theme].join('/');
+        if (seen.get(canvas) === key) probe.duplicateLegends++;
+        seen.set(canvas, key);
+        probe.legendPaints++;
+      }
+      clear.apply(this, args);
+    };
 
     const proto = globalThis.HTMLCanvasElement?.prototype;
     if (!proto || typeof proto.getContext !== 'function') {
@@ -102,29 +113,18 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
       ctx.__rhdlWireProbeWrapped = true;
       probe.wrappedContexts += 1;
 
-      const originalDivisor = typeof ctx.vertexAttribDivisor === 'function'
-        ? ctx.vertexAttribDivisor.bind(ctx)
-        : null;
-      if (originalDivisor) {
-        ctx.vertexAttribDivisor = function patchedDivisor(index: number, divisor: number) {
-          if (index >= 0 && index <= 4 && divisor === 0) {
-            probe.lineDivisorZeroCalls += 1;
-          }
-          return originalDivisor(index, divisor);
-        };
-      }
-
-      const originalDrawArrays = typeof ctx.drawArrays === 'function'
-        ? ctx.drawArrays.bind(ctx)
-        : null;
-      if (originalDrawArrays) {
-        ctx.drawArrays = function patchedDrawArrays(mode: number, first: number, count: number) {
-          if (mode === ctx.TRIANGLE_STRIP && count === 4) {
-            probe.lineDrawCalls += 1;
-          }
-          return originalDrawArrays(mode, first, count);
-        };
-      }
+      const draw = ctx.drawArraysInstanced.bind(ctx);
+      ctx.drawArraysInstanced = function drawInstances(mode, first, count, instances) {
+        draw(mode, first, count, instances);
+        if (mode !== ctx.TRIANGLE_STRIP) return;
+        probe.lineDrawCalls++;
+        probe.maxSegments = Math.max(probe.maxSegments, instances);
+        const valid = [1, 1, 1, 1, 0].every((value, index) =>
+          ctx.getVertexAttrib(index, ctx.VERTEX_ATTRIB_ARRAY_DIVISOR) === value);
+        if (!valid || first !== 0 || count !== 4 || ctx.getError() !== ctx.NO_ERROR) {
+          probe.invalidWireDraws++;
+        }
+      };
 
       return context as ReturnType<typeof originalGetContext>;
     } as typeof proto.getContext;
@@ -132,9 +132,6 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
 
   page.on('pageerror', (err) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
   page.on('console', (msg) => {
@@ -148,14 +145,8 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
     consoleErrors.push(text);
   });
 
-  await page.goto(`${serverBaseUrl(server)}/index.html`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#simStatus', { timeout: 20000 });
-
-  await page.click('#loadRunnerBtn');
-  await page.waitForFunction(() => {
-    const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes('Apple II System Runner');
-  }, null, { timeout: 120000 });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+  await waitForApple2Startup(page);
 
   await page.click('[data-tab="componentGraphTab"]');
   await page.waitForFunction(() => {
@@ -167,14 +158,30 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
     const state = (window as WindowWithProbeState).__RHDL_UX_STATE__;
     const graph = state?.components?.graph;
     const renderList = graph?.renderList;
-    if (!renderList || !Array.isArray(renderList.wires) || renderList.wires.length === 0) {
+    if (!renderList?.wires?.some(wire => (wire.bendPoints?.length ?? 0) >= 2)) {
       return false;
     }
-    return state?.components?.graphRenderBackend === 'webgl';
+    // The provisional graph can report WebGL before the worker answers.
+    const probe = (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!;
+    return state?.components?.graphRenderBackend === 'webgl' && probe.lineDrawCalls > 0;
   }, null, { timeout: 120000 });
 
   await page.click('#componentGraphZoomInBtn');
   await page.click('#componentGraphZoomOutBtn');
+  assert.equal(attempts, 1, 'must try the rendering worker once');
+  assert.match(await page.innerText('#backendStatus'), /worker/, 'simulation should remain in its worker');
+  const countLegends = () => page.evaluate(() =>
+    (window as WindowWithProbeState).__RHDL_WEBGL_WIRE_PROBE__!.legendPaints);
+  const beforeTheme = await countLegends();
+  assert.ok(beforeTheme > 0);
+  const theme = await page.inputValue('#themeSelect');
+  await page.selectOption('#themeSelect', theme === 'original' ? 'shenzhen' : 'original');
+  await page.click('#componentGraphZoomInBtn');
+  const afterTheme = await countLegends();
+  assert.ok(afterTheme > beforeTheme, 'a new theme must recolor the overlay');
+  await page.setViewportSize({ width: 1440, height: 1080 });
+  await page.click('#componentGraphZoomOutBtn');
+  assert.ok(await countLegends() > afterTheme, 'resizing must reposition the legend');
 
   const probeState = await page.evaluate(() => {
     const state = (window as WindowWithProbeState).__RHDL_UX_STATE__;
@@ -186,18 +193,20 @@ test('schematic webgl renderer emits wire draws with line divisor resets', { tim
       wireCount,
       wrappedContexts: Number(probe?.wrappedContexts || 0),
       lineDrawCalls: Number(probe?.lineDrawCalls || 0),
-      lineDivisorZeroCalls: Number(probe?.lineDivisorZeroCalls || 0)
+      maxSegments: Number(probe?.maxSegments || 0),
+      duplicateLegends: Number(probe?.duplicateLegends || 0),
+      invalidWireDraws: Number(probe?.invalidWireDraws || 0)
     };
   });
 
+  assert.equal(attempts, 1, 'rebuilding after a theme change must not retry the failed worker');
   assert.equal(probeState.backend, 'webgl', 'probe should run in webgl mode');
   assert.ok(probeState.wireCount > 0, 'schematic should include wire elements');
   assert.ok(probeState.wrappedContexts > 0, 'probe should wrap at least one WebGL context');
   assert.ok(probeState.lineDrawCalls > 0, 'wire pass should emit TRIANGLE_STRIP line draws');
-  assert.ok(
-    probeState.lineDivisorZeroCalls >= 5,
-    `expected line attribute divisor resets, got ${probeState.lineDivisorZeroCalls}`
-  );
+  assert.ok(probeState.maxSegments >= probeState.wireCount, 'a single pass should cover all routed wires');
+  assert.equal(probeState.invalidWireDraws, 0, 'invalid WebGL status or wire attributes');
+  assert.equal(probeState.duplicateLegends, 0, 'zoom or signal updates repainted the static legend');
 
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join(' | ')}`);

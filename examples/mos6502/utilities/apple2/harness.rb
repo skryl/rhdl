@@ -13,9 +13,9 @@ module RHDL
         class Runner
           attr_reader :cpu, :bus
 
-          def initialize
+          def initialize(cpu: nil)
             @bus = RHDL::Examples::MOS6502::Apple2Bus.new("apple2_bus")
-            @cpu = RHDL::Examples::MOS6502::Harness.new(@bus)
+            @cpu = RHDL::Examples::MOS6502::Harness.new(@bus, cpu: cpu)
           end
 
           def load_rom(bytes, base_addr:)

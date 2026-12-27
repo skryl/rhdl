@@ -1,5 +1,6 @@
 import { createCanvasRenderer } from '../renderers/canvas_renderer';
 import { createWebGLRenderer } from '../renderers/webgl_renderer';
+import { SchematicActivity } from '../renderers/schematic_activity';
 import type {
   GraphViewport,
   RenderList,
@@ -29,6 +30,7 @@ interface ResizeMessage {
 interface RenderMessage {
   type: 'render';
   renderList?: RenderList;
+  activity?: Uint8Array;
   viewport?: GraphViewport;
   palette?: ThemePalette;
 }
@@ -49,9 +51,11 @@ function toPositiveInt(value: unknown, fallback = 1): number {
 
 let renderCanvas: OffscreenCanvas | null = null;
 let renderer: WorkerRenderer | null = null;
+let scene: SchematicActivity | null = null;
 let backend: RenderBackend | '' = '';
 
 function destroyRenderer(): void {
+  scene = null;
   if (!renderer) {
     return;
   }
@@ -113,14 +117,11 @@ function handleRender(message: RenderMessage): void {
     return;
   }
 
-  const renderList = message.renderList;
-  const viewport = message.viewport;
-  const palette = message.palette;
-  if (!renderList || !viewport || !palette) {
-    return;
-  }
-
-  renderer.render(renderList, viewport, palette);
+  const { renderList, activity, viewport, palette } = message;
+  if (renderList) scene = new SchematicActivity(renderList);
+  if (!scene || !viewport || !palette) throw new Error('Incomplete schematic draw request');
+  if (activity) scene.apply(activity);
+  renderer.render(scene.layout, viewport, palette);
 }
 
 self.onmessage = (event: MessageEvent<WorkerMessage>) => {

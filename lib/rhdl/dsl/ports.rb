@@ -39,10 +39,11 @@ module RHDL
       class_methods do
         def inherited(subclass)
           super
-          # Copy definitions to subclass
-          subclass.instance_variable_set(:@_port_defs, (@_port_defs || []).dup)
-          subclass.instance_variable_set(:@_signal_defs, (@_signal_defs || []).dup)
-          subclass.instance_variable_set(:@_parameter_defs, (@_parameter_defs || {}).dup)
+          # mruby runs the Class.new block before inherited. Keep definitions
+          # already declared on the child, after the parent's definitions.
+          subclass.instance_variable_set(:@_port_defs, _port_defs + subclass._port_defs)
+          subclass.instance_variable_set(:@_signal_defs, _signal_defs + subclass._signal_defs)
+          subclass.instance_variable_set(:@_parameter_defs, _parameter_defs.merge(subclass._parameter_defs))
         end
 
         def _port_defs
@@ -77,7 +78,9 @@ module RHDL
 
         # Resolve a width value at class level using default parameter values
         # For computed (Proc) defaults, evaluates them using other defaults
-        def resolve_class_width(width)
+        def resolve_class_width(width, parameters = {})
+          return parameters.fetch(width) if width.is_a?(Symbol) && parameters.key?(width)
+
           case width
           when Integer
             width
@@ -103,16 +106,16 @@ module RHDL
         end
 
         # DSL-compatible _ports accessor for behavior module
-        def _ports
+        def _ports(parameters = {})
           _port_defs.map do |pd|
-            PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width]), pd[:default])
+            PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width], parameters), pd[:default])
           end
         end
 
         # DSL-compatible _signals accessor for behavior module
-        def _signals
+        def _signals(parameters = {})
           _signal_defs.map do |sd|
-            SignalDef.new(sd[:name], resolve_class_width(sd[:width]))
+            SignalDef.new(sd[:name], resolve_class_width(sd[:width], parameters))
           end
         end
 
@@ -160,6 +163,11 @@ module RHDL
       end
 
       # Instance methods
+
+      # A snapshot of the instance bindings, including computed defaults.
+      def parameter_values
+        self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
+      end
 
       # Set parameter values from kwargs or use defaults from class definition
       # Handles computed defaults (Procs) by evaluating them after simple params are set

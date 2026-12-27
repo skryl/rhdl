@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative 'test_cartridge'
+require_relative 'component_clock'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy Timer Unit Tests
 # Tests the Timer component (DIV, TIMA, TMA, TAC registers)
@@ -17,6 +19,8 @@ require_relative '../../../../examples/gameboy/gameboy'
 # - FF07: TAC  - Timer control (enable and frequency select)
 
 RSpec.describe 'GameBoy Timer' do
+  include GameBoyTestCartridge
+
   describe 'Module Loading' do
     it 'defines the Timer class' do
       expect(defined?(RHDL::Examples::GameBoy::Timer)).to eq('constant')
@@ -29,7 +33,7 @@ RSpec.describe 'GameBoy Timer' do
 
   describe 'Timer Component Structure' do
     let(:timer) { RHDL::Examples::GameBoy::Timer.new('timer') }
-    let(:ir) { timer.class.to_ir }
+    let(:ir) { timer.class.to_flat_circt_nodes }
     let(:port_names) { ir.ports.map { |p| p.name.to_sym } }
 
     describe 'Input Ports (via IR)' do
@@ -79,7 +83,7 @@ RSpec.describe 'GameBoy Timer' do
       end
 
       it 'can generate flattened IR' do
-        flat_ir = timer.class.to_flat_ir
+        flat_ir = timer.class.to_flat_circt_nodes
         expect(flat_ir).not_to be_nil
       end
 
@@ -92,25 +96,7 @@ RSpec.describe 'GameBoy Timer' do
   end
 
   describe 'Timer Integration Tests' do
-    before(:all) do
-      begin
-        require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-        @ir_available = RHDL::Codegen::IR::COMPILER_AVAILABLE rescue false
-        # Try to actually initialize a runner to verify it works
-        if @ir_available
-          test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-          test_runner = nil
-        end
-      rescue LoadError, NameError, RuntimeError => e
-        @ir_available = false
-        @ir_error = e.message
-      end
-    end
-
-    before(:each) do
-      skip "IR compiler not available: #{@ir_error}" unless @ir_available
-      @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-    end
+    include_context 'compiled Game Boy board'
 
     # Helper to create ROM that accesses timer registers
     def create_timer_test_rom(code_bytes, entry: 0x0100)
@@ -142,16 +128,8 @@ RSpec.describe 'GameBoy Timer' do
       rom.pack('C*')
     end
 
-    def run_test_code(code_bytes, cycles: 1000, skip_boot: true)
-      @runner.load_rom(create_timer_test_rom(code_bytes))
-      @runner.reset
-
-      if skip_boot
-        while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-          @runner.run_steps(1000)
-        end
-      end
-
+    def run_test_code(code_bytes, cycles: 1000)
+      boot_test_cartridge(@runner, create_timer_test_rom(code_bytes))
       @runner.run_steps(cycles)
       @runner.cpu_state
     end
@@ -323,21 +301,46 @@ RSpec.describe 'GameBoy Timer' do
         # After 256 cycles, DIV should have incremented exactly once from reset
         expect(state[:a]).to eq(1)
       end
+    end
+  end
 
-      it 'resetting DIV affects TIMA tick timing (falling edge quirk)' do
-        # Reference: Writing to DIV resets internal counter, which can cause
-        # an immediate TIMA increment if the selected bit was 1
-        pending 'DIV reset affecting TIMA tick timing'
-        fail
+  describe 'TIMA edge detector' do
+    # Reset sets the 10-bit divider to 8, so bit 3 is high and bit 5
+    # is low. Read TIMA after the following enabled sample.
+    def with_bit_three_high
+      GameboyComponentClock.run(RHDL::Examples::GameBoy::Timer, ce: 1, cpu_sel: 1) do |timer|
+        timer.tick(cpu_wr: 1, cpu_addr: 3, cpu_di: 0x05)
+        timer.tick(cpu_wr: 0, cpu_addr: 1)
+        expect(timer[:cpu_do]).to eq(0)
+        yield timer
       end
     end
 
-    describe 'TAC Glitch (Falling Edge Detection)' do
-      it 'changing TAC frequency select can cause spurious TIMA increment' do
-        # Reference: Timer uses falling edge detection on clock divider bits
-        # Changing TAC can cause a spurious tick if old bit was 1 and new bit is 0
-        pending 'TAC change causing spurious TIMA increment'
-        fail
+    it 'counts a DIV reset from a high selected tap only once' do
+      with_bit_three_high do |timer|
+        timer.tick(cpu_wr: 1, cpu_addr: 0)
+        timer.tick(cpu_wr: 0, cpu_addr: 1)
+        expect(timer[:cpu_do]).to eq(1)
+        timer.tick(cpu_wr: 1, cpu_addr: 0)
+        timer.tick(cpu_wr: 0, cpu_addr: 1)
+        expect(timer[:cpu_do]).to eq(1)
+      end
+    end
+
+    it 'counts a falling edge on a TAC change, even if the divider never wrapped' do
+      with_bit_three_high do |timer|
+        # Select low bit 5. No tick while clock-enable is held low.
+        timer.tick(cpu_wr: 1, cpu_addr: 3, cpu_di: 0x06)
+        timer.tick(3, cpu_wr: 0, cpu_addr: 1, ce: 0)
+        expect(timer[:cpu_do]).to eq(0)
+        timer.tick(ce: 1)
+        expect(timer[:cpu_do]).to eq(1)
+        timer.tick(cpu_wr: 1, cpu_addr: 3, cpu_di: 0x05)
+        timer.tick(cpu_wr: 0, cpu_addr: 1)
+        expect(timer[:cpu_do]).to eq(1)
+        timer.tick(cpu_wr: 1, cpu_addr: 3, cpu_di: 0x01)
+        timer.tick(cpu_wr: 0, cpu_addr: 1)
+        expect(timer[:cpu_do]).to eq(2)
       end
     end
   end

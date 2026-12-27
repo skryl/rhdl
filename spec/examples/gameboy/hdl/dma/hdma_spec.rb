@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../../../examples/gameboy/hdl/dma/hdma'
 
 # Game Boy Color HDMA (H-Blank DMA) Tests
 # Tests the HDMA controller for GDMA and HDMA transfers
@@ -17,21 +18,6 @@ require 'spec_helper'
 # - FF55: HDMA5 - Length/Mode/Start
 
 RSpec.describe 'GameBoy HDMA' do
-  before(:all) do
-    begin
-      require_relative '../../../../../examples/gameboy/gameboy'
-      require_relative '../../../../../examples/gameboy/hdl/dma/hdma'
-      @component_available = defined?(RHDL::Examples::GameBoy::HDMA)
-    rescue LoadError => e
-      @component_available = false
-      @load_error = e.message
-    end
-  end
-
-  before(:each) do
-    skip "HDMA component not available: #{@load_error}" unless @component_available
-  end
-
   # ==========================================================================
   # Component Definition Tests
   # ==========================================================================
@@ -52,7 +38,7 @@ RSpec.describe 'GameBoy HDMA' do
 
   describe 'HDMA Component Structure' do
     let(:hdma) { RHDL::Examples::GameBoy::HDMA.new('hdma') }
-    let(:ir) { hdma.class.to_ir }
+    let(:ir) { hdma.class.to_flat_circt_nodes }
     let(:port_names) { ir.ports.map { |p| p.name.to_sym } }
 
     describe 'Input Ports (via IR)' do
@@ -122,7 +108,7 @@ RSpec.describe 'GameBoy HDMA' do
       end
 
       it 'can generate flattened IR' do
-        flat_ir = hdma.class.to_flat_ir
+        flat_ir = hdma.class.to_flat_circt_nodes
         expect(flat_ir).not_to be_nil
       end
 

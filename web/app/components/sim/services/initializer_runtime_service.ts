@@ -1,3 +1,4 @@
+import { GameBoySession, loadGameBoyAssets } from '../../gameboy/lib/session';
 import { resolveRunnerIoConfig } from '../../runner/lib/io_config';
 import { isSnapshotFileName, parseApple2SnapshotText } from '../../apple2/lib/snapshot';
 import { createRiscvSourceMap } from '../../riscv/lib/riscv_srcmap';
@@ -175,7 +176,9 @@ function supportsRunnerApiForRuntime(runtime: Unsafe = {}) {
       return false;
     }
   }
-  return false;
+  return typeof sim.runner_load_memory === 'function'
+    && typeof sim.runner_read_memory === 'function'
+    && typeof sim.runner_write_memory === 'function';
 }
 
 function normalizeDefaultBinSpace(value: Unsafe) {
@@ -399,6 +402,7 @@ async function loadDefaultBinAsset({
     let bytes = null;
     let loadOffset = defaultBin.offset;
     let startPc = defaultBin.startPc;
+    const runnerKind = runtime.sim.runner_kind?.();
 
     if (isSnapshotFileName(defaultBin.path)) {
       const snapshot = parseApple2SnapshotText(await binResp.text());
@@ -412,9 +416,6 @@ async function loadDefaultBinAsset({
       }
       if (snapshot.startPc != null) {
         const parsedStart = Number(snapshot.startPc) >>> 0;
-        const runnerKind = typeof runtime?.sim?.runner_kind === 'function'
-          ? runtime.sim.runner_kind()
-          : null;
         startPc = (runnerKind === 'mos6502' || runnerKind === 'apple2')
           ? (parsedStart & U16_MASK)
           : parsedStart;
@@ -424,9 +425,6 @@ async function loadDefaultBinAsset({
     }
 
     if (defaultBin.fastBootMode && defaultBin.space === 'main') {
-      const runnerKind = typeof runtime?.sim?.runner_kind === 'function'
-        ? runtime.sim.runner_kind()
-        : null;
       if (runnerKind === 'riscv') {
         const phystopImm20 = riscvFastBootPhystopImm20(defaultBin.fastBootMode);
         const patches = applyRiscvFastBootPhystopPatch(bytes, phystopImm20);
@@ -488,6 +486,9 @@ async function loadDefaultBinAsset({
 
     if (defaultBin.resetAfterLoad && typeof runtime.sim.reset === 'function') {
       runtime.sim.reset();
+      if (runnerKind === 'riscv') {
+        restoreRiscvStartPc(runtime, startPc);
+      }
       await bootstrapMos6502Runner(runtime, log);
     }
 
@@ -642,6 +643,21 @@ async function loadDefaultAssets({
   }
 
   return anyLoaded;
+}
+
+// Some runners acknowledge the reset vector but still reset the CPU to
+// its low boot address. Check the actual register before starting the image.
+function restoreRiscvStartPc(runtime: Unsafe, startPc: number | null) {
+  const sim = runtime.sim;
+  if (startPc == null || !sim.has_signal?.('debug_pc') || typeof sim.peek !== 'function') {
+    return;
+  }
+  if ((sim.peek('debug_pc') >>> 0) === startPc) {
+    return;
+  }
+  pokeSignalIfPresent(runtime, 'pc_reg__pc', startPc);
+  pokeSignalIfPresent(runtime, 'debug_pc', startPc);
+  sim.evaluate?.();
 }
 
 function readMos6502ResetVector(runtime: Unsafe) {
@@ -803,6 +819,12 @@ export function resetSimulatorSession({
   setMemoryDumpStatus,
   setMemoryResetVectorInput
 }: Unsafe = {}) {
+  if (runtime.gameboy?.dispose) runtime.gameboy.dispose();
+  else {
+    runtime.gameboy?.stopClock?.();
+    runtime.gameboy?.pad.clear();
+  }
+  runtime.gameboy = null;
   if (runtime.sim) {
     runtime.sim.destroy();
   }
@@ -853,7 +875,7 @@ export function seedDefaultWatchSignals({
   }
 }
 
-async function loadDefaultSrcmapAsset({
+export async function loadDefaultSrcmapAsset({
   state,
   preset,
   fetchImpl,
@@ -889,9 +911,11 @@ async function loadDefaultSrcmapAsset({
 
 export async function initializeApple2Mode({
   runtime,
+  simJson = '',
   state,
   preset,
   addWatchSignal,
+  isCurrent = () => true,
   transferChunkBytes = DEFAULT_TRANSFER_CHUNK_BYTES,
   yieldControl = null,
   fetchImpl = globalThis.fetch,
@@ -901,13 +925,37 @@ export async function initializeApple2Mode({
   const defaultAssets = resolveDefaultAssetsConfig(preset);
   const defaultDisk = resolveDefaultDiskConfig(preset);
   const defaultBin = resolveDefaultBinConfig(preset);
-  state.apple2.ioConfig = ioConfig;
-
   const supportsRunnerApi = supportsRunnerApiForRuntime(runtime);
   const supportsGenericMemoryApi = typeof runtime.sim?.memory_mode === 'function'
     && runtime.sim.memory_mode() != null;
   const wantsMemoryApi = ioConfig.enabled || !!ioConfig.rom?.path || defaultAssets.length > 0 || !!defaultDisk || !!defaultBin;
 
+  if (ioConfig.api === 'gameboy') {
+    // Keep the candidate private until the cartridge, boot ROM and pins are
+    // ready. Run and Step must never clock a partially initialized board.
+    const sim = runtime.sim;
+    runtime.sim = null;
+    try {
+      if (!supportsRunnerApi) throw new Error('Game Boy runner API unavailable');
+      if (!defaultBin?.path || !ioConfig.rom.path) throw new Error('Missing Game Boy boot or cartridge path');
+      const assets = await loadGameBoyAssets(
+        defaultBin.path, ioConfig.rom.path, preset.checkpointPaths?.[state.backend],
+        simJson, fetchImpl, log
+      );
+      if (!isCurrent() || runtime.sim) return false;
+      const board = await GameBoySession.create(sim, assets, log);
+      if (!isCurrent() || runtime.sim) {
+        board.dispose();
+        return false;
+      }
+      runtime.gameboy = board;
+      runtime.sim = sim;
+    } finally {
+      if (runtime.sim !== sim) sim?.destroy();
+    }
+  }
+
+  state.apple2.ioConfig = ioConfig;
   if (!wantsMemoryApi) {
     return;
   }
@@ -928,6 +976,8 @@ export async function initializeApple2Mode({
       }
     }
   }
+
+  if (ioConfig.api === 'gameboy') return;
 
   await loadRunnerRomAsset({
     runtime,

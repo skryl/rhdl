@@ -31,6 +31,7 @@ export const BACKEND_DEFS = {
   },
   arcilator: {
     id: 'arcilator',
+    sampledPins: true,
     label: 'Arcilator (CIRCT)',
     wasmPath: './assets/pkg/apple2_arcilator.wasm',
     corePrefix: 'sim',
@@ -41,6 +42,7 @@ export const BACKEND_DEFS = {
   },
   verilator: {
     id: 'verilator',
+    sampledPins: true,
     label: 'Verilator',
     wasmPath: './assets/pkg/apple2_verilator.wasm',
     corePrefix: 'sim',
@@ -56,4 +58,14 @@ export function getBackendDef(id: Unsafe) {
     return (BACKEND_DEFS as Record<string, Unsafe>)[id];
   }
   return BACKEND_DEFS.interpreter;
+}
+
+// The default precompiled binaries contain Apple II. They cannot run an
+// unrelated IR simply because it exposes similar ports or a matching ABI.
+export function supportsRunnerBackend(preset: Record<string, unknown>, backend: string): boolean {
+  if (backend === 'interpreter') return true;
+  if (preset.usesManualIr) return false;
+  if (preset.id === 'apple2') return true;
+  const path = preset[backend + 'WasmPath'];
+  return typeof path === 'string' && path.trim().length > 0;
 }

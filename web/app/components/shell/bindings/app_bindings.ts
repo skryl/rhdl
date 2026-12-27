@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { supportsRunnerBackend } from '../../sim/runtime/backend_defs';
 import { createListenerGroup } from '../../../core/bindings/listener_group';
 
 const TERMINAL_MIN_HEIGHT_PX = 260;
@@ -41,6 +42,7 @@ function queueTerminalUartText(text: unknown, apple2: unknown) {
 export function bindCoreBindings({
   dom,
   state,
+  runtime,
   shell,
   runner,
   sim,
@@ -58,6 +60,16 @@ export function bindCoreBindings({
     startHeight: 0
   };
   let runnerLoadInProgress = false;
+  let backendSelectedByUser = false;
+
+  function setRunnerLoading(loading: boolean) {
+    runnerLoadInProgress = loading;
+    // Both selectors describe the worker being started. A second
+    // selection during startup would change the UI without reloading it.
+    for (const control of [dom.runnerSelect, dom.backendSelect, dom.loadRunnerBtn]) {
+      if (control) control.disabled = loading;
+    }
+  }
 
   async function yieldToUi() {
     if (globalWindow && typeof globalWindow.requestAnimationFrame === 'function') {
@@ -103,10 +115,7 @@ export function bindCoreBindings({
     if (runnerLoadInProgress) {
       return;
     }
-    runnerLoadInProgress = true;
-    if (dom.loadRunnerBtn) {
-      dom.loadRunnerBtn.disabled = true;
-    }
+    setRunnerLoading(true);
     if (dom.runnerStatus) {
       dom.runnerStatus.textContent = 'Loading...';
     }
@@ -117,10 +126,7 @@ export function bindCoreBindings({
         applyPresetPreferredBackend: false
       });
     } finally {
-      runnerLoadInProgress = false;
-      if (dom.loadRunnerBtn) {
-        dom.loadRunnerBtn.disabled = false;
-      }
+      setRunnerLoading(false);
     }
   });
 
@@ -271,20 +277,15 @@ export function bindCoreBindings({
   });
 
   listeners.on(dom.backendSelect, 'change', async () => {
+    if (runnerLoadInProgress) return;
+    backendSelectedByUser = true;
     const next = util.getBackendDef(dom.backendSelect.value).id;
-    if (state.backend === next && runtime.instance) {
+    if (state.backend === next && runtime?.instance) {
       sim.refreshStatus();
       return;
     }
     store.setBackendState(next);
-    if (runnerLoadInProgress) {
-      sim.refreshStatus();
-      return;
-    }
-    runnerLoadInProgress = true;
-    if (dom.loadRunnerBtn) {
-      dom.loadRunnerBtn.disabled = true;
-    }
+    setRunnerLoading(true);
     try {
       await runner.ensureBackendInstance(next);
       dom.simStatus.textContent = `WASM ready (${next})`;
@@ -308,16 +309,26 @@ export function bindCoreBindings({
         dom.backendStatus.textContent = `Backend: ${next} (unavailable)`;
       }
     } finally {
-      runnerLoadInProgress = false;
-      if (dom.loadRunnerBtn) {
-        dom.loadRunnerBtn.disabled = false;
-      }
+      setRunnerLoading(false);
     }
   });
 
   listeners.on(dom.runnerSelect, 'change', () => {
+    if (runnerLoadInProgress) return;
     const preset = runner.getPreset(dom.runnerSelect.value);
     store.setRunnerPresetState(preset.id);
+    const preferred = preset.preferredBackend;
+    const options = dom.backendSelect?.options;
+    if (options) {
+      for (const option of options) option.disabled = !supportsRunnerBackend(preset, option.value);
+      if (!supportsRunnerBackend(preset, dom.backendSelect.value)) backendSelectedByUser = false;
+    }
+    if (!backendSelectedByUser && preferred && dom.backendSelect) {
+      dom.backendSelect.value = preferred;
+      if (dom.backendSelect.value === preferred) {
+        store.setBackendState(preferred);
+      }
+    }
     runner.updateIrSourceVisibility();
     sim.refreshStatus();
   });
@@ -344,10 +355,14 @@ export function bindCoreBindings({
         return;
       }
       shell.setActiveTab(tabId);
-      if (tabId === 'memoryTab') {
-        apple2.refreshMemoryView();
-      }
     });
+  }
+
+  // The page can be visible while the initial worker is still loading.
+  // Accept navigation and runner changes only once we can handle them.
+  setRunnerLoading(false);
+  for (const button of [dom.sidebarToggleBtn, dom.terminalToggleBtn, ...tabButtons]) {
+    if (button) button.disabled = false;
   }
 
   return () => {

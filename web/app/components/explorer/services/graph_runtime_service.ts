@@ -1,13 +1,12 @@
 import { toBigInt } from '../../../core/lib/numeric_utils';
 import { nodeDisplayPath } from '../lib/model_utils';
-import ELK from 'elkjs/lib/elk.bundled';
 
 import { buildRenderList } from '../renderers/schematic_data_model';
 import { createCanvasRenderer } from '../renderers/canvas_renderer';
 import { createWebGLRenderer } from '../renderers/webgl_renderer';
 import { buildSpatialIndex } from '../renderers/spatial_index';
 import { bindD3Interactions } from '../renderers/interactions';
-import { buildElkGraph, applyElkResult } from '../renderers/elk_layout_adapter';
+import { runElkLayout } from '../renderers/elk_layout_adapter';
 import { updateRenderActivity } from '../renderers/render_activity';
 import { getThemePalette, drawLegend } from '../renderers/themes';
 import { createSchematicRenderWorkerClient } from './schematic_render_worker_client';
@@ -102,12 +101,6 @@ interface PanelDescription {
   upDisabled: boolean;
 }
 
-type ElkInstance = {
-  layout: (graph: ReturnType<typeof buildElkGraph>) => Promise<unknown>;
-};
-
-type ElkConstructor = new () => ElkInstance;
-
 function requireFn(name: string, fn: unknown): void {
   if (typeof fn !== 'function') {
     throw new Error(`createExplorerGraphRuntimeService requires function: ${name}`);
@@ -154,12 +147,12 @@ export function createExplorerGraphRuntimeService({
   requireFn('renderComponentViews', renderComponentViews);
   requireFn('createSchematicElements', createSchematicElements);
   requireFn('signalLiveValueByName', signalLiveValueByName);
-  void isTraceEnabled;
 
   let renderListRef: RenderList | null = null;
   let viewport: GraphViewport = { ...DEFAULT_GRAPH_VIEWPORT };
   let graphBuildVersion = 0;
   let graphBuildInFlight: InFlightGraphBuild | null = null;
+  let renderWorkerFailed = false;
 
   function toCssPixelSize(value: unknown, fallback: number): number {
     const numeric = Number(value);
@@ -178,8 +171,8 @@ export function createExplorerGraphRuntimeService({
     const fallbackCssHeight = Number((graph.canvas as unknown as { clientHeight?: unknown }).clientHeight) || 600;
     const cssWidth = toCssPixelSize(dom.componentVisual?.clientWidth, fallbackCssWidth);
     const cssHeight = toCssPixelSize(dom.componentVisual?.clientHeight, fallbackCssHeight);
-    const prevCssWidth = Number(graph.containerCssWidth) || cssWidth;
-    const prevCssHeight = Number(graph.containerCssHeight) || cssHeight;
+    const prevCssWidth = Number(graph.containerCssWidth) || graph.canvas.width;
+    const prevCssHeight = Number(graph.containerCssHeight) || graph.canvas.height;
     if (Math.abs(cssWidth - prevCssWidth) < 2 && Math.abs(cssHeight - prevCssHeight) < 2) {
       return false;
     }
@@ -191,11 +184,11 @@ export function createExplorerGraphRuntimeService({
 
     const cssWidthPx = `${cssWidth}px`;
     const cssHeightPx = `${cssHeight}px`;
-    if (graph.canvas.style.width !== cssWidthPx) {
+    if (graph.canvas.style && graph.canvas.style.width !== cssWidthPx) {
       graph.canvas.style.width = cssWidthPx;
       resized = true;
     }
-    if (graph.canvas.style.height !== cssHeightPx) {
+    if (graph.canvas.style && graph.canvas.style.height !== cssHeightPx) {
       graph.canvas.style.height = cssHeightPx;
       resized = true;
     }
@@ -207,11 +200,11 @@ export function createExplorerGraphRuntimeService({
     }
 
     if (graph.legendCanvas) {
-      if (graph.legendCanvas.style.width !== cssWidthPx) {
+      if (graph.legendCanvas.style && graph.legendCanvas.style.width !== cssWidthPx) {
         graph.legendCanvas.style.width = cssWidthPx;
         resized = true;
       }
-      if (graph.legendCanvas.style.height !== cssHeightPx) {
+      if (graph.legendCanvas.style && graph.legendCanvas.style.height !== cssHeightPx) {
         graph.legendCanvas.style.height = cssHeightPx;
         resized = true;
       }
@@ -264,7 +257,8 @@ export function createExplorerGraphRuntimeService({
   }
 
   function renderGraphWithViewport(graph: LocalGraphHandle): boolean {
-    if (!hasRenderableGraph(graph)) {
+    // An ELK result or an input event can arrive after the user leaves.
+    if (state.activeTab !== 'componentGraphTab' || !hasRenderableGraph(graph)) {
       return false;
     }
     syncGraphCanvasSize(graph);
@@ -345,6 +339,13 @@ export function createExplorerGraphRuntimeService({
     renderListRef = null;
   }
 
+  function shouldContinueBuild(token: number, key: string): boolean {
+    if (state.activeTab === 'componentGraphTab') return isBuildCurrent(token, key);
+    // Let ensureComponentGraph restart a cancelled build when the tab reopens.
+    clearBuildInFlightIfCurrent(token, key);
+    return false;
+  }
+
   async function buildComponentGraphAsync({
     model,
     focusNode,
@@ -355,13 +356,13 @@ export function createExplorerGraphRuntimeService({
   }: BuildGraphOptions): Promise<void> {
     try {
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
+      if (!shouldContinueBuild(token, graphKey)) {
         return;
       }
 
       const schematicElements = createSchematicElements(model, focusNode, showChildren);
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
+      if (!shouldContinueBuild(token, graphKey)) {
         return;
       }
 
@@ -391,10 +392,16 @@ export function createExplorerGraphRuntimeService({
       let legendCtx: CanvasRenderingContext2D | null = null;
       let showLegendOverlay = false;
 
-      const workerRenderer = createSchematicRenderWorkerClient({
+      const workerRenderer = renderWorkerFailed ? null : createSchematicRenderWorkerClient({
         canvas,
         documentRef: globalThis.document,
         globalRef: globalThis,
+        onFailure: () => {
+          if (token !== graphBuildVersion) return;
+          renderWorkerFailed = true;
+          destroyComponentGraph();
+          if (state.activeTab === 'componentGraphTab') rerender();
+        },
         onBackend: (backend) => {
           if (backend !== 'webgl' && backend !== 'canvas2d') {
             return;
@@ -404,7 +411,7 @@ export function createExplorerGraphRuntimeService({
           if (legendCanvas) {
             legendCanvas.hidden = !showLegendOverlay;
           }
-          if (graphHandle && state.components.graph === graphHandle && showLegendOverlay) {
+          if (state.activeTab === 'componentGraphTab' && graphHandle && state.components.graph === graphHandle && showLegendOverlay) {
             graphHandle.renderLegendOverlay(getThemePalette(state.theme));
           }
         }
@@ -439,21 +446,31 @@ export function createExplorerGraphRuntimeService({
         legendCtx = legendCanvas.getContext('2d');
       }
 
+      // The overlay is independent of pan, zoom and changing wire activity.
+      let drawnLegend: { width: number; height: number; theme?: string } | undefined;
       const renderLegendOverlay = (palette: ThemePalette) => {
         if (!showLegendOverlay || !legendCtx || !legendCanvas) {
           return;
         }
-        legendCtx.clearRect(0, 0, legendCanvas.width, legendCanvas.height);
-        drawLegend(legendCtx, legendCanvas.width, legendCanvas.height, palette);
+        const { width, height } = legendCanvas;
+        const theme = state.theme;
+        if (drawnLegend?.width === width && drawnLegend.height === height && drawnLegend.theme === theme) return;
+        legendCtx.clearRect(0, 0, width, height);
+        drawLegend(legendCtx, width, height, palette);
+        drawnLegend = { width, height, theme };
       };
 
       await yieldToBrowser();
-      if (!isBuildCurrent(token, graphKey)) {
-        clearBuildInFlightIfCurrent(token, graphKey);
+      if (!shouldContinueBuild(token, graphKey)) {
+        renderer.destroy();
+        canvas.remove?.();
+        legendCanvas?.remove?.();
         return;
       }
 
-      let spatialIndex = buildSpatialIndex(renderList);
+      // The index holds references to the same pins, nets and symbols
+      // whose coordinates are updated in place after layout.
+      const spatialIndex = buildSpatialIndex(renderList);
 
       const interactions = bindD3Interactions({
         canvas,
@@ -470,6 +487,7 @@ export function createExplorerGraphRuntimeService({
         }
       });
 
+      const layout = new AbortController();
       graphHandle = {
         type: 'd3',
         renderer,
@@ -483,6 +501,7 @@ export function createExplorerGraphRuntimeService({
         containerCssWidth: cssWidth,
         containerCssHeight: cssHeight,
         destroy() {
+          layout.abort();
           renderer.destroy();
           interactions.destroy();
         }
@@ -514,40 +533,22 @@ export function createExplorerGraphRuntimeService({
         return;
       }
 
-      const elkAvailable = typeof ELK === 'function';
-      if (!elkAvailable) {
-        state.components.graphLayoutEngine = 'missing';
+      if (state.activeTab !== 'componentGraphTab') {
+        // The provisional graph has no layout yet. Restart it on next entry.
+        destroyComponentGraph();
         return;
       }
-
-      const elkGraph = buildElkGraph(renderList);
-      const ElkCtor = ELK as unknown as ElkConstructor;
-      const elk = new ElkCtor();
-      state.components.graphLayoutEngine = 'elk';
-
-      void elk.layout(elkGraph)
-        .then((result) => {
-          if (state.components.graph !== graphHandle || state.components.graphKey !== graphKey) {
-            return;
-          }
-          const resultRecord = result && typeof result === 'object' ? result : null;
-          const children = resultRecord && Array.isArray((resultRecord as { children?: unknown }).children)
-            ? (resultRecord as { children: unknown[] }).children
-            : null;
-          if (!children) {
-            return;
-          }
-
-          applyElkResult(renderList, result as Parameters<typeof applyElkResult>[1]);
-          spatialIndex = buildSpatialIndex(renderList);
-          graphHandle.spatialIndex = spatialIndex;
-          renderGraphWithViewport(graphHandle);
-        })
-        .catch(() => {
-          if (state.components.graph === graphHandle && state.components.graphKey === graphKey) {
-            state.components.graphLayoutEngine = 'error';
-          }
-        });
+      try {
+        await runElkLayout(renderList, layout.signal);
+        if (layout.signal.aborted || state.components.graph !== graphHandle) return;
+        workerRenderer?.invalidateLayout();
+        state.components.graphLayoutEngine = 'elk';
+        state.components.graphElkAvailable = true;
+      } catch {
+        if (layout.signal.aborted || state.components.graph !== graphHandle) return;
+        state.components.graphLayoutEngine = 'error';
+      }
+      if (state.activeTab === 'componentGraphTab') rerender();
     } catch {
       if (isBuildCurrent(token, graphKey)) {
         graphBuildInFlight = null;
@@ -573,13 +574,11 @@ export function createExplorerGraphRuntimeService({
     const schematicKey = state.components.schematicBundle
       ? String(state.components.schematicBundle.generated_at || state.components.schematicBundle.runner || 'schem')
       : 'none';
-    const elkAvailable = typeof ELK === 'function';
-    state.components.graphElkAvailable = elkAvailable;
 
     const graphKey =
       `${state.components.sourceKey}:d3:${state.theme}:`
       + `${schematicKey}:${focusNode.id}:${showChildren ? 1 : 0}:`
-      + `${focusNode.children.length}:${focusNode.signals.length}:${elkAvailable ? 1 : 0}`;
+      + `${focusNode.children.length}:${focusNode.signals.length}`;
 
     if (hasRenderableGraph(state.components.graph) && state.components.graphKey === graphKey) {
       return state.components.graph;
@@ -628,11 +627,7 @@ export function createExplorerGraphRuntimeService({
         }
         return { ok: false, reason: 'graph-loading' };
       }
-      if (state.components.graphLayoutEngine === 'missing') {
-        dom.componentVisual.textContent = 'ELK layout engine unavailable.';
-      } else {
-        dom.componentVisual.textContent = 'Unable to render component schematic.';
-      }
+      dom.componentVisual.textContent = 'Unable to render component schematic.';
       return { ok: false, reason: 'graph-unavailable' };
     }
 
@@ -649,12 +644,13 @@ export function createExplorerGraphRuntimeService({
 
     const renderList = renderListRef || graph.renderList;
 
+    const live = isTraceEnabled();
     const nextValues = updateRenderActivity({
       renderList,
-      signalLiveValueByName,
+      signalLiveValueByName: live ? signalLiveValueByName : () => null,
       toBigInt,
       highlightedSignal: state.components.graphHighlightedSignal,
-      previousValues: state.components.graphLiveValues || new Map<string, string>()
+      previousValues: live ? state.components.graphLiveValues : null
     });
     state.components.graphLiveValues = nextValues;
 
@@ -676,7 +672,7 @@ export function createExplorerGraphRuntimeService({
 
     const mode = state.components.graphShowChildren ? 'schematic view' : 'symbol view';
     const layout = state.components.graphLayoutEngine || 'none';
-    const elk = state.components.graphElkAvailable ? 'ready' : 'missing';
+    const elk = state.components.graphElkAvailable ? 'ready' : layout === 'loading' ? 'loading' : 'missing';
     const model = state.components.model;
     return {
       title: nodeDisplayPath(focusNode),

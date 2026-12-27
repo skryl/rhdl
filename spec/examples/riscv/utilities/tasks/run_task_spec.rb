@@ -21,11 +21,11 @@ RSpec.describe RHDL::Examples::RISCV::Tasks::RunTask do
 
   def build_task(options = {})
     described_class.new({ headless: true, cycles: 2 }.merge(options))
-  rescue LoadError, RuntimeError => e
+  rescue LoadError => e
     skip "Backend unavailable for this environment: #{e.message}"
   end
 
-  describe '#initialize' do
+  describe '#initialize', timeout: 120 do
     it 'accepts options hash and stores mode/backend/io' do
       task = build_task(mode: :ruby, sim: :ruby, io: :uart, debug: true)
       expect(task.instance_variable_get(:@mode)).to eq(:ruby)
@@ -104,7 +104,9 @@ RSpec.describe RHDL::Examples::RISCV::Tasks::RunTask do
     ].freeze
 
     run_cases.each do |test_case|
-      it "runs headless with #{test_case}" do
+      # HDL runners compile the complete core on their first use.
+      metadata = %i[verilog circt].include?(test_case[:mode]) ? { timeout: 180 } : {}
+      it "runs headless with #{test_case}", **metadata do
         task = build_task(test_case.merge(cycles: 1))
         task.load_program(program_file.path, base_addr: 0x0)
         task.set_pc(0x0)
@@ -238,14 +240,14 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
     values
   end
 
-  describe '#initialize' do
+  describe '#initialize', timeout: 120 do
     it 'defaults to ir mode and compile backend' do
       runner = described_class.new
       expect(runner.mode).to eq(:ir)
       expect(runner.sim_backend).to eq(:compile)
       expect(runner.core).to eq(:single)
       expect(runner.cpu).to be_a(RHDL::Examples::RISCV::IrRunner)
-    rescue LoadError, RuntimeError => e
+    rescue LoadError => e
       skip "Default backend unavailable: #{e.message}"
     end
 
@@ -253,7 +255,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       runner = described_class.new(core: :pipeline)
       expect(runner.core).to eq(:pipeline)
       expect(runner.cpu).to be_a(RHDL::Examples::RISCV::IrRunner)
-    rescue LoadError, RuntimeError => e
+    rescue LoadError => e
       skip "Pipeline backend unavailable: #{e.message}"
     end
 
@@ -261,7 +263,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       [:ruby, :interpret, :jit, :compile].each do |sim_backend|
         runner = described_class.new(mode: :ruby, sim: sim_backend)
         expect(runner.sim_backend).to eq(sim_backend)
-      rescue LoadError, RuntimeError => e
+      rescue LoadError => e
         skip "Backend #{sim_backend} unavailable: #{e.message}"
       end
     end
@@ -270,23 +272,23 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       runner = described_class.new(mode: :netlist, sim: :compile)
       expect(runner.mode).to eq(:netlist)
       expect(runner.effective_mode).to eq(:ir)
-    rescue LoadError, RuntimeError => e
+    rescue LoadError => e
       skip "Backend unavailable for netlist fallback: #{e.message}"
     end
 
-    it 'accepts verilog mode without fallback' do
+    it 'accepts verilog mode without fallback', timeout: 180 do
       runner = described_class.new(mode: :verilog)
       expect(runner.mode).to eq(:verilog)
       expect(runner.effective_mode).to eq(:verilog)
-    rescue LoadError, RuntimeError => e
+    rescue LoadError => e
       skip "Verilator backend unavailable: #{e.message}"
     end
 
-    it 'accepts circt mode without fallback' do
+    it 'accepts circt mode without fallback', timeout: 120 do
       runner = described_class.new(mode: :circt)
       expect(runner.mode).to eq(:circt)
       expect(runner.effective_mode).to eq(:circt)
-    rescue LoadError, RuntimeError => e
+    rescue LoadError => e
       skip "Arcilator backend unavailable: #{e.message}"
     end
   end
@@ -564,7 +566,7 @@ RSpec.describe RHDL::Examples::RISCV::HeadlessRunner do
       expect(find_li_values(words, 11)).to include(0)
     end
 
-    it 'hands off to supervisor mode and services SBI base get_spec_version ecall' do
+    it 'hands off to supervisor mode and services SBI base get_spec_version ecall', timeout: 30 do
       runner = described_class.new(mode: :ruby, sim: :ruby)
       bootstrap_addr = 0x100
       entry_pc = 0x1000

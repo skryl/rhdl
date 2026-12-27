@@ -293,7 +293,9 @@ export function createRegistryLazyGetters(options: Partial<RegistryLazyGettersOp
     updateIoToggleUi,
     checkBreakpoints,
     isComponentTabActive,
-    refreshActiveComponentTab,
+    // Simulation updates change values only. Layout and navigation still
+    // refresh the complete component view through the shell below.
+    refreshActiveComponentTab: () => componentGetters.getComponentExplorerController().refreshComponentSignals(),
     drainTrace
   });
 

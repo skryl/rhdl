@@ -45,15 +45,15 @@ module RHDL
           (rs2_used & (ex_rd_addr == id_rs2_addr))
         )
 
-        # Stall on load-use hazard
-        stall <= load_use_hazard
-
-        # Flush IF/ID on branch taken or jump
-        flush_if_id <= branch_taken | jump
+        # A redirect also covers traps and interrupt returns. Its target PC
+        # must be written even when EX is a load and ID consumes the result.
+        redirect = branch_taken | jump
+        stall <= load_use_hazard & ~redirect
+        flush_if_id <= redirect
 
         # Flush ID/EX on branch taken, jump, or load-use stall
         # (Insert bubble in EX when stalling)
-        flush_id_ex <= branch_taken | jump | load_use_hazard
+        flush_id_ex <= redirect | load_use_hazard
       end
 
         end

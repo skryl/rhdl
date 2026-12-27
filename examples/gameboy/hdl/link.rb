@@ -92,8 +92,8 @@ module RHDL
       transfer_done = ce & clock_tick & (shift_counter == lit(7, width: 3))
       internal_counting = ce & transfer_active & sc_int_clock
 
-      # Keep previous external clock for edge detection.
-      prev_ext_clk <= serial_clk_in
+      # Detect changes between enabled samples of the external clock.
+      prev_ext_clk <= mux(ce, serial_clk_in, prev_ext_clk)
 
       # SB register: CPU writes take priority over shifter updates.
       sb_reg <= mux(write_sb,
@@ -126,8 +126,8 @@ module RHDL
                                clock_counter + lit(1, width: 9),
                                clock_counter))
 
-      # IRQ is a one-cycle pulse when the 8th bit shifts out.
-      serial_irq <= mux(transfer_done, lit(1, width: 1), lit(0, width: 1))
+      # Keep the final bit request asserted until IF samples it.
+      serial_irq <= mux(ce, transfer_done, serial_irq)
     end
       end
     end

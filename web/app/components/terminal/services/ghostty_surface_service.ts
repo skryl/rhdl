@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { observeRenderVisibility } from '../../../core/lib/render_visibility';
+
 const DEFAULT_GHOSTTY_MODULE_PATH = './assets/pkg/ghostty-web.js';
 const DEFAULT_GHOSTTY_WASM_PATH = './assets/pkg/ghostty-vt.wasm';
 const DEFAULT_THEME = Object.freeze({
@@ -219,7 +221,8 @@ export function createGhosttyTerminalSurface({
 
   let disposed = false;
   let terminal: unknown = null;
-  let fitAddon: unknown = null;
+  let disconnectVisibility: (() => void) | undefined;
+  let scrollOffset = 0;
   let renderedText = '';
   let pendingText = '';
   let themeObserver: unknown = null;
@@ -359,17 +362,24 @@ export function createGhosttyTerminalSurface({
     applyTheme(theme);
   }
 
-  const readyPromise = loadGhosttyRuntimeShared({
-    scriptPath,
-    wasmPath,
-    fetchImpl,
-    documentRef,
-    globalRef
-  }).then(({ mod, ghostty }) => {
-    if (disposed) {
-      return;
-    }
+  // Ghostty owns a continuous animation loop and has no public pause method.
+  // Keep the command session and its latest snapshot, and release the view.
+  function unmount() {
+    themeObserver?.disconnect();
+    themeObserver = null;
+    if (!terminal) return;
+    scrollOffset = terminal.viewportY || 0;
+    // ghostty-web 0.4 clears isOpen before removing its document listener
+    // and omits capture when unregistering wheel. Avoid leaking on each show.
+    documentRef?.removeEventListener?.('mouseup', terminal.handleMouseUp);
+    hostElement.removeEventListener?.('wheel', terminal.handleWheel, true);
+    terminal.dispose();
+    terminal = null;
+    renderedText = '';
+    renderedThemeSignature = '';
+  }
 
+  function mount(mod, ghostty) {
     const initialTheme = resolveTerminalTheme({
       hostElement,
       documentRef,
@@ -387,6 +397,7 @@ export function createGhosttyTerminalSurface({
       ...(ghostty ? { ghostty } : {})
     });
 
+    terminal = nextTerminal;
     nextTerminal.open(hostElement);
 
     if (typeof mod.FitAddon === 'function') {
@@ -398,10 +409,8 @@ export function createGhosttyTerminalSurface({
       if (typeof nextFitAddon.observeResize === 'function') {
         nextFitAddon.observeResize();
       }
-      fitAddon = nextFitAddon;
     }
 
-    terminal = nextTerminal;
     renderedThemeSignature = '';
     applyTheme(initialTheme);
 
@@ -417,14 +426,40 @@ export function createGhosttyTerminalSurface({
     }
     safeSetDataset(hostElement, 'terminalRenderer', 'ghostty-web');
     writeSnapshot(pendingText);
-  }).catch((err) => {
+    if (scrollOffset) terminal.scrollToLine(scrollOffset);
+  }
+
+  function reportError(err) {
+    if (disposed) return;
     const message = formatErrorMessage(err);
     safeSetDataset(hostElement, 'terminalRenderer', 'ghostty-web-error');
     safeSetDataset(hostElement, 'terminalError', message);
     if (globalRef?.console?.warn) {
       globalRef.console.warn(`ghostty-web unavailable; falling back to plain text terminal: ${message}`);
     }
-  });
+  }
+
+  const readyPromise = loadGhosttyRuntimeShared({
+    scriptPath,
+    wasmPath,
+    fetchImpl,
+    documentRef,
+    globalRef
+  }).then(({ mod, ghostty }) => {
+    if (disposed) return;
+    disconnectVisibility = observeRenderVisibility(hostElement, visible => {
+      if (!visible) {
+        unmount();
+      } else {
+        try {
+          mount(mod, ghostty);
+        } catch (err) {
+          unmount();
+          reportError(err);
+        }
+      }
+    });
+  }).catch(reportError);
 
   return {
     setText(text: unknown) {
@@ -446,20 +481,8 @@ export function createGhosttyTerminalSurface({
     },
     dispose() {
       disposed = true;
-      if (themeObserver && typeof themeObserver.disconnect === 'function') {
-        themeObserver.disconnect();
-      }
-      themeObserver = null;
-      if (fitAddon && typeof fitAddon.dispose === 'function') {
-        fitAddon.dispose();
-      }
-      fitAddon = null;
-      if (terminal && typeof terminal.dispose === 'function') {
-        terminal.dispose();
-      }
-      terminal = null;
-      renderedText = '';
-      renderedThemeSignature = '';
+      disconnectVisibility?.();
+      unmount();
     },
     whenReady() {
       return readyPromise;

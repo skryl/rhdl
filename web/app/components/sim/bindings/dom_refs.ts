@@ -1,5 +1,6 @@
 export function createSimDomRefs(documentRef = globalThis.document) {
   return {
+    gameboyPanel: documentRef.getElementById('gameboyPanel'),
     initBtn: documentRef.getElementById('initBtn'),
     resetBtn: documentRef.getElementById('resetBtn'),
     stepBtn: documentRef.getElementById('stepBtn'),

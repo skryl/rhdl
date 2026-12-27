@@ -2,6 +2,9 @@
 
 RHDL includes a comprehensive debugging infrastructure for HDL simulations, including signal probing, waveform capture, breakpoints, and an interactive terminal GUI.
 
+Use `require 'rhdl'` before the examples below. These probes observe
+the Ruby reference simulator, which can run without the CIRCT toolchain.
+
 ## Signal Probing
 
 ### SignalProbe
@@ -10,8 +13,8 @@ The `SignalProbe` class records signal transitions over time for waveform analys
 
 ```ruby
 # Create a probe attached to a wire
-wire = RHDL::HDL::Wire.new("data_bus", width: 8)
-probe = RHDL::HDL::SignalProbe.new(wire, name: "bus_probe")
+wire = RHDL::Sim::Wire.new("data_bus", width: 8)
+probe = RHDL::Debug::SignalProbe.new(wire, name: "bus_probe")
 
 # Signal changes are automatically recorded
 wire.set(0x42)
@@ -39,7 +42,7 @@ probe.clear!
 The `WaveformCapture` class manages multiple probes and provides export functionality.
 
 ```ruby
-capture = RHDL::HDL::WaveformCapture.new
+capture = RHDL::Debug::WaveformCapture.new
 
 # Add probes for signals
 capture.add_probe(clock_wire, name: "clk")
@@ -69,7 +72,7 @@ capture.clear_all
 Breakpoints pause simulation when a condition is met.
 
 ```ruby
-sim = RHDL::HDL::DebugSimulator.new
+sim = RHDL::Debug::DebugSimulator.new
 
 # Break on a custom condition
 bp = sim.add_breakpoint { |sim| sim.current_cycle >= 100 }
@@ -124,16 +127,16 @@ end
 The `DebugSimulator` extends the base simulator with debugging features.
 
 ```ruby
-sim = RHDL::HDL::DebugSimulator.new
+sim = RHDL::Debug::DebugSimulator.new
 
 # Add components
-clock = RHDL::HDL::Clock.new("clk")
+clock = RHDL::Sim::Clock.new("clk")
 counter = RHDL::HDL::Counter.new("cnt", width: 8)
 sim.add_clock(clock)
 sim.add_component(counter)
 
 # Connect components
-RHDL::HDL::SimComponent.connect(clock, counter.inputs[:clk])
+RHDL::Sim::Component.connect(clock, counter.inputs[:clk])
 
 # Add probes (automatically creates SignalProbe)
 sim.probe(counter, :q)       # Probe output 'q'
@@ -181,11 +184,11 @@ The `SimulatorTUI` provides an interactive terminal interface for simulation.
 require 'rhdl'
 
 # Create simulator with components
-sim = RHDL::HDL::DebugSimulator.new
+sim = RHDL::Debug::DebugSimulator.new
 # ... add components ...
 
 # Create and configure TUI
-tui = RHDL::HDL::SimulatorTUI.new(sim)
+tui = RHDL::TUI::SimulatorTUI.new(sim)
 tui.add_component(counter)  # Add component signals to display
 tui.add_component(alu)
 
@@ -294,13 +297,13 @@ File.write("simulation.vcd", sim.waveform.to_vcd)
 require 'rhdl'
 
 # Setup simulation
-sim = RHDL::HDL::DebugSimulator.new
-clock = RHDL::HDL::Clock.new("clk")
+sim = RHDL::Debug::DebugSimulator.new
+clock = RHDL::Sim::Clock.new("clk")
 counter = RHDL::HDL::Counter.new("cnt", width: 8)
 
 sim.add_clock(clock)
 sim.add_component(counter)
-RHDL::HDL::SimComponent.connect(clock, counter.inputs[:clk])
+RHDL::Sim::Component.connect(clock, counter.inputs[:clk])
 
 counter.set_input(:rst, 0)
 counter.set_input(:en, 1)

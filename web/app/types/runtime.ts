@@ -1,3 +1,4 @@
+import type { GameBoySession } from '../components/gameboy/lib/session';
 import type { IrMetaModel } from './models';
 
 export type BackendId = 'interpreter' | 'jit' | 'compiler' | 'arcilator' | 'verilator';
@@ -36,6 +37,7 @@ export interface RuntimeContext {
   instance: WebAssembly.Instance | null;
   backendInstances: Map<string, WebAssembly.Instance>;
   sim: unknown;
+  gameboy?: GameBoySession | null;
   throughput: ThroughputMetrics;
   waveformP5: unknown;
   parser: unknown;

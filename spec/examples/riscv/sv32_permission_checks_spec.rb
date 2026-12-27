@@ -10,14 +10,14 @@ RSpec.shared_examples 'sv32 permission checks' do |pipeline:|
   let(:is_pipeline) { pipeline }
   let(:cpu) do
     if is_pipeline
-      RHDL::Examples::RISCV::Pipeline::IRHarness.new('sv32_perm_pipeline', backend: :jit, allow_fallback: false)
+      RHDL::Examples::RISCV::Pipeline::IRHarness.new('sv32_perm_pipeline', backend: :jit)
     else
-      RHDL::Examples::RISCV::IRHarness.new(mem_size: 65_536, backend: :jit, allow_fallback: false)
+      RHDL::Examples::RISCV::IRHarness.new(mem_size: 65_536, backend: :jit)
     end
   end
 
   before(:each) do
-    skip 'IR JIT not available' unless RHDL::Codegen::IR::IR_JIT_AVAILABLE
+    skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
   end
 
   def pte_pointer(next_level_ppn)
@@ -98,7 +98,7 @@ RSpec.shared_examples 'sv32 permission checks' do |pipeline:|
     expect(cpu.read_reg(12)).to eq(0)
   end
 
-  it 'faults supervisor load from U=1 page when SUM=0 and allows it when SUM=1' do
+  it 'faults supervisor load from U=1 page when SUM=0 and allows it when SUM=1', timeout: 30 do
     root_ppn = 0x001
     l0_ppn = 0x002
     user_data_ppn = 0x003

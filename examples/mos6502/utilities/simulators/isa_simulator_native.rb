@@ -24,7 +24,8 @@ module RHDL
       def self.sim_backend_available?(lib_path)
         return false unless File.exist?(lib_path)
 
-        lib = Fiddle.dlopen(lib_path)
+        # Verilator wrappers export the same sim_* symbols with a different ABI.
+        lib = Fiddle::Handle.new(lib_path, Fiddle::RTLD_LAZY)
         %w[
           sim_create sim_destroy sim_set_io_callbacks sim_reset sim_step sim_run sim_run_cycles
           sim_get_reg sim_set_reg sim_read sim_write sim_peek sim_poke sim_load_bytes sim_read_word
@@ -82,7 +83,7 @@ module RHDL
 
           class << self
             def lib
-              @lib ||= Fiddle.dlopen(ISA_NATIVE_LIB_PATH)
+              @lib ||= Fiddle::Handle.new(ISA_NATIVE_LIB_PATH, Fiddle::RTLD_LAZY)
             end
 
             def bind_functions

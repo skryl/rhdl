@@ -272,7 +272,7 @@ test('initializeTrace starts tracing when explicitly enabled', () => {
   ]);
 });
 
-test('arcilator backend resolves runner-specific wasm path override', async () => {
+test('Arcilator uses the runner binary and refuses a different circuit when the binary is absent', async () => {
   const fetchUrls: string[] = [];
   const presets = {
     apple2: { id: 'apple2', arcilatorWasmPath: '/apple2_arcilator.wasm' },
@@ -306,8 +306,8 @@ test('arcilator backend resolves runner-specific wasm path override', async () =
   fetchUrls.length = 0;
   runtime.backendInstances.clear();
   state.runnerPreset = 'riscv';
-  await controller.ensureBackendInstance('arcilator');
-  assert.equal(fetchUrls[0], '/default_arcilator.wasm');
+  await assert.rejects(controller.ensureBackendInstance('arcilator'), /arcilator.*riscv/i);
+  assert.deepEqual(fetchUrls, []);
 });
 
 test('compiler backend resolves runner-specific wasm path and caches per path', async () => {

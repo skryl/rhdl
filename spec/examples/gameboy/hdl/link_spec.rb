@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative 'component_clock'
+require_relative 'test_cartridge'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
 
 # Game Boy Link Port Unit Tests
 # Tests the Link (serial communication) component
@@ -17,6 +19,38 @@ require_relative '../../../../examples/gameboy/gameboy'
 #   - Bit 0: Shift Clock Select (0=External, 1=Internal 8192Hz)
 
 RSpec.describe 'GameBoy Link Port' do
+  include GameBoyTestCartridge
+
+  it 'holds the serial completion request until the next divider enable', timeout: 30 do
+    GameboyComponentClock.run(RHDL::Examples::GameBoy::Link, reset: :rst, ce: 1, cpu_wr_n: 1) do |link|
+      link.tick(sel_sc: 1, cpu_wr_n: 0, sc_start_in: 1, sc_int_clock_in: 0)
+      7.downto(0) do |bit|
+        link.tick(sel_sc: 0, cpu_wr_n: 1, serial_clk_in: 1)
+        link.tick(serial_clk_in: 0, serial_data_in: 0xa5[bit])
+        expect(link[:serial_irq]).to eq(bit.zero? ? 1 : 0)
+      end
+      expect(link[:sb]).to eq(0xa5)
+      expect(link[:sc_start]).to eq(0)
+      link.tick(7, ce: 0)
+      expect(link[:serial_irq]).to eq(1)
+      link.tick(ce: 1)
+      expect(link[:serial_irq]).to eq(0)
+    end
+  end
+
+  it 'samples the external link clock at divider enables even if the edge arrived earlier', timeout: 30 do
+    GameboyComponentClock.run(RHDL::Examples::GameBoy::Link, reset: :rst, ce: 1, cpu_wr_n: 1) do |link|
+      link.tick(sel_sc: 1, cpu_wr_n: 0, sc_start_in: 1, sc_int_clock_in: 0)
+      7.downto(0) do |bit|
+        link.tick(ce: 1, sel_sc: 0, cpu_wr_n: 1, serial_clk_in: 1)
+        link.tick(7, ce: 0, serial_clk_in: 0, serial_data_in: 0x5a[bit])
+        link.tick(ce: 1)
+      end
+      expect(link[:sb]).to eq(0x5a)
+      expect(link[:sc_start]).to eq(0)
+    end
+  end
+
   describe 'Module Loading' do
     it 'defines the Link class' do
       expect(defined?(RHDL::Examples::GameBoy::Link)).to eq('constant')
@@ -29,7 +63,7 @@ RSpec.describe 'GameBoy Link Port' do
 
   describe 'Link Component Structure' do
     let(:link) { RHDL::Examples::GameBoy::Link.new('link') }
-    let(:ir) { link.class.to_ir }
+    let(:ir) { link.class.to_flat_circt_nodes }
     let(:port_names) { ir.ports.map { |p| p.name.to_sym } }
 
     describe 'Input Ports (via IR)' do
@@ -117,7 +151,7 @@ RSpec.describe 'GameBoy Link Port' do
       end
 
       it 'can generate flattened IR' do
-        flat_ir = link.class.to_flat_ir
+        flat_ir = link.class.to_flat_circt_nodes
         expect(flat_ir).not_to be_nil
       end
 
@@ -129,25 +163,7 @@ RSpec.describe 'GameBoy Link Port' do
   end
 
   describe 'Link Integration Tests' do
-    before(:all) do
-      begin
-        require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-        @ir_available = RHDL::Codegen::IR::COMPILER_AVAILABLE rescue false
-        # Try to actually initialize a runner to verify it works
-        if @ir_available
-          test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-          test_runner = nil
-        end
-      rescue LoadError, NameError, RuntimeError => e
-        @ir_available = false
-        @ir_error = e.message
-      end
-    end
-
-    before(:each) do
-      skip "IR compiler not available: #{@ir_error}" unless @ir_available
-      @runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compile)
-    end
+    include_context 'compiled Game Boy board'
 
     # Helper to create ROM that accesses serial registers
     def create_link_test_rom(code_bytes, entry: 0x0100)
@@ -179,16 +195,8 @@ RSpec.describe 'GameBoy Link Port' do
       rom.pack('C*')
     end
 
-    def run_test_code(code_bytes, cycles: 1000, skip_boot: true)
-      @runner.load_rom(create_link_test_rom(code_bytes))
-      @runner.reset
-
-      if skip_boot
-        while @runner.cpu_state[:pc] < 0x0100 && @runner.cycle_count < 500_000
-          @runner.run_steps(1000)
-        end
-      end
-
+    def run_test_code(code_bytes, cycles: 1000)
+      boot_test_cartridge(@runner, create_link_test_rom(code_bytes))
       @runner.run_steps(cycles)
       @runner.cpu_state
     end
@@ -198,11 +206,12 @@ RSpec.describe 'GameBoy Link Port' do
         code = [
           0x3E, 0xAB,  # LD A, 0xAB
           0xE0, 0x01,  # LDH (FF01), A  - write SB
+          0xAF,        # XOR A, so a skipped load cannot leave the expected byte
           0xF0, 0x01,  # LDH A, (FF01)  - read SB
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        expect(state[:a]).to eq(0xAB)
+        expect(state).to include(halted: true, pc: 0x0108, a: 0xAB)
       end
     end
 
@@ -211,12 +220,13 @@ RSpec.describe 'GameBoy Link Port' do
         code = [
           0x3E, 0x01,  # LD A, 0x01 (internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - write SC
+          0xAF,        # XOR A
           0xF0, 0x02,  # LDH A, (FF02)  - read SC
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        # SC bit 0 should be set
-        expect(state[:a] & 0x01).to eq(0x01)
+        # DMG reads unused SC bits high. Internal clock selected, transfer idle.
+        expect(state).to include(halted: true, pc: 0x0108, a: 0x7F)
       end
 
       it 'SC bit 7 starts transfer' do
@@ -225,12 +235,13 @@ RSpec.describe 'GameBoy Link Port' do
           0xE0, 0x01,  # LDH (FF01), A  - SB = 0x55
           0x3E, 0x81,  # LD A, 0x81 (start, internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - start transfer
+          0xAF,        # XOR A
           0xF0, 0x02,  # LDH A, (FF02)  - read SC
           0x76         # HALT
         ]
         state = run_test_code(code, cycles: 100)
-        # Transfer should have started (bit 7 may be 1 or 0 depending on timing)
-        expect(state[:a]).to be_a(Integer)
+        # SC was read well before the first 512-clock shift.
+        expect(state).to include(halted: true, pc: 0x010C, a: 0xFF)
       end
     end
 
@@ -242,7 +253,7 @@ RSpec.describe 'GameBoy Link Port' do
           0x3E, 0x81,  # LD A, 0x81 (start, internal clock)
           0xE0, 0x02,  # LDH (FF02), A  - start transfer
           # Wait for transfer to complete (8 bits at 8192 Hz takes ~4096 cycles)
-          0x01, 0x00, 0x40, # LD BC, 0x4000
+          0x01, 0x00, 0x01, # LD BC, 256
           0x0B,        # DEC BC
           0x78,        # LD A, B
           0xB1,        # OR C
@@ -251,9 +262,12 @@ RSpec.describe 'GameBoy Link Port' do
           0xF0, 0x02,  # LDH A, (FF02)
           0x76         # HALT
         ]
-        state = run_test_code(code, cycles: 100000)
-        # After transfer completes, bit 7 should be cleared
-        expect(state[:a] & 0x80).to eq(0x00)
+        # Setup takes 52 clocks. The last JR falls through four clocks
+        # earlier than a taken branch. LDH then takes another 12 clocks.
+        state = run_test_code(code, cycles: 52 + 256 * 28 - 4 + 12)
+        expect(state).to include(halted: false, pc: 0x0112, a: 0x7F)
+        @runner.run_steps(4)
+        expect(@runner.cpu_state).to include(halted: true, pc: 0x0113, a: 0x7F)
       end
     end
   end

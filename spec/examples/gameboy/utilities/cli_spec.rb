@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../../../examples/gameboy/gameboy'
+require_relative '../../../../examples/gameboy/hdl/gameboy'
 require_relative '../../../../examples/gameboy/utilities/runners/ruby_runner'
+require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
 require_relative '../../../../examples/gameboy/utilities/renderers/lcd_renderer'
 
 RSpec.describe 'Game Boy CLI' do
@@ -117,36 +118,50 @@ RSpec.describe 'Game Boy CLI' do
   end
 
   describe 'IrRunner' do
-    # Skip entire context if native extension not available
-    before(:all) do
-      @ir_available = false
-      begin
-        require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-        # Try to actually create an IrRunner to see if it works
-        test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :interpret)
-        test_runner.reset
-        @ir_available = true
-      rescue LoadError, NoMethodError, Fiddle::DLError => e
-        @ir_skip_reason = "IrRunner not available: #{e.message}"
-      end
-    end
-
     let(:rom) { create_test_rom }
 
     shared_examples 'IR backend behavior' do |backend|
-      let(:runner) do
-        skip @ir_skip_reason unless @ir_available
-        RHDL::Examples::GameBoy::IrRunner.new(backend: backend)
-      end
+      include_context 'compiled Game Boy board', backend
+      let(:runner) { @runner }
 
       before do
-        skip @ir_skip_reason unless @ir_available
         runner.load_rom(rom)
         runner.reset
       end
 
       it "initializes with #{backend} backend" do
         expect(runner).to be_a(RHDL::Examples::GameBoy::IrRunner)
+        expect(runner.sim.backend).to eq(backend)
+      end
+
+      it 'advances one CPU clock per batched DMG cycle' do
+        # The bundled boot ROM starts with LD SP,$FFFE (12 CPU clocks).
+        runner.run_steps(12)
+        expect(runner.cpu_state).to include(pc: 3, sp: 0xFFFE, cycles: 12)
+      end
+
+      it 'samples CPU writes to high RAM before the batched clock edge' do
+        # LD A,$55, LDH ($80),A, HALT
+        runner.load_boot_rom([0x3E, 0x55, 0xE0, 0x80, 0x76])
+        runner.run_steps(24)
+        expect(runner.sim.read_zpram(0)).to eq(0x55)
+      end
+
+      it 'captures LCD pixels while the batched clock enable is high' do
+        runner.load_boot_rom([
+          0x3E, 0xFF, 0xE0, 0x47, # BGP = $FF, every shade black
+          0x3E, 0x91, 0xE0, 0x40, # LCDC = $91, turn on the LCD and background
+          0x76                    # HALT
+        ])
+        runner.run_steps(160)
+        expect(runner.debug_state).to include(lcd_on: 1, lcd_clkena: 1)
+        row = runner.read_framebuffer.first
+        expect(row.first).to eq(3)
+        expect(row.last).to eq(0)
+
+        runner.run_steps(160)
+        expect(runner.debug_state.fetch(:lcd_clkena)).to eq(0)
+        expect(runner.read_framebuffer.first).to eq(Array.new(160, 3))
       end
 
       it 'runs cycles without a terminal connected' do
@@ -341,9 +356,9 @@ RSpec.describe 'Game Boy CLI' do
 
   describe 'CLI Option Defaults' do
     # These tests verify the expected defaults match the requirements
-    it 'defaults mode to :ruby' do
-      # The default mode should be :ruby
-      expect(:ruby).to eq(:ruby)
+    it 'defaults mode to :ir' do
+      # The default mode should be :ir
+      expect(:ir).to eq(:ir)
     end
 
     it 'defaults sim backend to :compile' do
@@ -382,25 +397,14 @@ RSpec.describe 'Game Boy CLI' do
     end
 
     describe 'IrRunner' do
-      before do
-        @ir_interface_available = false
-        begin
-          require_relative '../../../../examples/gameboy/utilities/runners/ir_runner'
-          # Try to actually create an IrRunner
-          test_runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :interpret)
-          test_runner.reset
-          @ir_interface_available = true
-        rescue LoadError, NoMethodError, Fiddle::DLError
-          @ir_interface_available = false
-        end
-      end
-
-      it 'implements all required interface methods' do
-        skip "IrRunner not available" unless @ir_interface_available
+      it 'implements all required interface methods', timeout: 60 do
         runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :interpret)
+        runner.reset
         required_methods.each do |method|
           expect(runner).to respond_to(method), "Expected IrRunner to respond to #{method}"
         end
+      ensure
+        runner&.close
       end
     end
 

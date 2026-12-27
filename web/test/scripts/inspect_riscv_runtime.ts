@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createStaticServer, serverBaseUrl } from './integration/browser_test_harness.ts';
+import { createStaticServer, serverBaseUrl } from '../integration/browser_test_harness';
 
 const server = await createStaticServer(path.resolve('.'));
 const base = serverBaseUrl(server);
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
 
-const logs = [];
+const logs: string[] = [];
 page.on('console', (msg) => logs.push(`${msg.type()}: ${msg.text()}`));
 page.on('pageerror', (err) => logs.push(`PAGEERROR: ${err.message}`));
 

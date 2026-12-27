@@ -29,7 +29,7 @@ module RHDL
       class_methods do
         def inherited(subclass)
           super
-          subclass.instance_variable_set(:@_bundle_defs, (@_bundle_defs || []).dup)
+          subclass.instance_variable_set(:@_bundle_defs, _bundle_defs + subclass._bundle_defs)
         end
 
         def _bundle_defs

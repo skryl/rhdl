@@ -2,11 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ConsoleMessage, Page } from 'playwright';
 
-import {
-  createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
-} from './browser_test_harness';
+import { startBrowserTest } from './browser_test_harness';
 
 type BackendRunnerCase = {
   backendId: 'arcilator' | 'verilator';
@@ -15,10 +11,6 @@ type BackendRunnerCase = {
   runnerLabel: string;
   stepTicks: number;
 };
-
-const BENIGN_PAGE_ERRORS = [
-  'Failed to execute \'drawImage\' on \'CanvasRenderingContext2D\': The image argument is a canvas element with a width or height of 0.'
-];
 
 const CASES: BackendRunnerCase[] = [
   {
@@ -57,9 +49,6 @@ function setupTestPage(page: Page) {
 
   page.on('pageerror', (err: Error) => {
     const message = String(err?.message || err);
-    if (BENIGN_PAGE_ERRORS.some((entry) => message.includes(entry))) {
-      return;
-    }
     pageErrors.push(message);
   });
 
@@ -97,8 +86,10 @@ async function getSimCycle(page: Page): Promise<number> {
 
 async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<void> {
   await waitForSelectOption(page, '#backendSelect', scenario.backendId);
+  // selectOption fires change, which can reload the current runner. Wait
+  // for that load to finish before selecting a different design.
   await page.selectOption('#backendSelect', scenario.backendId);
-  await page.dispatchEvent('#backendSelect', 'change');
+  await page.waitForSelector('#loadRunnerBtn:enabled', { timeout: 120000 });
 
   await waitForSelectOption(page, '#runnerSelect', scenario.runnerId);
   await page.selectOption('#runnerSelect', scenario.runnerId);
@@ -106,7 +97,7 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 
   await page.waitForFunction(({ runnerLabel, backendLabel }) => {
     const text = document.querySelector('#runnerStatus')?.textContent || '';
-    return text.includes(runnerLabel) && text.includes(backendLabel);
+    return text.includes(runnerLabel) && text.includes(backendLabel) && !!document.querySelector('#loadRunnerBtn:enabled');
   }, { runnerLabel: scenario.runnerLabel, backendLabel: scenario.backendLabel }, { timeout: 120000, polling: 100 });
 
   await page.waitForFunction(() => {
@@ -116,17 +107,17 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 
   const startCycle = await getSimCycle(page);
   await page.fill('#stepTicks', String(scenario.stepTicks));
-  await page.click('#stepBtn');
+  await page.click('#stepBtn', { timeout: 120000 });
 
-  await page.waitForFunction((previousCycle) => {
+  await page.waitForFunction((expectedCycle) => {
     const text = document.querySelector('#simStatus')?.textContent || '';
     const match = text.match(/Cycle\s+([\d,]+)/);
     if (!match) {
       return false;
     }
     const cycle = Number.parseInt(match[1].replace(/,/g, ''), 10);
-    return Number.isFinite(cycle) && cycle > Number(previousCycle);
-  }, startCycle, { timeout: 120000, polling: 100 });
+    return Number.isFinite(cycle) && cycle === expectedCycle;
+  }, startCycle + scenario.stepTicks, { timeout: 120000, polling: 100 });
 
   const simStatus = await page.$eval('#simStatus', (el) => String(el.textContent || ''));
   assert.equal(
@@ -169,34 +160,12 @@ async function runBackendCase(page: Page, scenario: BackendRunnerCase): Promise<
 }
 
 test('arcilator and verilator backends load and run for apple2 + riscv', { timeout: 520000 }, async (t) => {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (_err: unknown) {
-    console.warn('Playwright is not installed (run: `cd web && bun install`)');
-    return;
-  }
-
-  const webRoot = resolveWebRoot(import.meta.url);
-  const server = await createStaticServer(webRoot);
-  t.after(() => {
-    server.close();
-  });
-
-  let browser;
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (_err: unknown) {
-    console.warn('Playwright browser binaries are missing (run: `cd web && bunx playwright install chromium`)');
-    return;
-  }
-  t.after(async () => {
-    await browser.close();
-  });
+  const session = await startBrowserTest(t);
+  if (!session) return;
+  const { browser, baseUrl } = session;
 
   const page = await browser.newPage();
   const { pageErrors, consoleErrors } = setupTestPage(page);
-  const baseUrl = serverBaseUrl(server);
 
   for (const scenario of CASES) {
     await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });

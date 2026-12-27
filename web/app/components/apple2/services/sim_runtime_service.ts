@@ -1,3 +1,4 @@
+import { resetBoard } from '../../sim/services/reset_sequence';
 import { parseHexOrDec } from '../../../core/lib/numeric_utils';
 
 function requireFn(name: string, fn: unknown) {
@@ -71,36 +72,19 @@ export function createApple2SimRuntimeService({
     const parsedReleaseCycles = Number.parseInt(options.releaseCycles, 10);
     const releaseCycles = Number.isFinite(parsedReleaseCycles) ? Math.max(0, parsedReleaseCycles) : 10;
     const pcBefore = getApple2ProgramCounter();
-    let usedResetSignal = false;
-    const runResetCycles = (cycles: number) => {
-      if (typeof runtime.sim.runner_run_cycles === 'function') {
-        runtime.sim.runner_run_cycles(cycles, 0, false);
-        return;
-      }
-      if (typeof runtime.sim.run_ticks === 'function') {
-        runtime.sim.run_ticks(cycles);
-      }
+    const sim = runtime.sim;
+    const finish = (usedResetSignal: boolean) => {
+      if (sim !== runtime.sim) return;
+      setCycleState(0);
+      setUiCyclesPendingState(0);
+      if (!sim.advance && sim.trace_enabled()) sim.trace_capture();
+      const pcAfter = getApple2ProgramCounter();
+      return { pcBefore, pcAfter, releaseCycles, usedResetSignal };
     };
-
-    if (runtime.sim.has_signal('reset')) {
-      usedResetSignal = true;
-      runtime.sim.poke('reset', 1);
-      runResetCycles(1);
-      runtime.sim.poke('reset', 0);
-      if (releaseCycles > 0) {
-        runResetCycles(releaseCycles);
-      }
-    } else {
-      runtime.sim.reset();
+    if (sim.advance) {
+      return sim.reset(releaseCycles).then(() => finish(sim.has_signal('reset')));
     }
-
-    setCycleState(0);
-    setUiCyclesPendingState(0);
-    if (runtime.sim.trace_enabled()) {
-      runtime.sim.trace_capture();
-    }
-    const pcAfter = getApple2ProgramCounter();
-    return { pcBefore, pcAfter, releaseCycles, usedResetSignal };
+    return finish(resetBoard(sim, releaseCycles));
   }
 
   async function loadApple2MemoryDumpBytes(bytes: unknown, offset: unknown, options: Unsafe = {}) {
@@ -117,14 +101,27 @@ export function createApple2SimRuntimeService({
       return false;
     }
 
+    const target = runtime.sim;
     const ok = typeof runtime.sim.memory_load === 'function'
-      ? runtime.sim.memory_load(data, off, { isRom: false })
+      ? await target.memory_load(data, off, { isRom: false })
       : (typeof runtime.sim.runner_load_memory === 'function'
           ? runtime.sim.runner_load_memory(data, off, { isRom: false })
           : false);
+    if (target !== runtime.sim) return false;
     if (!ok) {
       setMemoryDumpStatus('Dump load failed (runner memory API unavailable).');
       return false;
+    }
+
+    // Raw 8-bit programs start at their load address. Keep a snapshot's
+    // explicit PC and never reuse the previous preset's reset vector.
+    if (options.rawProgram && runtime.sim.runner_kind?.() === 'cpu8bit') {
+      const ready = await target.runner_set_reset_vector?.(off);
+      if (target !== runtime.sim) return false;
+      if (!ready) {
+        setMemoryDumpStatus('Unable to set the 8-bit program start address.');
+        return false;
+      }
     }
 
     if (options.resetAfterLoad) {
@@ -132,9 +129,10 @@ export function createApple2SimRuntimeService({
       const resetReleaseCycles = Number.isFinite(parsedResetReleaseCycles)
         ? Math.max(0, parsedResetReleaseCycles)
         : 0;
-      performApple2ResetSequence({ releaseCycles: resetReleaseCycles });
+      await performApple2ResetSequence({ releaseCycles: resetReleaseCycles });
     }
 
+    if (target !== runtime.sim) return false;
     refreshApple2UiState();
 
     const label = options.label || 'memory dump';

@@ -1,3 +1,53 @@
+import { supportsRunnerBackend } from '../runtime/backend_defs';
+import { initializeTraceCapture } from '../services/trace_control';
+import { invalidateWaveforms } from '../../watch/lib/waveform_updates';
+import { registerSimulationModule } from '../runtime/simulation_worker';
+
+export function createWasmImportObject() {
+  const returnZero = () => 0;
+
+  const envBase = {
+    abort: returnZero,
+    emscripten_notify_memory_growth: returnZero
+  };
+  const wasiBase = {
+    args_get: returnZero,
+    args_sizes_get: returnZero,
+    clock_time_get: returnZero,
+    environ_get: returnZero,
+    environ_sizes_get: returnZero,
+    fd_close: returnZero,
+    fd_fdstat_get: returnZero,
+    fd_read: returnZero,
+    fd_seek: returnZero,
+    fd_write: returnZero,
+    proc_exit: returnZero,
+    random_get: returnZero
+  };
+
+  const env = new Proxy(envBase, {
+    get(target, prop: string) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return (target as Record<string, unknown>)[prop];
+      }
+      return returnZero;
+    }
+  });
+  const wasi = new Proxy(wasiBase, {
+    get(target, prop: string) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return (target as Record<string, unknown>)[prop];
+      }
+      return returnZero;
+    }
+  });
+
+  return {
+    env,
+    wasi_snapshot_preview1: wasi
+  };
+}
+
 function requireFn(name: Unsafe, fn: Unsafe) {
   if (typeof fn !== 'function') {
     throw new Error(`createSimRuntimeController requires function: ${name}`);
@@ -62,51 +112,6 @@ export function createSimRuntimeController({
     return urls;
   }
 
-  function createWasmImportObject() {
-    const returnZero = () => 0;
-
-    const envBase = {
-      abort: returnZero,
-      emscripten_notify_memory_growth: returnZero
-    };
-    const wasiBase = {
-      args_get: returnZero,
-      args_sizes_get: returnZero,
-      clock_time_get: returnZero,
-      environ_get: returnZero,
-      environ_sizes_get: returnZero,
-      fd_close: returnZero,
-      fd_fdstat_get: returnZero,
-      fd_read: returnZero,
-      fd_seek: returnZero,
-      fd_write: returnZero,
-      proc_exit: returnZero,
-      random_get: returnZero
-    };
-
-    const env = new Proxy(envBase, {
-      get(target, prop: string) {
-        if (Object.prototype.hasOwnProperty.call(target, prop)) {
-          return (target as Record<string, unknown>)[prop];
-        }
-        return returnZero;
-      }
-    });
-    const wasi = new Proxy(wasiBase, {
-      get(target, prop: string) {
-        if (Object.prototype.hasOwnProperty.call(target, prop)) {
-          return (target as Record<string, unknown>)[prop];
-        }
-        return returnZero;
-      }
-    });
-
-    return {
-      env,
-      wasi_snapshot_preview1: wasi
-    };
-  }
-
   function resolveBackendDef(backend = state.backend) {
     const def = getBackendDef(backend);
     if (typeof currentRunnerPreset !== 'function') {
@@ -114,19 +119,16 @@ export function createSimRuntimeController({
     }
 
     const preset = currentRunnerPreset();
+    if (preset && !supportsRunnerBackend(preset, backend)) {
+      throw new Error(backend + ' has no simulator for ' + preset.id + '. Select the interpreter.');
+    }
     let overridePath = '';
-    const presetId = String(preset?.id || '').trim();
 
     if (backend === 'compiler') {
       overridePath = String(preset?.compilerWasmPath || '').trim();
     } else if (backend === 'arcilator' || backend === 'verilator') {
       const backendPathKey = backend === 'arcilator' ? 'arcilatorWasmPath' : 'verilatorWasmPath';
       overridePath = String(preset?.[backendPathKey] || '').trim();
-      if (!overridePath && (presetId === 'riscv' || presetId === 'riscv_linux')) {
-        overridePath = `./assets/pkg/riscv_${backend}.wasm`;
-      } else if (!overridePath && presetId === 'apple2') {
-        overridePath = `./assets/pkg/apple2_${backend}.wasm`;
-      }
     }
 
     if (!overridePath) {
@@ -156,7 +158,7 @@ export function createSimRuntimeController({
               try {
                 const streamResponse = typeof response.clone === 'function' ? response.clone() : response;
                 const result = await webAssemblyApi.instantiateStreaming(streamResponse, importObject);
-                return result.instance;
+                return registerSimulationModule(result);
               } catch (_err) {
                 // Fall back to instantiate(bytes) for this successful fetch.
               }
@@ -164,7 +166,7 @@ export function createSimRuntimeController({
 
             const bytes = await response.arrayBuffer();
             const result = await webAssemblyApi.instantiate(bytes, importObject);
-            return result.instance;
+            return registerSimulationModule(result);
           } catch (err: unknown) {
             failures.push(`${url} -> ${err instanceof Error ? err.message : String(err)}`);
             lastResponse = response;
@@ -181,8 +183,8 @@ export function createSimRuntimeController({
       }
     }
 
-    const lastRequestUrl = lastResponse?.url || candidateUrls[candidateUrls.length - 1] || def.wasmPath;
-    throw new Error(`Failed to fetch ${lastRequestUrl}: ${failures.join(', ') || 'No usable fetch URL'}`);
+    const status = lastResponse && !lastResponse.ok ? lastResponse.status + ' ' : '';
+    throw new Error(`Failed to fetch ${def.wasmPath}: ${status}${failures.join(', ') || 'No usable fetch URL'}`);
 
   }
 
@@ -209,6 +211,7 @@ export function createSimRuntimeController({
     const chunk = runtime.sim.trace_take_live_vcd();
     if (chunk && runtime.parser && typeof runtime.parser.ingest === 'function') {
       runtime.parser.ingest(chunk);
+      invalidateWaveforms(runtime);
     }
   }
 
@@ -218,19 +221,11 @@ export function createSimRuntimeController({
     }
     const enabled = options?.enabled === true;
 
-    runtime.sim.trace_clear();
-    runtime.sim.trace_clear_signals();
-    runtime.sim.trace_all_signals();
-    runtime.sim.trace_set_timescale('1ns');
-    runtime.sim.trace_set_module_name('rhdl_top');
-    if (enabled) {
-      runtime.sim.trace_start();
-      runtime.sim.trace_capture();
-    } else {
-      runtime.sim.trace_stop();
-    }
+    // A resident session initializes its own trace at boot and reset.
+    if (!runtime.sim.setTrace) initializeTraceCapture(runtime.sim, enabled);
     if (runtime.parser && typeof runtime.parser.reset === 'function') {
       runtime.parser.reset();
+      invalidateWaveforms(runtime);
     }
     drainTrace();
   }

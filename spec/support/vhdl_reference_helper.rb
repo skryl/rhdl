@@ -33,27 +33,13 @@ module VhdlReferenceHelper
     lines << "architecture sim of tb is"
     lines << ""
 
-    # Component declaration
-    lines << "  component #{component_name}"
-    lines << "    port ("
-    port_lines = ports.map do |name, info|
-      direction = info[:direction] || 'in'
-      width = info[:width] || 1
-      if width > 1
-        "      #{name} : #{direction} std_logic_vector(#{width - 1} downto 0)"
-      else
-        "      #{name} : #{direction} std_logic"
-      end
-    end
-    lines << port_lines.join(";\n") + ");"
-    lines << "  end component;"
-    lines << ""
-
-    # Signal declarations
+    # The neoapple2 reference entities use unsigned buses and std_logic pins.
     ports.each do |name, info|
+      next if info[:binding]
+
       width = info[:width] || 1
       if width > 1
-        lines << "  signal #{name} : std_logic_vector(#{width - 1} downto 0) := (others => '0');"
+        lines << "  signal #{name} : unsigned(#{width - 1} downto 0) := (others => '0');"
       else
         lines << "  signal #{name} : std_logic := '0';"
       end
@@ -64,9 +50,9 @@ module VhdlReferenceHelper
     lines << ""
 
     # Component instantiation
-    lines << "  uut: #{component_name}"
+    lines << "  uut: entity work.#{component_name}"
     lines << "    port map ("
-    port_map = ports.keys.map { |name| "      #{name} => #{name}" }
+    port_map = ports.map { |name, info| "      #{name} => #{info.fetch(:binding, name)}" }
     lines << port_map.join(",\n") + ");"
     lines << ""
 
@@ -92,7 +78,7 @@ module VhdlReferenceHelper
         port_info = ports[port]
         width = port_info[:width] || 1
         if width > 1
-          lines << "    #{port} <= std_logic_vector(to_unsigned(#{value}, #{width}));"
+          lines << "    #{port} <= to_unsigned(#{value}, #{width});"
         else
           lines << "    #{port} <= '#{value}';"
         end
@@ -104,7 +90,8 @@ module VhdlReferenceHelper
       output_ports.each do |name, info|
         width = info[:width] || 1
         if width > 1
-          lines << "    report \"CYCLE #{idx} #{name}=\" & integer'image(to_integer(unsigned(#{name})));"
+          lines << "    assert not is_x(#{name}) report \"Unknown #{name} in cycle #{idx}\" severity failure;"
+          lines << "    report \"CYCLE #{idx} #{name}=\" & integer'image(to_integer(#{name}));"
         else
           lines << "    report \"CYCLE #{idx} #{name}=\" & std_logic'image(#{name});"
         end
@@ -154,11 +141,14 @@ module VhdlReferenceHelper
     # Run simulation
     result = run_cmd(['ghdl', '-r', '--std=08', 'tb', '--stop-time=100us'], cwd: base_dir)
     unless result[:status].success?
-      return { success: false, error: "GHDL simulation failed: #{result[:stderr]}" }
+      return { success: false, error: "GHDL simulation failed: #{result[:stdout]}#{result[:stderr]}" }
     end
 
     # Parse results from report statements
-    parsed = parse_ghdl_output(result[:stderr])
+    output = result[:stdout] + result[:stderr]
+    return { success: false, error: 'Incomplete GHDL simulation' } unless output.include?('SIMULATION_DONE')
+
+    parsed = parse_ghdl_output(output)
 
     { success: true, results: parsed, stdout: result[:stdout], stderr: result[:stderr] }
   end
@@ -170,7 +160,6 @@ module VhdlReferenceHelper
 
   def parse_ghdl_output(output)
     results = []
-    current_cycle = nil
 
     output.each_line do |line|
       if match = line.match(/CYCLE\s+(\d+)\s+(\w+)=(\d+|'[01]')/)
@@ -184,7 +173,7 @@ module VhdlReferenceHelper
       end
     end
 
-    results.compact
+    results
   end
 
   # Compare RHDL simulation results with VHDL reference
@@ -291,7 +280,7 @@ module VhdlReferenceHelper
       # Report outputs
       output_ports = ports.select { |_, info| info[:direction] == 'out' || info[:direction] == 'buffer' }
       output_ports.each do |name, _|
-        lines << "    $display(\"CYCLE #{idx} #{name}=%d\", #{name});"
+        lines << "    $display(\"CYCLE #{idx} #{name}=%0d\", #{name});"
       end
       lines << ""
     end
@@ -353,7 +342,7 @@ module VhdlReferenceHelper
       end
     end
 
-    results.compact
+    results
   end
 
   # Run Verilog comparison test (using iverilog)
@@ -447,9 +436,9 @@ module VhdlReferenceHelper
       rhdl_results[idx] = cycle_result
     end
 
-    # Generate VHDL testbench
+    # Analyze dependencies before the entity under test.
     testbench = generate_vhdl_testbench(
-      File.basename(vhdl_files.first, '.vhd'),
+      File.basename(vhdl_files.last, '.vhd'),
       ports,
       test_vectors,
       clock_name: clock_name

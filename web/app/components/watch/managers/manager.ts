@@ -1,3 +1,5 @@
+import { invalidateWaveforms } from '../lib/waveform_updates';
+
 function requireFn(name: Unsafe, fn: Unsafe) {
   if (typeof fn !== 'function') {
     throw new Error(`createWatchManager requires function: ${name}`);
@@ -38,6 +40,7 @@ export function createWatchManager({
     if (!runtime.sim) {
       renderWatchTableRows(dom, [], formatValue);
       state.watchRows = [];
+      invalidateWaveforms(runtime);
       return;
     }
 
@@ -48,7 +51,11 @@ export function createWatchManager({
     }
 
     state.watchRows = rows;
-    renderWatchTableRows(dom, rows, formatValue);
+    invalidateWaveforms(runtime);
+    // Waveforms share the samples. Only the Signals tab needs a formatted table.
+    if (!state.activeTab || state.activeTab === 'vcdTab') {
+      renderWatchTableRows(dom, rows, formatValue);
+    }
   }
 
   function renderWatchList() {

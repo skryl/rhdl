@@ -16,26 +16,27 @@ module RHDL
       output :negative
 
       behavior do
+        bits = port_width(:a)
         # Compute sum and difference
-        sum_result = local(:sum_result, a + b, width: 8)
-        diff_result = local(:diff_result, a - b, width: 8)
+        sum_result = local(:sum_result, a + b, width: bits)
+        diff_result = local(:diff_result, a - b, width: bits)
 
         # Select result based on sub flag (mux returns when_true if condition != 0)
         # When sub=1: diff_result; when sub=0: sum_result
         result <= mux(sub, diff_result, sum_result)
 
         # Carry/borrow out
-        # For addition: carry is bit 8 of sum
+        # The carry is the bit above the sum.
         # For subtraction: borrow is 1 when a < b
-        add_carry = local(:add_carry, (a + b)[8], width: 1)
+        add_carry = local(:add_carry, (a + b)[bits], width: 1)
         sub_borrow = local(:sub_borrow, a < b, width: 1)
         cout <= mux(sub, sub_borrow, add_carry)
 
         # Sign bits for overflow detection
-        a_sign = local(:a_sign, a[7], width: 1)
-        b_sign = local(:b_sign, b[7], width: 1)
-        result_val = local(:result_val, mux(sub, diff_result, sum_result), width: 8)
-        r_sign = local(:r_sign, result_val[7], width: 1)
+        a_sign = local(:a_sign, a[bits - 1], width: 1)
+        b_sign = local(:b_sign, b[bits - 1], width: 1)
+        result_val = local(:result_val, mux(sub, diff_result, sum_result), width: bits)
+        r_sign = local(:r_sign, result_val[bits - 1], width: 1)
 
         # Overflow detection:
         # Addition: overflow when operand signs are same but result sign differs
@@ -45,7 +46,7 @@ module RHDL
         overflow <= mux(sub, sub_overflow, add_overflow)
 
         # Zero and negative flags
-        zero <= (result_val == lit(0, width: 8))
+        zero <= (result_val == lit(0, width: bits))
         negative <= r_sign
       end
     end

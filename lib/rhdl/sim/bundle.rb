@@ -32,7 +32,7 @@ module RHDL
       class << self
         def inherited(subclass)
           super
-          subclass.instance_variable_set(:@_field_defs, (@_field_defs || []).dup)
+          subclass.instance_variable_set(:@_field_defs, _field_defs + subclass._field_defs)
         end
 
         def _field_defs

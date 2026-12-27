@@ -37,6 +37,7 @@ function samplePathForPreset(preset: Unsafe = null) {
 
 const GENERIC_PRESET = Object.freeze({
   id: 'generic',
+  preferredBackend: 'interpreter',
   label: 'Generic IR Runner',
   sampleLabel: 'CPU (examples/8bit/hdl/cpu)',
   samplePath: './assets/fixtures/cpu/ir/cpu_lib_hdl.json',
@@ -72,6 +73,15 @@ export const RUNNER_PRESETS = Object.freeze(normalizedPresets);
 export const DEFAULT_RUNNER_PRESET_ID = RUNNER_ORDER.includes(GENERATED_DEFAULT_RUNNER_ID)
   ? GENERATED_DEFAULT_RUNNER_ID
   : (RUNNER_ORDER.includes('apple2') ? 'apple2' : (RUNNER_ORDER[0] || 'generic'));
+
+// Direct links can only name an installed runner that supports autoload.
+// Never treat arbitrary URL input as a cartridge, WASM module or IR path.
+export function startupRunnerId(search: string, fallback: string): string {
+  const requested = new URLSearchParams(search).get('runner');
+  return requested && RUNNER_ORDER.includes(requested) && RUNNER_PRESETS[requested]?.autoLoadOnBoot
+    ? requested
+    : fallback;
+}
 
 export const RUNNER_SELECT_OPTIONS = Object.freeze(
   RUNNER_ORDER.map((id) => ({

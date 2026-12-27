@@ -1,13 +1,35 @@
 # frozen_string_literal: true
 
+require_relative '../dsl/signed'
+
 module RHDL
   module Synth
     # Base class for synthesis expressions
     class Expr
+      include RHDL::DSL::Signed
+
+      def signed_binary(op, other, result_bits)
+        BinaryOp.new(op, self, wrap(other), result_bits)
+      end
+      private :signed_binary
+
       attr_reader :width
 
       def initialize(width)
         @width = width
+      end
+
+      def memoize_ir(cache)
+        return yield if cache.nil?
+
+        key = ir_cache_key
+        return cache[key] if cache.key?(key)
+
+        cache[key] = yield
+      end
+
+      def ir_cache_key
+        [self.class, object_id]
       end
 
       # Bitwise operators
@@ -84,16 +106,25 @@ module RHDL
         BinaryOp.new(:>=, self, wrap(other), 1)
       end
 
+      # Output proxies use <= for assignment.
+      alias_method :ule, :<=
+      alias_method :uge, :>=
+
       # Bit selection
       def [](index)
         if index.is_a?(Range)
-          # Handle both ascending (0..7) and descending (7..0) ranges
           high = [index.begin, index.end].max
           low = [index.begin, index.end].min
           slice_width = high - low + 1
-          Slice.new(self, index, slice_width)
+          cache_key = [:range, index.begin, index.end, slice_width]
+          expr_access_cache.fetch(cache_key) do
+            expr_access_cache[cache_key] = Slice.new(self, index, slice_width)
+          end
         else
-          BitSelect.new(self, index)
+          cache_key = [:bit, index]
+          expr_access_cache.fetch(cache_key) do
+            expr_access_cache[cache_key] = BitSelect.new(self, index)
+          end
         end
       end
 
@@ -124,6 +155,10 @@ module RHDL
       def bit_width(value)
         return 1 if value == 0 || value == 1
         value.is_a?(Integer) ? [value.bit_length, 1].max : 1
+      end
+
+      def expr_access_cache
+        @expr_access_cache ||= {}
       end
     end
   end

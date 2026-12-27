@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'rhdl/cli'
+require 'tmpdir'
 
 RSpec.describe RHDL::CLI::Tasks::NativeTask do
   describe 'constants' do
@@ -51,6 +52,18 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
 
         expect { task.run }.to output(/ISA Simulator/).to_stdout
       end
+
+      it 'probes only the requested backend without using a stale availability constant' do
+        ir = RHDL::Sim::Native::IR
+        available = ir.sim_backend_available?(ir::COMPILER_LIB_PATH)
+        stub_const('RHDL::Sim::Native::IR::COMPILER_AVAILABLE', !available)
+        task = described_class.new(check: true, target: 'ir_compiler')
+        status = available ? 'AVAILABLE' : 'NOT AVAILABLE'
+
+        output = capture_stdout { expect(task.run).to be(available) }
+        expect(output.lines.first.strip).to eq("IR Compiler (AOT): #{status}")
+        expect(output).not_to match(/ISA Simulator|IR Interpreter/)
+      end
     end
 
     context 'with clean option' do
@@ -66,11 +79,29 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
     end
   end
 
+  %i[check build clean available?].each do |action|
+    it "rejects an unknown target for #{action}" do
+      task = described_class.new(target: 'ir_typo')
+      expect { task.public_send(action) }.to raise_error(ArgumentError, /unknown native extension.*ir_typo/i)
+    end
+  end
+
   describe '#check' do
     let(:task) { described_class.new(check: true) }
 
     it 'displays native simulator status' do
       expect { task.check }.to output(/ISA Simulator/).to_stdout
+    end
+
+    it 'reports a killed library probe even with Ruby warnings disabled as in pspec' do
+      verbosity = $VERBOSE
+      $VERBOSE = nil
+      status = instance_double(Process::Status, success?: nil, signaled?: true, termsig: 7)
+      allow(Open3).to receive(:capture2).and_return(['', status])
+      expect { expect(task.check).to be(false) }.to output(/signal 7/).to_stderr
+      expect { expect(task.available?).to be(false) }.not_to output.to_stderr
+    ensure
+      $VERBOSE = verbosity
     end
 
     it 'returns true or false' do
@@ -137,6 +168,44 @@ RSpec.describe RHDL::CLI::Tasks::NativeTask do
       it 'returns path under lib directory' do
         result = task.send(:dst_lib_path, ext)
         expect(result).to include('lib')
+      end
+    end
+
+    describe '#build_extension' do
+      it 'keeps the previous library intact for processes using it during a rebuild' do
+        Dir.mktmpdir('native_task_rebuild') do |dir|
+          ext = described_class::EXTENSIONS[:ir_compiler].merge(ext_dir: dir)
+          source = task.send(:src_lib_path, ext)
+          target = task.send(:dst_lib_path, ext)
+          FileUtils.mkdir_p([File.dirname(source), File.dirname(target)])
+          File.binwrite(source, 'rebuilt')
+          File.binwrite(target, 'original')
+          expect(task).to receive(:system).with('cargo', 'build', '--locked', '--release').and_return(true)
+
+          File.open(target, 'rb') do |loaded|
+            capture_stdout { task.send(:build_extension, :ir_compiler, ext) }
+            expect(File.binread(target)).to eq('rebuilt')
+            expect(loaded.read).to eq('original')
+          end
+        end
+      end
+
+      it 'skips the copy step when the built library path already matches the load path' do
+        Dir.mktmpdir('native_task_build_extension_spec') do |dir|
+          ext = described_class::EXTENSIONS[:ir_compiler].merge(ext_dir: dir)
+          lib_path = File.join(dir, 'libir_compiler.dylib')
+          File.binwrite(lib_path, 'compiled')
+
+          allow(task).to receive(:ensure_dir)
+          allow(task).to receive(:puts_header)
+          expect(task).to receive(:system).with('cargo', 'build', '--locked', '--release').and_return(true)
+          allow(task).to receive(:src_lib_path).with(ext).and_return(lib_path)
+          allow(task).to receive(:dst_lib_path).with(ext).and_return(lib_path)
+          allow(FileUtils).to receive(:cp)
+
+          expect { task.send(:build_extension, :ir_compiler, ext) }.to output(/Built:/).to_stdout
+          expect(FileUtils).not_to have_received(:cp)
+        end
       end
     end
   end

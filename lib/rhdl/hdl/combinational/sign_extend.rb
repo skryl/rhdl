@@ -12,14 +12,9 @@ module RHDL
       output :y, width: :out_width
 
       behavior do
-        # Sign bit from input
-        sign = local(:sign, a[7], width: 1)
-
-        # Extension: if sign=1, extend with 0xFF; if sign=0, extend with 0x00
-        extension = local(:extension, mux(sign, lit(0xFF, width: 8), lit(0x00, width: 8)), width: 8)
-
-        # Combine: upper byte is extension, lower byte is original
-        y <= cat(extension, a)
+        bits = port_width(:a)
+        extra = port_width(:y) - bits
+        y <= (extra.positive? ? cat(a[bits - 1].replicate(extra), a) : a)
       end
     end
   end

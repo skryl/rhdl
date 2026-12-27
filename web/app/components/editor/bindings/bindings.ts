@@ -4,6 +4,7 @@ import { formatValue } from '../../../core/lib/numeric_utils';
 import { waveformFontFamily, waveformPalette } from '../../../core/lib/theme_utils';
 import { setupWaveformP5 } from '../../watch/ui/waveform_panel';
 import { createTerminalSessionService } from '../../terminal/services/session_service';
+import { buildMirbSessionReplaySource } from '../../terminal/lib/mirb_source';
 import { createMirbCommandRunner } from '../../terminal/services/mirb_runner_service';
 
 const DEFAULT_EDITOR_SOURCE = [
@@ -18,6 +19,9 @@ const MIRB_PRELUDE = "require 'rhdl'";
 const DEFAULT_VIM_MODULE_PATH = './assets/pkg/vimwasm.js';
 const DEFAULT_VIM_WORKER_PATH = './assets/pkg/vim.js';
 
+// Vim queues a write behind keyboard events. Indenting a generated 10 KB
+// line can take several seconds in WASM before the write even starts.
+const WRITE_TIMEOUT_MS = 15_000;
 const EXPORT_TIMEOUT_MS = 3500;
 
 function isTerminalTextEntryKey(event: unknown) {
@@ -41,22 +45,6 @@ function resolveAssetUrl(path: unknown, { documentRef, globalRef }: unknown = {}
   } catch (_err: unknown) {
     return String(path || '');
   }
-}
-
-function buildMirbSessionReplaySource(lines: unknown[] = []) {
-  const encodedLines = lines.map((line: unknown) => JSON.stringify(String(line ?? ''))).join(',');
-  return [
-    '__rhdl_session_binding__ = binding',
-    '__rhdl_session_value__ = nil',
-    'begin',
-    `  [${encodedLines}].each do |__rhdl_session_line__|`,
-    "    __rhdl_session_value__ = eval(__rhdl_session_line__, __rhdl_session_binding__, '(rhdl-session)', 1)",
-    '  end',
-    '  puts "__RHDL_SESSION_RESULT__:" + __rhdl_session_value__.inspect',
-    'rescue => __rhdl_session_error__',
-    '  puts "__RHDL_SESSION_ERROR__:" + __rhdl_session_error__.message + " (" + __rhdl_session_error__.class.to_s + ")"',
-    'end'
-  ].join('\n');
 }
 
 function decodeUtf8(buffer: unknown) {
@@ -160,16 +148,14 @@ export function bindEditorBindings({
     ready: false,
     lines: []
   };
-  const vimState: { instance: unknown; sourceCache: string; pendingExport: unknown } = {
+  const vimState: { instance: unknown; pendingExport: unknown } = {
     instance: null,
-    sourceCache: '',
     pendingExport: null
   };
 
   if (dom.editorFallback && !String(dom.editorFallback.value || '').trim()) {
     dom.editorFallback.value = DEFAULT_EDITOR_SOURCE;
   }
-  vimState.sourceCache = String(dom.editorFallback?.value || DEFAULT_EDITOR_SOURCE);
 
   let waveformInstance = null;
   let terminalSession: unknown = null;
@@ -391,85 +377,57 @@ export function bindEditorBindings({
     }
   }
 
-  function resolveVimExport(fullpath: unknown, contents: unknown) {
-    const source = decodeUtf8(contents);
-    if (source) {
-      vimState.sourceCache = source;
-      if (dom.editorFallback) {
-        dom.editorFallback.value = source;
-      }
-    }
-    const pending = vimState.pendingExport;
-    if (!pending) {
-      return;
-    }
-    const matches = fullpath === pending.path || String(fullpath || '').endsWith('/editor.rb');
-    if (!matches) {
-      return;
-    }
-    vimState.pendingExport = null;
-    clearTimeout(pending.timeoutId);
-    pending.resolve(source || vimState.sourceCache);
-  }
-
-  async function exportVimSource() {
-    if (!vimState.instance) {
-      return String(dom.editorFallback?.value || vimState.sourceCache || '');
-    }
-    const exported = await new Promise((resolve) => {
-      const timeoutId = setTimeout(() => {
-        if (vimState.pendingExport) {
-          vimState.pendingExport = null;
-        }
-        resolve(String(vimState.sourceCache || dom.editorFallback?.value || ''));
-      }, EXPORT_TIMEOUT_MS);
-      vimState.pendingExport = {
-        path: EDITOR_FILE_PATH,
-        timeoutId,
-        resolve
-      };
-      vimState.instance.cmdline(`write! ${EDITOR_FILE_PATH}`).catch(() => {
-        clearTimeout(timeoutId);
-        vimState.pendingExport = null;
-        resolve(String(vimState.sourceCache || dom.editorFallback?.value || ''));
-      });
-    });
-    return String(exported || '');
-  }
-
   async function readEditorSource() {
-    if (vimState.instance) {
-      const source = await exportVimSource();
-      if (source) {
-        return source;
-      }
+    const vim = vimState.instance;
+    if (!vim) return dom.editorFallback?.value ?? '';
+
+    let timer;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const pending = { resolve, reject };
+        vimState.pendingExport = pending;
+        timer = setTimeout(() => reject(new Error('Vim buffer write timed out')), WRITE_TIMEOUT_MS);
+        // :write updates Vim's filesystem. Only :export sends the bytes
+        // back to the page. Never run an older buffer on error or timeout.
+        vim.cmdline(`write! ${EDITOR_FILE_PATH}`).then(() => {
+          if (vimState.pendingExport !== pending) return;
+          clearTimeout(timer);
+          timer = setTimeout(() => reject(new Error('Vim buffer export timed out')), EXPORT_TIMEOUT_MS);
+          return vim.cmdline(`export ${EDITOR_FILE_PATH}`);
+        }).catch(reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      vimState.pendingExport = null;
     }
-    return String(dom.editorFallback?.value || vimState.sourceCache || '');
   }
 
   async function executeEditorSource() {
-    const source = String(await readEditorSource()).replace(/\r/g, '').trim();
-    if (!source) {
-      terminalSession.writeLine('error: editor buffer is empty');
-      return;
-    }
     if (editorTerminalState.terminal.busy) {
       terminalSession.writeLine('busy: previous command still running');
       return;
     }
     editorTerminalState.terminal.busy = true;
-    terminalSession.writeLine('$ irb <editor-buffer>');
     try {
+      const source = String(await readEditorSource()).replace(/\r/g, '').trim();
+      if (disposed) return;
+      if (!source) {
+        terminalSession.writeLine('error: editor buffer is empty');
+        return;
+      }
+      terminalSession.writeLine('$ irb <editor-buffer>');
       const result = await runMirbChunk(source);
       if (result) {
         terminalSession.writeLine(result);
       }
     } catch (err: unknown) {
-      terminalSession.writeLine(`error: ${err?.message || err}`);
+      if (!disposed) terminalSession.writeLine(`error: ${err?.message || err}`);
     } finally {
       editorTerminalState.terminal.busy = false;
-      await syncIoAndTraceFromEditorRun();
-      focusEditorTerminal();
+      if (!disposed) {
+        await syncIoAndTraceFromEditorRun();
+        focusEditorTerminal();
+      }
     }
   }
 
@@ -483,12 +441,28 @@ export function bindEditorBindings({
     });
   });
 
-  (async () => {
+  // Vim measures its canvas and scrolls it during startup. A hidden tab has
+  // zero area, so creating the worker there makes its first drawImage fail.
+  let vimLoading = false;
+  let resizeVim: (() => void) | undefined;
+  const visible = () => dom.editorVimCanvas?.clientWidth > 0 && dom.editorVimCanvas?.clientHeight > 0;
+  const observer = windowRef?.ResizeObserver && dom.editorVimCanvas
+    ? new windowRef.ResizeObserver(() => {
+      if (resizeVim) resizeVim();
+      else void startVim();
+    })
+    : null;
+
+  async function startVim() {
+    if (disposed || vimLoading || !visible()) return;
+    vimLoading = true;
     try {
       const mod = await loadVimWasmModule({ documentRef, globalRef: windowRef });
-      if (disposed) {
+      if (disposed || !visible()) {
+        vimLoading = false;
         return;
       }
+      observer?.disconnect();
       const compatibilityError = typeof mod.checkBrowserCompatibility === 'function'
         ? mod.checkBrowserCompatibility()
         : null;
@@ -513,15 +487,37 @@ export function bindEditorBindings({
         setEditorStatus(dom, `vim.wasm error: ${err?.message || err}`, 'warn');
       };
       vim.onFileExport = (fullpath: unknown, contents: unknown) => {
-        resolveVimExport(fullpath, contents);
+        if (!vimState.pendingExport || fullpath !== EDITOR_FILE_PATH) return;
+        const source = decodeUtf8(contents);
+        if (dom.editorFallback) dom.editorFallback.value = source;
+        vimState.pendingExport.resolve(source);
       };
       vim.onVimInit = () => {
+        // The packaged Vim resizer waits 500 ms after a window resize.
+        // By then a tab change can shrink its canvas to 0 × 0. Use the
+        // element's actual size and keep the last buffer while hidden.
+        const resizer = vim.screen?.resizer;
+        if (observer && resizer?.onVimExit && resizer.doResize) {
+          resizer.onVimExit(); // Unregister only the window resize listener.
+          if (disposed) return;
+          const canvas = dom.editorVimCanvas;
+          resizeVim = () => {
+            const { width, height } = canvas.getBoundingClientRect();
+            if (!width || !height) return;
+            const scale = windowRef.devicePixelRatio || 1;
+            if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
+              resizer.doResize();
+            }
+          };
+          observer.observe(canvas);
+          listeners.on(windowRef, 'resize', resizeVim);
+        }
         setEditorStatus(dom, 'vim.wasm ready', 'ok');
       };
       vim.start({
         dirs: ['/workspace'],
         files: {
-          [EDITOR_FILE_PATH]: vimState.sourceCache
+          [EDITOR_FILE_PATH]: dom.editorFallback?.value ?? DEFAULT_EDITOR_SOURCE
         },
         cmdArgs: [EDITOR_FILE_PATH]
       });
@@ -540,8 +536,14 @@ export function bindEditorBindings({
       setEditorStatus(dom, `vim.wasm unavailable: ${err?.message || err}`, 'warn');
       log(`Editor vim.wasm init failed: ${err?.message || err}`);
     }
-  })();
+  }
 
+  if (observer) {
+    observer.observe(dom.editorVimCanvas);
+  } else {
+    listeners.on(windowRef, 'resize', () => { void startVim(); });
+    void startVim();
+  }
   setEditorTraceMeta(dom, 'Initialize simulator to trace IO signals');
   requestFrame(() => {
     focusEditorTerminal();
@@ -549,6 +551,8 @@ export function bindEditorBindings({
 
   return () => {
     disposed = true;
+    vimState.pendingExport?.reject(new Error('Editor closed'));
+    observer?.disconnect();
     listeners.dispose();
     if (terminalSession && typeof terminalSession.dispose === 'function') {
       terminalSession.dispose();

@@ -1,10 +1,16 @@
 # frozen_string_literal: true
 
+require_relative 'signed'
+require_relative 'value_proxy'
+
 module RHDL
   module Sim
     # Proxy for input signals in simulation behavior blocks
     # Returns ValueProxy objects for chained operations
     class SignalProxy
+      include Signed
+      include BinaryOperations
+
       attr_reader :name, :wire, :width
 
       def initialize(name, wire, direction, context)
@@ -17,37 +23,6 @@ module RHDL
 
       def value
         @wire.get
-      end
-
-      # Bitwise operators - return ValueProxy for chaining
-      def &(other)
-        ValueProxy.create(compute_masked(:&, other, @width), @width, @context)
-      end
-
-      def |(other)
-        ValueProxy.create(compute_masked(:|, other, @width), @width, @context)
-      end
-
-      def ^(other)
-        ValueProxy.create(compute_masked(:^, other, @width), @width, @context)
-      end
-
-      def ~
-        ValueProxy.create((~value) & MaskCache.mask(@width), @width, @context)
-      end
-
-      # Arithmetic operators
-      def +(other)
-        ValueProxy.create(compute(:+, other), @width + 1, @context)
-      end
-
-      def -(other)
-        ValueProxy.create(compute(:-, other), @width, @context)
-      end
-
-      def *(other)
-        other_width = other.respond_to?(:width) ? other.width : 8
-        ValueProxy.create(compute(:*, other), @width + other_width, @context)
       end
 
       def /(other)
@@ -96,6 +71,10 @@ module RHDL
         ValueProxy.create((value >= resolve(other)) ? 1 : 0, 1, @context)
       end
 
+      # Keep comparisons available when an output overrides <= for assignment.
+      alias_method :ule, :<=
+      alias_method :uge, :>=
+
       # Bit selection
       def [](index)
         if index.is_a?(Range)
@@ -114,14 +93,12 @@ module RHDL
 
       # Concatenation
       def concat(*others)
-        result = value
-        offset = @width
+        result = value & MaskCache.mask(@width)
         total_width = @width
         others.each do |other|
           other_val = resolve(other)
           other_width = other.respond_to?(:width) ? other.width : (other_val == 0 ? 1 : other_val.bit_length)
-          result = (other_val << offset) | result
-          offset += other_width
+          result = (result << other_width) | (other_val & MaskCache.mask(other_width))
           total_width += other_width
         end
         ValueProxy.create(result, total_width, @context)

@@ -211,24 +211,24 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
     "sourceBundlePath": "./assets/fixtures/gameboy/ir/gameboy_sources.json",
     "schematicPath": "./assets/fixtures/gameboy/ir/gameboy_schematic.json",
     "preferredTab": "ioTab",
+    "autoLoadOnBoot": true,
     "traceEnabledOnLoad": false,
-    "preferredBackend": "compiler",
+    "preferredBackend": "verilator",
     "compilerWasmPath": "./assets/pkg/ir_compiler_gameboy.wasm",
     "enableApple2Ui": false,
     "usesManualIr": false,
     "defaultBin": {
       "path": "./assets/fixtures/gameboy/roms/dmg_boot.bin",
       "offset": 0,
-      "space": "boot_rom",
-      "resetAfterLoad": true
+      "space": "boot_rom"
     },
     "timing": {
       "cyclesPerHertz": 1,
       "hertzLabel": "SM83"
     },
     "io": {
-      "enabled": false,
-      "api": "generic",
+      "enabled": true,
+      "api": "gameboy",
       "memory": {
         "dumpStart": 0,
         "dumpLength": 768,
@@ -236,7 +236,39 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
         "viewMapped": true,
         "dumpReadMapped": true,
         "directWriteMapped": true
-      }
+      },
+      "display": {
+        "enabled": true,
+        "mode": "gameboy"
+      },
+      "keyboard": {
+        "enabled": true,
+        "mode": "joypad"
+      },
+      "rom": {
+        "path": "./assets/fixtures/gameboy/roms/pop.gb",
+        "isRom": true
+      },
+      "pcSignalCandidates": [
+        "debug_pc"
+      ],
+      "watchSignals": [
+        "debug_pc",
+        "debug_ir",
+        "gb_core__video_unit__v_cnt",
+        "joystick",
+        "lcd_on"
+      ]
+    },
+    "defaults": {
+      "runOnLoad": true
+    },
+    "verilatorWasmPath": "./assets/pkg/gameboy_verilator.wasm",
+    "arcilatorWasmPath": "./assets/pkg/gameboy_arcilator.wasm",
+    "checkpointPaths": {
+      "compiler": "./assets/fixtures/gameboy/roms/pop.checkpoints",
+      "verilator": "./assets/fixtures/gameboy/roms/pop.verilator.checkpoints",
+      "arcilator": "./assets/fixtures/gameboy/roms/pop.arcilator.checkpoints"
     }
   },
   "riscv": {

@@ -52,36 +52,26 @@ module RHDL
     wire :tima_overflow_3
     wire :tima_overflow_4
 
-    # Previous clock divider bits for edge detection
-    wire :clk_div_1_9
-    wire :clk_div_1_7
-    wire :clk_div_1_5
-    wire :clk_div_1_3
-
-    # Timer tick detection
+    # Sample the selected, enabled divider output. A TAC write can
+    # create the same falling edge as a normal tick or a DIV reset.
+    wire :timer_gate
+    wire :previous_gate
     wire :timer_tick
-    wire :timer_enabled
 
     # write_sig to DIV resets internal counter
     wire :reset_div
 
     # Combinational logic
     behavior do
-      # Timer enabled bit
-      timer_enabled <= tac[2]
-
-      # Reset divider on write to DIV (address 0)
       reset_div <= cpu_sel & cpu_wr & (cpu_addr == lit(0, width: 2))
 
-      # Timer tick edge detection based on TAC frequency select
-      # Timer increments when the selected bit transitions from 1 to 0
-      timer_tick <= timer_enabled &
-        case_select(tac[1..0], {
-          0 => (~clk_div[9] & clk_div_1_9),  # 4096 Hz
-          1 => (~clk_div[3] & clk_div_1_3),  # 262144 Hz
-          2 => (~clk_div[5] & clk_div_1_5),  # 65536 Hz
-          3 => (~clk_div[7] & clk_div_1_7)   # 16384 Hz
-        }, default: lit(0, width: 1))
+      timer_gate <= tac[2] & case_select(tac[1..0], {
+        0 => clk_div[9],  # 4096 Hz
+        1 => clk_div[3],  # 262144 Hz
+        2 => clk_div[5],  # 65536 Hz
+        3 => clk_div[7]   # 16384 Hz
+      }, default: lit(0, width: 1))
+      timer_tick <= previous_gate & ~timer_gate
 
       # CPU read data mux
       cpu_do <= case_select(cpu_addr, {
@@ -105,10 +95,7 @@ module RHDL
       tima_overflow_2: 0,
       tima_overflow_3: 0,
       tima_overflow_4: 0,
-      clk_div_1_9: 0,
-      clk_div_1_7: 0,
-      clk_div_1_5: 0,
-      clk_div_1_3: 0
+      previous_gate: 0
     } do
       # Clock divider - reset_div clears it, else increment on ce
       clk_div <= mux(reset_div,
@@ -127,11 +114,7 @@ module RHDL
                          div)),                                     # Keep same
                  div)                                               # Not ce: keep same
 
-      # Edge detection registers - update on ce
-      clk_div_1_9 <= mux(ce, clk_div[9], clk_div_1_9)
-      clk_div_1_7 <= mux(ce, clk_div[7], clk_div_1_7)
-      clk_div_1_5 <= mux(ce, clk_div[5], clk_div_1_5)
-      clk_div_1_3 <= mux(ce, clk_div[3], clk_div_1_3)
+      previous_gate <= mux(ce, timer_gate, previous_gate)
 
       # TIMA overflow flag - combined logic:
       # Set when timer_tick AND tima==0xFF, else clear each ce cycle

@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-# Build configuration for the native ISA simulator extension
-# This file is used by `rake compile` to build the Rust extension
+# Standalone build for the native MOS6502 ISA simulator.
 
 require 'fileutils'
 
@@ -44,7 +43,7 @@ def build_native_extension
 
   # Build with cargo
   Dir.chdir(ext_dir) do
-    system('cargo build --release') || raise("Cargo build failed")
+    system('cargo', 'build', '--locked', '--release') || raise("Cargo build failed")
   end
 
   # Copy the built library

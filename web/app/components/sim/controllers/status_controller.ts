@@ -1,3 +1,4 @@
+import { setDomProperty, setReadoutText } from '../../../core/lib/dom_updates';
 import { createSimStatusRuntimeService } from '../services/status_runtime_service';
 
 function requireFn(name: Unsafe, fn: Unsafe) {
@@ -39,18 +40,14 @@ export function createSimStatusController({
   }
 
   function refreshStatus() {
+    dom.gameboyPanel?.sync(runtime.gameboy ?? null, state.running, state.activeTab === 'ioTab',
+      runtime.throughput?.cyclesPerSecond);
     const snapshot = runtimeService.describeStatus(dom.clockSignal.value);
-    dom.simStatus.textContent = snapshot.simStatus;
-    dom.traceStatus.textContent = snapshot.traceStatus;
-    if (dom.backendStatus) {
-      dom.backendStatus.textContent = snapshot.backendStatus;
-    }
-    if (dom.runnerStatus) {
-      dom.runnerStatus.textContent = snapshot.runnerStatus;
-    }
-    if (dom.apple2KeyStatus && snapshot.apple2KeyStatus != null) {
-      dom.apple2KeyStatus.textContent = snapshot.apple2KeyStatus;
-    }
+    setReadoutText(dom.simStatus, snapshot.simStatus);
+    setDomProperty(dom.traceStatus, 'textContent', snapshot.traceStatus);
+    setDomProperty(dom.backendStatus, 'textContent', snapshot.backendStatus);
+    setDomProperty(dom.runnerStatus, 'textContent', snapshot.runnerStatus);
+    if (snapshot.apple2KeyStatus != null) setDomProperty(dom.apple2KeyStatus, 'textContent', snapshot.apple2KeyStatus);
     if (snapshot.updateIoToggles) {
       updateIoToggleUi();
     }
