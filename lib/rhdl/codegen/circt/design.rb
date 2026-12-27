@@ -349,8 +349,7 @@ module RHDL
           end
         end
 
-        # Native MLIR execution infers the root. Keep the selected hierarchy
-        # and file-level declarations, omitting only unrelated module bodies.
+        # Resolve instance connections directly from typed operation results.
         def project_flat(prefix)
           require_relative 'typed_view'
           mod = TypedView.lower(executable!, prefix: prefix)

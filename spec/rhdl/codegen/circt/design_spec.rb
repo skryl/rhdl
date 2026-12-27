@@ -267,6 +267,7 @@ RSpec.describe 'Verified CIRCT designs' do
     wrapper.port :data => [:u, :d]
     wrapper.port [:u, :y] => :result
 
+    expect(circt::Import).not_to receive(:from_mlir)
     design = circt::Design.from_mlir(source, top: 'saved_core') do |imported|
       expect(imported).to be_a(circt::Design).and be_frozen
       expect(imported.modules).to eq([imported.top])
@@ -318,10 +319,15 @@ RSpec.describe 'Verified CIRCT designs' do
 
   it 'applies width overrides to sequential proxies, registers and reset values' do
     top = RHDL::HDL::Register.to_circt_design(parameters: { width: 12 }).top
-    expect(top.regs.find { |reg| reg.name == :q }.width).to eq(12)
-    reset_if = top.processes.first.statements.first
-    expect(reset_if.then_statements.first.expr.width).to eq(12)
-    expect(reset_if.else_statements.first.expr.width).to eq(12)
+    # The HW output and its backing seq.firreg are distinct SSA values.
+    driver = top.assigns.find { |a| a.target.to_s == 'q' }.expr
+    state = top.regs.find { |reg| reg.name == driver.name }
+    expect([driver.width, state.width]).to eq([12, 12])
+    statement = top.processes.first.statements.first
+    expect(statement.target).to eq(state.name)
+    expect(statement.expr).to be_a(circt::IR::Mux)
+    expect(statement.expr.when_true.width).to eq(12)
+    expect(statement.expr.when_false.width).to eq(12)
   end
 
   it 'rejects unresolved SSA operands in strict import while allowing forward references' do

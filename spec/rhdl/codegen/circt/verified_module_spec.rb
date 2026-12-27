@@ -40,6 +40,17 @@ RSpec.describe 'Verified CIRCT module boundary' do
     expect(projection.call(unit)).to eq(projection.call(circt::Design.from_mlir(unit.bytecode)))
   end
 
+  it 'builds a raising report from the verified design without parsing assembly in Ruby' do
+    expect(circt::Import).not_to receive(:from_mlir)
+    text = register.sub('!seq.clock', 'i1').sub('%r =', "%clk = seq.to_clock %clock\n  %r =").sub('%d, %clock', '%d, %clk')
+    result, unit = circt::Design.import_mlir(text)
+    expect(result).to be_success
+    expect(result.op_census).to include('hw.module' => 1, 'seq.compreg' => 1)
+    expect(result.module_spans.fetch('Reg8')).to eq(start_line: 1, end_line: 5)
+    expect(result.modules.first).to equal(unit.top)
+    expect(circt::Raise.to_sources(result, strict: true)).to be_success
+  end
+
   it 'keeps an explicit conversion on a one-bit physical clock' do
     mlir = register.sub('!seq.clock', 'i1').sub('%r =', "%clk = seq.to_clock %clock\n  %r =").sub('%d, %clock', '%d, %clk')
     unit = circt::Design.from_mlir(mlir)
