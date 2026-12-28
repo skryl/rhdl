@@ -19,7 +19,7 @@ module RHDL
           'comb.shru' => :>>, 'comb.shrs' => :'>>>'
         }.freeze
         PREDICATES = %i[== != slt sle sgt sge < <= > >= == !=].freeze
-        REGISTERS = %w[seq.compreg seq.compreg.ce seq.firreg].freeze
+        REGISTERS = FlatNames::REGISTERS
         class Unsupported < ArgumentError
           attr_reader :operation
 
@@ -30,6 +30,7 @@ module RHDL
         end
 
         def self.lower(design, prefix: '')
+          prefix = "#{prefix}__" unless prefix.empty? || prefix.end_with?('__')
           new(design.execution_hierarchy, design.top_name, prefix: prefix, probes: true).build
         end
 
@@ -92,28 +93,12 @@ module RHDL
 
         private
 
-        # The generated register can have a suffix to keep it distinct from
-        # its output port. Bind public probe names after resolving the circuit
-        # so they never affect how data, clocks or resets are connected.
-        def probe_label(op)
-          names = op.origins.map(&:name).uniq
-          return unless names.one? && names.first.match?(/\Arhdl\.[a-zA-Z_][a-zA-Z0-9_]*\z/)
-
-          names.first.delete_prefix('rhdl.')
-        end
-
+        # Bind public probes after resolving the circuit so they never
+        # affect how data, clocks or resets are connected.
         def expose_probes
-          named = {}
-          @mod.operations.each do |op|
-            next unless op.results.one?
-
-            label = probe_label(op)
-            next if !label || @scope.allocated?(label)
-
-            named[label] = named.key?(label) ? nil : @values[op.results.first.id]
-          end
-          named.each do |label, expr|
-            next unless expr.is_a?(IR::Expr)
+          @scope.probes.each do |op, label|
+            expr = @values[op.results.first.id]
+            next unless expr.is_a?(IR::Expr) && !@scope.allocated?(label)
 
             target = net(label, expr.width)
             drive(target.name, expr)
@@ -178,14 +163,11 @@ module RHDL
             return declare_array(op) if result.depth.positive?
             return if @values.key?(result.id)
 
-            name = op.attributes['name'].to_s
+            name = (@scope.storage[op] || op.attributes['name']).to_s
             name = "reg_#{result.id}" if name.empty?
-            # A generated private register can be observed before the first
-            # evaluate after reset. Give the storage its source name instead
-            # of exposing a combinational copy that still contains zero.
-            source = probe_label(op)
-            if source && name == "#{source}_q" && !@scope.allocated?(source)
-              name = source
+            if @local
+              source = FlatNames.probe_label(op)
+              name = source if source && name == "#{source}_q" && !@scope.allocated?(source)
             end
             @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
           when 'hw.instance'
@@ -383,7 +365,7 @@ module RHDL
           when 'hw.constant'
             IR::Literal.new(value: integer(attrs.fetch('value'), width), width: width)
           when 'hw.wire'
-            wire = net(attrs['name'] || "wire_#{result.id}", width)
+            wire = net(@scope.storage[op] || attrs['name'] || "wire_#{result.id}", width)
             drive(wire.name, args.first)
             wire
           when 'seq.to_clock', 'seq.from_clock' then args.first

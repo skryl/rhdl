@@ -28,6 +28,7 @@ module RHDL
             end
           end
           index(hierarchy, top, FlatNames.build(hierarchy, top))
+          resolve_aliases
           @data = immutable('version' => VERSION, 'fingerprint' => fingerprint, 'top' => top,
                             'files' => files, 'operations' => @operations, 'signals' => @signals)
           @origins.freeze
@@ -65,31 +66,59 @@ module RHDL
 
         private
 
+        # Build the signal edges before resolving aliases. Graph regions can
+        # legally use a value before its definition and feed back through state.
         def index(hierarchy, name, scope)
           mod = hierarchy.fetch(name)
-          ids = {}
-          outputs = mod.ports.select { |p| p.direction == :out }
+          inputs, outputs = mod.ports.partition { |p| p.direction == :in }
+          ids = inputs.each_with_index.to_h { |port, i| [i, scope.labels.fetch(port.name)] }
           mod.operations.each_with_index do |op, i|
-            id = "#{name}/#{i}"
             if op.name == 'hw.instance'
-              child = op.attributes.fetch('moduleName')
+              child = hierarchy.fetch(op.attributes.fetch('moduleName'))
               nested = scope.children.fetch(op)
-              index(hierarchy, child, nested)
-              ports = hierarchy.fetch(child).ports.select { |p| p.direction == :out }
+              ports = child.ports.select { |p| p.direction == :out }
               ports.zip(op.results).each do |port, result|
-                ids[result.id] = @signals.fetch(nested.labels.fetch(port.name), [id])
+                ids[result.id] = nested.labels.fetch(port.name)
               end
               next
             end
-            op.results.each { |r| ids[r.id] = [id] }
-            labels = [op.attributes['name'], *op.origins.map { |s| s.name.delete_prefix('rhdl.') }]
-            labels.compact.reject(&:empty?).uniq.each { |label| @signals[scope.labels.fetch(label)] = [id] }
+            source = ["#{name}/#{i}"]
+            op.results.each { |r| ids[r.id] = source }
+            [scope.storage[op], scope.probes[op]].compact.each do |label|
+              @signals[scope.labels.fetch(label)] = source
+            end
+          end
+          scope.children.each do |op, nested|
+            child = op.attributes.fetch('moduleName')
+            pins = hierarchy.fetch(child).ports.select { |p| p.direction == :in }
+            pins.zip(op.operands).each do |port, value|
+              @signals[nested.labels.fetch(port.name)] = ids.fetch(value, EMPTY)
+            end
+            index(hierarchy, child, nested)
           end
           output = mod.operations.find { |op| op.name == 'hw.output' }
           return unless output
 
           outputs.zip(output.operands).each do |port, value|
             @signals[scope.labels.fetch(port.name)] = ids.fetch(value, EMPTY)
+          end
+        end
+
+        def resolve_aliases
+          @signals.each_key do |signal|
+            next unless @signals[signal].is_a?(String)
+
+            path = []
+            source = signal
+            while source.is_a?(String) && @signals.key?(source)
+              path << source
+              # A closed loop of aliases has no originating operation.
+              target = @signals[source]
+              @signals[source] = EMPTY
+              source = target
+            end
+            source = EMPTY if source.is_a?(String)
+            path.each { |name| @signals[name] = source }
           end
         end
 
