@@ -1,3 +1,4 @@
 --require spec_helper
 --format documentation
 --color
+<%= "--seed #{Integer(ENV.fetch('RSPEC_SEED'), 10)}" if ENV.key?('RSPEC_SEED') %>

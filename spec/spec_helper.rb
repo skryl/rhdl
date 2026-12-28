@@ -49,14 +49,20 @@ RSpec.configure do |config|
     c.syntax = :expect
   end
 
-  # Random ordering helps detect order-dependent tests
+  # RSpec picks a seed unless .rspec or the caller supplies one. Setting
+  # config.seed here would replace an explicit --seed from the command line.
   config.order = :random
 
   # Exclude slow tests by default (run with: rspec --tag slow to include them)
   config.filter_run_excluding slow: true unless ENV['INCLUDE_SLOW_TESTS']
 
-  # Seed for reproducibility (use TEST_ENV_NUMBER for parallel runs)
-  config.seed = ENV.fetch('RSPEC_SEED', srand % 0xFFFF).to_i
+  # When CI provides the complete toolchain, an unavailable backend must fail.
+  if ENV['RHDL_FAIL_ON_PENDING'] == '1'
+    config.after(:suite) do
+      count = config.reporter.pending_examples.size
+      raise "Pending or skipped examples: #{count}" if count.positive?
+    end
+  end
 
   # Fail tests that take longer than timeout (default: 10s, slow tests: 60s)
   # Skip timeout if timeout value is 0

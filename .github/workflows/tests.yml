@@ -208,5 +208,6 @@ jobs:
       - name: Run test suite (parallel)
         env:
           RSPEC_QUIET_OUTPUT: "1"
+          RHDL_FAIL_ON_PENDING: "1"
         # Retain all non-slow files, including cold import and board checks.
         run: bundle exec rake 'pspec[all]'

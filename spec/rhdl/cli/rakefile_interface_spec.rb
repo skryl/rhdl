@@ -187,6 +187,32 @@ RSpec.describe 'Rakefile interface' do
       expect(ENV.slice(*flags)).to eq(before)
     end
 
+    it 'replays the requested seed and rejects skipped examples in strict runs', timeout: 30 do
+      require 'open3'
+      require 'tmpdir'
+
+      root = File.expand_path('../../..', __dir__)
+      Dir.mktmpdir('rhdl-worker') do |dir|
+        File.write(File.join(dir, 'probe_spec.rb'), <<~'RUBY')
+          RSpec.describe 'isolated worker' do
+            it('reports its seed') { expect(RSpec.configuration.seed).to eq(Integer(ENV.fetch('EXPECTED_SEED'))) }
+            it('requires an optional tool') { skip 'missing tool' }
+          end
+        RUBY
+        command = [RbConfig.ruby, "-I#{root}/lib", "-I#{root}/spec", Gem.bin_path('rspec-core', 'rspec'),
+                   '--options', File.join(root, '.rspec'), 'probe_spec.rb']
+        env = { 'SPEC_OPTS' => nil, 'RSPEC_SEED' => '101', 'EXPECTED_SEED' => '101', 'RHDL_FAIL_ON_PENDING' => nil }
+        output, status = Open3.capture2e(env, *command, chdir: dir)
+        expect(status).to be_success, output
+        expect(output).to include('2 examples, 0 failures, 1 pending')
+
+        env.merge!('RHDL_FAIL_ON_PENDING' => '1', 'EXPECTED_SEED' => '45412')
+        output, status = Open3.capture2e(env, *command, '--seed', '45412', chdir: dir)
+        expect(status).not_to be_success
+        expect(output).to include('2 examples, 0 failures, 1 pending', 'Pending or skipped examples: 1')
+      end
+    end
+
     it 'rejects unknown scopes before starting a child process' do
       expect { Rake::Task['spec:short'].invoke('misspelled') }
         .to raise_error(SystemExit).and output(/Unknown scope misspelled/).to_stderr
