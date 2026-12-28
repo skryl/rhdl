@@ -70,6 +70,35 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
+  it 'retains a declaration initializer independently of same-named state in another module' do
+    Dir.mktmpdir('declarations') do |dir|
+      File.write(File.join(dir, 'cell.sv'), <<~SV)
+        module cell_a(input clk, input [7:0] d, output [7:0] q);
+          reg [7:0] state = 8'h96;
+          always @(posedge clk) state <= d;
+          assign q = state;
+        endmodule
+      SV
+      input = File.join(dir, 'board.sv')
+      File.write(input, <<~SV)
+        `include "cell.sv"
+        module board(input clk, input [7:0] d, output [7:0] a, output [7:0] b);
+          reg [7:0] state = 8'h65;
+          cell_a u(.clk(clk), .d(d), .q(a));
+          always @(posedge clk) state <= d ^ 8'hff;
+          assign b = state;
+        endmodule
+      SV
+      design = compiler.compile(input, frontend: :verilog, top: 'board')
+      expect(design.debug_map.resolve(:a).map { |s| [File.basename(s.file), s.line] }).to include(['cell.sv', 2])
+      expect(design.debug_map.resolve(:b).map { |s| [File.basename(s.file), s.line] }).to include(['board.sv', 3])
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:clk, 0).poke(:d, 27).evaluate.expect(:a, 0x96).expect(:b, 0x65)
+        sim.step(:clk).expect(:a, 27).expect(:b, 228)
+      end
+    end
+  end
+
   def compile_rtl(text)
     Dir.mktmpdir('events') do |root|
       path = File.join(root, 'events.sv')

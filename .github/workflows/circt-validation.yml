@@ -9,27 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  mixed:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Install the VHDL frontend
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ghdl
-          ghdl --version
-      - name: Verify stable names and locations across two builds
-        run: bundle exec rspec spec/rhdl/codegen/circt/mixed_sources_spec.rb --format documentation
-
   presets:
     runs-on: ubuntu-24.04
     steps:
@@ -43,12 +22,12 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect preserved register attributes and input labels
+      - name: Compare standalone and declaration forms through Moore
         run: |
-          echo 'hw.module @sample(in %clock: !seq.clock, in %d: i8, out q: i8) {
-            %state = seq.firreg %d clock %clock preset 0xaf : i8 loc("original.sv":2:13)
-            hw.output %state : i8
-          }' | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
+          set -euo pipefail
+          ls "$HOME/.local/include/circt-c/Dialect/"
+          ls "$HOME/.local/lib/" | grep -i 'Moore\|CAPI'
+          circt-verilog --help | grep -Ei 'ir-|moore|lower|initial|opt' | head -70 || true
           cat > "$RUNNER_TEMP/initialized.sv" <<'SV'
           `line 8 "original.sv" 0
           module preset(input clk, input [7:0] d, output [7:0] q);
@@ -62,9 +41,88 @@ jobs:
           endmodule
           SV
           echo '`include "initialized.sv"' > "$RUNNER_TEMP/wrapper.sv"
-          circt-verilog -E "$RUNNER_TEMP/wrapper.sv"
-          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
-          sed -i -e "s/state;/state = 8'haf;/" -e 's/assign q = .*/assign q = state;/' -e '/initial begin/,/^  end$/d' "$RUNNER_TEMP/initialized.sv"
-          cat "$RUNNER_TEMP/initialized.sv"
-          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
-          circt-verilog --help-hidden | grep -Ei 'initial|source.*locat|line.*[Mm]arker|[Mm]acro|clock|register' | head -50
+          for kind in standalone declaration; do
+            echo "SOURCE $kind"
+            cat "$RUNNER_TEMP/initialized.sv"
+            circt-verilog --detect-memories --ir-moore --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo || true
+            circt-verilog --detect-memories --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-debuginfo
+            sed -i -e "s/state;/state = 8'haf;/" -e 's/assign q = .*/assign q = state;/' -e '/initial begin/,/^  end$/d' "$RUNNER_TEMP/initialized.sv"
+          done
+          grep -A4 -B1 -E 'IntegerAttrGet|IntegerAttr.*String|IntegerAttr.*Bit|AttributeParseGet' "$HOME/.local/include/mlir-c/BuiltinAttributes.h" || true
+
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: register
+            submodule: examples/apple2/reference
+            run: >-
+              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{compiler,mixed_sources,register_reset,memory_parity,tooling}_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/import/import_paths_spec.rb
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Exercise CIRCT signal resolution without preprocessed source rewriting
+        run: |
+          sed -i 's/return run.call(cmd) unless VerilogInitializers.candidate?(path)/return run.call(cmd)/' lib/rhdl/codegen/circt/tooling.rb
+          sed -i '/^      design = compiler.compile(input/a\      puts design.mlir' spec/rhdl/codegen/circt/compiler_spec.rb
+      - name: Check the selected design
+        run: ${{ matrix.run }}

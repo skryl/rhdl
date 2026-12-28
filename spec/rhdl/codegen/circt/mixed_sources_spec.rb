@@ -55,6 +55,20 @@ RSpec.describe RHDL::Codegen::CIRCT::MixedSources do
     expect(origins(unit, :y)).to include([wrapper, 4])
     expect(origins(unit, 'child__q')).to include([vhdl, 8])
     expect(compiler.compile(wrapper, frontend: :mixed).fingerprint).to eq(unit.fingerprint)
+
+    raised = RHDL::Codegen.raise_circt_components(unit, strict: true)
+    expect(raised).to be_success
+    fresh = raised.components.fetch('chip').to_circt_design(fresh: true)
+    expect(fresh.source_map.values.uniq).to eq([:generated])
+    [unit, fresh].each do |design|
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        (0..15).each do |value|
+          (0..15).each do |mask|
+            sim.poke(:a, value).poke(:mask, mask).evaluate.expect(:y, (~value) & mask)
+          end
+        end
+      end
+    end
   end
 
   it 'keeps standalone VHDL operation locations after lowering through GHDL', timeout: 45 do
