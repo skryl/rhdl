@@ -1,0 +1,20 @@
+[package]
+name = "circt-jit"
+description = "Cranelift hardware simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ir_jit"
+path = "../../ir/ir_jit/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+cranelift.workspace = true
+cranelift-jit.workspace = true
+cranelift-module.workspace = true
+cranelift-native.workspace = true

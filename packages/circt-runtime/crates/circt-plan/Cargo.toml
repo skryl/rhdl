@@ -1,0 +1,12 @@
+[package]
+name = "circt-plan"
+description = "Read and check binary RHDP execution plans"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

@@ -1,0 +1,11 @@
+[package]
+name = "circt-rs-examples"
+version = "0.1.0-alpha.1"
+edition = "2021"
+rust-version = "1.74"
+description = "Parameterizable hardware examples using the Rust CIRCT frontend"
+license = "MIT"
+publish = false
+
+[dependencies]
+circt = { path = "../circt-rs", version = "=0.1.0-alpha.1" }

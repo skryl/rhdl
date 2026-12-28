@@ -1,0 +1,10 @@
+[package]
+name = "circt-trace"
+description = "Record and stream signal transitions as VCD"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "../../ir/common/vcd.rs"

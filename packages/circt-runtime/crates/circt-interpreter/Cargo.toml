@@ -1,0 +1,16 @@
+[package]
+name = "circt-interpreter"
+description = "Native hardware interpreter and runner ABI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ir_interpreter"
+path = "../../ir/ir_interpreter/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

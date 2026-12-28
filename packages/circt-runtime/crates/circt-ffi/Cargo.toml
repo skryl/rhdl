@@ -1,0 +1,11 @@
+[package]
+name = "circt-ffi"
+description = "Lifetime-bound access to the native simulator ABI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading.workspace = true
+circt-plan.workspace = true

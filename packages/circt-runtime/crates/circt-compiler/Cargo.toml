@@ -1,0 +1,25 @@
+[package]
+name = "circt-compiler"
+description = "Rust code generator and precompiled hardware runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "../../ir/ir_compiler/build.rs"
+
+[lib]
+name = "ir_compiler"
+path = "../../ir/ir_compiler/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+libloading.workspace = true
+
+[[bin]]
+name = "aot_codegen"
+path = "../../ir/ir_compiler/src/bin/aot_codegen.rs"
+
+[features]
+aot = []

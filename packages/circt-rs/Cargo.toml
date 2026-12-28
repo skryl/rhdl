@@ -1,0 +1,13 @@
+[package]
+name = "circt"
+version = "0.1.0-alpha.1"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+publish = false
+description = "Verify hardware MLIR and generate CIRCT bytecode with a local circt-opt"
+homepage = "https://github.com/skryl/rhdl"
+readme = "README.md"
+include = ["src/lib.rs", "tests/*.rs", "README.md", "LICENSE", "Cargo.toml"]
+keywords = ["circt", "mlir", "hardware"]
+categories = ["compilers", "hardware-support"]

@@ -1,0 +1,5 @@
+/target/
+**/target/
+/ir/ir_*/lib/
+/netlist/netlist_*/lib/
+/ir/ir_compiler/*.json

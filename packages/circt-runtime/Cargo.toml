@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Each legacy Cargo invocation keeps the lockfile and target directory
+# expected by the Ruby extension loader and the checked-in WASM build.
+exclude = [
+  "ir/ir_interpreter", "ir/ir_jit", "ir/ir_compiler",
+  "netlist/netlist_interpreter", "netlist/netlist_jit", "netlist/netlist_compiler"
+]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+circt-ffi = { path = "crates/circt-ffi", version = "=0.1.0-alpha.1" }
+circt-plan = { path = "crates/circt-plan", version = "=0.1.0-alpha.1" }
+circt-trace = { path = "crates/circt-trace", version = "=0.1.0-alpha.1" }
+circt-interpreter = { path = "crates/circt-interpreter", version = "=0.1.0-alpha.1" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0.100", features = ["unbounded_depth"] }
+libloading = "0.8"
+cranelift = "0.116"
+cranelift-jit = "0.116"
+cranelift-module = "0.116"
+cranelift-native = "0.116"
+
+[package]
+name = "circt-runtime"
+description = "Load host-verified execution plans and drive a selected native simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+circt-ffi.workspace = true
+circt-plan.workspace = true
+circt-trace.workspace = true
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

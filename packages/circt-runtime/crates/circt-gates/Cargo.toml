@@ -1,0 +1,24 @@
+[package]
+name = "circt-gates"
+description = "Gate-level interpreter, Cranelift JIT and native compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+jit = ["dep:cranelift", "dep:cranelift-jit", "dep:cranelift-module",
+       "dep:cranelift-native"]
+compiler = ["dep:libloading"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+libloading = { workspace = true, optional = true }
+cranelift = { workspace = true, optional = true }
+cranelift-jit = { workspace = true, optional = true }
+cranelift-module = { workspace = true, optional = true }
+cranelift-native = { workspace = true, optional = true }
