@@ -13,6 +13,12 @@ namespace :packages do
     sh env, RbConfig.ruby, File.join(__dir__, 'check.rb'), *args
   end
 
+  desc 'Verify the project graph, Git checkouts and documentation links offline'
+  task :verify do
+    ruby File.join(__dir__, 'verify.rb')
+    ruby File.expand_path('../circt-docs/test/links.rb', __dir__), File.expand_path('../..', __dir__)
+  end
+
   desc 'Build and load each SDK and example gem outside the source tree'
   task :check do
     check_packages

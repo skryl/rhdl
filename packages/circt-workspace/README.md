@@ -3,7 +3,7 @@
 These 15 projects live in one Git repository while their interfaces are
 tested together. [projects.json](projects.json) names the proposed
 `circtio` repositories and records the sibling source directories needed
-for local package builds. Integration checks add toolchain and fixture
+for builds and standalone tests. Integration checks add toolchain and fixture
 dependencies. There is no registry publication or repository transfer in
 these tasks.
 
@@ -27,8 +27,8 @@ these tasks.
 
 ## Local setup
 
-Keep Git symlinks enabled. The checkout's `lib/`, hardware example paths
-and `web/` support earlier commands. Use the real directories in `packages/`
+Keep Git symlinks enabled. The checkout's `lib/`, hardware example paths,
+`docs/` and `web/` support earlier commands. Use the real directories in `packages/`
 for Git operations, especially `git add`, `git diff` and `git ls-files`.
 The legacy `rhdl.gemspec` is a local development descriptor. Public SDK
 names start with `circt`. The root Gemfile resolves exact versions from
@@ -46,6 +46,7 @@ check covering a change.
 
 | Command | Coverage |
 | --- | --- |
+| `bundle exec rake packages:verify` | Validate project directories and Git revisions, source links, standalone workflows and the documentation |
 | `bundle exec rake packages:check` | Check the dependency graph, build strict gems, install them in a temporary home, exercise the SDK without boards, and then install the examples |
 | `bundle exec rake packages:contracts` | Check live compiler output against the shared schemas and binary header |
 | `bundle exec rake packages:native` | Run the installation checks plus native Rust and gate builds, CLI export, a cross-frontend counter and an HDL to Ruby to MLIR round trip |
@@ -53,14 +54,45 @@ check covering a change.
 | `bundle exec rake spec:short` | Fast project regressions |
 | `bundle exec rake hygiene:check web:check` | Check project layout, fresh plans, simulator binaries, checkpoints and the production web bundle |
 
-The first check needs Ruby and the third-party gem dependencies. Compiled
+`packages:check` needs Ruby and the third-party gem dependencies. Compiled
 checks require the pinned CIRCT distribution and a C++17 compiler.
 Native checks also require stable Rust and Cargo. The optional
 [cross-language matrix](../circt-conformance/README.md) additionally uses
 Node.js 20.6 or newer, npm, tar, Arcilator and Verilator. See the
 [SDK instructions](../circt-rb/README.md) and
-[browser build guide](../../docs/web_simulator.md). For the full workflow,
+[browser build guide](../circt-docs/docs/web_simulator.md). For the full workflow,
 see [CI](../../.github/workflows/tests.yml).
+
+## Test an isolated component
+
+Run `ruby packages/circt-workspace/verify.rb` before installing gems. It
+checks the source tree, build order, platform workflows and linked sources.
+Each entry in [projects.json](projects.json) lists its direct dependencies
+under `requires`. Add a sibling here before using it in a workflow.
+The web package's `desktop` link is optional. A web-only build can run
+without the desktop shell.
+
+Use `--snapshot` to export a project's committed files and all required
+siblings to a new directory. For example, this exercises all the Ruby
+gems from their own Gemfiles with no source files from the workspace.
+
+```sh
+out=$(mktemp -d)
+ruby packages/circt-workspace/verify.rb --snapshot circt-rb-examples "$out/ruby"
+(cd "$out/ruby/circt-rb" && bundle install && ruby test/packages.rb)
+(cd "$out/ruby/circt-rb-examples" && bundle install && ruby ../circt-rb/test/packages.rb)
+```
+
+The export uses Git and tar. It needs no network access and leaves existing
+destinations alone. It omits Git history, local build output and uncommitted
+edits. Dependency installation may need network access. To check another
+component, replace `circt-rb-examples` with its project name and follow
+that project's README.
+
+After a split, the workspace's Git tree pins the component revisions. The
+same verifier checks that all components are initialized and on the expected
+commits, with the repository URLs recorded in `.gitmodules`. A mix of pinned
+and ordinary source directories fails verification.
 
 ## Before extracting repositories
 

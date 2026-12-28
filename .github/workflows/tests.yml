@@ -10,6 +10,7 @@ on:
     branches:
       - main
       - master
+      - codex/circt-reorg
 
 permissions:
   contents: read
@@ -31,6 +32,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check project boundaries, documentation and shared fixtures
+        run: |
+          bundle exec rake packages:verify
+          bundle exec ruby packages/circt-contracts/test/schemas.rb
+          node --test packages/circt-conformance/test/counter.test.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -52,12 +58,16 @@ jobs:
           ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure
       - name: Build, install and exercise Ruby packages outside the checkout
         run: bundle exec rake packages:native packages:contracts
-      - name: Test the JavaScript SDK, examples and visualizer
+      - name: Test the JavaScript SDK, visualizer and isolated examples
         run: |
-          for package in circt-js circt-js-examples circt-visualizer; do
+          for package in circt-js circt-visualizer; do
             (cd "packages/$package" && npm ci --ignore-scripts && npm test)
           done
-          npm --prefix packages/circt-js-examples run test:conformance
+          ruby packages/circt-workspace/verify.rb --snapshot circt-js-examples "$RUNNER_TEMP/examples"
+          cd "$RUNNER_TEMP/examples/circt-js-examples"
+          npm ci --ignore-scripts --offline
+          npm test
+          npm run test:conformance
       - name: Verify the Rust frontend and the runtime workspace
         run: |
           ruby packages/circt-runtime/test/layout.rb
@@ -145,8 +155,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Check out reference hardware and xv6
+        run: |
+          git submodule update --init --depth 1 -- \
+            examples/apple2/reference examples/ao486/reference examples/gameboy/reference \
+            examples/sparc64/reference examples/riscv/software/xv6
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -160,7 +173,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
 
       - name: Install all simulator dependencies via rake deps
         run: |

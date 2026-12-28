@@ -26,12 +26,12 @@ the stable branch, or switch the live simulator to a different deployment.
   missed nested files. Disable checkout publishing, check both Git indexes,
   and protect line endings for hashed inputs. Exit with focused regression
   tests and matching browser build records.
-- [ ] **2. Component boundaries.** Start with missing standalone tests and
+- [x] **2. Component boundaries.** Start with missing standalone tests and
   incorrect dependency declarations. Supply the component checks, then
   validate complete source trees and reject incomplete or stale Git pins.
   Exit when a clean local rehearsal and deliberate failures exercise both
   the single repository and the linked workspace.
-- [ ] **3. Documentation and CI.** Find broken links and missing prerequisites
+- [x] **3. Documentation and CI.** Find broken links and missing prerequisites
   from a fresh checkout. Check the Ruby shell example, local guides and
   workflow definitions. Exit when the checks run without hosted siblings.
 - [ ] **4. Integration.** Repeat the affected installation and cross-project
@@ -63,3 +63,22 @@ compiled design boundary. The stable repository remains unchanged.
   missed files in the web repository. All 102 task and CLI regressions now
   pass. A checkout with automatic CRLF conversion preserved all 83 stamped
   source hashes. The 12 shipped simulator binary hashes also matched.
+- A standalone Ruby SDK checkout lacked a Gemfile and an independent test
+  launcher. The JavaScript examples used an undeclared sibling. Both now
+  pass outside the parent checkout using just their dependency snapshots.
+- Ten Git fixture checks cover the two layouts, dependency mistakes, mixed
+  or stale submodule pins, untracked targets and existing output directories.
+  A separate local clone of the 14 pinned components also passed. The SDK
+  and example gem checks passed again from its extracted sources.
+- Moving the guides into their project fixed ten broken links in the original
+  isolated checkout. All 214 standalone links and 619 links across 69 guides
+  in the branch resolved. The quick start printed both expected values with
+  RubyGems disabled. All 16 workflows passed actionlint.
+- The regular test suite in a fresh checkout of the split projects passed
+  6,271 examples with strict pending checks. The complete browser suite
+  passed 569 tests. The isolated web component also passed all 535 unit
+  tests, its production build and the worker and simulator checks.
+- The reorganized branch passed 131 focused examples and the shared artifact
+  checks. All 25 gems installed independently. The three packaged frontends
+  matched the Ruby reference on five backends for both counter widths,
+  covering 390 pin vectors across 30 combinations.

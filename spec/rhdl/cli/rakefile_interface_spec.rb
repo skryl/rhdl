@@ -686,6 +686,7 @@ RSpec.describe 'Rakefile interface' do
         deps deps:install deps:check deps:check_gpu
         bench:native bench:web
         gem:build gem:build:checksum gem:install gem:install:local gem:release
+        packages:verify packages:check packages:native packages:contracts packages:matrix
         native:build native:clean native:check
         web:start web:build web:generate
         build:setup build:setup:binstubs

@@ -3,32 +3,16 @@
 # Run outside Bundler so package installation and require resolution exercise
 # RubyGems, including on CI hosts which use bundle config path.
 require 'fileutils'
-require 'json'
 require 'rubygems/package'
 require 'rubygems/installer'
 require 'rubygems/user_interaction'
 require 'stringio'
 require 'tmpdir'
-require 'tsort'
+require_relative 'projects'
 
 module Workspace
-  ROOT = File.expand_path('..', __dir__)
-  MAP = JSON.parse(File.read(File.join(__dir__, 'projects.json')))
-  PROJECTS = MAP.fetch('projects')
   VERSION = Gem::Version.new('0.1.0.pre.1')
   module_function
-
-  def order(graph)
-    TSort.tsort(graph.method(:each_key), ->(key, &block) { graph.fetch(key).each(&block) })
-  end
-
-  def projects
-    raise 'Unknown workspace map' unless MAP.fetch('schema') == 1
-    directories = Dir.glob('circt-*', base: ROOT).sort
-    raise "Update projects.json for #{directories}" unless directories == PROJECTS.keys.sort
-
-    order(PROJECTS.transform_values { |project| project.fetch('requires') })
-  end
 
   def specifications
     paths = projects.filter_map do |project|
