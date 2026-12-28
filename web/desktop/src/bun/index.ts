@@ -1,6 +1,6 @@
-import { BrowserWindow, type BrowserWindowConfig } from "electrobun/bun";
+import { BrowserWindow } from "electrobun/bun";
 
-const windowConfig: BrowserWindowConfig = {
+new BrowserWindow({
   title: "RHDL Simulator",
   url: "views://simulator/index.html",
   frame: {
@@ -9,6 +9,4 @@ const windowConfig: BrowserWindowConfig = {
     x: 100,
     y: 100,
   },
-};
-
-new BrowserWindow(windowConfig);
+});
