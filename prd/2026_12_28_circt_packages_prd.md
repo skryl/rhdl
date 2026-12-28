@@ -1,0 +1,66 @@
+# CIRCT package reorganization
+
+**Status** In Progress, 2026-12-28
+
+## Context
+
+The tagged baseline `circt-mlir-stable-2026-12-28` (PR #266) verifies CIRCT
+MLIR at the frontend boundary. Its source tree still ties the compiler, native
+engines, examples, CLI and applications together through checkout-relative
+paths. The name `circt` on RubyGems currently provides only the independent
+verifier preview. The npm organization owns the `@circt` scope.
+
+## Goals and non-goals
+
+Give each planned repository a directory under `packages/` and a runnable
+contract in this monorepo. Package Ruby modules and example systems separately.
+Support `require 'circt'` as the umbrella and focused loads such as
+`require 'circt/core'`. Keep `require 'rhdl'`, the tool-free interpreter,
+legacy CLI, existing board workflows and saved models working. Share hardware
+conformance cases between frontends. Preserve the distinction between
+importing, raising and compiling. Keep ROMs out of SDK releases.
+
+Publishing packages, moving Git history, retiring the Ruby interpreter and
+transferring code to the GitHub organization are outside this change.
+
+## Phased plan and implementation checklist
+
+- [ ] **1. Package contracts.** Reproduce missing entry points, record the
+  repository map, then build a dependency graph and verify each package in
+  isolation. Exit when packaging detects undeclared dependencies, missing
+  sources and duplicate file owners.
+- [ ] **2. Host and Ruby.** Reproduce missing focused loads and pure Ruby
+  startup. Move the shared host and Ruby libraries into their package roots,
+  separate backend registration, add versioned path dependencies and retain
+  the compatibility loader. Exit when independent installs can compile,
+  simulate and reload models, including an interpreter run without gems or tools.
+- [ ] **3. Engines and SDKs.** Start with missing Cargo and JavaScript entry
+  points. Build native libraries, the Rust and JavaScript clients and examples,
+  and compare their MLIR output with the pinned compiler. Exit with real SDK
+  and engine tests and no placeholder projects.
+- [ ] **4. Boards and applications.** Check that installed examples can load
+  without the original checkout. Move board libraries, web UI, desktop shell
+  and shared visualization code. Retest standalone package loading, legacy
+  runners, browser behavior and packaged simulator provenance.
+- [ ] **5. Integration.** Reproduce clean-checkout path issues, then exercise
+  package installs, contracts, CLI, CI and web deployment checks. Document the
+  migration and make the checks repeatable for future repository extractions.
+
+## Acceptance criteria
+
+The 15 planned source roots have real contents. All 17 SDK and eight example
+gems have stable require paths and explicit dependency versions. An isolated
+build uses only declared inputs. The same test vectors exercise independently
+installed SDKs. The original RHDL workflow and existing continuous integration
+checks remain available. No registry or repository migration occurs in CI.
+
+## Risks and mitigations
+
+- Symlinks can hide missing files during development. Inspect packaged file
+  lists and test artifacts from an unrelated working directory.
+- Separating simulators can couple default registration to require order.
+  Check single-backend and umbrella loads in fresh processes.
+- Moving host code can invalidate build records. Check source bytes, fresh
+  model inputs and shipped binaries together.
+- Long hardware builds can obscure basic layout failures. Start with focused
+  checks, then exercise affected integration workflows in CI.

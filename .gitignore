@@ -58,24 +58,8 @@ lib/rhdl/sim/native/ir/ir_compiler/*.json
 # HDL build artifacts (Verilator/Arcilator for example systems)
 .hdl_build/
 
-# Web simulator generated artifacts
-web/assets/fixtures/*
-
-# Web test dependencies
-web/node_modules/
-
-# Web bundler output
-web/dist/
+# Legacy browser test output (package-local build rules in packages/circt-web)
 /web/test-results/
-
-# Web wasm build artifacts
-web/assets/pkg/*
-# Web simulator intermediate build artifacts
-web/build/gameboy/
-web/build/arcilator/*
-!web/build/arcilator/.gitignore
-web/build/verilator/*
-!web/build/verilator/.gitignore
 
 # xv6 local build artifacts
 /examples/riscv/software/xv6/fs.img
