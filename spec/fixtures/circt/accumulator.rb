@@ -21,6 +21,18 @@ end
 module AccumulatorVectors
   SEED = 20_261_227
 
+  def self.ruby_trace
+    require 'open3'
+    require 'rbconfig'
+
+    env = { 'PATH' => '/nonexistent', 'RHDL_MINIMAL_RUNTIME' => '1', 'RUBYOPT' => nil, 'RUBYLIB' => nil }
+    lib = File.expand_path('../../../lib', __dir__)
+    output, status = Open3.capture2e(env, RbConfig.ruby, '--disable-gems', "-I#{lib}", __FILE__)
+    raise "Ruby reference failed (#{status})\n#{output}" unless status.success?
+
+    output.strip.split(',').map { |x| Integer(x) }
+  end
+
   def self.check(backend)
     random = Random.new(SEED)
     vectors = [[1, 1, 127], [0, 1, 250], [0, 1, 10], [0, 0, 50]]
@@ -46,12 +58,18 @@ module AccumulatorVectors
 end
 
 if $PROGRAM_NAME == __FILE__
-  abort 'compiler loaded' if defined?(RHDL::Codegen::CIRCT::Host)
+  check_runtime = lambda do
+    abort 'compiler loaded' if defined?(RHDL::Codegen::CIRCT::Host)
+    unexpected = $LOADED_FEATURES.grep(%r{(?:\A|/)rhdl/(?:sim/native/|sim/session\.rb|codegen/circt/(?:host|verifier)\.rb)})
+    abort "Unexpected runtime dependencies #{unexpected.join(', ')}" unless unexpected.empty?
+  end
+  check_runtime.call
   dut = ConformanceAccumulator.new('dut')
   trace = AccumulatorVectors.check(:ruby) do |pins|
     pins.each { |name, value| dut.set_input(name, value) }
     dut.propagate
     dut.get_output(:q)
   end
+  check_runtime.call
   puts trace.join(',')
 end

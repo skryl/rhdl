@@ -6,17 +6,7 @@ require_relative '../../fixtures/circt/accumulator'
 RSpec.describe 'Backend-neutral simulation sessions' do
   let(:design) { ConformanceAccumulator.to_circt_design(fresh: true) }
   let(:session) { RHDL::Sim::Session }
-  let(:ruby_trace) do
-    env = { 'PATH' => '/nonexistent', 'RHDL_MINIMAL_RUNTIME' => '1', 'RUBYOPT' => nil, 'RUBYLIB' => nil }
-    output, status = Open3.capture2e(env, RbConfig.ruby, '--disable-gems', '-Ilib', 'spec/fixtures/circt/accumulator.rb')
-    expect(status).to be_success, output
-    output.strip.split(',').map { |x| Integer(x) }
-  end
-
-  it 'checks the dependency-free interpreter between and at every clock edge' do
-    expect(ruby_trace.length).to eq(514)
-    expect(ruby_trace.first(8)).to eq([0, 0, 0, 250, 250, 4, 4, 4])
-  end
+  let(:ruby_trace) { AccumulatorVectors.ruby_trace }
 
   %i[interpreter jit compiler arcilator verilator].each do |backend|
     it "agrees with the reference and independent oracle on #{backend}", timeout: 90 do

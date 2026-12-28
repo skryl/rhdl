@@ -28,6 +28,8 @@ jobs:
         with:
           ruby-version: "3.3"
           bundler-cache: true
+      - name: Check Ruby reference simulation before installing tools
+        run: bundle exec rspec spec/rhdl/dsl_minimal_runtime_spec.rb
       - name: Install the pinned host compiler
         run: |
           bundle exec rake deps:circt
@@ -51,7 +53,7 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
-          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "dependency-free interpreter" --example "on interpreter" --example "independent sessions" --example "independent backend"
+          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on interpreter" --example "independent sessions" --example "independent backend"
       - name: Check mux feedback and board probe names
         run: |
           bundle exec rspec spec/rhdl/codegen/circt/feedback_spec.rb
