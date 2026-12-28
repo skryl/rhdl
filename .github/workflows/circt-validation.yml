@@ -9,18 +9,18 @@ permissions:
   contents: read
 
 jobs:
-  audit:
+  probes:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Review remaining build freshness and test boundaries
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          git grep -nE 'File\.mtime|\.mtime\.to_i|needs_rebuild|rebuild_required|force_rebuild|unless File\.(exist|file)\?\(lib|fresh\?|artifact_stem|\.stamp|\.manifest|build_digest|backend_digest|\.build_id' -- 'examples/*/utilities/runners/*.rb' 'lib/rhdl/sim/native/*.rb' | cut -c1-175 || :
-          echo 'TESTS'
-          git grep -nE 'export_mlir|rebuild_required|needs_rebuild|compile_arcilator|build_arcilator_simulation|write.*wrapper|build_artifact_stem|\\.mtime.*|_state.json|state_file_path|libapple2_arc' -- 'spec/examples/*.rb' | grep -Ei 'arc|veril|hdl|mtime|riscv' | cut -c1-170 || :
-          echo 'EXISTING BUILDS'
-          git ls-files 'lib/rhdl/*cache*.rb' 'lib/rhdl/*model*.rb' 'examples/*/*cache*.rb' 'spec/*runtime*support*' 'spec/*arcilator*spec.rb' 'spec/*verilator*spec.rb' | head -120 || :
-          git grep -nE 'sampled_state\(|gb_core_cpu_tstate\b|gb_core_cpu_mcycle\b' -- 'spec/examples/gameboy/*.rb' | cut -c1-200 | head -50 || :
-          echo 'GEM INVENTORY'
-          git ls-files 'exe/*' 'lib/rhdl/*.h' 'lib/rhdl/*.cpp' | head -40 || :
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check board cache and observation contract
+        run: bundle exec rspec --format documentation spec/examples/apple2/runners/arcilator_runner_build_spec.rb spec/examples/gameboy/import/headless_runtime_support_spec.rb
