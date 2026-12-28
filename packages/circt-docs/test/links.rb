@@ -11,7 +11,7 @@ ORG = %r{\Ahttps://github\.com/circtio/([^/]+)(?:/(?:blob|tree)/main(?:/(.*))?)?
 
 def prose(path)
   fenced = false
-  path.each_line.with_index(1) do |line, number|
+  path.each_line(encoding: 'UTF-8').with_index(1) do |line, number|
     if line.match?(/^\s*(?:```|~~~)/)
       fenced = !fenced
     elsif !fenced

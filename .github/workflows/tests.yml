@@ -20,6 +20,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.1"
+          bundler: none
+      - name: Run the minimum supported Ruby without gems or external tools
+        run: |
+          ruby_bin=$(command -v ruby)
+          RHDL_MINIMAL_RUNTIME=1 PATH=/nonexistent "$ruby_bin" --disable-gems -Ilib -rcirct/dsl \
+            spec/fixtures/circt/accumulator.rb
+      - name: Check the workspace and guides before bundle install
+        env:
+          LC_ALL: C
+        run: |
+          ruby --disable-gems packages/circt-workspace/verify.rb
+          ruby --disable-gems packages/circt-docs/test/links.rb .
+
   packages:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -10,5 +10,5 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
-      - run: ruby test/links.rb
+      - run: LC_ALL=C ruby --disable-gems test/links.rb
       - run: ruby -c examples/frontend.rb

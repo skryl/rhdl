@@ -50,8 +50,9 @@ The output is `0 -> 1` and `1 -> 0`. For an interactive session use
 
 ## Compile and simulate
 
-CI uses Ruby 3.3. Install Bundler, a C++17 compiler, Make, libffi development
-headers, stable Rust and Cargo. Use the workspace Gemfile to select the
+CI checks the interpreter on Ruby 3.1 and compiled designs on Ruby 3.3.
+Install Bundler, a C++17 compiler, Make, libffi development headers, stable
+Rust and Cargo. Use the workspace Gemfile to select the
 local SDK and example gems. The `circt` gem on RubyGems is a verifier preview.
 The `rhdl` gem there belongs to a different project.
 
