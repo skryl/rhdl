@@ -15,6 +15,7 @@
 #include <mlir-c/BuiltinTypes.h>
 #include <mlir-c/Dialect/ControlFlow.h>
 #include <mlir-c/IR.h>
+#include <mlir-c/Pass.h>
 
 #include <cstdint>
 #include <initializer_list>
@@ -26,9 +27,13 @@
 #include <unordered_set>
 #include <vector>
 
-// Only the dialect registrations are needed. Some dialect headers also
-// include generated pass declarations outside the installed C API tree.
+// Declare the pinned C API entries here. Some releases omit the
+// generated includes referenced by the dialect and pass headers.
 extern "C" {
+MlirPass mlirCreateCIRCTConversionConvertMooreToCore();
+MlirPass mlirCreateTransformsCSEPass();
+MlirPass mlirCreateTransformsCanonicalizerPass();
+MlirPass mlirCreateConversionSCFToControlFlowPass();
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Arith, arith);
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Func, func);
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(SCF, scf);
@@ -387,7 +392,9 @@ int main(int argc, char **argv) {
     if (string(argv[1]) == "inspect")
       inspect(root);
     else if (string(argv[1]) == "materialize-initializers")
-      materializeInitializers(root);
+      Initializers{root, false};
+    else if (string(argv[1]) == "attach-presets")
+      Initializers{root, true};
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);

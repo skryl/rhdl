@@ -100,14 +100,19 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
                                             .and_return(['moore input', 'frontend warning', status])
         allow(RHDL::Codegen::CIRCT::Host).to receive(:executable).and_return('/opt/rhdl/host')
-        expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("bc\0")
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("llhd\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-opt', '--llhd-wrap-procedural-ops', '--llhd-inline-calls', '--symbol-dce', '--llhd-mem2reg',
+          '--llhd-hoist-signals', '--llhd-deseq', '--emit-bytecode', stdin_data: "llhd\0"
+        ).and_return(["inferred\0", '', status])
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:attach_presets).with("inferred\0").and_return("bc\0")
         expect(Open3).to receive(:capture3).with(
           'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: "bc\0"
         ).and_return(["hw.module @in() {\n  hw.output\n}\n", '', status])
 
         result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: out_path)
         expect(result[:success]).to be(true)
-        expect(result[:command]).to include('--ir-moore', '/opt/rhdl/host materialize-initializers', '--ir-hw')
+        expect(result[:command]).to include('--ir-moore', '/opt/rhdl/host materialize-initializers', '--llhd-deseq', 'attach-presets', '--ir-hw')
         expect(result[:stderr]).to eq('frontend warning')
         expect(result[:output_path]).to eq(out_path)
         expect(File.read(out_path)).to include('hw.module @in')

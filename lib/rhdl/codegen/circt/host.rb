@@ -15,10 +15,11 @@ module RHDL
         SOURCES = [SOURCE, *%w[divider.h rewrite.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
         DIALECTS = %w[HW Comb Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
-        LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + ['MLIRCAPIIR'] +
+        LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } +
+                     %w[MLIRCAPIIR CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms] +
                      MLIR_DIALECTS.map { |d| "MLIRCAPI#{d}" }).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
-                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
+                   %w[mlir-c/IR.h mlir-c/Pass.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
 
         module_function
 
@@ -72,6 +73,10 @@ module RHDL
 
         def materialize_initializers(moore)
           run('materialize-initializers', moore)
+        end
+
+        def attach_presets(llhd)
+          run('attach-presets', llhd)
         end
 
         def lower_processes(text)

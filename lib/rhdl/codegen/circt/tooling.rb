@@ -96,22 +96,28 @@ module RHDL
           result
         end
 
-        # Keep the original translation unit intact. Constant declaration
-        # initializers are explicit in Moore and disappear during the default
-        # HW lowering. The host makes them one-shot assignments before handing
-        # bytecode back to the same pinned frontend.
+        # Run the pinned LLHD prefix separately. Register inference exposes
+        # the relationship between a signal and its state for just one pass
+        # boundary, before canonicalization can fold either one away.
         def import_verilog_with_initializers(tool:, cmd:, out_path:)
           parse = cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '--ir-moore' : arg }
           input = run_external_command(tool: tool, cmd: parse, out_path: out_path)
           return input unless input[:success]
 
-          bytecode = Host.materialize_initializers(input.fetch(:stdout))
-          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }
+          llhd = Host.materialize_initializers(input.fetch(:stdout))
+          passes = %w[--llhd-wrap-procedural-ops --llhd-inline-calls --symbol-dce]
+          passes << '--sroa' if cmd.include?('--sroa')
+          passes += %w[--llhd-mem2reg --llhd-hoist-signals --llhd-deseq --emit-bytecode]
+          inferred = run_external_command(tool: 'circt-opt', cmd: ['circt-opt', *passes], out_path: out_path, stdin_data: llhd)
+          return inferred unless inferred[:success]
+
+          bytecode = Host.attach_presets(inferred.fetch(:stdout))
+          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|mlir-.*)(?:=|\z)/) }
           lower = [tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-']
           result = run_external_command(tool: tool, cmd: lower, out_path: out_path, stdin_data: bytecode)
-          transform = shell_join([Host.executable, 'materialize-initializers'])
-          result[:command] = [input[:command], transform, result[:command]].join(' | ')
-          result[:stderr] = input[:stderr] + result[:stderr]
+          result[:command] = [input[:command], shell_join([Host.executable, 'materialize-initializers']),
+                              inferred[:command], shell_join([Host.executable, 'attach-presets']), result[:command]].join(' | ')
+          result[:stderr] = input[:stderr] + inferred[:stderr] + result[:stderr]
           result
         rescue RuntimeError, ArgumentError => error
           failed_result(tool: tool, cmd: cmd, out_path: out_path, stderr: error.message)
