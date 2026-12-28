@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  names:
+  cost:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -23,11 +23,36 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Run binary plan regression tests
+      - name: Compare actual header readers with and without the conversion libraries
         run: |
-          set -euo pipefail
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-          bundle exec rspec --format documentation spec/rhdl/sim/native/ir/plan_spec.rb
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -rbenchmark - <<'RUBY'
+          host = RHDL::Codegen::CIRCT::Host
+          root = host.prefix
+          dir = ENV.fetch("RUNNER_TEMP")
+          src = File.read(host::SOURCE)
+          path = File.join(dir,"lite.cpp")
+          lite = File.join(dir,"lite")
+          a = src.index('    else if (string(argv[1]) == "materialize-initializers")')
+          b = src.index('else if (string(argv[1]) == "attach-presets")')
+          abort unless a && b && b>a
+          File.write(path, src[0...a] + "    " + src[b..])
+          libs = host::LIBRARIES - %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms]
+          system("c++","-std=c++17","-O2","-I#{root}/include","-I#{File.dirname(host::SOURCE)}",path,
+                 "-L#{root}/lib","-Wl,-rpath,#{root}/lib",*libs.map{|l| "-l#{l}"},"-o",lite,exception:true)
+          bc = RHDL::Codegen::CIRCT::Verifier.compile("module { hw.module @M(in %a : i8, out y : i8) { hw.output %a : i8 } }").bytecode
+          ref = host.run("inspect", bc)
+          [host.executable, lite].each do |exe|
+            libs = Open3.capture2e("ldd", exe).first.lines
+            2.times { Open3.capture3(exe, "inspect", stdin_data: bc, binmode: true) }
+            times = Array.new(13) do
+              1000 * Benchmark.realtime do
+                out, err, status = Open3.capture3(exe, "inspect", stdin_data: bc, binmode: true)
+                abort err unless status.success? && out==ref
+              end
+            end
+            puts "HOST #{exe} loaded #{libs.length} libraries, median #{times.sort[6]} ms. All times #{times.map { |t| t.round(2) }.inspect}"
+          end
+          RUBY
   exports:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -68,3 +93,100 @@ jobs:
             sha256sum "a.$ext" "b.$ext"
             diff -U0 "a.$ext" "b.$ext" | cut -c1-210 | head -36 || :
           done
+          for name in a b; do
+            circt-opt --mlir-disable-threading --mlir-print-debuginfo=false "$name.mlir" -o "$name.arc.mlir"
+          done
+          sha256sum *.arc.mlir
+          cmp a.arc.mlir b.arc.mlir && cmp a.sv b.sv
+          bundle exec rspec --format documentation spec/examples/ao486/utilities/runners/arcilator_runner_spec.rb
+
+  reuse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: ao486
+            submodule: examples/ao486/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb --example "executes the reset vector and BIOS"
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run generated input, cache and asynchronous reset regressions
+        run: |
+          set -euo pipefail
+          bundle exec rspec --format documentation --profile 3 spec/rhdl/codegen/build_manifest_spec.rb spec/rhdl/codegen/verilog/sim/verilog_simulator_spec.rb spec/rhdl/codegen/circt/register_reset_spec.rb
+      - name: Cold AO486 reset and BIOS execution on both compiled backends
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          time -p ${{ matrix.run }}
+      - name: Require both builds to be cache hits in a fresh Ruby process
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          receipts() {
+            find tmp/ao486_arcilator examples/ao486/.verilator_build -type f -name '*.build.json' -printf '%p %T@ %i\n' | sort
+          }
+          receipts | tee "$RUNNER_TEMP/receipts"
+          test "$(wc -l < "$RUNNER_TEMP/receipts")" -eq 2
+          time -p bundle exec rspec --format documentation spec/examples/ao486/integration/headless_runner_spec.rb --example "contract in circt mode" --example "contract in verilog mode"
+          receipts | tee "$RUNNER_TEMP/warm"
+          diff -u "$RUNNER_TEMP/receipts" "$RUNNER_TEMP/warm"

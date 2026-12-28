@@ -6,6 +6,30 @@ require 'tmpdir'
 require_relative '../../../../../examples/ao486/utilities/runners/arcilator_runner'
 
 RSpec.describe RHDL::Examples::AO486::ArcilatorRunner do
+  it 'ignores workspace locations only on the Arcilator copy and preserves hardware changes' do
+    compile = lambda do |constant|
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, 'core.mlir')
+        source = <<~MLIR
+          hw.module @cpu(in %clock : !seq.clock, out q : i8) {
+            %value = hw.constant #{constant} : i8 loc("#{path}":2:5)
+            %program_counter = seq.firreg %value clock %clock : i8
+            hw.output %program_counter : i8
+          }
+        MLIR
+        File.write(path, source)
+        result = RHDL::Examples::AO486::HdlModel.arcilator_input(path)
+        expect(File.read(path)).to eq(source)
+        File.read(result)
+      end
+    end
+
+    original = compile.call(42)
+    expect(original).to include('program_counter')
+    expect(original).to eq(compile.call(42))
+    expect(original).not_to eq(compile.call(99))
+  end
+
   it 'passes flattened, canonicalized hardware to Arcilator for lowering' do
     status = instance_double(Process::Status, success?: true)
 

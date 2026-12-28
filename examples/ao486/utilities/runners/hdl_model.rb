@@ -52,8 +52,17 @@ module RHDL
 
         module_function
 
+        # Keep locations in the import for raising and diagnostics. Hash and
+        # compile a private copy without the temporary workspace paths.
+        def arcilator_input(source)
+          mlir = "#{source}.arc.mlir"
+          run!(RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt'), '--mlir-disable-threading',
+               '--mlir-print-debuginfo=false', source, '-o', mlir)
+          mlir
+        end
+
         def build_arcilator(import_result)
-          mlir = import_result.normalized_core_mlir_path
+          mlir = arcilator_input(import_result.normalized_core_mlir_path)
           tooling = RHDL::Codegen::CIRCT::Tooling
           inputs = [mlir, __FILE__, HEADER, *tooling::ARC_SOURCES]
           digest = Digest::SHA256.hexdigest(inputs.map { |path| Digest::SHA256.file(path).hexdigest }.join)
