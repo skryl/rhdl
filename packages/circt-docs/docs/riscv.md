@@ -20,6 +20,9 @@
 
 ## Quick start
 
+Run these commands from the [workspace root](circt.md#set-up-the-workspace).
+Prefix `rhdl` commands with `bundle exec` to use the local CLI.
+
 ### 0. Install dependencies
 
 ```bash
@@ -41,9 +44,11 @@ bundle exec rake native:build
 
 ```bash
 # xv6 artifacts (xv6_kernel.bin + xv6_fs.img)
+git submodule update --init --recursive -- examples/riscv/software/xv6
 ./examples/riscv/software/build_xv6.sh
 
 # Linux kernel + DTB + BusyBox rootfs artifacts
+git submodule update --init --recursive -- examples/riscv/software/linux
 ./examples/riscv/software/build_linux.sh
 ```
 
@@ -146,7 +151,7 @@ Linux source is tracked as a submodule at:
 Initialize/update:
 
 ```bash
-git submodule update --init --recursive examples/riscv/software/linux
+git submodule update --init --recursive -- examples/riscv/software/linux
 ```
 
 xv6 source is tracked as a submodule at:
@@ -156,7 +161,7 @@ xv6 source is tracked as a submodule at:
 Initialize/update:
 
 ```bash
-git submodule update --init --recursive examples/riscv/software/xv6
+git submodule update --init --recursive -- examples/riscv/software/xv6
 ```
 
 Local Linux changes should be stored as patch files in:
@@ -219,7 +224,7 @@ Linux loading uses a bootstrap handoff that:
 Build xv6 artifacts:
 
 ```bash
-git submodule update --init --recursive examples/riscv/software/xv6
+git submodule update --init --recursive -- examples/riscv/software/xv6
 ./examples/riscv/software/build_xv6.sh
 ```
 

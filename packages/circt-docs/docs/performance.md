@@ -20,9 +20,11 @@ payload. Pure Ruby simulation requires no external compiler.
 
 ## Comparing a saved execution plan with the previous release
 
-[The benchmark](../script/benchmark_circt.rb) measures host export,
+[The benchmark](https://github.com/skryl/rhdl/blob/codex/circt-reorg/script/benchmark_circt.rb) measures host export,
 native model loading, 100,000 ticks and peak resident memory separately.
-After installing the pinned tools and building the Rust compiler, run it
+For current revisions, use [the RHDL workspace](circt.md#set-up-the-workspace).
+The measurements below link to the original RHDL workflow runs. After
+installing the pinned tools and building the Rust compiler, run the benchmark
 from the root of each checkout. Use the same version of the script for
 both and set `bench` to its absolute path.
 
@@ -99,7 +101,7 @@ RISC-V and Game Boy samples included only the program counter.
 
 ## Compiling large register banks
 
-In the [SPARC64 matrix](../spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb),
+In the [SPARC64 matrix](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb),
 the first variant starts from fresh Verilog, flattens and canonicalizes the
 design, raises it to Ruby and emits new MLIR. The compiler samples 6,914
 register inputs in Rust. The host handles the remaining slots, including
@@ -110,7 +112,7 @@ When the full suite ran three workers, one
 saw the compiler grow from 1,196 to 12,538 MiB of resident memory just
 before the runner shut down.
 
-The [new generator](../packages/circt-runtime/ir/ir_compiler/src/core.rs)
+The [new generator](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-runtime/ir/ir_compiler/src/core.rs)
 splits large scheduled samplers into functions of at most 256 inputs.
 Each function reads the same pre-edge signals and fills the original
 positions in the next-state buffer. The simulator commits state after
@@ -135,7 +137,7 @@ The 256-input limit gave the lowest peak memory. It repeats some shared
 expressions across functions, increasing generated source size by 24%.
 All configurations agreed at eight snapshots of all 7,401 signal slots
 per run, and on all 1,321 bus transactions. These measurements cover
-startup. The [dual-core test](../spec/examples/sparc64/integration/multicore_spec.rb)
+startup. The [dual-core test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/sparc64/integration/multicore_spec.rb)
 separately checks completion and each acknowledged transfer against the
 staged Verilog. The [full SPARC64 integration run](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195299)
 passed all 37 examples. Its three cold Rust builds each sampled 6,929
@@ -155,7 +157,7 @@ resident memory across 128 reads, verified every copy and ran garbage
 collection every four reads. Both processes grew by 130 MiB at `333013ac`
 and 2 MiB at `4ce2c05e`. The [Ruby 3.1 check](https://github.com/skryl/rhdl/actions/runs/52236462600/job/161535793769)
 saw 132 MiB of growth before the fix and none afterward. The
-[regression tests](../spec/rhdl/sim/native/abi_spec.rb) check buffer
+[regression tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/sim/native/abi_spec.rb) check buffer
 ownership directly, so they do not depend on operating system memory
 accounting.
 
@@ -276,7 +278,7 @@ The output includes individual samples so scheduling delays are visible.
 
 #### Checking live Game Boy presentation
 
-The [live benchmark](../packages/circt-web/bench/gameboy_live_bench.ts) drives the focused
+The [live benchmark](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/bench/gameboy_live_bench.ts) drives the focused
 Game Boy canvas with Right, Down and Right from Level 1. It uses the
 ordinary **I/O** tab with its live debugger, tracing off and the other
 panels hidden. Include the production bundle and Chromium prerequisites
@@ -334,7 +336,7 @@ on the main thread, delivered 45.01 visible FPS over 600 periods in
 Chromium 145 on two reserved AMD EPYC 9V74 logical CPUs. Direct replay
 reached 74.20 FPS. Limiting the browser to a single CPU on the shared
 host gave 29.57 visible FPS in a separate 600-period run. Both presented
-every hardware frame. See the [measurement report](../prd/2026_12_27_gameboy_browser_performance_prd.md)
+every hardware frame. See the [measurement report](https://github.com/skryl/rhdl/blob/codex/circt-reorg/prd/2026_12_27_gameboy_browser_performance_prd.md)
 for timing, clock counts and host conditions.
 
 The worker version presented **58.84 and 56.87 FPS** in two 600-period
@@ -348,7 +350,7 @@ The worker can prepare up to three frames in advance. In these trials
 the four direction changes reached a hardware clock call in 0.99–29.93 ms.
 The benchmark observed the guest's response in FF8B after 66.39–66.60 ms.
 This includes the queue, the game's input polling and the wait for the
-next sampled VBlank. See the [native clock report](../prd/2026_12_27_gameboy_native_clock_prd.md)
+next sampled VBlank. See the [native clock report](https://github.com/skryl/rhdl/blob/codex/circt-reorg/prd/2026_12_27_gameboy_native_clock_prd.md)
 for the individual trials and browser timing limits.
 
 A later run with optimized live counters delivered **59.41 FPS** on the
@@ -404,7 +406,7 @@ changes, repeat both settings on the same machine.
 (cd web && bun run bench:gameboy:tabs 600 24 01)
 ```
 
-The [panel activity test](../packages/circt-web/test/integration/renderer_visibility.test.ts)
+The [panel activity test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/test/integration/renderer_visibility.test.ts)
 checks the cost of live signal and wire updates separately. It counts
 draws, DOM updates, geometry copies and display requests, and exercises
 both trace settings. Run it from `web/` after building the simulator.

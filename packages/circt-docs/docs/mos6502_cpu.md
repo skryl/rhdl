@@ -1,6 +1,6 @@
 # MOS 6502 CPU Implementation
 
-The `examples/mos6502/` directory contains a complete behavior simulation of the MOS 6502 microprocessor, including all official instructions, addressing modes, a two-pass assembler, and multiple simulation backends.
+The `examples/mos6502/` directory in [the RHDL workspace](circt.md#set-up-the-workspace) contains a complete behavior simulation of the MOS 6502 microprocessor, including all official instructions, addressing modes, a two-pass assembler, and multiple simulation backends.
 
 ## Architecture Overview
 

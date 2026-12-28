@@ -171,7 +171,7 @@ When you drive an instance hierarchy in Ruby, propagate both the low and
 high clock levels. At a rising edge the root and nested registers sample
 their inputs before any of them publish new outputs. Synchronous reads
 see the pre-write contents of RAM on that edge. Each port follows its own
-clock. The [hierarchy tests](../spec/rhdl/hdl/sequential_hierarchy_spec.rb)
+clock. The [hierarchy tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/hdl/sequential_hierarchy_spec.rb)
 compare the Ruby waveform to the native interpreter and compiler.
 
 **Event-Driven Propagation** (default after `initialize_graph`):
@@ -318,7 +318,9 @@ then reflects the updated values.
 
 ## Native Rust Extensions
 
-RHDL provides high-performance Rust implementations for simulation backends.
+The [Rust runtime](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-runtime/README.md)
+provides the IR and netlist engines. The paths and build command below
+use the [integrated workspace](circt.md#set-up-the-workspace).
 
 ### Available Extensions
 

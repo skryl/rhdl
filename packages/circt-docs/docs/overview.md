@@ -3,6 +3,11 @@
 RHDL lets you describe digital circuits in Ruby, run them directly and
 compile the same hardware into a verified [CIRCT design](circt.md).
 
+[Set up the RHDL workspace](circt.md#set-up-the-workspace) to run the examples
+in these guides. Paths such as `lib/` and `examples/` are relative to its
+root. For a standalone Ruby shell, see the
+[Ruby SDK](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb/README.md#start-with-the-ruby-interpreter).
+
 ## Architecture
 
 The Ruby interpreter runs a component directly. Every compiled path starts
@@ -49,7 +54,7 @@ direct import and a clean compile of the generated Ruby.
 Install the [pinned compiler](circt.md#install-the-compiler) to build a new
 design. A saved model needs its matching runtime. To run a Ruby component
 without loading the compiler or project gems, use
-`RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib` from the source tree and
+`RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib` from the workspace root and
 require `rhdl` plus the component definition.
 
 ## Key Concepts

@@ -14,9 +14,27 @@ The optional [gate backend](gate_level_backend.md) runs CIRCT Synth passes.
 Elaborating a Ruby component captures its parameters, memory contents,
 input defaults and child instances before any of these choices.
 
+## Set up the workspace
+
+The commands in these guides use the root of
+the [RHDL checkout](https://github.com/skryl/rhdl/blob/codex/circt-reorg/README.md#projects). The branch contains the SDKs,
+runtimes, examples and applications under `packages/`. Use a filesystem
+and Git configuration that support symbolic links.
+
+```bash
+git clone --branch codex/circt-reorg https://github.com/skryl/rhdl.git
+cd rhdl
+```
+
+Run `bundle install` here to use the CLI and Rake tasks. The
+[Ruby reference example](#ruby-reference-and-backend-parity) works without
+Bundler or CIRCT. For board imports and operating system builds, initialize
+the [reference sources](#reference-sources) you need.
+
 ## Install the compiler
 
-From the checkout, after `bundle install`, run these commands.
+After [setting up the workspace](#set-up-the-workspace) and installing the
+bundle, run these commands.
 
 ```bash
 bundle exec rake deps:circt
@@ -47,7 +65,7 @@ the pinned compiler.
 
 ## Migrating from 1.x
 
-See the [API migration table](../CHANGELOG.md#circt-api-migration) for the earlier calls and their replacements.
+See the [API migration table](https://github.com/skryl/rhdl/blob/codex/circt-reorg/CHANGELOG.md#circt-api-migration) for the earlier calls and their replacements.
 Use `component.to_ir` for MLIR text, `component.to_circt_nodes` for a
 typed module, `component.to_flat_circt_nodes` for flattened operations and
 `RHDL::Sim::Backends.default.build(design, backend: :interpreter)` for a
@@ -120,7 +138,7 @@ top in the same file gets a distinct model ID. The default cache lives
 under `$XDG_CACHE_HOME/rhdl/models` or `~/.cache/rhdl/models`.
 
 The board runners keep build directories for their C++ device wrappers.
-[BuildManifest](../packages/circt-rb/gems/circt-core/lib/rhdl/codegen/build_manifest.rb) checks the HDL,
+[BuildManifest](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb/gems/circt-core/lib/rhdl/codegen/build_manifest.rb) checks the HDL,
 included headers, compiler versions and build options before reusing a
 binary. A changed file invalidates the cache even if its timestamp stays
 the same. Each Arcilator receipt covers both the executable model and its
@@ -174,12 +192,12 @@ Recompile from source to capture pulses between edges.
 
 | Compatibility path | Regression coverage |
 | --- | --- |
-| Saved v1 JSON, including nested expressions and automatic format detection | [Native input formats](../spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb) |
-| Pre-profile HW module signatures with an arrow return type | [Raising historical and current assembly](../spec/rhdl/codegen/circt/raise_spec.rb) |
-| Diagnostic import of an incomplete library with external modules | [Top selection and verification errors](../spec/rhdl/codegen/circt/api_spec.rb) |
-| Explicit fragment cleanup for older importers | [Import cleanup](../spec/rhdl/codegen/circt/import_cleanup_spec.rb) |
+| Saved v1 JSON, including nested expressions and automatic format detection | [Native input formats](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb) |
+| Pre-profile HW module signatures with an arrow return type | [Raising historical and current assembly](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/codegen/circt/raise_spec.rb) |
+| Diagnostic import of an incomplete library with external modules | [Top selection and verification errors](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/codegen/circt/api_spec.rb) |
+| Explicit fragment cleanup for older importers | [Import cleanup](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/codegen/circt/import_cleanup_spec.rb) |
 
-The [plan tests](../spec/rhdl/sim/native/ir/plan_spec.rb) disable the legacy
+The [plan tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/sim/native/ir/plan_spec.rb) disable the legacy
 assembly reader, flattener and JSON exporter while compiling registers from
 Ruby and independent MLIR.
 
@@ -207,8 +225,8 @@ A backend registers a builder, supported profiles, targets and capabilities.
 The builder's `build` method returns a model. Its `open` method creates an
 independent runtime. Each registry is local to the caller.
 
-Try the [JavaScript adder](../examples/frontends/adder.mjs) with the
-[truth table backend](../examples/backends/truth_table.rb) from the checkout.
+Try the [JavaScript adder](https://github.com/skryl/rhdl/blob/codex/circt-reorg/examples/frontends/adder.mjs) with the
+[truth table backend](https://github.com/skryl/rhdl/blob/codex/circt-reorg/examples/backends/truth_table.rb) from the checkout.
 
 ```ruby
 require 'rhdl'
@@ -304,10 +322,10 @@ both edges of one clock, it uses two edge-triggered registers and a mux.
 A zero extension on an unsigned loop index can be removed when the limit
 fits the narrower type. CIRCT still has to prove a static trip count.
 
-The [AO486 RAM models](../examples/common/memories) keep writes synchronous
+The [AO486 RAM models](https://github.com/skryl/rhdl/tree/codex/circt-reorg/examples/common/memories) keep writes synchronous
 and reset a packed flag for each word. A cleared word reads as zero until
 it is written. Masked writes merge against that zero value so the first
-partial write cannot reveal stale bytes. The [RAM regression](../spec/examples/ao486/import/shared_memory_primitives_spec.rb)
+partial write cannot reveal stale bytes. The [RAM regression](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/ao486/import/shared_memory_primitives_spec.rb)
 checks this at address 253 through direct import and regenerated Ruby.
 
 The supported profile models settled two-state hardware. Real delays,
@@ -411,7 +429,7 @@ safely be converted into an unconditional power-on value.
 
 ## Verify the transition
 
-Use a checkout with its submodules initialized. The HDL checks use
+Start in the [workspace](#set-up-the-workspace). The HDL checks use
 Verilator, GHDL, Arcilator, LLVM and a C++ compiler. For SPARC64, put
 `llvm-objcopy`, `ld.lld` and a SPARCV9-capable `llvm-mc` on `PATH`.
 The image builder checks assemblers in path order and skips host-only
@@ -419,8 +437,6 @@ copies such as the one in the Linux CIRCT distribution. Use Rust stable
 for native compilation and Bun for the browser tests.
 
 ```bash
-git submodule update --init --recursive
-bundle install
 bundle exec rake deps:install
 export PATH="$HOME/.local/bin:$PATH"
 export LD_LIBRARY_PATH="$HOME/.local/lib:${LD_LIBRARY_PATH:-}"
@@ -432,9 +448,26 @@ The Apple II diagnostic ROM is distributed separately. Download
 and set `RHDL_APPLE2_DEADTEST_ROM` to its absolute path. The netlist
 test verifies the digest before executing it.
 
+### Reference sources
+
+The workspace tracks the upstream hardware and operating systems separately
+from `packages/`. For a single board, pass only its path after `--`.
+The integration tests use the four reference designs and xv6.
+
+```bash
+git submodule update --init --recursive -- \
+  examples/apple2/reference examples/gameboy/reference \
+  examples/ao486/reference examples/sparc64/reference \
+  examples/riscv/software/xv6
+```
+
+The [Linux build](riscv.md#linux-workflow) also needs
+`git submodule update --init --recursive -- examples/riscv/software/linux`.
+The prebuilt kernel in the workspace can run without fetching that source.
+
 ### Ruby reference and backend parity
 
-[The accumulator fixture](../spec/fixtures/circt/accumulator.rb) uses a
+[The accumulator fixture](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/fixtures/circt/accumulator.rb) uses a
 fixed seed, explicit overflow and hold cases and a reset pulse between
 clock edges. It checks every observation against independent arithmetic.
 Run the reference from the checkout without installing gems or CIRCT.
@@ -443,7 +476,7 @@ Run the reference from the checkout without installing gems or CIRCT.
 RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib spec/fixtures/circt/accumulator.rb
 ```
 
-The [short reference test](../spec/rhdl/dsl_minimal_runtime_spec.rb)
+The [short reference test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/dsl_minimal_runtime_spec.rb)
 runs in its own Ruby process with an empty executable search path. CI
 runs it before installing the compiler and verifies that no simulator
 extension or compiler bridge loads, even after the last edge.
@@ -451,8 +484,8 @@ extension or compiler bridge loads, even after the last edge.
 After installing the compiler and simulators, run
 `bundle exec rspec spec/rhdl/sim/session_spec.rb` to apply the same 514
 observations to all five backends. A failure reports the backend, seed,
-cycle, pins and differing value. Keep directed [memory](../spec/rhdl/codegen/circt/memory_parity_spec.rb)
-and [reset](../spec/rhdl/codegen/circt/register_preset_spec.rb) cases
+cycle, pins and differing value. Keep directed [memory](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/codegen/circt/memory_parity_spec.rb)
+and [reset](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/codegen/circt/register_preset_spec.rb) cases
 alongside the shared stimulus when extending the supported operations.
 
 ### Test levels
@@ -477,7 +510,7 @@ process and `pspec` for parallel workers. Bare `bundle exec rake`,
 `bundle exec rake spec` and `bundle exec rake pspec` default to short.
 The [browser suite](web_simulator.md#run-tests) uses the same level names.
 
-The [file groups](../spec/support/spec_levels.rb) use observed runtimes
+The [file groups](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/support/spec_levels.rb) use observed runtimes
 and cold setup costs. Selection happens before RSpec loads the files.
 These repository-wide runs used three workers, seed 45412 and strict
 pending checks on separate clean checkouts. Times exclude installation.
@@ -514,24 +547,31 @@ examples run.
 
 ### Continuous integration
 
-To repeat the standard CI checks locally, run the following from the repository root.
+To run the main [integration checks](https://github.com/skryl/rhdl/blob/codex/circt-reorg/.github/workflows/tests.yml)
+locally, initialize the [reference sources](#reference-sources) and run
+these commands from the workspace root.
 
 ```bash
+ruby --disable-gems packages/circt-docs/test/links.rb .
+ruby packages/circt-runtime/test/layout.rb
+bundle exec rake packages:check packages:contracts
+cargo test --locked --manifest-path packages/circt-rs/Cargo.toml
+cargo test --locked --manifest-path packages/circt-rs-examples/Cargo.toml
 cargo test --locked --manifest-path packages/circt-runtime/Cargo.toml --workspace
-(cd packages/circt-js && npm ci --offline --ignore-scripts && npm test)
-(cd packages/circt-js-examples && npm ci --offline --ignore-scripts && npm test && npm run test:conformance)
+(cd packages/circt-js && npm ci --ignore-scripts && npm test)
+(cd packages/circt-js-examples && npm ci --ignore-scripts && npm test && npm run test:conformance)
 bundle exec ruby packages/circt-rb/test/conformance.rb
-bundle exec ruby packages/circt-runtime/test/conformance.rb
+bundle exec ruby packages/circt-runtime/test/conformance.rb --all
 (cd packages/circt-visualizer && npm ci --ignore-scripts && npm test)
 (cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
 (cd web/desktop && bun install --frozen-lockfile && bun run typecheck && bun run test)
 bundle exec rake hygiene:check web:check
 (cd web && bun run verify:bundle)
-git diff --exit-code -- packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts}
+git diff --exit-code HEAD -- packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts}
 RHDL_FAIL_ON_PENDING=1 bundle exec rake 'pspec[all]'
 ```
 
-The [shared counter vectors](../packages/circt-conformance/README.md)
+The [shared counter vectors](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-conformance/README.md)
 exercise the same waveforms through the JavaScript, Ruby and Rust frontends.
 CI also exercises the [startup, worker and renderer tests](web_simulator.md#testing-strategy)
 in Chromium.
@@ -540,7 +580,7 @@ in Chromium.
 
 The longer suite includes original HDL comparisons, CPU benchmarks,
 disk boots and operating system shells. It can take several hours.
-Initialize the reference submodules with `git submodule update --init --recursive`.
+Initialize the [reference sources](#reference-sources) before the full run.
 Install Node.js for the external emitter example and a Clang build that
 targets WebAssembly with `wasm-ld` for the Arcilator web test. Use a
 clean shell without `SPEC_OPTS` filters and check for zero pending examples.
@@ -560,7 +600,7 @@ of those child processes.
 
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and
-compiled IR to the runtime comparison. The [CPU probe map](../packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/utilities/import/cpu_probes.rb)
+compiled IR to the runtime comparison. The [CPU probe map](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/utilities/import/cpu_probes.rb)
 uses the T80 instruction decoder input, the low 16 bits of the first
 save-state bus for the program counter and the live CPU data input.
 Arcilator observes these ports on a private copy of the MLIR. The native
@@ -589,7 +629,7 @@ runner independently raises that MLIR into Ruby,
 regenerates the hierarchy with `fresh: true`, then runs CIRCT
 canonicalization and common subexpression elimination before compilation.
 The DOS tests boot the chip and check keyboard input at the guest prompt.
-The [FreeDOS check](../prd/2026_03_09_ao486_cpu_top_dos_runner_prd.md#repeating-the-long-freedos-check)
+The [FreeDOS check](https://github.com/skryl/rhdl/blob/codex/circt-reorg/prd/2026_03_09_ao486_cpu_top_dos_runner_prd.md#repeating-the-long-freedos-check)
 also exercises the boot menu and compares CPU and interrupt traces.
 
 The SPARC64 tests compare each acknowledged Wishbone transaction for
@@ -619,7 +659,7 @@ INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/sparc64/integration/multico
 When `:rhdl_mlir` is requested, the runner needs the raised MLIR.
 Reimport the design if the normalized file is missing or aliases the raw input.
 
-The [SPARC64 dual-core guest](../examples/sparc64/README.md) runs a
+The [SPARC64 dual-core guest](https://github.com/skryl/rhdl/blob/codex/circt-reorg/examples/sparc64/README.md) runs a
 sum of squares on two physical cores. Each core records its hardware
 strand ID and its partial sum. Both must read the other core's result
 and independently compute 1,027. The tests also park one core deliberately

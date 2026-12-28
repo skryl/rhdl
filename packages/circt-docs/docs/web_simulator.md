@@ -41,34 +41,40 @@ simulators. See [Build pipeline](#build-pipeline) to work from a checkout.
 
 ## Build pipeline
 
-The [web project](../packages/circt-web/README.md) owns the simulator
-and workers. It consumes the [visualizer](../packages/circt-visualizer/README.md)
-through a local npm dependency. The [desktop project](../packages/circt-desktop/README.md)
-packages the verified web output. In a workspace checkout, `web/` and
-`web/desktop/` link to those projects. Use the physical `packages/` paths
-in Git commands. If exporting only the UI projects, include every link
-target along with the compatibility link.
+The [web project](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/README.md) owns the simulator
+and workers. It consumes the [visualizer](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-visualizer/README.md)
+through a local npm dependency. The [desktop project](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-desktop/README.md)
+packages the verified web output. In the [workspace](circt.md#set-up-the-workspace),
+`web/` and `web/desktop/` link to `packages/circt-web` and
+`packages/circt-desktop`. Run the commands below from the workspace root.
+
+To export the UI for type checks and unit tests, archive the three
+packages together with the `web` link. Generating board assets and
+verifying the complete production bundle require the workspace and
+its hardware designs.
 
 ```bash
 git archive HEAD web packages/circt-{web,desktop,visualizer} > ui.tar
 ```
 
-The archive supports the package type checks and unit tests. Generating
-board assets and verifying the complete production bundle require the
-workspace and its hardware designs.
+On Windows, enable Developer Mode or grant symlink privileges. In Git
+Bash, use these checkout commands before running `bundle install`.
 
-On Windows, enable Developer Mode or grant symlink privileges and clone
-with `git clone -c core.symlinks=true` for the full workspace. Git with
-`core.symlinks=false` checks out the compatibility links as plain files.
+```bash
+git clone -c core.symlinks=true --branch codex/circt-reorg https://github.com/skryl/rhdl.git
+cd rhdl
+```
+
+With `core.symlinks=false`, Git checks out the links as plain files.
 If you only need the UI type checks, builds and unit tests, run the Bun
 commands in `packages/circt-web` and `packages/circt-desktop` directly.
 Keep `packages/circt-visualizer` beside them. The workspace Rake commands
 and board tools rely on working links. A checkout on the Linux filesystem
 inside WSL also supports them.
 
-The repository ships twelve simulator binaries under `web/assets/pkg`.
-To use them locally, install [CIRCT](circt.md), then run the following from
-the checkout.
+The web project ships twelve simulator binaries under `web/assets/pkg`.
+To use them locally, install [CIRCT](circt.md#install-the-compiler), then run
+the following from the workspace root.
 
 ```bash
 (cd web && bun install --frozen-lockfile)
@@ -86,7 +92,8 @@ the runner inputs, source bundles, memory assets and schematics.
 `web:bundle:prod` packages them into `web/dist`. The `web:check` task runs
 all three steps, then checks each packaged simulator against the recorded
 SHA-256 digest and compares the packaged Game Boy ROMs and checkpoints
-with the source assets. Pull requests and GitHub Pages builds use this same task.
+with the source assets. The integration tests and the optional
+[Pages workflow](#deploy-to-github-pages) use the same task.
 
 ### Refreshing binaries
 
@@ -105,19 +112,20 @@ checkpoints](#game-boy-checkpoints) before verifying the new binaries.
 
 ```bash
 bundle exec rake web:check
-git add packages/circt-web/assets/pkg/.web_build_stamp
-git add packages/circt-web/assets/pkg/{ir_*,apple2_*,gameboy_*,riscv_*}.wasm
-git add packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts}
+git add -- packages/circt-web/assets/pkg/.web_build_stamp
+git add -- packages/circt-web/assets/pkg/{ir_*,apple2_*,gameboy_*,riscv_*}.wasm
+git add -- packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts}
 ```
 
-Commit the stamp, binaries and generated presets with the inputs that
-changed. CI checks source hashes, regenerated execution plans, the three
-auxiliary HDL hierarchies and each binary. The stamp covers the native
+Commit the stamp, binaries and generated presets with the input changes.
+CI checks source hashes, regenerated execution plans, the three auxiliary
+HDL hierarchies and each binary. The stamp covers the native
 CIRCT host and its headers because they transform Arcilator inputs after
 hierarchy export. CI also checks that regenerating both preset lists
 leaves their tracked contents unchanged. Each preset's JSON descriptor identifies
 its model, port directory and compatible binaries. The worker validates
-the plan ID, ABI, length and hashes before creating the simulator. The Pages workflow also checks the packaged file hashes.
+the plan ID, ABI, length and hashes before creating the simulator. The
+Pages workflow also checks the packaged file hashes.
 
 The checked-in builds used Rust 1.101.0, CIRCT `firtool-1.143.0-30-gb8898a3b4`,
 Verilator 5.032, Clang 24.0.0git and Emscripten 7.0.5 on Linux. Toolchain
@@ -229,7 +237,7 @@ from the last published checkpoint.
 After [building the site](#build-pipeline), run `bundle exec rake web:start`
 and open [the local Game Boy runner](http://127.0.0.1:8080/?runner=gameboy).
 You can also select **Game Boy System Runner** under **Runners** and click
-**Load**. The [preset](../examples/gameboy/config.json) loads the 256-byte
+**Load**. The [preset](https://github.com/skryl/rhdl/blob/codex/circt-reorg/examples/gameboy/config.json) loads the 256-byte
 DMG firmware and Prince of Persia (`pop.gb`), opens **1. I/O** and runs
 from the **New game menu** when a matching checkpoint is available.
 
@@ -240,8 +248,8 @@ support the mouse and simultaneous touches. See [joypad input](gameboy.md#joypad
 for key combinations and the active-low input bits. In the web terminal,
 `key right`, `key start` and `key a` send individual button presses.
 
-All backends run the [handwritten RHDL board](../packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/hdl/gameboy.rb)
-in DMG mode. The [builder](../lib/rhdl/cli/tasks/utilities/web_gameboy_build.rb)
+All backends run the [handwritten RHDL board](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/hdl/gameboy.rb)
+in DMG mode. The [builder](https://github.com/skryl/rhdl/blob/codex/circt-reorg/lib/rhdl/cli/tasks/utilities/web_gameboy_build.rb)
 exports one fresh RHDL MLIR hierarchy for Verilator and Arcilator. The Rust
 backends consume the flattened design. Each drives the same cartridge bus
 and renders the circuit's 160 × 144 four-shade LCD. The browser panel has
@@ -255,7 +263,7 @@ no Game Boy audio output.
 | Interpreter, Rust | `ir_interpreter.wasm` | DMG boot |
 
 **Scheduled Verilator** is enabled by default. The
-[clock generator](../lib/rhdl/cli/tasks/utilities/gameboy_schedule/scheduler.rb)
+[clock generator](https://github.com/skryl/rhdl/blob/codex/circt-reorg/lib/rhdl/cli/tasks/utilities/gameboy_schedule/scheduler.rb)
 uses the same Verilator input, registers and memories as the ordinary
 model. At each dot it selects a path through the hardware expressions
 using the current clock enables and CPU decoder. It evaluates the full
@@ -284,7 +292,7 @@ resets and backend switches invalidate queued work. If the browser blocks
 worker creation, the page continues from the published state on the main
 thread. Turning on tracing keeps the worker clock running.
 
-The [debugger](../packages/circt-web/app/components/gameboy/lib/debugger.ts) starts a
+The [debugger](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/gameboy/lib/debugger.ts) starts a
 worker from the last accepted state. A step can span VBlank. During a
 breakpoint run, the worker checks the pins after every dot and returns
 at the first match. Reset uses a cold-start state captured by the worker
@@ -313,18 +321,18 @@ vector controls are disabled for Game Boy.
 
 ### Maintaining the Game Boy worker
 
-The [simulation worker transport](../packages/circt-web/app/components/sim/runtime/simulation_worker.ts)
+The [simulation worker transport](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/simulation_worker.ts)
 pairs a loaded WebAssembly instance with its compiled module. The
-[worker host](../packages/circt-web/app/components/sim/workers/simulation_host.ts)
+[worker host](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/workers/simulation_host.ts)
 instantiates a private copy, then handles typed commands in order.
 It needs neither shared WebAssembly memory nor cross-origin isolation.
-The [Game Boy adapter](../packages/circt-web/app/components/gameboy/lib/clock.ts) owns
+The [Game Boy adapter](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/gameboy/lib/clock.ts) owns
 the hardware batches, input levels and pace. Only the adapter publishes
 a returned sample to the foreground model. Destroying the transport
 terminates pending calls and rejects late results. Reinitialize from
 the foreground state before resuming after a debugger edit.
 
-The [Rust state format](../packages/circt-runtime/ir/common/gameboy_core_checkpoint.rs)
+The [Rust state format](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-runtime/ir/common/gameboy_core_checkpoint.rs)
 stores the signal words, memory cells, previous clock levels, bus and LCD
 for a single engine. The compiler and interpreter use different format
 identifiers and memory layouts. The interpreter can pause and resume the
@@ -341,8 +349,8 @@ If the file is unavailable or rejected, the event log records the reason
 and the board boots from reset. Custom cartridges always use DMG boot.
 
 Each compiled backend has a separate state format. To regenerate the
-tracked bundles after `web:build`, run the [checkpoint generator](../packages/circt-web/tools/generate_gameboy_checkpoints.ts)
-from the repository root with the web dependencies installed.
+tracked bundles after `web:build`, run the [checkpoint generator](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/tools/generate_gameboy_checkpoints.ts)
+from the workspace root with the web dependencies installed.
 
 ```bash
 bun web/tools/generate_gameboy_checkpoints.ts verilator
@@ -360,11 +368,11 @@ and package them with the ROMs.
 
 ## Desktop app (Electrobun)
 
-The [desktop prebuild](../packages/circt-desktop/scripts/prebuild.ts)
+The [desktop prebuild](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-desktop/scripts/prebuild.ts)
 runs `bun run verify:bundle --desktop` in the web project and copies a
 verified `web/dist/` to `web/desktop/src/simulator`. Set `CIRCT_WEB_ROOT`
 to use another checkout of the web project. The
-[web verifier](../packages/circt-web/tools/verify_bundle.ts) checks
+[web verifier](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/tools/verify_bundle.ts) checks
 the terminal, both simulation
 workers and the schematic layout and drawing workers. It verifies each
 simulator binary and execution plan against the checked-in build stamp
@@ -378,7 +386,7 @@ Run `bundle exec rake web:check` to diagnose a binary mismatch. The
 desktop package includes the Ruby terminal.
 
 ```bash
-# From repository root
+# From workspace root
 bundle exec rake desktop:install   # Install Electrobun dependencies
 (cd web/desktop && bun run typecheck && bun run test)
 (cd web && bun install --frozen-lockfile)
@@ -437,15 +445,18 @@ RISC-V web preset status:
 
 ## Deploy To GitHub Pages
 
-- A workflow is included at `.github/workflows/pages.yml`.
-- It runs `bundle exec rake web:check` with the pinned CIRCT tools.
-- It publishes the contents of `web/dist/`, including `index.html`,
-  `coi-serviceworker.js`, the bundled JavaScript and verified simulators.
-- GitHub Pages does not let this repo configure COOP/COEP response headers directly.
-- `index.html` registers `coi-serviceworker.js` to inject COOP/COEP/CORP on same-origin responses as a fallback.
-- Enable Pages in repository settings:
-  - `Settings -> Pages -> Source: GitHub Actions`
-- Deploy URL will be exposed in the workflow run after the `deploy` job completes.
+The public demo linked above runs from the stable RHDL deployment.
+To publish your own copy, choose **GitHub Actions** as the source under
+**Settings → Pages** in your fork. Run the
+[Pages workflow](https://github.com/skryl/rhdl/blob/codex/circt-reorg/.github/workflows/pages.yml)
+from the Actions tab. The `deploy` job reports the URL on success.
+
+The workflow runs `bundle exec rake web:check` with the pinned CIRCT tools,
+verifies the bundle and publishes the contents of `web/dist/`, including
+`index.html`, `coi-serviceworker.js`, the bundled JavaScript and verified
+simulators. GitHub Pages does not let the repository configure COOP/COEP
+response headers directly. As a fallback, `index.html` registers
+`coi-serviceworker.js` to inject COOP/COEP/CORP on same-origin responses.
 
 ## Run Tests
 
@@ -512,9 +523,9 @@ bun test web/test/core/state/store.test.ts
 
 ### Game Boy tests and benchmark
 
-Run the [Game Boy unit tests](../packages/circt-web/test/components/gameboy/) and the
-[browser scenarios](../packages/circt-web/test/integration/gameboy_runner.test.ts) from
-the repository root. Install the web dependencies before the Playwright
+Run the [Game Boy unit tests](https://github.com/skryl/rhdl/tree/codex/circt-reorg/packages/circt-web/test/components/gameboy) and the
+[browser scenarios](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/test/integration/gameboy_runner.test.ts) from
+the workspace root. Install the web dependencies before the Playwright
 Chromium headless shell. The browser tests use the production bundle.
 
 ```bash
@@ -526,12 +537,12 @@ bundle exec rake web:check
 
 The browser scenarios cover direct links and preset selection, the three
 checkpoint backends, LCD pixels, button inputs, stepping, reset, cartridge
-replacement and switching runners. The [simulator checks](../packages/circt-web/tools/verify_simulators.ts)
+replacement and switching runners. The [simulator checks](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/tools/verify_simulators.ts)
 also verify that the game reads Start, Right and Down and that the
 resulting LCD images match the expected scenes.
 
 With the same dependencies and Chromium installed, run the
-[Game Boy benchmark](../packages/circt-web/bench/gameboy_wasm_bench.ts).
+[Game Boy benchmark](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/bench/gameboy_wasm_bench.ts).
 
 ```bash
 bundle exec rake 'bench:web[gameboy]'
@@ -547,7 +558,7 @@ the benchmark measures each rate.
 
 To measure frames presented during a real control sequence, first build
 the production bundle with `bundle exec rake web:check`. Then run this
-from the repository root.
+from the workspace root.
 
 ```bash
 (cd web && bun run bench:gameboy:live 180 24 30)
@@ -555,7 +566,7 @@ from the repository root.
 
 The arguments select measured frames, warmup frames and the minimum
 acceptable FPS. Use zero for the minimum when reporting slower hosts.
-The [live benchmark](../packages/circt-web/bench/gameboy_live_bench.ts) checks each
+The [live benchmark](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/bench/gameboy_live_bench.ts) checks each
 submitted LCD image, the PC, the frame counter and the game's joypad
 byte against direct replay, ordinary Verilator and Arcilator. The
 independent replays take longer than the timed UI run.
@@ -567,7 +578,7 @@ opportunities after playback. It leaves signal tracing off.
 ### Measuring tracing and other views
 
 After the same production build, run the
-[tab benchmark](../packages/circt-web/bench/gameboy_tabs_bench.ts) in Chromium.
+[tab benchmark](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/bench/gameboy_tabs_bench.ts) in Chromium.
 
 ```bash
 (cd web && bun run bench:gameboy:tabs)
@@ -647,14 +658,14 @@ flowchart LR
     Graph --> Canvas["Schematic canvas"]
 ```
 
-The [shared transport](../packages/circt-web/app/components/sim/runtime/simulation_worker.ts)
+The [shared transport](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/simulation_worker.ts)
 passes a compiled `WebAssembly.Module` to a worker, which creates a
-private instance with the [worker host](../packages/circt-web/app/components/sim/workers/simulation_host.ts).
-The [resident worker](../packages/circt-web/app/components/sim/workers/machine.ts)
+private instance with the [worker host](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/workers/simulation_host.ts).
+The [resident worker](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/workers/machine.ts)
 owns the circuit, loaded media, mutable memory and tracing state.
-[Ordered requests](../packages/circt-web/app/components/sim/runtime/worker_channel.ts)
+[Ordered requests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/worker_channel.ts)
 link each operation to a reply from the same session. A switch destroys
-the previous channel. The [page-side client](../packages/circt-web/app/components/sim/runtime/worker_simulator.ts)
+the previous channel. The [page-side client](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/worker_simulator.ts)
 exposes the latest accepted values for synchronous inspection.
 
 ### Adding a runner or backend
@@ -662,11 +673,11 @@ exposes the latest accepted values for synchronous inspection.
 - Define the preset and regenerate its configuration and fixtures. Supply
   the exact binary path for each supported compiled backend.
 - Use the simulator ABI in
-  [WasmIrSimulator](../packages/circt-web/app/components/sim/runtime/wasm_ir_simulator.ts).
+  [WasmIrSimulator](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/wasm_ir_simulator.ts).
   Implement runner operations for any board-specific memory and I/O.
   Keep DOM, audio and rendering on the page. Send plain data and
   transferable buffers through the
-  [machine protocol](../packages/circt-web/app/components/sim/runtime/machine_protocol.ts).
+  [machine protocol](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/sim/runtime/machine_protocol.ts).
 - Add the binary to the build and verification tasks. Verify the design
   and backend identity in the browser, then exercise reset, stepping,
   breakpoints and the runner's I/O. Add a dedicated worker transport
@@ -674,11 +685,11 @@ exposes the latest accepted values for synchronous inspection.
 
 ### Controllers and views
 
-[The controller registry](../packages/circt-web/app/core/controllers/registry.ts) groups
+[The controller registry](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/core/controllers/registry.ts) groups
 the shell, runner, component explorer, board I/O, simulation and watch
-controls. [Lazy getters](../packages/circt-web/app/core/controllers/registry_lazy_getters.ts)
+controls. [Lazy getters](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/core/controllers/registry_lazy_getters.ts)
 create their controllers when first needed.
-[Startup](../packages/circt-web/app/core/controllers/startup.ts) initializes a preset,
+[Startup](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/core/controllers/startup.ts) initializes a preset,
 then connects its bindings. This order also applies to direct links
 that start a running board before the first click.
 
@@ -729,7 +740,7 @@ either view releases its Ghostty canvas and animation loop. Reopening it
 recreates the surface from the current output and prompt. Text selection
 in the old canvas is transient.
 
-The [Chromium visibility test](../packages/circt-web/test/integration/renderer_visibility.test.ts)
+The [Chromium visibility test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/test/integration/renderer_visibility.test.ts)
 visits every tab, counts canvas draws, schematic worker requests and table
 renders, and checks that switching back restores live updates.
 
@@ -744,8 +755,8 @@ positions and routes the wires. Selecting another diagram cancels a pending
 layout. Zooming, panning and tracing reuse the existing geometry. When worker
 startup is blocked, the page loads the same layout engine locally.
 
-**Rendering** uses [@circt/visualizer](../packages/circt-visualizer/src/index.ts)
-in both the page and the [drawing worker](../packages/circt-web/app/components/explorer/workers/schematic_render_worker.ts).
+**Rendering** uses [@circt/visualizer](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-visualizer/src/index.ts)
+in both the page and the [drawing worker](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/app/components/explorer/workers/schematic_render_worker.ts).
 When OffscreenCanvas is available, the page transfers drawing to the
 worker. The worker keeps the geometry until the layout changes.
 Live updates send the viewport, palette and one byte of activity flags
@@ -755,7 +766,7 @@ the same `RenderList` and theme palette. If the browser blocks the drawing
 worker, the page draws the schematic itself. If the worker loses a canvas
 after transfer, the page creates a fresh one when the tab is visible.
 This keeps the active simulation in its own worker.
-The [WebGL browser test](../packages/circt-web/test/integration/schematic_webgl_wires.test.ts)
+The [WebGL browser test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/test/integration/schematic_webgl_wires.test.ts)
 exercises this recovery, the zoom controls and the legend.
 
 **Interaction** checks pins first, then nets and component symbols.
@@ -778,7 +789,7 @@ green and pins in gray.
 
 Unit tests under `web/test/components` and `web/test/core` cover the
 message protocol, clock scheduling and state transitions. The
-[worker browser suite](../packages/circt-web/test/integration/simulation_worker.test.ts)
+[worker browser suite](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-web/test/integration/simulation_worker.test.ts)
 instruments the page's WASM exports. It fails if a supported worker
 silently falls back, runs a different machine or clocks hardware on the
 page. It also blocks replies during pause, reset and runner replacement,

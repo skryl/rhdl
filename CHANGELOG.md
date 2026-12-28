@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking changes
 
 - Design compilation now requires CIRCT `firtool-1.143.0`, including native simulator payloads and netlists. Pure Ruby simulation, compatible saved models and legacy runtime JSON can run without the CIRCT toolchain.
-- `to_ir` and `to_circt` now return HW/Comb/Seq MLIR. Use `to_circt_nodes` for the typed module, `to_flat_circt_nodes` for a flattened module and `to_firrtl` for FIRRTL. The native simulator is `RHDL::Sim::Native::IR::Simulator`. See the [migration guide](docs/circt.md) before upgrading.
+- `to_ir` and `to_circt` now return HW/Comb/Seq MLIR. Use `to_circt_nodes` for the typed module, `to_flat_circt_nodes` for a flattened module and `to_firrtl` for FIRRTL. The native simulator is `RHDL::Sim::Native::IR::Simulator`. See the [migration guide](packages/circt-docs/docs/circt.md) before upgrading.
 - Verilog import uses `circt-verilog`. Export uses `firtool` by default. A failed batch export now exits with an error.
 - The checked-in web simulator binaries are paired with regenerated designs. CI verifies the pairings and runs the binaries before deployment.
 
@@ -33,12 +33,12 @@ These changes target the next major release. The current gem version remains unc
 
 ### Added
 
-- A verified `to_circt_design` result can supply MLIR, a binary simulation plan, Verilog and a gate netlist from the same hierarchy. See the [compilation guide](docs/circt.md).
-- The [Game Boy web simulator](docs/web_simulator.md#game-boy-runner) runs the handwritten design with a live LCD, keyboard input and touch controls. It starts Prince of Persia on Verilator. Arcilator and the Rust compiler can resume the same scenes. The [Chromium benchmark](docs/performance.md#game-boy-in-chromium) compares simulation and display performance.
-- The [extension guide](docs/circt.md#extending-the-toolchain) connects a JavaScript emitter and a standalone lookup-table backend. Saved models can include source locations for diagnostics.
-- The [Game Boy replay](docs/gameboy.md#prince-of-persia-gameplay) exercises the staged reference, direct import, freshly raised RHDL and handwritten hardware with scripted inputs.
+- A verified `to_circt_design` result can supply MLIR, a binary simulation plan, Verilog and a gate netlist from the same hierarchy. See the [compilation guide](packages/circt-docs/docs/circt.md).
+- The [Game Boy web simulator](packages/circt-docs/docs/web_simulator.md#game-boy-runner) runs the handwritten design with a live LCD, keyboard input and touch controls. It starts Prince of Persia on Verilator. Arcilator and the Rust compiler can resume the same scenes. The [Chromium benchmark](packages/circt-docs/docs/performance.md#game-boy-in-chromium) compares simulation and display performance.
+- The [extension guide](packages/circt-docs/docs/circt.md#extending-the-toolchain) connects a JavaScript emitter and a standalone lookup-table backend. Saved models can include source locations for diagnostics.
+- The [Game Boy replay](packages/circt-docs/docs/gameboy.md#prince-of-persia-gameplay) exercises the staged reference, direct import, freshly raised RHDL and handwritten hardware with scripted inputs.
 - The [SPARC64 dual-core check](examples/sparc64/README.md) verifies guest results and communication through shared memory.
-- The [AO486 CLI](docs/cli.md#examples-ao486-command) runs the CPU-top import, bounded parity and DOS workflows.
+- The [AO486 CLI](packages/circt-docs/docs/cli.md#examples-ao486-command) runs the CPU-top import, bounded parity and DOS workflows.
 - Added a dedicated xv6 workflow section to `docs/riscv.md` for RISC-V:
   - source tree layout
   - local artifact generation via `examples/riscv/software/build_xv6.sh`
@@ -50,10 +50,10 @@ These changes target the next major release. The current gem version remains unc
 
 - Arcilator sessions and board runners call the initializer recorded in the state layout. Packed register presets and logical resets keep their separate values.
 - Game Boy traces read the T80 program counter, instruction and bus signals through named ports across direct and regenerated models.
-- The [Apple II CLI](docs/cli.md#examples-apple-ii-command) now accepts the runner's Ruby, IR and CIRCT mode names. Existing `--mode hdl` commands select Ruby or the requested native IR backend.
+- The [Apple II CLI](packages/circt-docs/docs/cli.md#examples-apple-ii-command) now accepts the runner's Ruby, IR and CIRCT mode names. Existing `--mode hdl` commands select Ruby or the requested native IR backend.
 - Updated RISC-V docs to include xv6 compatibility coverage and direct commands for `xv6_readiness_spec` and `xv6_shell_io_spec`.
-- All [web simulator presets](docs/web_simulator.md#simulation-workers) now run the hardware clock in a worker on supported browsers. The schematic uses separate workers for layout and drawing. Hidden panels stop rendering while requested traces continue to record.
-- The [signal viewer](docs/web_simulator.md#panel-visibility-and-tracing) can now export sampled board pins from Arcilator and Verilator alongside the existing Rust tracing support.
+- All [web simulator presets](packages/circt-docs/docs/web_simulator.md#simulation-workers) now run the hardware clock in a worker on supported browsers. The schematic uses separate workers for layout and drawing. Hidden panels stop rendering while requested traces continue to record.
+- The [signal viewer](packages/circt-docs/docs/web_simulator.md#panel-visibility-and-tracing) can now export sampled board pins from Arcilator and Verilator alongside the existing Rust tracing support.
 - Updated top-level README documentation links/descriptions to include RISC-V + xv6 workflow guidance.
 - Clarified `.gitignore` intent for local `examples/riscv/software/bin/` xv6 build outputs.
 

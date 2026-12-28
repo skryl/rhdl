@@ -53,9 +53,9 @@ for repeatable checks.
 
 ### Running the Emulator
 
-Run the commands below from the repository root. The CLI defaults to the
-native IR compiler on the handwritten model. Follow the [compiler setup
-instructions](circt.md#install-the-compiler), including
+Run the commands below from the [workspace root](circt.md#set-up-the-workspace).
+The CLI defaults to the native IR compiler on the handwritten model.
+Follow the [compiler setup instructions](circt.md#install-the-compiler), including
 `bundle exec rake native:build native:check`. This path needs no import.
 
 The checkout includes one game, Prince of Persia (`pop.gb`), the CPU
@@ -87,7 +87,7 @@ checks the title at 28,049,320 DMG dots after reset. Use the
 ### Importing the Reference Design
 
 Install the [HDL toolchain](circt.md#verify-the-transition) and initialize the
-MiSTer submodule with `git submodule update --init --recursive examples/gameboy/reference`.
+MiSTer submodule with `git submodule update --init --recursive -- examples/gameboy/reference`.
 The importer requires `--out DIR` and cleans that directory by default.
 Choose one import command below.
 
@@ -174,7 +174,7 @@ INCLUDE_SLOW_TESTS=1 bundle exec rspec spec/examples/gameboy/import/lcd_parity_s
   spec/examples/gameboy/hdl/ppu/scanout_spec.rb
 ```
 
-The [test firmware](../spec/examples/gameboy/hdl/lcd_fixture.rb) sets up
+The [test firmware](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/hdl/lcd_fixture.rb) sets up
 alternating stripes, unmaps the boot ROM and loops on a cartridge instruction.
 Each imported path runs 1,200,000 system clocks and checks the cartridge
 byte during a read and the idle value between reads. The handwritten board
@@ -186,8 +186,8 @@ Use `bundle exec rhdl examples gameboy --help` for emulator options and
 
 ### Prince of Persia gameplay
 
-Run the [gameplay regression](../spec/examples/gameboy/import/gameplay_spec.rb)
-from the repository root with the same toolchain and submodule as the
+Run the [gameplay regression](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/import/gameplay_spec.rb)
+from the workspace root with the same toolchain and submodule as the
 import command.
 
 ```bash
@@ -235,7 +235,7 @@ the independent PyBoy run differed. The next full picture agrees with
 both. A separate comparison of 1,002 VBlanks found identical pixels on
 the staged and raised designs. The handwritten board matched 999 of those
 frames. The three differences occurred during palette changes between
-scenes. See the [gameplay verification notes](../prd/2026_12_26_gameboy_import_gameplay_prd.md#additional-vblank-comparisons)
+scenes. See the [gameplay verification notes](https://github.com/skryl/rhdl/blob/codex/circt-reorg/prd/2026_12_26_gameboy_import_gameplay_prd.md#additional-vblank-comparisons)
 for the measurements and limits of this comparison.
 
 ## Architecture
@@ -358,11 +358,11 @@ by the `$CB` prefix. Eleven base opcode bytes are undefined.
 | M-cycle | ~1.05 MHz | Machine cycle (4 T-states) |
 | Frame | ~59.7 Hz | Display refresh rate |
 
-The [SM83 bus tests](../spec/examples/gameboy/hdl/cpu/sm83_bus_spec.rb)
+The [SM83 bus tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/hdl/cpu/sm83_bus_spec.rb)
 check machine-cycle counts, memory transfers, conditional calls and
 returns, interrupt entry, delayed EI, immediate DI and HALT behavior.
 The handwritten CPU samples read data on T3. The
-[board tests](../spec/examples/gameboy/hdl/gb_spec.rb) check the
+[board tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/hdl/gb_spec.rb) check the
 resulting guest-visible LCD register reads and interrupt timing.
 
 An independent comparison against PyBoy covered 498 ordinary and
@@ -370,7 +370,7 @@ CB-prefixed instructions across 48 starting states each. All 23,904
 cases agreed on the resulting registers, flags, memory writes and
 clock counts. That comparison excluded HALT, STOP, undefined opcodes,
 interrupts and the timing of individual bus signals. The
-[verification notes](../prd/2026_12_26_gameboy_import_gameplay_prd.md#verification-notes)
+[verification notes](https://github.com/skryl/rhdl/blob/codex/circt-reorg/prd/2026_12_26_gameboy_import_gameplay_prd.md#verification-notes)
 describe the separate interrupt and decimal-adjust checks.
 
 ## PPU (Pixel Processing Unit)
@@ -395,7 +395,7 @@ search and lasts 453 dots. LY (`$FF44`) normally advances three dots
 before the next line. It briefly reads 153 for six dots on DMG or
 eight on CGB before reading zero while still in V-Blank.
 
-The [video tests](../spec/examples/gameboy/hdl/ppu/video_pipeline_spec.rb)
+The [video tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/hdl/ppu/video_pipeline_spec.rb)
 exercise row timing, access to VRAM and OAM, sprite priority, window
 positioning and palette writes during scanout. STAT interrupt sources
 can change at different times from the mode bits. For example, the
@@ -527,7 +527,7 @@ does not imply that the runner can play games that require it.
 
 ### MBC1
 
-The [MBC1 component](../packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/hdl/mappers/mbc1.rb) uses
+The [MBC1 component](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/hdl/mappers/mbc1.rb) uses
 five bank bits from writes to `$2000–$3FFF` and two upper bits from
 `$4000–$5FFF`. A low bank value of zero selects one. Writes to
 `$6000–$7FFF` set the mode. Writing `$0A` in `$0000–$1FFF` enables RAM.
@@ -553,7 +553,7 @@ MBC3 adds a real-time clock. The standalone component uses `ce_32k` for
 clock ticks. The host supplies Unix time on the low 32 bits of `rtc_time`
 and toggles bit 32 on each update. A write of `0` followed by `1` to
 `$6000–$7FFF` latches a snapshot. The
-[mapper tests](../spec/examples/gameboy/hdl/mappers/mbc3_spec.rb)
+[mapper tests](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/examples/gameboy/hdl/mappers/mbc3_spec.rb)
 check reading the snapshot, halting the clock, day rollover and restoring
 a backup with elapsed time.
 

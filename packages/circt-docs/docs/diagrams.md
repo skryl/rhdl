@@ -20,6 +20,9 @@ The diagram system supports four types of visualizations:
 
 ### Command Line
 
+Run these commands from the [workspace root](circt.md#set-up-the-workspace)
+with `bundle exec` before `rhdl`.
+
 ```bash
 # Generate all diagrams (component, hierarchy, gate-level)
 rhdl diagram --all

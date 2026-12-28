@@ -2,7 +2,8 @@
 
 This document covers exporting RHDL components to Verilog and gate-level netlists.
 
-Install the [CIRCT toolchain](circt.md) before generating Verilog or netlists.
+[Set up the workspace](circt.md#set-up-the-workspace) and install the
+[CIRCT toolchain](circt.md#install-the-compiler) before generating Verilog or netlists.
 Both paths elaborate a verified design. Verilog export uses `firtool`. Gate
 synthesis projects the specialized, flattened operations to primitive gates.
 

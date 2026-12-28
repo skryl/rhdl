@@ -16,7 +16,8 @@ The Apple II emulation consists of:
 
 ### Running the Emulator
 
-From the source checkout, prefix commands with `bundle exec`. Run
+From the [workspace root](circt.md#set-up-the-workspace), prefix commands
+with `bundle exec`. Run
 `bundle exec rhdl examples apple2 --demo` to start the Ruby emulator
 without a ROM or a compiler. Press Ctrl+C to exit. To build new native
 designs, install the [pinned compiler and native extensions](circt.md#install-the-compiler).

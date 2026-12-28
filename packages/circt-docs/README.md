@@ -1,8 +1,21 @@
-# CIRCT developer guide
+# CIRCT developer guides
 
-This guide covers the interfaces between projects. The [RHDL guides](../../docs/overview.md)
-cover the Ruby hardware language, component library and board runners. The
-[workspace map](../circt-workspace/README.md) shows where to make changes.
+Build a circuit in Ruby, JavaScript or Rust, import hardware descriptions,
+or connect another frontend through MLIR. The [RHDL workspace](https://github.com/skryl/rhdl/blob/codex/circt-reorg/README.md#projects)
+contains the SDKs, compiler host, simulators, applications and these guides.
+The toolchain builds on [LLVM CIRCT](https://circt.llvm.org/).
+
+| Start here | What you can do |
+| --- | --- |
+| [Quick start](https://github.com/skryl/rhdl/blob/codex/circt-reorg/README.md#quick-start) | Clone the workspace, run a Ruby circuit and install the toolchain |
+| [Hardware reference](reference.md) | Work through Ruby examples, board runners, CLI commands and test levels |
+| [Architecture](docs/overview.md) and [compiler](docs/circt.md) | Follow the compiler, imported designs and runtime boundaries |
+| [DSL](docs/dsl.md) and [components](docs/components.md) | Describe combinational logic, registers, memories and state machines |
+| [Simulation](docs/simulation.md) and [debugging](docs/debugging.md) | Drive signals, observe clock edges and inspect waveforms |
+| [Export](docs/export.md), [gates](docs/gate_level_backend.md) and [diagrams](docs/diagrams.md) | Generate HDL, simulate synthesized logic and draw schematics |
+| [Web and desktop](docs/web_simulator.md) | Build the simulator and test the browser workers |
+| [Game Boy](docs/gameboy.md), [RISC-V](docs/riscv.md), [Apple II](docs/apple2.md) and [more boards](reference.md#examples) | Run a system, compare backends and verify imported hardware |
+| [CLI](docs/cli.md) and [benchmarks](docs/performance.md) | Run workflows and reproduce measurements |
 
 ## Follow a design through the compiler
 
@@ -44,14 +57,15 @@ flowchart TD
 A design carries its verified bytecode, selected top and source information.
 Compiling a new one requires the pinned CIRCT release. A saved model can run
 with the corresponding runtime and compatible target. The
-[artifact contracts](../circt-contracts/README.md) describe model identity,
+[artifact contracts](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-contracts/README.md) describe model identity,
 debug information and the binary execution plan used by Rust.
 
 ## Run a different frontend on the same backends
 
 [The inverter example](examples/frontend.rb) implements an emitter in a few
 lines. It emits a four-bit inverter as MLIR and checks all 16 input values.
-From the monorepo root, after [setup](../circt-rb/README.md), run
+After [installing the compiler and backends](https://github.com/skryl/rhdl/blob/codex/circt-reorg/README.md#compile-and-simulate),
+run these commands from the root of the RHDL checkout.
 
 ```sh
 bundle exec ruby packages/circt-docs/examples/frontend.rb interpreter
@@ -66,17 +80,17 @@ the intended top when the input has multiple roots. Use MLIR locations for
 source spans. The verifier and top-selection checks also apply to external
 emitters.
 
-The [JavaScript counter](../circt-js-examples/counter.mjs) and
-[Rust frontend](../circt-rs/README.md) exercise this boundary independently.
+The [JavaScript counter](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-js-examples/counter.mjs) and
+[Rust frontend](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rs/README.md) exercise this boundary independently.
 For a source-language round trip, use `CIRCT::Import.from_mlir` for inspection
 or `CIRCT::Raise.to_components` to recover Ruby components. Recompile the
 returned class with `frontend: :ruby` to exercise Ruby elaboration. The
-[installed test](../circt-rb/test/compiler_installed.rb) performs the whole
+[installed test](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb/test/compiler_installed.rb) performs the whole
 round trip and simulates its new output.
 
 ## Add a backend
 
-Start from the [truth table example](../../examples/backends/truth_table.rb).
+Start from the [truth table example](https://github.com/skryl/rhdl/blob/codex/circt-reorg/examples/backends/truth_table.rb).
 A builder implements `build(design, target:, **options)` and `open(model)`.
 A runtime accepting the `signals` capability provides `poke`, `peek`,
 `evaluate`, `tick` and `close`. Register only supported targets and
@@ -106,6 +120,13 @@ options. Use `CIRCT::Model.build` for the standard cache and validation.
 Start with one package's tests. Run `bundle exec rake packages:check` after
 changing gem boundaries and `bundle exec rake packages:native packages:contracts`
 after changing compiler or simulator integration. Shared
-[counter vectors](../circt-conformance/README.md) check the Ruby reference,
+[counter vectors](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-conformance/README.md) check the Ruby reference,
 Rust engines and JavaScript simulator against the same expected edges.
-See [test tiers](../../README.md#rake-tasks) for board-level verification.
+See [test tiers](reference.md#rake-tasks) for board-level verification.
+
+## Check the guides
+
+From `packages/circt-docs`, run `ruby --disable-gems test/links.rb` to
+check local links, screenshots and heading anchors offline. From the
+workspace root, `ruby --disable-gems packages/circt-docs/test/links.rb .`
+also checks the project READMEs and links into the rest of the checkout.

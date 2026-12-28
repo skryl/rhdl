@@ -7,7 +7,7 @@ runtime alone.
 
 ## Overview
 
-The [synthesis adapter](../packages/circt-rb/gems/circt-synth/lib/rhdl/codegen/netlist/synthesis.rb) takes
+The [synthesis adapter](https://github.com/skryl/rhdl/blob/codex/circt-reorg/packages/circt-rb/gems/circt-synth/lib/rhdl/codegen/netlist/synthesis.rb) takes
 the selected hierarchy and runs CIRCT Synth on a private copy. The gate
 backend maps the result to nets and state cells, then schedules the logic
 for lane simulation. The same design can be exported with firtool or run
@@ -176,7 +176,7 @@ memory initialization and port timing. Unsupported residual operations
 produce a diagnostic during compilation.
 
 For a new gate component, compare the ports and lane outputs with its
-Ruby behavior. [State parity](../spec/rhdl/sim/native/netlist/state_parity_spec.rb)
+Ruby behavior. [State parity](https://github.com/skryl/rhdl/blob/codex/circt-reorg/spec/rhdl/sim/native/netlist/state_parity_spec.rb)
 covers memory ordering and reset behavior. The Apple II diagnostic also
 exercises a complete processor in the gate simulator.
 
@@ -264,7 +264,7 @@ end
 ### Icarus Verilog
 
 Install Icarus Verilog for the separate Verilog checks. Run the focused
-netlist and export specs from the checkout.
+netlist and export specs from the [workspace root](circt.md#set-up-the-workspace).
 
 ```bash
 bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb \

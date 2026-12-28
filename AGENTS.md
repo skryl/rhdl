@@ -136,7 +136,7 @@ Notes:
 
 Use `bundle exec rake -T` to inspect full task list.
 
-Choose the [smallest relevant test level](docs/circt.md#test-levels).
+Choose the [smallest relevant test level](packages/circt-docs/docs/circt.md#test-levels).
 Use a file or example first. Stop when the change is covered. Each larger
 level includes the smaller ones, so avoid running all three in order.
 
@@ -150,7 +150,7 @@ level includes the smaller ones, so avoid running all three in order.
   The older `spec[scope]` and `pspec[scope]` commands run all regular files in that scope, including expensive setup.
 - In `web/` use `bun test <file>`, then `bun run test:short` for units,
   `bun run test:med` for normal browser checks or `bun run test:full` for the complete suite.
-  See [browser prerequisites](docs/web_simulator.md#run-tests).
+  See [browser prerequisites](packages/circt-docs/docs/web_simulator.md#run-tests).
 
 Spec benchmarks:
 - `bundle exec rake spec:bench[all,20]`

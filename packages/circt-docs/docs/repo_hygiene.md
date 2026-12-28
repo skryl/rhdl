@@ -2,10 +2,10 @@
 
 ## Hygiene Checks
 
-Run:
+Run either command from the [workspace root](circt.md#set-up-the-workspace).
 
 ```bash
-rhdl hygiene
+bundle exec rhdl hygiene
 # or
 bundle exec rake hygiene:check
 ```

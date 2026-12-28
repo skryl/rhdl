@@ -16,7 +16,7 @@ parallelism independently of how many cores run the guest.
 
 ## Run the guest
 
-Run from the repository root. Follow the [CIRCT setup](../../docs/circt.md#install-the-compiler)
+Run from the repository root. Follow the [CIRCT setup](../../packages/circt-docs/docs/circt.md#install-the-compiler)
 and put Arcilator, a C++ compiler, `llc`, SPARCV9-capable `llvm-mc`, `ld.lld`
 and `llvm-objcopy` on `PATH`. Initialize the reference with
 `git submodule update --init --recursive examples/sparc64/reference`.
