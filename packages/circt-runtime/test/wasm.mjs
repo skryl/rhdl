@@ -23,6 +23,8 @@ new Uint8Array(sim.memory.buffer, clock, 10).set(Buffer.from('clock\0d\0q\0'));
 const ctx = sim.sim_create(ptr, plan.length, 14, 0);
 try {
   assert.notEqual(ctx, 0);
+  assert.equal(sim.ir_sim_get_memory_idx(ctx, q), -1);
+  assert.equal(typeof sim.ir_sim_mem_write_bytes, 'function');
   const poke = (name, value) => assert.equal(sim.sim_signal(ctx, 3, name, 0, value, 0), 1);
   const tick = () => assert.equal(sim.sim_exec(ctx, 1, 0, 0, 0, 0), 1);
   const peek = () => {
