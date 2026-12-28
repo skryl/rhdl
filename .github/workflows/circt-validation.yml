@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variants: ['archive baseline', 'passes baseline']
+        variants: ['archive tuned aggressive native3 baseline']
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -95,13 +95,10 @@ jobs:
                 args = args.dup
                 input = args.index { |a| a.end_with?('cpu.ll') }
                 report = '-ftime-report'
-                if %w[archive passes].include?(label)
-                  source = args[input]
-                  if label == 'passes'
-                    source = args[input] + '.opt.ll'
-                    measured('clang-passes') { super('clang', '-fPIC', '-O2', '-S', '-emit-llvm', args[input], '-o', source) }
-                  end
-                  args = ['llc', '-O2', '-filetype=obj', '-relocation-model=pic', source, '-o', args.fetch(args.index('-o')+1)]
+                unless label == 'baseline'
+                  level = %w[aggressive native3].include?(label) ? '-O3' : '-O2'
+                  cpu = %w[tuned native3].include?(label) ? ['-mcpu=native'] : []
+                  args = ['llc', level, *cpu, '-filetype=obj', '-relocation-model=pic', args.fetch(input), '-o', args.fetch(args.index('-o')+1)]
                   report = '-time-passes'
                 end
                 log = "tmp/profile-#{label}.log"
@@ -159,3 +156,209 @@ jobs:
           for variant in ${{ matrix.variants }}; do
             VARIANT="$variant" bundle exec ruby -Ilib measure.rb
           done
+
+  direct_build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      RHDL_FAIL_ON_PENDING: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "examples/ao486/reference"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Build the CPU object with the LLVM tools accompanying Arcilator
+        run: |
+          ruby - <<'RUBY'
+          file = 'examples/ao486/utilities/runners/hdl_model.rb'
+          text = File.read(file)
+          text.sub!('circt-opt arcilator clang clang++', 'circt-opt arcilator llc clang++') or raise 'missing tools'
+          text.sub!("run!('clang', '-O2', '-fPIC', '-c', llvm", "run!('llc', '-O2', '-filetype=obj', '-relocation-model=pic', llvm") or raise 'missing command'
+          File.write(file, text)
+          RUBY
+      - name: Run the AO486 headless contract on a cold cache next to concurrent requests
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU|Thread'
+          clang --version
+          test ! -d tmp/ao486_arcilator
+          cat > observe.rb <<'RB'
+          require 'rhdl'
+          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
+          def duration(stage)
+            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            answer = yield
+            STDERR.puts "PERF #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s result #{answer}" if answer == true || answer == false
+            answer
+          ensure
+            STDERR.puts "CLOCK #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s"
+          end
+          RHDL::Codegen::BuildManifest.singleton_class.prepend(Module.new do
+            def build(inputs:, outputs:, **options, &block)
+              duration("manifest:#{outputs.first}") { super(inputs: inputs, outputs: outputs, **options, &block) }
+            end
+          end)
+          RHDL::Examples::AO486::HdlModel.singleton_class.prepend(Module.new do
+            def run!(*args)
+              duration(File.basename(args.first)) { super(*args) }
+            end
+          end)
+          RB
+          run_group() {
+            TEST_ENV_NUMBER=$1 bundle exec rspec -r ./observe.rb --seed 45412 --format documentation --profile 5 "spec/examples/ao486/integration/${2}_spec.rb" --example "$3" --tag '~slow'
+          }
+          run_group 1 headless_runner 'contract in circt mode' > group1.txt 2>&1 & p1=$!
+          run_group 2 hdl_runtime 'on arcilator through the headless ABI' > group2.txt 2>&1 & p2=$!
+          run_group 3 headless_runner 'contract in verilog mode' > group3.txt 2>&1 & p3=$!
+          run_group 4 headless_runner 'contract in ir mode' > group4.txt 2>&1 & p4=$!
+          status=0
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || status=1; done
+          cat group{1,2,3,4}.txt
+          for file in group{1,2,3,4}.txt; do
+            grep -F 'Randomized with seed 45412' "$file"
+            grep -F '1 example, 0 failures' "$file"
+          done
+          test "$status" -eq 0
+          grep -hE '^PERF .*ao486_arcilator/.*result true' group1.txt group2.txt | grep .
+          grep -hE '^PERF .*ao486_arcilator/.*result false' group1.txt group2.txt | grep .
+          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/before"
+          test "$(wc -l < "$RUNNER_TEMP/before")" -eq 1
+          run_group 5 headless_runner 'contract in circt mode'
+          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/after"
+          diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
+      - name: Boot DOS and enter a command against the shared cold build
+        run: |
+          set -euo pipefail
+          time INCLUDE_SLOW_TESTS=1 bundle exec rspec --seed 45412 --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb --example 'boots DOS and processes keyboard input on arcilator'
+          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/dos"
+          diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/dos"
+  rake:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [short, med]
+    timeout-minutes: 355
+    env:
+      LEVEL: ${{ matrix.level }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RHDL_FAIL_ON_PENDING: '1'
+      RSPEC_SEED: '45412'
+      RSPEC_QUIET_OUTPUT: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run the documented Rake entry point on one checkout
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          echo "Clean checkout, three workers, level $LEVEL"
+          time bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
+          ruby -e '
+            text = File.read(ARGV.fetch(0))
+            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
+            total = rows.sum { |n, _, _| n.to_i }
+            abort "Expected three worker summaries" unless rows.size == 3
+            expected = { "short" => 2327, "med" => 5412, "full" => 6818 }.fetch(ENV.fetch("LEVEL"))
+            abort "Inventory mismatch: #{total} versus #{expected}" if total != expected
+            abort "Seed override ignored" unless text.scan(/^Randomized with seed 45412$/).size >= 3
+            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
+            puts "All workers combined: #{total} examples"
+          ' "$RUNNER_TEMP/reports"
+          df -h .
