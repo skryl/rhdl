@@ -345,6 +345,16 @@ module RHDL
         LocalProxy.new(nil, @value * other_val, @width + other_width, @context)
       end
 
+      def /(other)
+        divisor = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, divisor.zero? ? 0 : @value / divisor, @width, @context)
+      end
+
+      def %(other)
+        divisor = @context.send(:resolve_value, other)
+        LocalProxy.new(nil, divisor.zero? ? 0 : @value % divisor, @width, @context)
+      end
+
       # Bitwise operators
       def &(other)
         other_val = @context.send(:resolve_value, other)

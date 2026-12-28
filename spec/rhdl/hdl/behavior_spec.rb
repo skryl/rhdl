@@ -104,6 +104,27 @@ RSpec.describe 'Behavior DSL' do
     end
   end
 
+  it 'divides local values and keeps the dividend width for both quotient and remainder' do
+    divider = Class.new(RHDL::HDL::Component) do
+      input :a, width: 8
+      input :b, width: 4
+      output :result, width: 16
+
+      behavior do
+        dividend = local(:dividend, a, width: 8)
+        divisor = local(:divisor, b, width: 4)
+        result <= cat(dividend / divisor, dividend % divisor)
+      end
+    end.new('divider')
+
+    [[200, 7, 0x1c04], [255, 1, 0xff00], [200, 0, 0]].each do |a, b, expected|
+      divider.set_input(:a, a)
+      divider.set_input(:b, b)
+      divider.propagate
+      expect(divider.get_output(:result)).to eq(expected)
+    end
+  end
+
   describe 'Full adder' do
     class BehaviorFullAdder < RHDL::HDL::Component
       input :a
