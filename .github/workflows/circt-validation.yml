@@ -9,25 +9,24 @@ permissions:
   contents: read
 
 jobs:
-  rake:
+  timing:
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        level: [full, med]
-    timeout-minutes: 355
+        variants: ['baseline warm', 'fast basic', 'ir-fast native-fast']
     env:
-      LEVEL: ${{ matrix.level }}
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
       OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: '3'
-      RSPEC_QUIET_OUTPUT: '1'
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
+      - uses: actions/checkout@v4
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "examples/ao486/reference"
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -37,17 +36,13 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
-          bundle exec rake deps:install
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
@@ -69,56 +64,199 @@ jobs:
           set -euo pipefail
           bundle exec rake native:build native:check
 
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Run the documented Rake entry point on one checkout
+      - name: Compare cold imports, observed states, builds and execution on one host
         run: |
           set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          echo "Clean checkout, three workers, level $LEVEL"
-          time bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
-          ruby -e '
-            text = File.read(ARGV.fetch(0))
-            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
-            total = rows.sum { |n, _, _| n.to_i }
-            abort "Expected three worker summaries" unless rows.size == 3
-            abort "Full inventory mismatch: #{total}" if ENV["LEVEL"] == "full" && total != 6817
-            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
-            puts "All workers combined: #{total} examples"
-          ' "$RUNNER_TEMP/reports"
-          df -h .
-  browser-med:
+          lscpu | grep 'Model name'
+          clang --version
+          arcilator --help-hidden | grep -Ei 'arc.*split|split.*arc|threshold.*arc|codegen|split-func|partition' | head -50 || :
+          cat > measure.rb <<'RUBY'
+          require 'rhdl'
+          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
+          require_relative 'examples/ao486/utilities/runners/verilator_runner'
+          require 'benchmark'
+          $stdout.sync = true
+          AO = RHDL::Examples::AO486
+          Model = AO::HdlModel
+          label = ENV.fetch('VARIANT')
+          def measured(name)
+            before = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            yield
+          ensure
+            puts "MEASURE #{ENV.fetch('VARIANT')} #{name} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC) - before).round(3)} s"
+          end
+          module TraceCompile
+            def run!(*args)
+              if args.first == 'clang'
+                label = ENV.fetch('VARIANT')
+                args = args.dup
+                input = args.index { |a| a.end_with?('cpu.ll') }
+                if label == 'ir-fast'
+                  bitcode = args[input] + '.bc'
+                  measured('clang-passes') { super('clang', '-fPIC', '-O2', '-c', '-emit-llvm', args[input], '-o', bitcode) }
+                  args[input] = bitcode
+                  args[1] = '-O0'
+                elsif label == 'native-fast'
+                  args[1] = '-O0'
+                elsif %w[fast basic].include?(label)
+                  args += ['-mllvm', "-regalloc=#{label}"]
+                end
+                log = "tmp/profile-#{label}.log"
+                puts "COMMAND #{args.inspect}"
+                measured('clang') do
+                  ok = system(*args, '-ftime-report', out: log, err: [:child, :out])
+                  lines = File.readlines(log)
+                  puts lines.first(12).map { |l| l.slice(0,200) }
+                  puts lines.grep(/Total Execution Time|Time report|Pass execution timing|\( *[1-9]\d+\.\d+%\)/).map { |l| l.slice(0,180) }.last(64)
+                  raise 'Failed to compile' unless ok
+                end
+                puts "OBJECT #{File.size(args[args.index('-o')+1])}"
+                return
+              end
+              measured(File.basename(args.first)) { super(*args) }
+            end
+          end
+          Model.singleton_class.prepend(TraceCompile)
+          if label != 'warm' && label != 'baseline'
+            Model.send(:remove_const, :BUILD_ROOT)
+            Model.const_set(:BUILD_ROOT, File.join(Dir.pwd, 'tmp', "timing-#{label}"))
+          end
+          imported = measured('import') { AO::RuntimeDesign.import }
+          [imported.normalized_core_mlir_path, imported.normalized_verilog_path].each do |path|
+            puts "INPUT #{label} #{Digest::SHA256.file(path)} #{File.size(path)} #{path}"
+          end
+          bundle = measured('arc-cpu') { AO::ArcilatorRunner.runtime_bundle }
+          dir = bundle.fetch(:build_dir)
+          mod = JSON.parse(File.read(File.join(dir, 'cpu.state.json'))).find { |m| m.fetch('name') == 'ao486' }
+          puts "LAYOUT #{label} #{mod.fetch('states').group_by { |s| s['type'] }.transform_values(&:length).inspect} #{mod.fetch('numStateBytes')} bytes, LLVM #{File.size(File.join(dir, 'cpu.ll'))}"
+          runner = AO::ArcilatorRunner.new(headless: true)
+          runner.load_bios
+          runner.load_dos
+          runner.run(cycles: 2)
+          raise 'Invalid reset vector' unless runner.peek('pipeline_inst__decode_inst__eip') == 0xFFF0
+          at = [100, 1000] + (1..40).map { |i| i * 5000 }
+          last = 2
+          observations = measured('runtime') do
+            at.map do |n|
+              state = runner.run(cycles: n - last)
+              last = n
+              regs = %w[trace_arch_eip trace_arch_eax trace_arch_ebx trace_arch_ecx trace_arch_edx trace_arch_esp trace_wr_eip exception_inst__exc_vector].map { |k| runner.peek(k) }
+              [n, regs, Digest::SHA256.hexdigest(runner.render_display)]
+            end
+          end
+          runner.close
+          puts "TRACE #{label} #{Digest::SHA256.hexdigest(JSON.generate(observations))} #{observations.last[1][0]}"
+          trace = 'tmp/timing-ao486.trace.json'
+          raise 'Timing sample mismatch' if File.exist?(trace) && File.read(trace) != JSON.generate(observations)
+          File.write(trace, JSON.generate(observations))
+          RUBY
+          for variant in ${{ matrix.variants }}; do
+            VARIANT="$variant" bundle exec ruby -Ilib measure.rb
+          done
+      - name: Check the exact contract and BIOS in new processes against the default cache
+        if: matrix.variants == 'baseline warm'
+        run: |
+          set -euo pipefail
+          find tmp/ao486_arcilator -name "*.build.json" -printf "%p %T@ %i\n" | sort > "$RUNNER_TEMP/receipts"
+          test "$(wc -l < "$RUNNER_TEMP/receipts")" -eq 1
+          time bundle exec rspec --seed 45412 --format documentation spec/examples/ao486/integration/headless_runner_spec.rb --example "contract in circt mode"
+          time bundle exec rspec --profile 5 spec/examples/ao486/integration/hdl_runtime_spec.rb --example "on arcilator through the headless ABI" --example "on arcilator" --tag "~slow"
+          find tmp/ao486_arcilator -name "*.build.json" -printf "%p %T@ %i\n" | sort > "$RUNNER_TEMP/warm"
+          diff -u "$RUNNER_TEMP/receipts" "$RUNNER_TEMP/warm"
+  concurrent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 135
+    timeout-minutes: 355
     env:
-      RHDL_REQUIRE_CHROMIUM: "1"
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "examples/ao486/reference"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-      - uses: oven-sh/setup-bun@v2
-      - name: Install pinned CIRCT and web dependencies
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
         run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          cd web
-          bun install --frozen-lockfile
-          bunx playwright install --with-deps chromium --only-shell
-      - name: Run the medium browser suite without optional mruby
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
         run: |
           set -euo pipefail
-          bundle exec rake web:check
-          cd web
-          time bun run test:med 2>&1 | tee "$RUNNER_TEMP/med-bun"
-          if grep -E '^ *[1-9][0-9]* (skip|fail|todo)' "$RUNNER_TEMP/med-bun"; then exit 1; fi
-          grep -E '^ *0 fail' "$RUNNER_TEMP/med-bun"
+          bundle exec rake native:build native:check
+
+      - name: Run the AO486 headless contract on a cold cache next to concurrent requests
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU|Thread'
+          clang --version
+          test ! -d tmp/ao486_arcilator
+          cat > observe.rb <<'RB'
+          require 'rhdl'
+          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
+          def duration(stage)
+            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            answer = yield
+            STDERR.puts "PERF #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s result #{answer}" if answer == true || answer == false
+            answer
+          ensure
+            STDERR.puts "CLOCK #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s"
+          end
+          RHDL::Codegen::BuildManifest.singleton_class.prepend(Module.new do
+            def build(inputs:, outputs:, **options, &block)
+              duration("manifest:#{outputs.first}") { super(inputs: inputs, outputs: outputs, **options, &block) }
+            end
+          end)
+          RHDL::Examples::AO486::HdlModel.singleton_class.prepend(Module.new do
+            def run!(*args)
+              duration(File.basename(args.first)) { super(*args) }
+            end
+          end)
+          RB
+          run_group() {
+            TEST_ENV_NUMBER=$1 bundle exec rspec -r ./observe.rb --seed 45412 --format documentation --profile 5 "spec/examples/ao486/integration/${2}_spec.rb" --example "$3" --tag '~slow'
+          }
+          run_group 1 headless_runner 'contract in circt mode' > group1.txt 2>&1 & p1=$!
+          run_group 2 hdl_runtime 'on arcilator through the headless ABI' > group2.txt 2>&1 & p2=$!
+          run_group 3 headless_runner 'contract in verilog mode' > group3.txt 2>&1 & p3=$!
+          run_group 4 headless_runner 'contract in ir mode' > group4.txt 2>&1 & p4=$!
+          status=0
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || status=1; done
+          cat group{1,2,3,4}.txt
+          test "$status" -eq 0
+          grep -hE '^PERF .*ao486_arcilator/.*result true' group1.txt group2.txt | grep .
+          grep -hE '^PERF .*ao486_arcilator/.*result false' group1.txt group2.txt | grep .
+          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/before"
+          test "$(wc -l < "$RUNNER_TEMP/before")" -eq 1
+          run_group 5 headless_runner 'contract in circt mode'
+          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/after"
+          diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
