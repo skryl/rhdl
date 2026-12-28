@@ -196,6 +196,20 @@ The compiler also accepts `:verilog`, `:systemverilog`, `:mixed`, `:vhdl`,
 diagnostics about partial libraries and external modules. Execution requires
 bound dependencies. Each backend reports unsupported operations separately.
 
+The CLI and programmatic compiler use `circt-verilog` to elaborate the
+original translation unit into Moore IR. The pinned lowering can drop the
+initial value of a clocked variable. For constant declarations with a direct
+nonblocking writer the host emits an equivalent one-time assignment in
+Moore, then passes bytecode to `circt-verilog --format=mlir --ir-hw`.
+That keeps `initial` blocks, includes and same-named state in separate
+modules attached to their source declarations.
+
+Mixed imports use Verilog line directives for the original files and the
+statement locations emitted by GHDL. Only declared VHDL inputs can supply
+those locations. A line without an origin keeps a stable `generated_vhdl/`
+label. Columns on synthesized statements describe the generated Verilog.
+Relative file names are resolved from the compiler working directory.
+
 The Verilog, SystemVerilog and mixed-language paths share a normalization
 step with CLI import and Arcilator preparation. CIRCT resolves signals,
 recognizes registers, unrolls bounded loops and converts branches to muxes.

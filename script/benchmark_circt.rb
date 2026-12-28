@@ -2,7 +2,7 @@
 
 # Run this script from either checkout with the checkout's own bundle.
 # Give each invocation an empty TMPDIR to isolate compiled libraries.
-# See docs/circt.md for the paired, CPU-pinned comparison.
+# See docs/performance.md for the paired, CPU-pinned comparison.
 require 'benchmark'
 require 'json'
 require 'tmpdir'

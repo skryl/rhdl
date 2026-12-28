@@ -275,6 +275,14 @@ six panels sustained 59.81 FPS with tracing off. With tracing on, the
 component graph measured 56.61 FPS and the other five measured at least
 59.80 FPS. These are observations on a shared CPU runner.
 
+The [updated library checks](https://github.com/skryl/rhdl/actions/runs/52192194857/job/161394307236)
+passed 2,604 examples including the AO486 internal clock probe. The
+[importer tests](https://github.com/skryl/rhdl/actions/runs/52194388546/job/161401317592)
+passed 174 examples. Two builds from the same VHDL and SystemVerilog
+inputs produced identical fingerprints. The source map resolved both
+original input lines. The direct import and MLIR freshly generated from
+raised Ruby passed all 256 pairs of four-bit inputs.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace
