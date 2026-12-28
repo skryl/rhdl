@@ -1131,18 +1131,15 @@ module RHDL
         end
 
         def unavailable_backend_error_message(requested)
-          case requested
-          when :interpreter
-            "IR interpreter extension not found at: #{IR_INTERPRETER_LIB_PATH}\nRun 'rake native:build' to build it."
-          when :jit
-            "IR JIT extension not found at: #{JIT_LIB_PATH}\nRun 'rake native:build' to build it."
-          when :compiler
-            "IR compiler extension not found at: #{COMPILER_LIB_PATH}\nRun 'rake native:build' to build it."
-          when :auto
-            "No IR backend extension found (searched compiler, jit, interpreter).\nRun 'rake native:build' to build them."
-          else
-            "IR backend not available."
-          end
+          message = case requested
+                    when :interpreter then "IR interpreter extension not found at: #{IR_INTERPRETER_LIB_PATH}"
+                    when :jit then "IR JIT extension not found at: #{JIT_LIB_PATH}"
+                    when :compiler then "IR compiler extension not found at: #{COMPILER_LIB_PATH}"
+                    when :auto then 'No IR backend extension found (searched compiler, jit, interpreter).'
+                    else return 'IR backend not available.'
+                    end
+          engine = requested == :auto ? :interpreter : requested
+          "#{message}\nRun 'circt-native build rust #{engine}' or, in a checkout, 'rake native:build'."
         end
 
         def load_library

@@ -795,7 +795,8 @@ module RHDL
           unless hint_paths.empty?
             message << "\nMissing native library: #{hint_paths.join(', ')}"
           end
-          message << "\nRun 'rake native:build' to build native extensions."
+          engine = backend == :auto ? :interpreter : backend
+          message << "\nRun 'circt-native build gates #{engine}' or, in a checkout, 'rake native:build'."
           message
         end
       end
