@@ -2,6 +2,7 @@
 // Host-only bridge to the pinned MLIR and CIRCT C APIs. No MLIR pointer or
 // compiler library crosses into a simulator. The stream is a transient view
 // of the verified module, not the on-disk executable format.
+#include <circt-c/Dialect/Arc.h>
 #include <circt-c/Dialect/Comb.h>
 #include <circt-c/Dialect/Debug.h>
 #include <circt-c/Dialect/Verif.h>
@@ -367,6 +368,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOperationDestroy(copy);
 }
 #include "rewrite.h"
+#include "arc_probes.h"
 #include "initializers.h"
 #include "lower_processes.h"
 #include "resolve_signals.h"
@@ -377,7 +379,7 @@ int main(int argc, char **argv) {
     return 2;
   auto ctx = mlirContextCreate();
   mlirContextEnableMultithreading(ctx, false);
-  for (auto d : {mlirGetDialectHandle__hw__(), mlirGetDialectHandle__comb__(),
+  for (auto d : {mlirGetDialectHandle__hw__(), mlirGetDialectHandle__comb__(), mlirGetDialectHandle__arc__(),
                  mlirGetDialectHandle__seq__(), mlirGetDialectHandle__sv__(),
                  mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__(),
                  mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__(),
@@ -417,6 +419,11 @@ int main(int argc, char **argv) {
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);
+    } else if (string(argv[1]) == "tap-ports") {
+      if (argc < 3 || (argc - 3) % 2)
+        throw std::runtime_error("Expected a top and path/width pairs");
+      ArcProbe::insert(root, argv[2], argc - 3, argv + 3);
+      project(root, 0, nullptr);
     } else if (string(argv[1]) == "export-modules") {
       for (auto op : modules(root))
         if (kind(op) == "hw.module")

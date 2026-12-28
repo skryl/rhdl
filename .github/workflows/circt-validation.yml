@@ -9,110 +9,6 @@ permissions:
   contents: read
 
 jobs:
-
-  integration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: signals
-            submodule: examples/gameboy/reference
-            run: >-
-              bundle exec rspec --format documentation
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Check the CPU probe names
-        if: matrix.board == 'signals'
-        run: |
-          find "$HOME/.local" -name '*CIRCTCAPIArc*' -o -name 'Arc.h' | head -20
-          cat > "$RUNNER_TEMP/gb_probe_spec.rb" <<'RB'
-          require 'spec_helper'
-          require_relative File.expand_path('examples/gameboy/utilities/hdl_loader') if File.file?('examples/gameboy/utilities/hdl_loader.rb')
-          require_relative File.expand_path('spec/examples/gameboy/import/headless_runtime_support')
-          RSpec.describe 'Inspect exact GB debug names' do
-            include GameboyImportHeadlessRuntimeSupport
-            it 'observes all imported CPU wires across the core and wrapper', timeout: 900 do
-              sources = import_runtime_sources!('observe')
-              klass = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: sources.fetch(:ir), top: 'Gameboy')
-              design = klass.to_circt_design(fresh: true)
-              mod = design.flat
-              fields = (mod.regs + mod.nets).map(&:name)
-              puts "PORT MAP #{design.top_name}"
-              children = ['gb_core/cpu', 'gb_core/md_swizz', 'gb_core/cpu/u0', 'gb_core/cpu/u0/mcode', 'gb_core/cpu/u0/ireg_savestate_t80_1']
-              children.each do |path|
-                d = design.definitions.fetch(design.top_name)
-                path.split('/').each do |part|
-                  i = d.instances.find { |op| op.attributes.fetch('instanceName') == part }
-                  if i.nil?
-                    puts "NO #{part} on #{d.name}, options: #{d.instances.map { |op| op.attributes['instanceName'] }.inspect}"
-                    d = nil
-                    break
-                  end
-                  d = design.definitions.fetch(i.attributes.fetch('moduleName'))
-                end
-                next unless d
-                puts "#{path} -> #{d.name}"
-                puts d.ports.select { |port| port.name.match?(/^(?:a|a_in|a_out|m1_n|rd_n|wr_n|iorq_n|mreq_n|di|do|ir|mc|ts|din|tstate|addr|mcycle)$/i) }.map { |port|
-                  prefix = path.gsub('/', '__') + '__' + port.name
-                  [port.name,port.direction,port.width, fields.include?(prefix), fields.grep(/^#{Regexp.escape(prefix)}(?:_q)?$/)]
-                }.inspect
-              end
-              puts "PROBES"
-              puts fields.grep(%r{\Agb_core__cpu__(?:u0__)?(?:n\d+_q|pc|ir|tstate|mcycle|addr|do|[Aa]|m1_n|DI)\z}i).sort
-              puts "BODY"
-              puts design.mlir.lines.grep(/seq.firreg/).grep(/t_80\.rb|t80\.rb|g_bse\.rb/).map { |s| s[0,154] }.last(105)
-              paths = Dir.glob("#{sources[:staged]}/**/*.v", File::FNM_DOTMATCH).select { |f| f.match?(/generated_vhdl|t80|bse/i) }
-              paths.each do |file|
-                labels = File.readlines(file).grep(/^\s*assign\s+(?:pc|ir|tstate|mcycle|addr|a|do|m1_n|di|cpu_addr|dout|reg_pc|reg_ir)\s*=/i)
-                puts [file, *labels.take(38)] unless labels.empty?
-              end
-              puts "END BODY"
-            end
-          end
-          RB
-          bundle exec rspec "$RUNNER_TEMP/gb_probe_spec.rb"
-      - name: Inspect the generated CPU probe names
-        if: always() && matrix.board == 'signals'
-        run: |
-          find /tmp -iname '*bse*.v' -o -iname '*t80*.v' | head -30 || true
-          find /tmp/observe_out -iname '*.v' | head -40 || true
-          find examples/gameboy -name gameboy_state.json | head -n 3 | while read -r file; do
-            echo "ARC $file"
-            jq -r '.[] | .states[] | select(.name | test("gb_core/cpu/")) | [.name,.type,.numBits] | @tsv' "$file" | head -144 || true
-          done
-
   probes:
     runs-on: ubuntu-24.04
     steps:
@@ -126,6 +22,7 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check typed port observations
+      - name: Verify host projections and port observations
         run: |
-          bundle exec rspec --format documentation spec/rhdl/codegen/circt/arc_probes_spec.rb
+          find "$HOME/.local" -name '*CIRCTCAPIArc*' -o -name 'Arc.h' | head -20
+          bundle exec rspec --format documentation spec/rhdl/codegen/circt/arc_probes_spec.rb spec/rhdl/codegen/circt/design_spec.rb spec/rhdl/codegen/circt/tooling_spec.rb

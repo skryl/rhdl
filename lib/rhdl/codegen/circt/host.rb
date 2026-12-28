@@ -12,8 +12,8 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         SOURCE = File.expand_path('host.cpp', __dir__)
-        SOURCES = [SOURCE, *%w[divider.h rewrite.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
-        DIALECTS = %w[HW Comb Seq SV LLHD Moore Synth Debug Verif].freeze
+        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
+        DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } +
                      %w[MLIRCAPIIR CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms] +
@@ -95,6 +95,12 @@ module RHDL
 
         def link_wrapper(bytecode, wrapper)
           run('link-wrapper', bytecode + wrapper.b, bytecode.bytesize.to_s).force_encoding(Encoding::UTF_8).freeze
+        end
+
+        # Observe a port or its low bits on the copy used by Arcilator.
+        def tap_ports(source, top:, ports:)
+          paths = ports.flat_map { |path, width| [path.to_s, Integer(width).to_s] }
+          run('tap-ports', source, top.to_s, *paths).force_encoding(Encoding::UTF_8).freeze
         end
 
         def export_modules(bytecode)
