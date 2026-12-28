@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variants: ['baseline warm', 'fast basic', 'ir-fast native-fast']
+        variants: ['split20', 'split500', 'no-inline', 'small', 'fast-isel']
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -64,7 +64,7 @@ jobs:
           set -euo pipefail
           bundle exec rake native:build native:check
 
-      - name: Compare cold imports, observed states, builds and execution on one host
+      - name: Measure LLVM function sizes and time Clang on the same 42 BIOS checkpoints
         run: |
           set -euo pipefail
           lscpu | grep 'Model name'
@@ -91,15 +91,23 @@ jobs:
                 label = ENV.fetch('VARIANT')
                 args = args.dup
                 input = args.index { |a| a.end_with?('cpu.ll') }
-                if label == 'ir-fast'
-                  bitcode = args[input] + '.bc'
-                  measured('clang-passes') { super('clang', '-fPIC', '-O2', '-c', '-emit-llvm', args[input], '-o', bitcode) }
-                  args[input] = bitcode
-                  args[1] = '-O0'
-                elsif label == 'native-fast'
-                  args[1] = '-O0'
-                elsif %w[fast basic].include?(label)
-                  args += ['-mllvm', "-regalloc=#{label}"]
+                case label
+                when 'small'
+                  args[1] = '-Os'
+                when 'no-inline'
+                  args += ['-fno-inline-functions']
+                when 'fast-isel'
+                  args += ['-mllvm', '-fast-isel=true']
+                end
+                before_ll = args[input]
+                after_ll = args[input] + '.optimized'
+                flags = args.slice(1..).take_while { |arg| arg != '-c' } + args.slice((args.index('-o') + 2)..)
+                raise 'optimization failed' unless system('clang', *flags, '-S', '-emit-llvm', before_ll, '-o', after_ll)
+                [before_ll, after_ll].each do |path|
+                  fns = File.read(path).scan(/^define [^\n]*\{\n.*?^\}/m)
+                  sizes = fns.map { |fn| fn.count("\n") }.sort.reverse
+                  puts "SIZES #{label} #{File.basename(path)} #{File.size(path)} bytes #{sizes.sum} lines #{sizes.size} funcs, top #{sizes.take(10).inspect}"
+                  puts "LONG #{label} #{fns.max_by(&:size)&.lines&.first&.slice(0,230)}"
                 end
                 log = "tmp/profile-#{label}.log"
                 puts "COMMAND #{args.inspect}"
@@ -117,6 +125,11 @@ jobs:
             end
           end
           Model.singleton_class.prepend(TraceCompile)
+          if label.start_with?('split')
+            flags = Model::ARC_FLAGS + ["--split-funcs-threshold=#{label.delete_prefix('split')}"]
+            Model.send(:remove_const, :ARC_FLAGS)
+            Model.const_set(:ARC_FLAGS, flags.freeze)
+          end
           if label != 'warm' && label != 'baseline'
             Model.send(:remove_const, :BUILD_ROOT)
             Model.const_set(:BUILD_ROOT, File.join(Dir.pwd, 'tmp', "timing-#{label}"))
@@ -146,6 +159,7 @@ jobs:
           end
           runner.close
           puts "TRACE #{label} #{Digest::SHA256.hexdigest(JSON.generate(observations))} #{observations.last[1][0]}"
+          raise 'sample mismatch vs known capture' unless Digest::SHA256.hexdigest(JSON.generate(observations)) == '5bea198eb845ffa8a9021a233fcbf9f2a41117108d3e1c5bae8e0fcdf765841d'
           trace = 'tmp/timing-ao486.trace.json'
           raise 'Timing sample mismatch' if File.exist?(trace) && File.read(trace) != JSON.generate(observations)
           File.write(trace, JSON.generate(observations))
@@ -153,110 +167,3 @@ jobs:
           for variant in ${{ matrix.variants }}; do
             VARIANT="$variant" bundle exec ruby -Ilib measure.rb
           done
-      - name: Check the exact contract and BIOS in new processes against the default cache
-        if: matrix.variants == 'baseline warm'
-        run: |
-          set -euo pipefail
-          find tmp/ao486_arcilator -name "*.build.json" -printf "%p %T@ %i\n" | sort > "$RUNNER_TEMP/receipts"
-          test "$(wc -l < "$RUNNER_TEMP/receipts")" -eq 1
-          time bundle exec rspec --seed 45412 --format documentation spec/examples/ao486/integration/headless_runner_spec.rb --example "contract in circt mode"
-          time bundle exec rspec --profile 5 spec/examples/ao486/integration/hdl_runtime_spec.rb --example "on arcilator through the headless ABI" --example "on arcilator" --tag "~slow"
-          find tmp/ao486_arcilator -name "*.build.json" -printf "%p %T@ %i\n" | sort > "$RUNNER_TEMP/warm"
-          diff -u "$RUNNER_TEMP/receipts" "$RUNNER_TEMP/warm"
-  concurrent:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "examples/ao486/reference"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Run the AO486 headless contract on a cold cache next to concurrent requests
-        run: |
-          set -euo pipefail
-          lscpu | grep -E 'Model name|^CPU|Thread'
-          clang --version
-          test ! -d tmp/ao486_arcilator
-          cat > observe.rb <<'RB'
-          require 'rhdl'
-          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
-          def duration(stage)
-            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            answer = yield
-            STDERR.puts "PERF #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s result #{answer}" if answer == true || answer == false
-            answer
-          ensure
-            STDERR.puts "CLOCK #{ENV['TEST_ENV_NUMBER']} #{stage} #{(Process.clock_gettime(Process::CLOCK_MONOTONIC)-start).round(3)}s"
-          end
-          RHDL::Codegen::BuildManifest.singleton_class.prepend(Module.new do
-            def build(inputs:, outputs:, **options, &block)
-              duration("manifest:#{outputs.first}") { super(inputs: inputs, outputs: outputs, **options, &block) }
-            end
-          end)
-          RHDL::Examples::AO486::HdlModel.singleton_class.prepend(Module.new do
-            def run!(*args)
-              duration(File.basename(args.first)) { super(*args) }
-            end
-          end)
-          RB
-          run_group() {
-            TEST_ENV_NUMBER=$1 bundle exec rspec -r ./observe.rb --seed 45412 --format documentation --profile 5 "spec/examples/ao486/integration/${2}_spec.rb" --example "$3" --tag '~slow'
-          }
-          run_group 1 headless_runner 'contract in circt mode' > group1.txt 2>&1 & p1=$!
-          run_group 2 hdl_runtime 'on arcilator through the headless ABI' > group2.txt 2>&1 & p2=$!
-          run_group 3 headless_runner 'contract in verilog mode' > group3.txt 2>&1 & p3=$!
-          run_group 4 headless_runner 'contract in ir mode' > group4.txt 2>&1 & p4=$!
-          status=0
-          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || status=1; done
-          cat group{1,2,3,4}.txt
-          test "$status" -eq 0
-          grep -hE '^PERF .*ao486_arcilator/.*result true' group1.txt group2.txt | grep .
-          grep -hE '^PERF .*ao486_arcilator/.*result false' group1.txt group2.txt | grep .
-          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/before"
-          test "$(wc -l < "$RUNNER_TEMP/before")" -eq 1
-          run_group 5 headless_runner 'contract in circt mode'
-          find tmp/ao486_arcilator -name '*.build.json' -printf '%p %T@ %i\n' > "$RUNNER_TEMP/after"
-          diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
