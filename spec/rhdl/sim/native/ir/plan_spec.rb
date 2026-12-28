@@ -104,6 +104,58 @@ RSpec.describe 'Native binary plans' do
     sim&.close
   end
 
+  it 'keeps top ports distinct from a child with the same flattened pin names' do
+    text = <<~MLIR
+      hw.module @Pass(in %a : i8, out y : i8) {
+        hw.output %a : i8
+      }
+      hw.module @Top(in %u__a : i8, in %u__y : i8, in %d : i8, out result : i8) {
+        %child = hw.instance "u" @Pass(a: %d : i8) -> (y: i8)
+        %v = comb.xor %u__y, %child : i8
+        hw.output %v : i8
+      }
+    MLIR
+    sim = native::Simulator.new(circt::Design.from_mlir(text))
+    sim.poke('u__a', 7)
+    sim.poke('u__y', 5)
+    sim.poke('d', 3)
+    sim.evaluate
+    expect(%w[u__a u__y result].map { |name| sim.peek(name) }).to eq([7, 5, 6])
+  ensure
+    sim&.close
+  end
+
+  it 'keeps separate register state for nested and sibling instances with identical flattened paths' do
+    text = <<~MLIR
+      hw.module @Cell(in %clk : !seq.clock, in %d : i8, out pc : i8) {
+        %pc_q = seq.firreg %d clock %clk : i8
+        hw.output %pc_q : i8
+      }
+      hw.module @Layer(in %clk : !seq.clock, in %d : i8, out y : i8) {
+        %q = hw.instance "v" @Cell(clk: %clk : !seq.clock, d: %d : i8) -> (pc: i8)
+        hw.output %q : i8
+      }
+      hw.module @Top(in %clk : !seq.clock, in %a : i8, in %b : i8, out left : i8, out right : i8) {
+        %l = hw.instance "u" @Layer(clk: %clk : !seq.clock, d: %a : i8) -> (y: i8)
+        %r = hw.instance "u__v" @Cell(clk: %clk : !seq.clock, d: %b : i8) -> (pc: i8)
+        hw.output %l, %r : i8, i8
+      }
+    MLIR
+    design = circt::Design.from_mlir(text)
+    sim = native::Simulator.new(circt::Design.from_mlir(design.bytecode))
+    [[0x52, 0xa4], [0xff, 0]].each do |a, b|
+      sim.poke('clk', 0)
+      sim.poke('a', a)
+      sim.poke('b', b)
+      sim.evaluate
+      sim.poke('clk', 1)
+      sim.tick
+      expect([sim.peek('left'), sim.peek('right')]).to eq([a, b])
+    end
+  ensure
+    sim&.close
+  end
+
   it 'keeps the storage writable when one register drives two named child outputs' do
     text = <<~MLIR
       hw.module @Storage(in %clk : !seq.clock, in %d : i8, out pc : i8, out pc_q : i8) {
