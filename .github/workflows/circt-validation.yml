@@ -50,38 +50,16 @@ jobs:
           circt-verilog --ir-llhd --mlir-print-debuginfo "$RUNNER_TEMP/test.sv" > orig.mlir
           echo ORIG
           cat orig.mlir
-          circt-opt --llhd-wrap-procedural-ops --convert-scf-to-cf --llhd-inline-calls --symbol-dce --llhd-mem2reg --llhd-hoist-signals --llhd-deseq --mlir-print-debuginfo orig.mlir > regs.mlir
+          circt-opt --llhd-wrap-procedural-ops --llhd-inline-calls --symbol-dce --llhd-mem2reg --llhd-hoist-signals --llhd-deseq --mlir-print-debuginfo orig.mlir > regs.mlir
           echo DESEQ
           cat regs.mlir
+          echo INLINE
+          circt-opt --pass-pipeline='builtin.module(hw.module(llhd-wrap-procedural-ops),llhd-inline-calls,symbol-dce,hw.module(llhd-mem2reg,llhd-hoist-signals,llhd-deseq))' --mlir-print-debuginfo orig.mlir || true
           echo LOWER
-          circt-opt --llhd-lower-processes --mlir-print-debuginfo regs.mlir
+          circt-opt --llhd-lower-processes --mlir-print-debuginfo regs.mlir || true
           echo TAIL
           circt-verilog --format=mlir --ir-hw --mlir-print-debuginfo regs.mlir
+          echo ATTR
+          sed -r 's/(seq.firreg .* : i1) loc/\1 loc/g' regs.mlir | head -n 65
           echo DIRECT
           circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/test.sv"
-
-  drive:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Install the VHDL frontend
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ghdl
-          ghdl --version
-      - name: Check the generated VHDL signal and the lowered drivers
-        run: |
-          git submodule update --init examples/gameboy/reference
-          sed -i '/def restore_vhdl_locations!(path, inputs)/a\          puts File.readlines(path).grep(/savetypes/i) if path.end_with?("gb_savestates.v")' lib/rhdl/codegen/circt/mixed_sources.rb
-          sed -i '/def normalize_signals(text, wired_or:/a\          puts text.lines.grep(/savetypes/) if text.include?("savetypes")' lib/rhdl/codegen/circt/host.rb
-          sed -i '/bytecode = Host.materialize_initializers(input.fetch(:stdout))/i\          puts input[:stdout].lines.grep(/savetypes/).take(32)' lib/rhdl/codegen/circt/tooling.rb
-          RSPEC_QUIET_OUTPUT=0 bundle exec rspec --format documentation spec/examples/gameboy/import/integration_spec.rb --example 'imports files.qip'
