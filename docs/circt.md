@@ -274,9 +274,12 @@ attributes intact. RHDL verifies the complete assembly again.
 were generated.
 
 A raised class can retain its original operations. Pass `core_mlir_path:`
-to reuse unchanged source text, or `fresh: true` to regenerate from the
-Ruby declarations. Inspect `design.source_map` to see which modules reused
-text. Use the [web build guide](web_simulator.md#build-pipeline) to refresh
+to reuse the verified scope when the file and every reachable Ruby
+declaration are unchanged. CIRCT selects the hierarchy from text or
+bytecode, keeping file-level aliases and attributes together. Editing a
+child invalidates reuse of that scope. Pass `fresh: true` to rebuild every
+definition from the Ruby declarations. Inspect `design.source_map` for the
+origin of each module. Use the [web build guide](web_simulator.md#build-pipeline) to refresh
 and verify the precompiled browser runtimes when a design changes.
 
 ### Round-trip a counter

@@ -398,6 +398,12 @@ RSpec.describe 'Verified CIRCT designs' do
         expect(changed.source_map.fetch('leaf')).to eq(:generated)
         expect(changed.mlir).to include('comb.xor')
         expect(changed.mlir).not_to include('comb.add')
+
+        other = RHDL::Codegen.raise_circt_components(unit, top: 'chip', strict: true).components.fetch('chip')
+        other.input :extra
+        changed_top = other.to_circt_design(core_mlir_path: file)
+        expect(changed_top.interface.map(&:name)).to include('extra')
+        expect(changed_top.source_map.fetch('chip')).to eq(:generated)
       end
     end
   end

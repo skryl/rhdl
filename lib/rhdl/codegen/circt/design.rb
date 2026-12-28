@@ -139,13 +139,15 @@ module RHDL
           end
 
           hierarchy = Elaboration.new(klass, top_name, **Elaboration.capture(component))
-          cached_design(hierarchy.build({}, false))
+          cached_design(hierarchy.build(fresh: false))
         end
 
         def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
-          source = fresh ? {} : component.extract_module_texts_from_mlir(core_mlir_path)
           hierarchy = Elaboration.new(component, top_name, parameters: parameters, memory_data: memory_data)
-          entries = hierarchy.build(source, fresh)
+          entries = hierarchy.build(fresh: fresh)
+          source = hierarchy.imported_source(core_mlir_path) unless fresh
+          return new(entries, source: source) if source
+
           fresh ? new(entries) : cached_design(entries)
         end
 
@@ -188,19 +190,24 @@ module RHDL
         end
         private_class_method :graph_key
 
-        def initialize(entries)
+        def initialize(entries, source: nil)
           elaborated = entries.map(&:first)
-          lookup = MLIR.build_module_lookup(elaborated)
-          @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
-          @external_state_modules = entries.filter_map do |mod, _, _, external|
+          @component_names = entries.to_h { |mod, class_name| [mod.name.to_s, class_name] }.freeze
+          @external_state_modules = entries.filter_map do |mod, _, external|
             mod.name.to_s if external
           end.freeze
+          if source
+            initialize_verified(source, elaborated.last.name, nil, nil)
+            return
+          end
+
+          lookup = MLIR.build_module_lookup(elaborated)
           @source_map = {}
           @source_files = {}
           @provenance = {}.freeze
-          bodies = entries.map do |mod, text, _, _, source_root|
-            @source_map[mod.name.to_s] = text ? :source : :generated
-            text || MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files, source_root: source_root)
+          bodies = entries.map do |mod, _, _, source_root|
+            @source_map[mod.name.to_s] = :generated
+            MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files, source_root: source_root)
           end
           @top_mlir = bodies.last.freeze
           @mlir = bodies.one? ? @top_mlir : bodies.join("\n\n").freeze
@@ -348,8 +355,8 @@ module RHDL
           @source_map = hierarchy.keys.to_h do |name|
             [name, generated && name == top_name ? :generated : :source]
           end.freeze
-          @component_names = {}.freeze
-          @external_state_modules = [].freeze
+          @component_names ||= {}.freeze
+          @external_state_modules ||= [].freeze
           @flat = {}
           @flat_lock = Mutex.new
           freeze
@@ -426,24 +433,48 @@ module RHDL
             assign_names
           end
 
-          def build(source, fresh)
+          # Reuse requires the exact file and unchanged declarations for
+          # every reachable child. CIRCT selects symbols and prints the
+          # complete scope, including aliases and attributes on the module.
+          def imported_source(path)
+            return unless path && File.file?(path)
+
+            digests = @definitions.values.map do |definition|
+              return if definition.memory_data.any?
+
+              definition.component.imported_circt_source_digest(top_name: definition.name,
+                                                                parameters: definition.parameters)
+            end.uniq
+            return unless digests.length == 1 && digests.first
+
+            input = File.binread(path)
+            return unless Digest::SHA256.hexdigest(input) == digests.first
+
+            original = Design.from_mlir(input, top: @root.name)
+            names = @definitions.values.map(&:name)
+            return unless original.hierarchy.keys.sort == names.sort
+            return if original.hierarchy.values.any? { |mod| mod.operations.any? { |op| op.name.start_with?('llhd.') } }
+
+            Host.project(original.bytecode, names)
+          end
+
+          def build(fresh:)
             @modules = {}.compare_by_identity
             @definitions.values.map do |definition|
               component = definition.component
               children = definition.children.transform_values { |child| @modules.fetch(child) }
               args = { top_name: definition.name, parameters: definition.parameters, children: children }
               args[:memory_data] = definition.memory_data if definition.memory_data.any?
-              # Imported operations and source text describe the original
-              # memory contents. Regenerate any module with a loaded image.
-              mod, text = if fresh || definition.memory_data.any?
-                            [component.build_circt_module(**args), nil]
-                          else
-                            component.mlir_hierarchy_entry(source_module_texts: source, **args)
-                          end
+              # An image supplied by a live instance supersedes the initial
+              # contents of the imported definition.
+              mod = unless fresh || definition.memory_data.any?
+                      component.cached_imported_circt_module(top_name: definition.name, parameters: definition.parameters)
+                    end
+              mod ||= component.build_circt_module(**args)
               @modules[definition] = mod = bind_instances(mod, definition)
               behavior = component._behavior_block if component.respond_to?(:_behavior_block)
               external = behavior&.options&.fetch(:external_state, false)
-              [mod, text, component.name.to_s.dup.freeze, external, component.instance_variable_get(:@_rhdl_source_root)]
+              [mod, component.name.to_s.dup.freeze, external, component.instance_variable_get(:@_rhdl_source_root)]
             end
           end
 

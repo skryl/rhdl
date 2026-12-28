@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'fileutils'
 require 'set'
 
@@ -130,14 +131,19 @@ module RHDL
         # Raise CIRCT nodes/MLIR into loaded Ruby DSL component classes.
         # Returns {module_name => component_class}.
         def to_components(nodes_or_mlir, namespace: Module.new, top: nil, strict: false)
-          assembly = nodes_or_mlir.is_a?(String) && !nodes_or_mlir.b.start_with?("ML\xefR".b)
-          source_module_texts = assembly ? module_texts_by_name(nodes_or_mlir) : {}
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)
           diagnostics = source_result.diagnostics.dup
           # Diagnostics can describe a partial source projection. Never load
           # those definitions into a caller's namespace for a strict import.
           if strict && !source_result.success?
             return ComponentResult.new(components: {}, namespace: namespace, diagnostics: diagnostics)
+          end
+
+          # Keep one identity for the entire translation unit. Snippets of
+          # assembly can depend on file-scoped aliases and attributes.
+          source = nodes_or_mlir.is_a?(Design) ? nodes_or_mlir.mlir : nodes_or_mlir
+          if source_result.success? && source.is_a?(String) && !ImportResult.historical?(source)
+            source_digest = Digest::SHA256.hexdigest(source).freeze
           end
 
           # Only publish completed components to the caller. A failed strict
@@ -178,18 +184,7 @@ module RHDL
                 end
 
                 component = namespace.const_get(class_name, false)
-                # Cache the original MLIR text only when it does not contain
-                # LLHD signal/drive patterns.  When LLHD ops are present the
-                # MLIR generator must re-emit the module to normalize relay
-                # assigns into inlined hw.output expressions; caching the raw
-                # text would bypass that normalization.
-                mod_text = source_module_texts[module_name]
-                cache_text = mod_text && !mod_text.match?(/\bllhd\./)
-                attach_imported_circt_module!(
-                  component,
-                  module_by_name[module_name],
-                  module_text: cache_text ? mod_text : nil
-                )
+                attach_imported_circt_module!(component, module_by_name[module_name], source_digest: source_digest)
                 components[module_name] = component
                 loaded_this_pass = true
               rescue NameError => e
@@ -252,11 +247,11 @@ module RHDL
           ComponentResult.new(components: components, namespace: destination, diagnostics: diagnostics)
         end
 
-        def attach_imported_circt_module!(component_class, mod, module_text: nil)
+        def attach_imported_circt_module!(component_class, mod, source_digest: nil)
           return unless component_class && mod
 
           component_class.instance_variable_set(:@_imported_circt_module, mod)
-          component_class.instance_variable_set(:@_imported_circt_module_text, module_text&.strip)
+          component_class.instance_variable_set(:@_imported_circt_digest, source_digest)
           component_class.instance_variable_set(:@_raised_from_imported_circt, true)
         end
 
@@ -1976,16 +1971,6 @@ module RHDL
 
         def numbered_parameter_identifier?(value)
           value.to_s.match?(/\A_[1-9]\d*\z/)
-        end
-
-        def module_texts_by_name(mlir_text)
-          package = RHDL::Codegen::CIRCT::ImportCleanup.split_top_level_package(mlir_text)
-          return {} unless package
-
-          package.fetch(:entries).each_with_object({}) do |entry, acc|
-            name = RHDL::Codegen::CIRCT::ImportCleanup.module_name_for_entry(entry)
-            acc[name] = entry.strip if name
-          end
         end
       end
     end
