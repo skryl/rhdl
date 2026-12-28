@@ -35,7 +35,7 @@ jobs:
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Verify the CIRCT host API without a native simulator
         run: |
-          bundle exec rspec spec/rhdl/codegen/circt/{verified_module,origins}_spec.rb \
+          bundle exec rspec spec/rhdl/gemspec_spec.rb spec/rhdl/codegen/circt/{verified_module,origins,arc_probes}_spec.rb \
             spec/rhdl/cli/tasks/deps_task_spec.rb
 
       - name: Verify web plan and metadata separation

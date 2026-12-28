@@ -22,6 +22,14 @@ RSpec.describe 'RHDL gem' do
     expect(fiddle.requirement).to be_satisfied_by(Gem::Version.new('1.1.1'))
   end
 
+  it 'packages the typed host, built-in adapters and independent frontend and backend examples' do
+    host = RHDL::Codegen::CIRCT::Host
+    sources = host::SOURCES.map { |path| path.delete_prefix("#{root}/") }
+    expect(gemspec.files).to include(*sources, 'lib/rhdl/sim/native/port_abi.h',
+                                     'lib/rhdl/sim/native/ir/common/runtime_plan.rs',
+                                     'examples/frontends/adder.mjs', 'examples/backends/truth_table.rb')
+  end
+
   it 'ships a lockfile beside each native crate and no orphaned locks' do
     manifests = gemspec.files.grep(%r{/Cargo\.toml\z})
     expect(manifests).to include('examples/mos6502/utilities/simulators/isa_simulator_native/Cargo.toml')
