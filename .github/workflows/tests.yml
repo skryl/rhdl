@@ -65,7 +65,8 @@ jobs:
       - name: Test model identity and SPARC64 import isolation
         run: |
           bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
-            --example 'compiled models' --example 'does not pre-reject compiler-backed' --example 'importer-managed'
+            --example 'compiled models' --example 'does not pre-reject compiler-backed' \
+            --example 'importer-managed' --example 'loads independent import roots'
       - name: Run directed interpreter board checks
         run: |
           bundle exec rspec spec/examples/8bit/hdl/cpu/circt_program_spec.rb \
@@ -180,7 +181,7 @@ jobs:
       - name: Verify checked-in simulators against fresh designs and the production bundle
         run: bundle exec rake hygiene:check web:check
 
-      - name: Exercise simulation workers, Game Boy controls and panel rendering in Chromium
+      - name: Exercise packaged programs, simulation workers, Game Boy controls and panel rendering in Chromium
         working-directory: web
         env:
           RHDL_REQUIRE_CHROMIUM: "1"
@@ -188,6 +189,9 @@ jobs:
         run: |
           bunx playwright install --with-deps chromium --only-shell
           bun test \
+            test/integration/cpu8bit_default_bin_autoload.test.ts \
+            test/integration/mos6502_compiler_backend.test.ts \
+            test/integration/riscv_runner_load_flow.test.ts \
             test/integration/simulation_worker.test.ts \
             test/integration/gameboy_runner.test.ts \
             test/integration/renderer_visibility.test.ts \

@@ -514,7 +514,7 @@ bundle exec rake hygiene:check web:check
 bundle exec rake 'pspec[all]'
 ```
 
-CI also exercises the [worker and renderer tests](web_simulator.md#testing-strategy)
+CI also exercises the [startup, worker and renderer tests](web_simulator.md#testing-strategy)
 in Chromium.
 
 ### Hardware and browser checks
@@ -605,10 +605,13 @@ test builds an isolated library for its CPU and checks that the library
 rejects an unrelated design. The UART test requires the command's output
 on its own line and a new shell prompt, so a terminal echo alone cannot pass.
 
-Run the browser scenarios after `web:check`. They use Playwright Chromium.
+For the full browser checks, activate Emscripten and build the Ruby terminal
+before producing the site. Playwright serves only the production files and
+requires all [browser prerequisites](web_simulator.md#run-tests).
 
 ```bash
-(cd web && bunx playwright install chromium && bun run test:integration)
+bundle exec rake web:mruby web:check
+(cd web && bunx playwright install chromium && bun run test:full)
 ```
 
 The 8-bit CPU suite always checks the compiled store instruction. It

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledPlan } from '../../../desktop/scripts/bundled_simulators';
+import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledDefaults, hasBundledPlan } from '../../../desktop/scripts/bundled_simulators';
 import { packCheckpoints } from '../../../app/components/gameboy/lib/checkpoints';
 
 test('desktop uses the main bundle referenced by index even when an older hash remains', t => {
@@ -42,6 +42,40 @@ test('desktop prebuild requires every stamped binary and both simulation and ren
   writeFileSync(join(pkg, 'riscv_verilator.wasm'), 'stale');
   assert.equal(hasBundledSimulators(pkg, outputs), false);
 });
+test('desktop requires startup software and detects missing or stale copies of optional files', t => {
+  const web = mkdtempSync(join(tmpdir(), 'rhdl-startup-'));
+  const dist = join(web, 'dist');
+  mkdirSync(dist);
+  t.after(() => rmSync(web, { recursive: true, force: true }));
+  const apple = { id: 'apple2', romPath: './boot', defaultBin: { path: './program' } };
+  const riscv = {
+    id: 'riscv', defaultBin: { path: './kernel' }, defaultDisk: { path: './disk' },
+    defaultSrcmap: { path: './srcmap' }, defaultAssets: [{ path: './initramfs' }]
+  };
+  assert.equal(hasBundledDefaults(web, dist, apple), false);
+  assert.ok(hasBundledDefaults(web, dist, riscv));
+
+  for (const dir of [web, dist]) {
+    for (const name of ['boot', 'program', 'kernel', 'disk', 'srcmap', 'initramfs']) {
+      writeFileSync(join(dir, name), 'current');
+    }
+  }
+  for (const preset of [apple, riscv]) {
+    const names = preset === apple ? ['boot', 'program'] : ['kernel', 'disk', 'srcmap', 'initramfs'];
+    for (const name of names) {
+      assert.ok(hasBundledDefaults(web, dist, preset));
+      const file = join(dist, name);
+      unlinkSync(file);
+      assert.equal(hasBundledDefaults(web, dist, preset), false, name);
+      writeFileSync(file, 'changed');
+      assert.equal(hasBundledDefaults(web, dist, preset), false, name);
+      writeFileSync(file, 'current');
+    }
+  }
+  unlinkSync(join(web, 'kernel'));
+  assert.equal(hasBundledDefaults(web, dist, riscv), false);
+});
+
 test('desktop checks the exact plan and bindings for each preset sharing a model', t => {
   const dist = mkdtempSync(join(tmpdir(), 'rhdl-plans-'));
   t.after(() => rmSync(dist, { recursive: true, force: true }));

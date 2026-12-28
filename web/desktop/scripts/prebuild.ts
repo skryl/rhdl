@@ -5,7 +5,7 @@
  * so that Electrobun's build.copy can package them into the
  * views://simulator/ namespace.
  *
- * Expects `bun run build` to have been run in web/ first (the Bun
+ * Expects `bun run build:prod` to have been run in web/ first (the Bun
  * bundler produces dist/index.html + dist/main.*.js + dist/assets/).
  *
  * Run automatically by Electrobun via the `scripts.preBuild` config hook.
@@ -16,7 +16,7 @@ import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { GENERATED_RUNNER_PRESETS } from "../../app/components/runner/config/generated_presets";
-import { hasBundledEntry, hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints } from "./bundled_simulators";
+import { hasBundledEntry, hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints, hasBundledDefaults } from "./bundled_simulators";
 
 const desktopDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const webDir = resolve(desktopDir, "..");
@@ -47,6 +47,10 @@ const requiredDistPaths = [
 const hasRequiredDist = (): boolean => {
   if (!requiredDistPaths.every(path => existsSync(resolve(distDir, path)))) return false;
   for (const preset of Object.values(GENERATED_RUNNER_PRESETS)) {
+    if (!hasBundledDefaults(webDir, distDir, preset)) {
+      console.warn(`[prebuild] Missing or stale startup files for ${preset.id}`);
+      return false;
+    }
     if (!hasBundledPlan(distDir, preset, inputs, outputs)) {
       console.warn(`[prebuild] Missing or stale hardware model for ${preset.id}`);
       return false;
@@ -60,15 +64,15 @@ const hasRequiredDist = (): boolean => {
 };
 
 if (!existsSync(distDir) || !hasRequiredDist()) {
-  console.warn("[prebuild] web/dist/ is missing, incomplete or stale. Running `bun run build` in web/ ...");
+  console.warn("[prebuild] web/dist/ is missing, incomplete or stale. Running `bun run build:prod` in web/ ...");
   const bunBinary = process.argv[0] || "bun";
-  const buildResult = spawnSync(bunBinary, ["run", "build"], {
+  const buildResult = spawnSync(bunBinary, ["run", "build:prod"], {
     cwd: webDir,
     stdio: "inherit",
   });
 
   if (buildResult.status !== 0 || !existsSync(distDir) || !hasRequiredDist()) {
-    console.error("[prebuild] ERROR: Incomplete or stale web/dist/ after `bun run build`.");
+    console.error("[prebuild] ERROR: Incomplete or stale web/dist/ after `bun run build:prod`.");
     console.error("[prebuild] Verify the source assets with `bundle exec rake web:check`.");
     process.exit(1);
   }

@@ -27,8 +27,34 @@ export function hasBundledSimulators(pkg: string, outputs: Record<string, string
   }
   return binaries.every(([name, expected]) => {
     const file = resolve(pkg, name);
-    return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === expected;
+    return nonEmptyFile(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === expected;
   });
+}
+
+interface StartupFiles {
+  id: string;
+  romPath?: string;
+  defaultBin?: { path: string };
+  defaultDisk?: { path: string };
+  defaultSrcmap?: { path: string };
+  defaultAssets?: readonly { path: string }[];
+}
+
+export function hasBundledDefaults(web: string, dist: string, preset: StartupFiles): boolean {
+  // web:generate permits a checkout without optional RISC-V software.
+  // If present, the packaged copy must still match the generated file.
+  function matches(path: string, optional = false) {
+    const source = resolve(web, path);
+    const bundled = resolve(dist, path);
+    if (optional && !existsSync(source)) return !existsSync(bundled);
+    return nonEmptyFile(source) && nonEmptyFile(bundled) &&
+      readFileSync(source).equals(readFileSync(bundled));
+  }
+
+  if (preset.romPath && !matches(preset.romPath)) return false;
+  if (preset.defaultBin && !matches(preset.defaultBin.path, preset.id === "riscv")) return false;
+  const optional = [preset.defaultDisk, preset.defaultSrcmap, ...(preset.defaultAssets ?? [])];
+  return optional.every(file => !file || matches(file.path, true));
 }
 
 interface Preset {

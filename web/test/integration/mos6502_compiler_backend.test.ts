@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { startBrowserTest } from './browser_test_harness';
+import { startBrowserTest, waitForDefaultBin } from './browser_test_harness';
 
 test('mos6502 runner loads with compiler backend using runner-specific AOT wasm', { timeout: 180000 }, async (t) => {
   const session = await startBrowserTest(t);
@@ -51,13 +51,7 @@ test('mos6502 runner loads with compiler backend using runner-specific AOT wasm'
     const text = document.querySelector('#simStatus')?.textContent || '';
     return text.includes('Cycle 0');
   }, null, { timeout: 120000 });
-  await page.waitForFunction(() => {
-    const log = document.querySelector('#eventLog')?.textContent || '';
-    return (
-      (log.includes('Loaded default bin') && log.includes('./assets/fixtures/mos6502/memory/karateka_mem.rhdlsnap'))
-      || log.includes('Default bin load skipped (404): ./assets/fixtures/mos6502/memory/karateka_mem.rhdlsnap')
-    );
-  }, null, { timeout: 120000 });
+  await waitForDefaultBin(page, './assets/fixtures/mos6502/memory/karateka_mem.rhdlsnap', 0, 120000);
 
   await page.click('#runBtn');
   await page.waitForFunction(() => {

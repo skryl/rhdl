@@ -334,16 +334,19 @@ workers and the schematic layout and drawing workers. It verifies each
 simulator binary and execution plan against the checked-in build stamp
 and every generated preset against its model ID. This includes the
 separate RISC-V Linux descriptor. The Game Boy check also validates
-the firmware, cartridge and backend-specific checkpoint files. If any
-of these checks fail, the prebuild rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
-binary mismatch. The desktop package includes the Ruby terminal.
+the firmware, cartridge and backend-specific checkpoint files. The hook
+compares each preset’s startup files with the generated assets. Optional
+RISC-V software may be absent from both directories. If any check fails,
+the hook runs `bun run build:prod` once and checks the result again.
+Run `bundle exec rake web:check` to diagnose a binary mismatch. The
+desktop package includes the Ruby terminal.
 
 ```bash
 # From repository root
 bundle exec rake desktop:install   # Install Electrobun dependencies
 (cd web/desktop && bun run typecheck)
 bundle exec rake web:mruby        # Build the local Ruby terminal assets
-bundle exec rake web:bundle       # Ensure web/dist is fresh (or run `bun run build` in web/)
+bundle exec rake web:bundle       # Refresh web/dist (or run `bun run build:prod` in web/)
 bundle exec rake desktop:dev      # Build and launch desktop app in dev mode
 bundle exec rake desktop:build    # Build dev package output
 bundle exec rake desktop:release  # Build stable package output
@@ -737,11 +740,16 @@ silently falls back, runs a different machine or clocks hardware on the
 page. It also blocks replies during pause, reset and runner replacement,
 injects a worker failure, and checks a downloaded VCD at a breakpoint.
 
-After building, run the same worker and renderer checks used in CI.
+After building, run the same startup, worker and renderer checks used in CI.
+The CPU, MOS 6502 and RISC-V tests require a successful load at the expected
+address. A missing program fails the production tests.
 
 ```bash
 cd web
-RHDL_REQUIRE_CHROMIUM=1 bun test \
+RHDL_REQUIRE_CHROMIUM=1 RHDL_TEST_DIST_ONLY=1 bun test \
+  test/integration/cpu8bit_default_bin_autoload.test.ts \
+  test/integration/mos6502_compiler_backend.test.ts \
+  test/integration/riscv_runner_load_flow.test.ts \
   test/integration/simulation_worker.test.ts \
   test/integration/gameboy_runner.test.ts \
   test/integration/renderer_visibility.test.ts \

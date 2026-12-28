@@ -89,6 +89,27 @@ export async function waitForApple2Startup(page: Page): Promise<void> {
   }, null, { timeout: 120000 });
 }
 
+// The Apple II may have already logged a successful load. Match this
+// runner's address and file together before exercising its software.
+export async function waitForDefaultBin(page: Page, asset: string, offset: number, timeout = 30000) {
+  const result = await page.waitForFunction(({ loaded, missing }) => {
+    const log = document.querySelector('#eventLog')?.textContent || '';
+    if (log.includes(loaded)) return 'loaded';
+    if (log.includes(missing)) return 'missing';
+    return null;
+  }, {
+    loaded: `Loaded default bin (main) @ 0x${offset.toString(16)}: ${asset}`,
+    missing: `Default bin load skipped (404): ${asset}`
+  }, { timeout, polling: 100 });
+
+  const loaded = await result.jsonValue() === 'loaded';
+  await result.dispose();
+  if (!loaded && process.env.RHDL_TEST_DIST_ONLY === '1') {
+    throw new Error(`Production bundle is missing the default program ${asset}`);
+  }
+  return loaded;
+}
+
 export function serverBaseUrl(server: Server): string {
   const addr = server.address();
   if (!addr || typeof addr === 'string') {
