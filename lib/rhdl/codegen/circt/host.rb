@@ -14,9 +14,12 @@ module RHDL
         SOURCE = File.expand_path('host.cpp', __dir__)
         SOURCES = [SOURCE, *%w[divider.h rewrite.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
         DIALECTS = %w[HW Comb Seq SV LLHD Moore Synth Debug Verif].freeze
-        LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + %w[MLIRCAPIIR MLIRCAPIControlFlow]).freeze
+        MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
+        LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + ['MLIRCAPIIR'] +
+                     MLIR_DIALECTS.map { |d| "MLIRCAPI#{d}" }).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
-                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
+                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h] +
+                   MLIR_DIALECTS.map { |d| "mlir-c/Dialect/#{d}.h" }).freeze
 
         module_function
 
