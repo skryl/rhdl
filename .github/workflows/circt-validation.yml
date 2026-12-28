@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  shape:
+  metrics:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,31 +22,36 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect the exact scalar boundary for the Game Boy
+      - name: Inspect compiler decisions for the handwritten board
         run: |
-          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen -rrhdl/sim/session -rrhdl/sim/native/ir/plan_encoder -rrhdl/codegen/circt/typed_view <<'RB'
-          require_relative 'examples/gameboy/utilities/runners/ir_runner'
-          gb = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: nil, top: nil)
-          source = gb.to_circt_design
-          [source, RHDL::Codegen::CIRCT::Design.from_mlir(RHDL::Sim::Backends::Rust.optimize(source.runtime_mlir),top: source.top_name)].each do |design|
-            mod = RHDL::Codegen::CIRCT::TypedView.lower(design)
-            puts "DESIGN #{mod.name} nets=#{mod.nets.size} regs=#{mod.regs.size} memories=#{mod.memories.size}"
-            %i[ports nets regs memories].each do |kind|
-              w = mod.public_send(kind).select { |item| item.width > 64 }
-              p [kind, w.map { |x| [x.name,x.width] }.take(90)]
+          set -euo pipefail
+          git grep -n -E 'word_schedule\(|supports_word_ops\(' -- '*.rs'
+          sed -i '/let direct_clock = ir.direct_clock_tree("clk",/a\        eprintln!("CLOCK domains={} direct={} maxwidth={:?} assigns={} exprs={}",clock_indices.len(),ir.direct_clock_tree("clk_sys",\&name_to_idx,\&clock_indices).len(), widths.iter().max(), ir.assigns.len(),ir.exprs.len());' lib/rhdl/sim/native/ir/{ir_jit,ir_interpreter}/src/core.rs
+          sed -i '/let temps = vec!\[0u128; max_temps/a\        eprintln!("CODE flat={} comb={} seq={} temps={}",use_flat_ops,all_comb_ops.len(),all_seq_ops.len(),max_temps);' lib/rhdl/sim/native/ir/ir_interpreter/src/core.rs
+          sed -i '/let word_program = compiler.compile/a\        eprintln!("CODE cranelift={}",word_program.is_some());' lib/rhdl/sim/native/ir/ir_jit/src/core.rs
+          sed -i '/let target = names.get(\&a.target)?;/a\            if budget<10 {eprintln!("Budget exhausted {}",a.target);}' lib/rhdl/sim/native/ir/common/runtime_model.rs
+          sed -i '/if !analysis.suitable(\&a.expr, false, \&mut seen, \&mut budget, \&mut reads) {/a\                eprintln!("COMB skipped target={} budget={}",a.target,budget);' lib/rhdl/sim/native/ir/common/runtime_model.rs
+          sed -i '/if width > 64 \&\& !truncate {/a\            eprintln!("WIDE {}",width);' lib/rhdl/sim/native/ir/common/runtime_model.rs
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+          cat > "$RUNNER_TEMP/measure.rb" <<'RB'
+          require_relative File.expand_path('examples/gameboy/utilities/runners/headless_runner')
+          %i[interpret jit].each do |engine|
+            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            runner = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: engine)
+            runner.load_rom(File.binread("examples/gameboy/software/roms/pop.gb"))
+            runner.reset
+            puts "#{engine} setup #{Process.clock_gettime(Process::CLOCK_MONOTONIC)-start} seconds"
+            [4096, 16384].each do |n|
+              start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              runner.run_steps(n)
+              elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC)-start
+              puts "#{engine} #{n} cycles #{elapsed}s / projected #{elapsed * (104 * 154 * 456) / n}s to 100 frames, actual PC=#{runner.cpu_state[:pc]}"
             end
-            enc = RHDL::Sim::Native::IR.const_get(:PlanEncoder).new
-            enc.encode(mod)
-            records = enc.instance_variable_get(:@records)
-            puts "WIDE ASSIGNS"
-            mod.assigns.select { |a| a.expr.width > 64 || a.target.to_s.match?(/gg_code|zero_129/) }.each { |a| p [a.target, a.expr.class.to_s, a.expr.width, enc.instance_variable_get(:@ids)[a.expr]] }
-            labels = %w[signal literal unary binary mux slice concat resize read]
-            p records.select { |_,w,_,_| w > 64 }.map { |tag,w,ex,parts| [labels[tag],w] }.tally
-            p records.select { |tag,_,_,_| tag == 2 || tag == 3 }.map { |_,_,ex,_| ex }.tally
-            records.each_with_index.select { |(tag,w,ex,ps),i| w > 64 || ps.any? { |idx| records[idx][1] > 64 } }.take(90).each { |(tag,w,ex,ps),i| puts "#{i}: #{labels[tag]} #{w} #{ex} #{ps.take(16)}" }
-            p mod.processes.map { |pr| pr.clock }.uniq
+            runner.close
           end
           RB
+          bundle exec ruby -Ilib -rrhdl "$RUNNER_TEMP/measure.rb"
   check:
     runs-on: ubuntu-24.04
     steps:
@@ -63,3 +68,77 @@ jobs:
       - name: Check expression sharing and ordered stores
         run: |
           cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml -- --nocapture
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: gameboy
+            submodule: examples/gameboy/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/gameboy/gameboy_spec.rb --example "over 100 frames"
+    env:
+      INCLUDE_SLOW_TESTS: "1"
+      RHDL_IMPORT_PARITY_PROGRESS: "1"
+      RSPEC_QUIET_OUTPUT: "0"
+      OBJCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.board == 'library'
+      - name: Check out the selected hardware reference tree
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator iverilog graphviz
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        if: matrix.board == 'gates' || matrix.board == 'library'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Check the selected design
+        run: ${{ matrix.run }}

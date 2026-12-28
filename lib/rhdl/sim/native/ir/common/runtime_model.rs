@@ -845,6 +845,11 @@ impl ExprDef {
     }
 }
 
+pub struct WordSchedule {
+    pub barriers: Vec<bool>,
+    pub wide_constants: Vec<(usize, RuntimeValue)>,
+}
+
 impl ModuleIR {
     // Scalar bytecode and Cranelift can reuse a shared expression until
     // a store changes a previously read signal. Budget the DAG as emitted.
@@ -854,14 +859,23 @@ impl ModuleIR {
         widths: &[usize],
         memories: &HashMap<String, usize>,
         mut budget: usize,
-    ) -> Option<Vec<bool>> {
-        if widths.iter().any(|w| *w > 64)
+    ) -> Option<WordSchedule> {
+        if self.ports.iter().any(|p| p.width > 64)
+            || self.regs.iter().any(|r| r.width > 64)
             || self.memories.iter().any(|m| m.width > 64 || m.depth == 0)
         {
             return None;
         }
+        // Preserve tied-off internal probes at their declared width. Only
+        // singly driven literals outside the scalar data path qualify.
+        let mut wide_nets: HashSet<_> = self.nets.iter()
+            .filter(|n| n.width > 64)
+            .map(|n| n.name.as_str())
+            .collect();
+        let mut wide_constants = Vec::new();
         let analysis = WordAnalysis {
             exprs: &self.exprs,
+            widths,
             name_to_idx: names,
             mem_name_to_idx: memories,
         };
@@ -870,6 +884,21 @@ impl ModuleIR {
         let mut barriers = Vec::new();
         for a in &self.assigns {
             let target = names.get(&a.target)?;
+            if widths[*target] > 64 {
+                if !wide_nets.remove(a.target.as_str()) {
+                    return None;
+                }
+                let literal = match &a.expr {
+                    ExprDef::ExprRef { id, .. } => self.exprs.get(*id)?,
+                    other => other,
+                };
+                let ExprDef::Literal { parsed: Some(value), .. } = literal else {
+                    return None;
+                };
+                wide_constants.push((*target, value.resize(a.expr.width()).resize(widths[*target])));
+                barriers.push(false);
+                continue;
+            }
             if !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads) {
                 return None;
             }
@@ -881,20 +910,25 @@ impl ModuleIR {
             }
         }
 
+        if !wide_nets.is_empty() {
+            return None;
+        }
+
         // Sampling writes only to a separate next-state buffer.
         seen.clear();
         for a in self.processes.iter().flat_map(|p| &p.statements) {
-            if !names.contains_key(&a.target)
+            if widths[*names.get(&a.target)?] > 64
                 || !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads)
             {
                 return None;
             }
         }
-        Some(barriers)
+        Some(WordSchedule { barriers, wide_constants })
     }
 }
 
 struct WordAnalysis<'a> {
+    widths: &'a [usize],
     exprs: &'a [ExprDef],
     name_to_idx: &'a HashMap<String, usize>,
     mem_name_to_idx: &'a HashMap<String, usize>,
@@ -923,7 +957,7 @@ impl WordAnalysis<'_> {
         match expr {
             ExprDef::Signal { name, .. } => self.name_to_idx.get(name).is_some_and(|idx| {
                 reads.insert(*idx);
-                true
+                self.widths[*idx] <= 64
             }),
             ExprDef::Literal { .. } => true,
             ExprDef::SignalIndex { .. } => false,

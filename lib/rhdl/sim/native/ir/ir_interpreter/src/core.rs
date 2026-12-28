@@ -157,6 +157,7 @@ pub struct CoreSimulator {
     pub output_names: Vec<String>,
     /// All combinational ops
     pub all_comb_ops: Vec<FlatOp>,
+    wide_constants: Vec<(usize, SignalValue, Vec<u64>)>,
     /// All sequential ops
     pub all_seq_ops: Vec<FlatOp>,
     /// Runtime combinational assignments used for wide modules
@@ -287,12 +288,15 @@ impl CoreSimulator {
         let mut all_comb_ops: Vec<FlatOp> = Vec::new();
         for (index, assign) in ir.assigns.iter().enumerate() {
             let Some(&target) = name_to_idx.get(&assign.target) else { continue; };
-            if let Some(invalidate) = &schedule {
+            if let Some(schedule) = &schedule {
+                if widths[target] > 64 {
+                    continue;
+                }
                 max_temps = max_temps.max(Self::compile_to_flat_ops(
                     &assign.expr, target, None, &name_to_idx, &mem_name_to_idx,
                     &widths, &ir.exprs, &mut all_comb_ops, &mut locals,
                 ));
-                if invalidate[index] {
+                if schedule.barriers[index] {
                     locals.invalidate();
                 }
             } else {
@@ -392,6 +396,9 @@ impl CoreSimulator {
                 wide_signal_words[*idx] = value.high_words(widths[*idx]);
             }
         }
+        let wide_constants = schedule.into_iter().flat_map(|s| s.wide_constants)
+            .map(|(i, value)| (i, value.low_u128(), value.high_words(widths[i])))
+            .collect();
         Ok(Self {
             signals,
             temps,
@@ -400,6 +407,7 @@ impl CoreSimulator {
             input_names,
             output_names,
             all_comb_ops,
+            wide_constants,
             all_seq_ops,
             runtime_comb_assigns,
             seq_exprs,
@@ -1142,6 +1150,10 @@ impl CoreSimulator {
             return;
         }
 
+        for (i, low, high) in &self.wide_constants {
+            self.signals[*i] = *low;
+            self.wide_signal_words[*i].clone_from(high);
+        }
         let signals = &mut self.signals;
         let temps = &mut self.temps;
         let memories = &self.memory_arrays;
@@ -1336,6 +1348,10 @@ impl CoreSimulator {
 }
 
 #[cfg(test)]
+#[path = "../../common/word_tests.rs"]
+mod word_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1399,44 +1415,8 @@ mod tests {
 
     #[test]
     fn literal_tie_offs_retain_all_probe_bits_on_the_word_path() {
-        let mut module = json!({
-            "name":"tie_off",
-            "ports":[{"name":"clk","direction":"in","width":1},
-                     {"name":"d","direction":"in","width":8},
-                     {"name":"y","direction":"out","width":8}],
-            "nets":[{"name":"tie","width":129}],
-            "assigns":[
-                {"target":"tie","expr":{"kind":"expr_ref","id":0,"width":129}},
-                {"target":"y","expr":{"kind":"signal","name":"d","width":8}}
-            ],
-            "exprs":[{"kind":"literal","value":"340282366920938463481821351505477763075","width":129}]
-        });
-        let payload = |unit: &serde_json::Value| {
-            json!({"circt_json_version":1,"modules":[unit]}).to_string()
-        };
-        let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
-        assert!(sim.use_flat_ops);
-        for input in [0, 255, 17] {
-            sim.poke("d", input).unwrap();
-            sim.poke_word_by_name("tie", 2, 0).unwrap();
-            sim.evaluate();
-            assert_eq!(sim.peek("y").unwrap(), input);
-            for (word, expected) in [3, 1, 1].into_iter().enumerate() {
-                assert_eq!(sim.peek_word_by_name("tie", word).unwrap(), expected);
-            }
-        }
-
-        // Reading the high bit requires a real multiword evaluation.
-        module["assigns"][1]["expr"] = json!({
-            "kind":"slice","width":1,"low":128,"high":128,
-            "base":{"kind":"signal","name":"tie","width":129}
-        });
-        let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
-        assert!(!(sim.use_flat_ops));
-        sim.evaluate();
-        assert_eq!(sim.peek("y").unwrap(), 1);
+        word_tests::check_wide_probes(|sim| sim.use_flat_ops);
     }
-
     fn counter_noncompact_payload() -> String {
         json!({
             "circt_json_version": 1,

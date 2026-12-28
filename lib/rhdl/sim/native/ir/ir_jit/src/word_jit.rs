@@ -387,6 +387,9 @@ impl<'a> JitCompiler<'a> {
         self.memo.borrow_mut().clear();
         for (assign, invalidate) in assigns.iter().zip(barriers) {
             let target_idx = self.name_to_idx[&assign.target];
+            if self.widths[target_idx] > 64 {
+                continue;
+            }
             let value = self.compile_expr(&mut builder, &assign.expr, signals_ptr, &mem_ptrs);
             let value = builder
                 .ins()
@@ -495,6 +498,7 @@ pub(super) struct WordProgram {
     sample_fn: TickFn,
     pub next: Vec<u64>,
     pub memories: Vec<Vec<u64>>,
+    pub wide_constants: Vec<(usize, RuntimeValue)>,
     pointers: Vec<*const u64>,
 }
 
@@ -534,13 +538,13 @@ impl JitCompiler<'_> {
     ) -> Result<Option<WordProgram>, String> {
         // Cranelift functions are monolithic. Avoid submitting very large
         // imported designs or multiword state to the scalar code generator.
-        let Some(barriers) = ir.word_schedule(
+        let Some(schedule) = ir.word_schedule(
             &self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536,
         ) else {
             return Ok(None);
         };
 
-        let evaluate_fn = self.compile_evaluate(&ir.assigns, &barriers, initial.len())?;
+        let evaluate_fn = self.compile_evaluate(&ir.assigns, &schedule.barriers, initial.len())?;
         let sample_fn = self.compile_seq_sample(sequential, initial.len())?;
         let memories: Vec<Vec<u64>> = initial
             .iter()
@@ -553,6 +557,7 @@ impl JitCompiler<'_> {
             sample_fn,
             next: vec![0; sequential.len()],
             memories,
+            wide_constants: schedule.wide_constants,
             pointers,
         }))
     }
