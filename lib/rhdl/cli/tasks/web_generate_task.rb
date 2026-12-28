@@ -665,7 +665,7 @@ module RHDL
           write_component_source_files(runner: runner, bundle: source_bundle)
 
           schematic_bundle = RHDL::Codegen::Schematic.bundle(
-            top_class: top_class, sim_ir: flat_ir, hierarchy: hier_ir_hash, runner: runner[:id]
+            top_class: top_class, design: design, sim_ir: flat_ir, hierarchy: hier_ir_hash, runner: runner[:id]
           )
           File.write(runner[:schematic_output], JSON.pretty_generate(schematic_bundle, { max_nesting: false }))
           puts "Wrote #{runner[:schematic_output]} (#{Array(schematic_bundle[:components]).length} component scopes)"

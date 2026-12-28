@@ -90,13 +90,12 @@ RSpec.describe 'Verified CIRCT netlist lowering' do
         hw.output %v : i8
       }
     MLIR
-    sim = RHDL::Sim.gate_level(design, lanes: 1)
+    ir = RHDL::Codegen::Netlist::Lower.from_components(design)
+    sim = RHDL::Sim::Native::Netlist::RubySimulator.new(ir, lanes: 1)
     sim.poke('dut.u__y', [5])
     sim.poke('dut.d', [3])
     sim.evaluate
     expect(value(sim, :result)).to eq(6)
-  ensure
-    sim&.close
   end
 
   it 'uses actual operations even for subclasses of a built-in gate' do
