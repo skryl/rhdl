@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { GENERATED_RUNNER_PRESETS } from '../../app/components/runner/config/generated_presets';
 import { startBrowserTest } from './browser_test_harness';
 
 const EXPECTED_RUNNERS = ['cpu', 'mos6502', 'apple2', 'gameboy', 'riscv', 'riscv_linux'];
@@ -20,13 +21,7 @@ type RunnerPreset = {
   traceEnabledOnLoad?: boolean;
 };
 
-type RunnerSummary = {
-  preferredBackend: string | null;
-  dumpLength: number | null;
-  traceEnabledOnLoad: boolean;
-};
-
-type RunnerSummaryMap = Record<string, RunnerSummary>;
+const presets: Record<string, RunnerPreset> = GENERATED_RUNNER_PRESETS;
 
 test('runner presets select Verilator for Game Boy and compiler for the other systems', { timeout: 120000 }, async (t) => {
   const session = await startBrowserTest(t);
@@ -64,34 +59,15 @@ test('runner presets select Verilator for Game Boy and compiler for the other sy
     return expected.every((id) => available.has(id));
   }, EXPECTED_RUNNERS, { timeout: 120000 });
 
-  const defaults = await page.evaluate(async (): Promise<RunnerSummaryMap> => {
-    // @ts-expect-error browser-context dynamic import; not resolvable by Node TS
-    const module = await import('./app/components/runner/config/generated_presets') as {
-      GENERATED_RUNNER_PRESETS?: Record<string, RunnerPreset>;
-    };
-    const presets = module.GENERATED_RUNNER_PRESETS || {};
-    const summary: RunnerSummaryMap = {};
-    for (const [id, preset] of Object.entries(presets)) {
-      const traceEnabledOnLoad = Object.prototype.hasOwnProperty.call(preset || {}, 'traceEnabledOnLoad')
-        ? preset?.traceEnabledOnLoad === true
-        : (preset?.defaults?.traceEnabled === true);
-      summary[id] = {
-        preferredBackend: preset?.preferredBackend ?? null,
-        dumpLength: preset?.io?.memory?.dumpLength ?? null,
-        traceEnabledOnLoad
-      };
-    }
-    return summary;
-  });
-
+  // The browser only receives the bundled app. Read the generated config in Bun.
   for (const runnerId of EXPECTED_RUNNERS) {
-    assert.equal(defaults[runnerId]?.preferredBackend, runnerId === 'gameboy' ? 'verilator' : 'compiler', `${runnerId} preferred backend`);
-    assert.equal(defaults[runnerId]?.dumpLength, DEFAULT_MEMORY_LENGTH, `${runnerId} memory dump length`);
-    assert.equal(
-      defaults[runnerId]?.traceEnabledOnLoad,
-      DEFAULT_TRACE_ENABLED_ON_LOAD,
-      `${runnerId} trace enabled on load`
-    );
+    const preset = presets[runnerId];
+    const traceEnabled = Object.prototype.hasOwnProperty.call(preset || {}, 'traceEnabledOnLoad')
+      ? preset?.traceEnabledOnLoad === true
+      : preset?.defaults?.traceEnabled === true;
+    assert.equal(preset?.preferredBackend, runnerId === 'gameboy' ? 'verilator' : 'compiler', `${runnerId} preferred backend`);
+    assert.equal(preset?.io?.memory?.dumpLength, DEFAULT_MEMORY_LENGTH, `${runnerId} memory dump length`);
+    assert.equal(traceEnabled, DEFAULT_TRACE_ENABLED_ON_LOAD, `${runnerId} trace enabled on load`);
   }
 
   assert.deepEqual(pageErrors, [], `Unhandled page errors: ${pageErrors.join(' | ')}`);

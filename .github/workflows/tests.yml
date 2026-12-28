@@ -176,6 +176,7 @@ jobs:
         working-directory: web
         env:
           RHDL_REQUIRE_CHROMIUM: "1"
+          RHDL_TEST_DIST_ONLY: "1"
         run: |
           bunx playwright install --with-deps chromium --only-shell
           bun test \

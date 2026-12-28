@@ -33,7 +33,7 @@ function withExtensionFallback(absPath: string): string[] {
   return [absPath, `${absPath}.js`, `${absPath}.mjs`, `${absPath}.ts`];
 }
 
-export async function createStaticServer(rootDir: string): Promise<Server> {
+export async function createStaticServer(rootDir: string, { distOnly = false } = {}): Promise<Server> {
   const distDir = path.resolve(rootDir, 'dist');
 
   const server = createServer(async (req, res) => {
@@ -46,11 +46,12 @@ export async function createStaticServer(rootDir: string): Promise<Server> {
       const requestedPath = urlPath === '/' ? '/index.html' : urlPath;
       const distPath = path.resolve(distDir, `.${requestedPath}`);
       const rootPath = path.resolve(rootDir, `.${requestedPath}`);
-      const candidates = [distPath, rootPath]
-        .flatMap((candidate) => withExtensionFallback(candidate));
+      // Production checks must request real bundle files, without resolving
+      // missing assets or extensionless module paths from the checkout.
+      const candidates = distOnly ? [distPath] : [distPath, rootPath].flatMap(withExtensionFallback);
 
       for (const absPath of candidates) {
-        if (!isPathInside(rootDir, absPath)) {
+        if (!isPathInside(distOnly ? distDir : rootDir, absPath)) {
           continue;
         }
         try {
@@ -118,17 +119,19 @@ type BrowserTestOptions = {
   args?: string[];
 };
 
-// A missing optional dependency should show up as a skip. If the browser
-// is installed, errors starting it or serving the application fail the test.
+// Optional source assets can be absent in a developer checkout.
+// Missing packaged assets always fail an explicit production check.
 export async function startBrowserTest(t: TestContext, { assets, args }: BrowserTestOptions = {}) {
   const webRoot = resolveWebRoot(import.meta.url);
+  const distOnly = process.env.RHDL_TEST_DIST_ONLY === '1';
+  const assetRoot = distOnly ? path.join(webRoot, 'dist') : webRoot;
   if (assets) {
     const { files, task } = optionalAssets[assets];
     for (const file of files) {
       try {
-        await access(path.join(webRoot, 'assets', file));
+        await access(path.join(assetRoot, 'assets', file));
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        if (distOnly || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         t.skip(`Missing ${file}. Run bundle exec rake ${task} before bundling.`);
         return;
       }
@@ -153,7 +156,7 @@ export async function startBrowserTest(t: TestContext, { assets, args }: Browser
   }
 
   t.after(() => browser.close());
-  const server = await createStaticServer(webRoot);
+  const server = await createStaticServer(webRoot, { distOnly });
   t.after(() => { server.close(); });
   return { browser, baseUrl: serverBaseUrl(server), webRoot };
 }
