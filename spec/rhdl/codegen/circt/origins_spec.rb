@@ -35,6 +35,27 @@ RSpec.describe 'CIRCT source origins' do
     expect(circt::Design.from_mlir(unit.bytecode).debug_map.resolve('second__y')).to eq(index.resolve('first__y'))
   end
 
+  it 'carries source files and verified hints with direct MLIR and bytecode' do
+    Dir.mktmpdir do |root|
+      source = File.join(root, 'logic.sv')
+      File.write(source, 'assign selected_word = en ? a : b;')
+      compiler = circt::Compiler.new
+      design = compiler.compile(pair.gsub('logic.sv', source), frontend: :mlir, top: 'Select',
+                                files: [source], provenance: { emitter: 'custom' })
+      expect(design.provenance).to eq('emitter' => 'custom')
+      map = design.debug_map.to_h.merge('hints' => [{ 'operation' => 'Select/0', 'name' => 'selected_word' }])
+      expect(map.fetch('files').fetch(source)).to eq(Digest::SHA256.file(source).hexdigest)
+      regenerate = lambda do
+        copy = compiler.compile(design.bytecode, frontend: :mlir, top: 'Select', files: [source], hints: map)
+        expect(copy.fingerprint).to eq(design.fingerprint)
+        circt::Raise.to_sources(copy, strict: true).sources.fetch('Select')
+      end
+      expect(regenerate.call).to include('selected_word')
+      File.write(source, 'assign other_word = en ? b : a;')
+      expect(regenerate.call).not_to include('selected_word')
+    end
+  end
+
   it 'uses names only for exact operation matches and ignores stale, unsafe and conflicting hints' do
     unit = circt::Design.from_mlir(pair, top: 'Select')
     map = JSON.parse(JSON.generate(unit.debug_map.to_h))

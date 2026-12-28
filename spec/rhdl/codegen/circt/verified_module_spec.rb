@@ -71,6 +71,15 @@ RSpec.describe 'Verified CIRCT module boundary' do
     expect(a.mlir).to eq(mlir)
   end
 
+  it 'rejects a plugin that supplies a cached design with the wrong top' do
+    compiler = circt::Compiler.new
+    cached = circt::Design.from_mlir(register + register.gsub('Reg8', 'Other'), top: 'Reg8')
+    compiler.register(:cached) { |_input, top:| cached }
+    expect(compiler.compile(nil, frontend: :cached, top: :Reg8)).to equal(cached)
+    expect { compiler.compile(nil, frontend: :cached, top: :Other) }
+      .to raise_error(circt::FrontendError, /cached.*Reg8.*Other/)
+  end
+
   it 'projects a selected child from a clone, retaining aliases and the original hierarchy' do
     source = <<~MLIR
       #origin = loc("pins.sv":12:4)
