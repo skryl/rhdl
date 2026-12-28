@@ -1,6 +1,6 @@
 # CIRCT package reorganization
 
-**Status** In Progress, 2026-12-28
+**Status** Completed, 2026-12-28
 
 ## Context
 
@@ -42,7 +42,7 @@ transferring code to the GitHub organization are outside this change.
   without the original checkout. Move board libraries, web UI, desktop shell
   and shared visualization code. Retest standalone package loading, legacy
   runners, browser behavior and packaged simulator provenance.
-- [ ] **5. Integration.** Reproduce clean-checkout path issues, then exercise
+- [x] **5. Integration.** Reproduce clean-checkout path issues, then exercise
   package installs, contracts, CLI, CI and web deployment checks. Document the
   migration and make the checks repeatable for future repository extractions.
 
@@ -84,3 +84,10 @@ checks remain available. No registry or repository migration occurs in CI.
   simulator artifacts passed fresh web verification, the browser passed
   535 unit tests and 21 Chromium scenarios, and the Linux desktop package
   contained the verified production web files.
+- A second detached checkout ran `bundle install --local`, project
+  hygiene, isolated package checks, the live contract test, `web:check`
+  and production bundle verification. Its generated presets and working
+  tree stayed clean. Both updated GitHub Actions workflows passed actionlint.
+- The developer guide's external frontend passed all 16 input vectors
+  on the interpreter, JIT, compiler, Arcilator and Verilator. No new
+  coordinated release or GitHub organization migration is part of this PR.
