@@ -25,20 +25,20 @@ transferring code to the GitHub organization are outside this change.
 
 ## Phased plan and implementation checklist
 
-- [ ] **1. Package contracts.** Reproduce missing entry points, record the
+- [x] **1. Package contracts.** Reproduce missing entry points, record the
   repository map, then build a dependency graph and verify each package in
   isolation. Exit when packaging detects undeclared dependencies, missing
   sources and duplicate file owners.
-- [ ] **2. Host and Ruby.** Reproduce missing focused loads and pure Ruby
+- [x] **2. Host and Ruby.** Reproduce missing focused loads and pure Ruby
   startup. Move the shared host and Ruby libraries into their package roots,
   separate backend registration, add versioned path dependencies and retain
   the compatibility loader. Exit when independent installs can compile,
   simulate and reload models, including an interpreter run without gems or tools.
-- [ ] **3. Engines and SDKs.** Start with missing Cargo and JavaScript entry
+- [x] **3. Engines and SDKs.** Start with missing Cargo and JavaScript entry
   points. Build native libraries, the Rust and JavaScript clients and examples,
   and compare their MLIR output with the pinned compiler. Exit with real SDK
   and engine tests and no placeholder projects.
-- [ ] **4. Boards and applications.** Check that installed examples can load
+- [x] **4. Boards and applications.** Check that installed examples can load
   without the original checkout. Move board libraries, web UI, desktop shell
   and shared visualization code. Retest standalone package loading, legacy
   runners, browser behavior and packaged simulator provenance.
@@ -64,3 +64,23 @@ checks remain available. No registry or repository migration occurs in CI.
   model inputs and shipped binaries together.
 - Long hardware builds can obscure basic layout failures. Start with focused
   checks, then exercise affected integration workflows in CI.
+
+## Verification log
+
+- The package load check initially stopped at missing `circt-core`.
+  A separate installed CLI check exposed missing optional board dependencies.
+  Isolated builds and installs now pass for all 25 gems, including the
+  reference interpreter with gems disabled and no compiler on PATH.
+- The native install test exercised six engines. The contract test reads
+  real manifests, debug maps and RHDP files. The installed round trip
+  imports SystemVerilog, raises Ruby, re-elaborates that class and drives
+  the resulting native model.
+- The standalone reader and pass-enabled host passed CTest. All 69 original
+  Rust IR tests are present in the 82-test runtime workspace. All three
+  frontends passed the clocked counter checks.
+- The first web verification rejected mismatched Game Boy checkpoints.
+  Cold boot through Level 1 on each compiled backend regenerated all three
+  bundles, including state restoration and 1,024 subsequent dots. The 12
+  simulator artifacts passed fresh web verification, the browser passed
+  535 unit tests and 21 Chromium scenarios, and the Linux desktop package
+  contained the verified production web files.

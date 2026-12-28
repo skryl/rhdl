@@ -88,9 +88,16 @@ RHDL is a Ruby HDL toolkit with:
 
 ## Canonical Entry Points
 
-- `exe/rhdl`: top-level CLI command router
+- `packages/circt-workspace/projects.json` maps the 15 project roots.
+- Edit SDK and board sources in `packages/circt-rb{,-examples}/gems/`.
+  Legacy directory links are for compatibility. Use canonical paths with Git.
+- `packages/circt-rb/gems/circt-cli/exe/circt` routes commands. `exe/rhdl`
+  provides the checkout compatibility entry point.
 - `Rakefile`: development/test/build automation
-- `lib/rhdl/cli/tasks/*.rb`: shared task implementations used by CLI/rake
+- `packages/circt-rb/gems/circt-cli/lib/rhdl/cli/tasks/` holds reusable
+  tasks. Checkout build and benchmark tasks remain in `lib/rhdl/cli/tasks/`.
+- After moving files across gems, run `bundle exec rake packages:check`.
+  For compiled interfaces add `packages:contracts` and `packages:native`.
 - `examples/*/bin/*`: example-specific runnable binaries
 
 ## Current CLI Surface

@@ -19,6 +19,62 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/circt-runtime -> target
+            packages/circt-rs -> target
+            packages/circt-rs-examples -> target
+      - name: Install the pinned compiler
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Build standalone host tools
+        run: |
+          cmake -S packages/circt-host -B "$RUNNER_TEMP/host"
+          cmake --build "$RUNNER_TEMP/host" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure
+      - name: Build, install and exercise Ruby packages outside the checkout
+        run: bundle exec rake packages:native packages:contracts
+      - name: Test the JavaScript SDK, examples and visualizer
+        run: |
+          for package in circt-js circt-js-examples circt-visualizer; do
+            (cd "packages/$package" && npm ci --ignore-scripts && npm test)
+          done
+          npm --prefix packages/circt-js-examples run test:conformance
+      - name: Verify the Rust frontend and the runtime workspace
+        run: |
+          ruby packages/circt-runtime/test/layout.rb
+          cargo test --locked --manifest-path packages/circt-rs/Cargo.toml
+          cargo test --locked --manifest-path packages/circt-rs-examples/Cargo.toml
+          cargo test --locked --manifest-path packages/circt-runtime/Cargo.toml --workspace
+          for feature in jit compiler; do
+            cargo test --locked --manifest-path packages/circt-runtime/Cargo.toml -p circt-gates --features "$feature"
+          done
+          bundle exec ruby packages/circt-runtime/test/conformance.rb --all
+      - name: Compare the WebAssembly interpreter interface and execute a register
+        run: |
+          cargo build --locked --manifest-path packages/circt-runtime/Cargo.toml -p circt-wasm --release --target wasm32-unknown-unknown
+          node packages/circt-runtime/test/wasm.mjs \
+            packages/circt-runtime/target/wasm32-unknown-unknown/release/circt_wasm.wasm \
+            packages/circt-web/assets/pkg/ir_interpreter.wasm
+
   compiler:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -48,11 +104,12 @@ jobs:
           bundle exec rspec spec/rhdl/sim/native/netlist/state_parity_spec.rb --example "with ruby"
       - name: Test compiled plans and tool-free replay
         run: |
-          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml model::plan::tests
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          cargo test --locked --manifest-path packages/circt-runtime/ir/ir_interpreter/Cargo.toml model::plan::tests
+          cargo build --release --locked --manifest-path packages/circt-runtime/ir/ir_interpreter/Cargo.toml
           bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
           bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
             --example 'seq.firmem' --example 'hw.array_create'
+          bundle exec ruby packages/circt-docs/examples/frontend.rb interpreter
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on interpreter" --example "independent sessions" --example "independent backend"
       - name: Check mux feedback and board probe names
         run: |
@@ -119,25 +176,18 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
+            packages/circt-runtime/netlist/netlist_interpreter -> target
+            packages/circt-runtime/netlist/netlist_jit -> target
+            packages/circt-runtime/netlist/netlist_compiler -> target
+            packages/circt-runtime/ir/ir_interpreter -> target
+            packages/circt-runtime/ir/ir_jit -> target
+            packages/circt-runtime/ir/ir_compiler -> target
             examples/mos6502/utilities/simulators/isa_simulator_native -> target
 
       - name: Build native extensions
         run: |
           set -euo pipefail
           bundle exec rake native:build native:check
-
-      - name: Test native CIRCT runtimes
-        run: |
-          set -euo pipefail
-          for crate in ir_interpreter ir_jit ir_compiler; do
-            cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$crate/Cargo.toml"
-          done
 
       - name: Exercise the native compiler and backend contracts
         run: |
@@ -166,27 +216,29 @@ jobs:
           bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist/state_parity_spec.rb
 
       - name: Check the web simulator
-        working-directory: web
+        working-directory: packages/circt-web
         run: |
           bun install --frozen-lockfile
           bun run typecheck
           bun run test:short
 
       - name: Check the desktop shell
-        working-directory: web/desktop
+        working-directory: packages/circt-desktop
         run: |
-          bun install
+          bun install --frozen-lockfile
           bun run typecheck
+          bun run test
 
       - name: Verify checked-in simulators against fresh designs and the production bundle
         run: |
           bundle exec rake hygiene:check web:check
-          presets=(web/app/components/runner/config/generated_presets.{mjs,ts})
+          (cd packages/circt-web && bun run verify:bundle)
+          presets=(packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts})
           git ls-files --error-unmatch -- "${presets[@]}" > /dev/null
           git diff --exit-code HEAD -- "${presets[@]}"
 
       - name: Exercise packaged programs, simulation workers, Game Boy controls and panel rendering in Chromium
-        working-directory: web
+        working-directory: packages/circt-web
         env:
           RHDL_REQUIRE_CHROMIUM: "1"
           RHDL_TEST_DIST_ONLY: "1"

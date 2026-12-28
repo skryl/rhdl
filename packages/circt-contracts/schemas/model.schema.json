@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "CIRCT simulation model manifest, ABI 1",
+  "type": "object",
+  "required": [
+    "abi", "backend", "target", "circt", "profile", "top", "ports", "capabilities",
+    "tools", "options", "model_id", "fingerprint", "mlir_sha256", "file", "sha256", "manifest_sha256"
+  ],
+  "definitions": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "port": {
+      "type": "object",
+      "required": ["name", "direction", "type", "width"],
+      "properties": {
+        "name": { "$ref": "#/definitions/name" },
+        "direction": { "enum": ["in", "out", "inout"] },
+        "type": { "$ref": "#/definitions/name" },
+        "width": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "properties": {
+    "abi": { "enum": [1] },
+    "backend": { "$ref": "#/definitions/name" },
+    "target": { "$ref": "#/definitions/name" },
+    "circt": { "$ref": "#/definitions/name" },
+    "profile": { "$ref": "#/definitions/name" },
+    "top": { "$ref": "#/definitions/name" },
+    "ports": { "type": "array", "items": { "$ref": "#/definitions/port" } },
+    "capabilities": { "type": "array", "items": { "$ref": "#/definitions/name" }, "uniqueItems": true },
+    "tools": { "type": "object" },
+    "options": { "type": "object" },
+    "file": { "type": "string", "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$" },
+    "model_id": { "$ref": "#/definitions/digest" },
+    "fingerprint": { "$ref": "#/definitions/digest" },
+    "mlir_sha256": { "$ref": "#/definitions/digest" },
+    "sha256": { "$ref": "#/definitions/digest" },
+    "source_sha256": { "$ref": "#/definitions/digest" },
+    "manifest_sha256": { "$ref": "#/definitions/digest" }
+  }
+}

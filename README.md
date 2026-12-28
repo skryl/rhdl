@@ -18,6 +18,12 @@ The compiled design drives Verilog export, native simulation, gate-level
 synthesis and schematics. RHDL can also import HDL and raise it into Ruby
 components.
 
+The [CIRCT workspace](packages/circt-workspace/README.md) organizes the compiler,
+runtime, language SDKs, examples and applications into separate projects
+in this repository. See the [Ruby SDK](packages/circt-rb/README.md) for
+the individual gems and the [developer guide](packages/circt-docs/README.md)
+for the end-to-end flow and plugin interfaces.
+
 Demo: [Web Simulator](https://skryl.github.io/rhdl)
 
 ![Web Simulator](docs/screenshots/karateka.gif)
@@ -100,12 +106,15 @@ replay the same inputs on this interpreter and the compiled backends.
 
 ### Installation
 
-The gem requires Ruby 3.1 or later. CI uses Ruby 3.3. From a source
-checkout, install the gems and check the CLI.
+The Ruby SDK requires Ruby 3.1 or later. CI uses Ruby 3.3. Use the checkout
+Gemfile for the local `circt` prerelease and its supporting gems. The
+published verifier preview provides a smaller API. Keep using `require 'rhdl'`
+in existing checkout scripts. The `rhdl` gem on RubyGems is unrelated.
 
 ```bash
 gem install bundler -v '~> 2.5'
 bundle install
+bundle exec circt --help
 bundle exec rhdl --help
 ```
 
@@ -707,6 +716,10 @@ rake 'bench:web[gameboy,3]'  # Compare Level 1 in Chromium, three samples per ba
 See [Performance Guide](docs/performance.md) for detailed benchmarks and optimization tips.
 
 ## Rake Tasks
+
+Use `bundle exec rake packages:check` to build and load the 25 development
+gems in isolation. Add `packages:contracts` for the serialized compiler
+interfaces, or run `packages:native` for installed native execution.
 
 Start with a single test or the smallest [test level](docs/circt.md#test-levels)
 that covers the change. Bare `rake`, `rake spec` and `rake pspec` run the

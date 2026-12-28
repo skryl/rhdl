@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "projects": {
+    "circt-contracts":      { "kind": "schemas", "requires": [] },
+    "circt-conformance":    { "kind": "vectors", "requires": ["circt-contracts"] },
+    "circt-host":           { "kind": "cpp", "requires": [] },
+    "circt-runtime":        { "kind": "cargo", "requires": [] },
+    "circt-rb":             { "kind": "gems", "requires": ["circt-host", "circt-runtime"] },
+    "circt-rb-examples":    { "kind": "gems", "requires": ["circt-rb"] },
+    "circt-js":             { "kind": "npm", "requires": [] },
+    "circt-js-examples":    { "kind": "npm", "requires": ["circt-js"] },
+    "circt-rs":             { "kind": "cargo", "requires": [] },
+    "circt-rs-examples":    { "kind": "cargo", "requires": ["circt-rs"] },
+    "circt-visualizer":     { "kind": "npm", "requires": [] },
+    "circt-web":            { "kind": "bun", "requires": ["circt-visualizer"] },
+    "circt-desktop":        { "kind": "bun", "requires": ["circt-web"] },
+    "circt-docs":           { "kind": "docs", "requires": [] },
+    "circt-workspace":      { "kind": "integration", "requires": [] }
+  }
+}

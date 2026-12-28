@@ -7,8 +7,10 @@ on:
       - master
     paths:
       - '.github/workflows/pages.yml'
-      - 'web/**'
-      - 'lib/rhdl/**'
+      - 'web'
+      - 'packages/**'
+      - 'lib/**'
+      - 'rhdl.gemspec'
       - 'examples/**'
       - 'Rakefile'
       - 'Gemfile*'
@@ -44,7 +46,7 @@ jobs:
           bun-version: latest
 
       - name: Install web JS dependencies
-        working-directory: web
+        working-directory: packages/circt-web
         run: bun install --frozen-lockfile
 
       - name: Install the pinned CIRCT tools
@@ -54,14 +56,16 @@ jobs:
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Verify checked-in simulators and package the production site
-        run: bundle exec rake web:check
+        run: |
+          bundle exec rake web:check
+          (cd packages/circt-web && bun run verify:bundle)
 
       - name: Assemble Pages artifact
         run: |
           set -euo pipefail
           rm -rf web-dist
           mkdir -p web-dist
-          rsync -a web/dist/ web-dist/
+          rsync -a packages/circt-web/dist/ web-dist/
           touch web-dist/.nojekyll
 
       - name: Upload Pages artifact

@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "CIRCT operation and signal source map, version 1",
+  "type": "object",
+  "required": ["version", "top", "fingerprint", "files", "operations", "signals"],
+  "definitions": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "span": {
+      "type": "object",
+      "required": ["file", "line", "column"],
+      "properties": {
+        "file": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "line": { "type": "integer", "minimum": 0 },
+        "column": { "type": "integer", "minimum": 0 },
+        "end_line": { "type": "integer", "minimum": 0 },
+        "end_column": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "required": ["kind", "operands", "results", "origins"],
+      "properties": {
+        "kind": { "type": "string" },
+        "operands": { "type": "array", "items": { "type": "integer" } },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "items": [{ "type": "integer" }, { "type": "string" }, { "type": "integer" }]
+          }
+        },
+        "origins": { "type": "array", "items": { "$ref": "#/definitions/span" } }
+      }
+    }
+  },
+  "properties": {
+    "version": { "enum": [1] },
+    "top": { "type": "string", "minLength": 1 },
+    "fingerprint": { "$ref": "#/definitions/digest" },
+    "files": { "type": "object", "additionalProperties": { "$ref": "#/definitions/digest" } },
+    "operations": { "type": "object", "additionalProperties": { "$ref": "#/definitions/operation" } },
+    "signals": {
+      "type": "object",
+      "additionalProperties": { "type": "array", "items": { "type": "string" } }
+    }
+  }
+}

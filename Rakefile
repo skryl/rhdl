@@ -920,3 +920,5 @@ namespace :desktop do
     puts "[desktop] Cleaned build artifacts."
   end
 end
+
+load File.expand_path("packages/circt-workspace/tasks.rake", __dir__)

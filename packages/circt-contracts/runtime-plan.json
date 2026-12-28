@@ -1,0 +1,14 @@
+{
+  "magic": "RHDP",
+  "version": 1,
+  "endianness": "little",
+  "header_bytes": 76,
+  "max_payload_bytes": 536870912,
+  "layout": [
+    { "offset": 0, "bytes": 4, "field": "magic" },
+    { "offset": 4, "bytes": 4, "field": "version" },
+    { "offset": 8, "bytes": 4, "field": "payload_length" },
+    { "offset": 12, "bytes": 32, "field": "model_id" },
+    { "offset": 44, "bytes": 32, "field": "sha256_of_first_44_bytes_and_payload" }
+  ]
+}

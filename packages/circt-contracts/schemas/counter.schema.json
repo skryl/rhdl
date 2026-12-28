@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Synchronous counter conformance cases",
+  "type": "object",
+  "required": ["format", "cases"],
+  "properties": {
+    "format": { "enum": ["circt.conformance.counter.v1"] },
+    "cases": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["bits", "counts"],
+        "properties": {
+          "bits": { "type": "integer", "minimum": 1, "maximum": 64 },
+          "counts": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    }
+  }
+}
