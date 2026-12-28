@@ -9,119 +9,96 @@ permissions:
   contents: read
 
 jobs:
-  buffers:
+  audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        ruby: ['3.1', '3.3']
     steps:
       - uses: actions/checkout@v4
-      - if: matrix.ruby == '3.1'
-        name: Use runtime dependencies and the test runner on Ruby 3.1
-        run: |
-          cat > Gemfile.compat <<'RUBY'
-          source 'https://rubygems.org'
-          gem 'rhdl', path: '.'
-          gem 'rspec', '~> 3.12'
-          gem 'rake', '~> 13.0'
-          RUBY
-          echo "BUNDLE_GEMFILE=$PWD/Gemfile.compat" >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: ${{ matrix.ruby }}
-          bundler-cache: true
-      - name: Compare trace allocation lifetimes at both revisions
+          ruby-version: '3.3'
+      - name: Inventory compatibility paths and test scopes
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/measure.rb" <<'RUBY'
-          require 'rhdl'
-          require 'rhdl/sim/native/ir/simulator'
-          require 'rhdl/sim/native/abi'
-          def resident_kb
-            GC.start
-            Integer(File.read('/proc/self/status')[/^VmRSS:\s+(\d+)/, 1])
+          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
+          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
+          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
+          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
+          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+
+          echo 'OLD CODE REFERENCES'
+          git grep -nE 'CpuProbes::PATHS|n1787|n1796|n1799|n1800|tap_cpu_input|libCIRCTCAPI|CIRCTCAPILLHD|runtime_frontend\.rs|verilog_initializers|initializers\.h|assembly parser|CIRCTCAPIArc|mlir_parser' -- 'lib/*.rb' 'docs/*md' 'spec/*rb' 'examples/*rb' '*.yml' 'README.md' | cut -c1-230 || :
+          echo 'MIGRATION SCOPE'
+          git diff --shortstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -nr | head -44 || :
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -k2rn | head -27 || :
+          echo 'TEST PARTITIONS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          git ls-files 'web/test/*' | wc -l
+          git grep -nE 'record_activity|CIRCT.*old|rhdl\.json|--input-format=json|ir_json|RHDL_.*SKIP|REQUIRED_CIRCT' -- .github/workflows/test* docs/*.md | cut -c1-220 || :
+          echo 'HOST HEADERS'
+          git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
+          git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
+          echo 'WEB DISTRIBUTION'
+          git ls-files -s -- web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs
+          ruby -rjson - <<'RUBY'
+          expected = JSON.parse(<<~'FILES')
+          {"web/assets/pkg/ir_interpreter.wasm":["100755","1f3b1a03417ca9addf8ad9f5f60d8064fe30cc4b"],"web/assets/pkg/ir_compiler.wasm":["100755","3a29724943698ef4e834c06492927e5b15023644"],"web/assets/pkg/ir_compiler_cpu.wasm":["100755","7a2ca68d513c6b43c3e91bed6fe0e6f9b51555ec"],"web/assets/pkg/ir_compiler_mos6502.wasm":["100755","1dbf4ba2e59057add77407d198f3de5b98be5e0e"],"web/assets/pkg/ir_compiler_gameboy.wasm":["100755","37ff0b442a459e318ba3919f0a53627a5a69c918"],"web/assets/pkg/ir_compiler_riscv.wasm":["100755","017a32ae4d239248595d2200908a7b130dd7907e"],"web/assets/pkg/apple2_arcilator.wasm":["100755","f30b4024efc155f8ddca46b15b01af74bcea0f47"],"web/assets/pkg/apple2_verilator.wasm":["100755","f1059dc144f8401d421927479f29c2087540f5ab"],"web/assets/pkg/riscv_arcilator.wasm":["100755","404d50e8c8447a587be8277a0347752fb7c73bc5"],"web/assets/pkg/riscv_verilator.wasm":["100755","de8201d013ec6b5a97d78771d5a60aa6f14d9ab1"],"web/assets/pkg/gameboy_arcilator.wasm":["100755","031efd21fae5906208e12421892e06976354d867"],"web/assets/pkg/gameboy_verilator.wasm":["100755","1d634b1584b5b8704e731de9a4be7ab9128b3b42"],"web/assets/pkg/.web_build_stamp":["100644","9d57830dcc3296de3040ec4384399e2b4181565f"],"web/assets/fixtures/gameboy/roms/pop.checkpoints":["100644","3dbfff174084205426cbef36f20cb65f3dd543ce"],"web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints":["100644","304ae99b179fc6a9cea472ebd9d953e8b1ee880a"],"web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints":["100644","c35d21e169bcec623520a3585c7f5046d0b22590"],"web/app/components/runner/config/generated_presets.ts":["100644","acd09ce028eaaffca53e8320960a185029151c5b"],"web/app/components/runner/config/generated_presets.mjs":["100644","acd09ce028eaaffca53e8320960a185029151c5b"]}
+          FILES
+          lines = IO.popen(['git', 'ls-files', '-s', '--', *expected.keys], &:read).lines
+          actual = lines.to_h do |line|
+            mode, sha, _, path = line.split
+            [path, [mode, sha]]
           end
-          klass = RHDL::Sim::Native.const_get(ARGV.first)::Simulator
-          sim = klass.allocate
-          chunk = 'z'.b * 1_048_576
-          sim.instance_variable_set(:@fn_sim_blob, lambda do |_ctx, _op, ptr, count|
-            ptr[0, count] = chunk if ptr
-            chunk.bytesize
-          end)
-          3.times { raise unless sim.trace_to_vcd == chunk }
-          start = resident_kb
-          128.times do |i|
-            raise unless sim.trace_to_vcd == chunk
-            GC.start if i % 4 == 3
+          abort "Generated web file mismatch" unless actual == expected
+          puts "Verified #{actual.size} tracked web objects and modes"
+          RUBY
+          echo 'SPECS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          ruby -r./spec/support/suite_loaders -e '
+            files = Dir.glob("spec/**/*_spec.rb").sort
+            loaders = files.grep(SuiteLoaders::PATTERN)
+            abort "Wrong suite loader set" unless loaders == SuiteLoaders::PATHS.sort
+            loaders.each do |path|
+              abort "Loader owns examples: #{path}" if File.read(path).match?(/^\s*(it|specify|example)\s+/)
+              puts path
+            end
+            puts "Tracked specs #{files.size}. Executable files #{files.size - loaders.size}. Loader files #{loaders.size}."
+          '
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sed -E 's/^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+//' | sort | uniq | wc -l
+          ruby -ruri - <<'RUBY'
+          missing = []
+          documents = %w[README.md CHANGELOG.md docs/overview.md docs/cli.md docs/circt.md docs/simulation.md docs/gate_level_backend.md docs/gameboy.md docs/web_simulator.md docs/export.md docs/performance.md prd/2026_12_27_circt_mlir_core_prd.md]
+          documents.each do |path|
+            body = File.read(path).gsub(/^```.*?^```/m, "")
+            body.scan(/\[[^\]\n]*\]\(([^ )\n]+)\)/).flatten.each do |href|
+              link = href.split("#", 2)[0]
+              next if link.to_s.empty? || link.start_with?("/", "http:", "https:", "mailto:")
+              target = File.expand_path(URI::DEFAULT_PARSER.unescape(link), File.dirname(path))
+              next if File.exist?(target)
+              # Links in the starting-point table refer to files on master.
+              next if path.start_with?("prd/") && system("git", "cat-file", "-e", "0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646:#{target.delete_prefix(Dir.pwd + "/")}", err: File::NULL)
+              missing << [path, link]
+            end
           end
-          stop = resident_kb
-          puts "RESIDENT #{ARGV.last} #{klass} ruby=#{RUBY_VERSION} fiddle=#{Fiddle::VERSION} initial=#{start}KiB final=#{stop}KiB growth=#{stop - start}KiB"
+          puts "Missing repository links #{missing.inspect}"
+          abort "Broken local document link" if missing.any?
           RUBY
-          git fetch --depth=1 origin 333013ac2340ae95908212451095a6d7cc0c5e3e
-          sources=(lib/rhdl/sim/native/{abi,ir/simulator}.rb)
-          git restore --source=333013ac2340ae95908212451095a6d7cc0c5e3e -- "${sources[@]}"
-          for version in before after; do
-            if [[ "$version" == after ]]; then git restore --source=HEAD -- "${sources[@]}"; fi
-            for impl in IR ABI; do
-              bundle exec ruby -Ilib "$RUNNER_TEMP/measure.rb" "$impl" "$version"
-            done
-            if [[ "$version" == before ]]; then
-              if bundle exec rspec spec/rhdl/sim/native/abi_spec.rb --example 'releases temporary buffers' > "$RUNNER_TEMP/before" 2>&1; then
-                echo 'Expected regression to fail against baseline'; exit 1
-              fi
-              cat "$RUNNER_TEMP/before"
-              grep -q '2 examples, 2 failures' "$RUNNER_TEMP/before"
-              grep -q 'freed?' "$RUNNER_TEMP/before"
-            else
-              bundle exec rspec spec/rhdl/sim/native/abi_spec.rb
-            fi
-          done
-          git diff --check
-          git grep -n 'Fiddle::Pointer.malloc' -- lib examples spec ':!*.lock' | cut -c1-148
-          bundle exec ruby -Ilib - <<'RUBY'
-          require 'rhdl'
-          require_relative 'examples/mos6502/utilities/runners/verilator_runner'
-          require_relative 'examples/8bit/utilities/runners/arcilator_gpu_runner'
-          cpu = RHDL::Examples::MOS6502::VerilogRunner.allocate
-          cpu.instance_variable_set(:@sim, Struct.new(:raw_context).new(17))
-          pointers = []
-          cpu.instance_variable_set(:@sim_run_instructions_fn, lambda do |ctx, n, buffer, capacity, status|
-            raise unless ctx == 17 && n == capacity && capacity == 4
-            pointers << buffer << status
-            status[0, 4] = [1].pack('L')
-            buffer[0, 16] = [0xabcd02ff, 0x0001fe00].pack('Q*')
-            2
-          end)
-          raise unless cpu.run_instructions_with_opcodes(4) == [[0xabcd, 2, 255], [1, 0xfe, 0]]
-          raise unless cpu.instance_variable_get(:@halted)
-          gpu = RHDL::Examples::CPU8Bit::ArcilatorGpuRunner.allocate
-          gpu.instance_variable_set(:@fn_runner_read_memory, lambda do |ctx, off, len, buffer|
-            raise unless len == 4
-            pointers << buffer
-            buffer[0, 4] = 'abcd'
-            off
-          end)
-          raise unless gpu.runner_read_memory(2, 4) == [97, 98]
-          raise unless gpu.runner_read_memory(0, 4) == []
-          raise unless pointers.length == 4 && pointers.all?(&:freed?)
-          puts "FREED byte and opcode buffers, including partial and empty results"
-          RUBY
-  rake:
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        level: [short, med]
+        scope: [lib, gameboy-rest, gameboy-parity, gameboy-raised, gameboy-direct, gameboy-staged, gameboy-native, gameboy-handwritten, sparc64-integration, sparc64-profile, sparc64-import, riscv, ao486, apple2, other, mos6502, sparc64-runners]
     timeout-minutes: 355
     env:
-      LEVEL: ${{ matrix.level }}
+      SCOPE: ${{ matrix.scope }}
       OBJCACHE: ccache
       PARALLEL_TEST_PROCESSORS: '3'
       RHDL_FAIL_ON_PENDING: '1'
-      RSPEC_SEED: '45414'
-      RSPEC_QUIET_OUTPUT: '1'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
 
     steps:
       - name: Checkout repository
@@ -177,23 +154,116 @@ jobs:
             -o "$RUNNER_TEMP/apple2dead.bin"
           echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
-      - name: Run the documented Rake entry point on one checkout
+      - name: Run every spec file including cold builds and guest operating systems
         run: |
           set -euo pipefail
           (cd web && bun install --frozen-lockfile)
           df -h .
           free -h
-          echo "Clean checkout, three workers, level $LEVEL"
-          time bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
-          ruby -e '
-            text = File.read(ARGV.fetch(0))
-            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
-            total = rows.sum { |n, _, _| n.to_i }
-            abort "Expected three worker summaries" unless rows.size == 3
-            expected = { "short" => 2329, "med" => 5412, "full" => 6820 }.fetch(ENV.fetch("LEVEL"))
-            abort "Inventory mismatch: #{total} versus #{expected}" if total != expected
-            abort "Seed override ignored" unless text.scan(/^Randomized with seed 45412$/).size >= 3
-            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
-            puts "All workers combined: #{total} examples"
-          ' "$RUNNER_TEMP/reports"
-          df -h .
+          bundle exec ruby -rrake -rjson -rdigest -rtmpdir - <<'RUBY'
+          load "Rakefile"
+          Rake::Task["build:setup:binstubs"].invoke
+          env = SpecLevels.environment(:full)
+          scope = ENV.fetch("SCOPE")
+          parallel = true
+          filter = []
+          case scope
+          when /\Agameboy-/
+            all = spec_files_for_pattern(SPEC_PATHS[:gameboy])
+            gameplay = all.find { |path| path.end_with?("/import/gameplay_spec.rb") }
+            runtime = all.find { |path| path.end_with?("/import/runtime_parity_3way_spec.rb") }
+            abort "Missing Game Boy comparisons" unless gameplay && runtime
+            kind = scope.delete_prefix("gameboy-")
+            parallel = kind == "rest"
+            case kind
+            when "rest"
+              files = all - [gameplay, runtime]
+              puts "Checking #{files.length} of the #{all.length} Game Boy files"
+            when "parity"
+              files = [runtime]
+              puts "Checking 1 of the #{all.length} Game Boy files"
+            else
+              files = [gameplay]
+              filter = ["--example", "boots the #{kind} design"]
+              puts "Checking Game Boy gameplay on #{kind}"
+            end
+          when /\Asparc64-/
+            parallel = false
+            all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+            files = all.group_by do |path|
+              case path
+              when %r{/integration/} then "sparc64-integration"
+              when %r{/import/} then "sparc64-import"
+              when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+              else "sparc64-runners"
+              end
+            end.fetch(scope)
+            puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+          when "other"
+            all = spec_files_for_pattern(SPEC_PATHS[:all])
+            scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+            abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+            files = all - scoped
+            puts "Checking #{files.length} remaining files out of #{all.length}"
+          else
+            files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS.fetch(scope.to_sym)), :full)
+            puts "pspec:full (#{scope}) — #{files.size} spec files"
+          end
+          abort "Empty selection" if files.empty?
+          def inventory(dir)
+            reports = Dir.glob(File.join(dir, "worker-*.json")).sort
+            abort "Missing JSON reports" if reports.empty?
+            reports.to_h do |path|
+              report = JSON.parse(File.read(path))
+              examples, summary = report.fetch("examples"), report.fetch("summary")
+              abort "Invalid #{path} #{summary}" unless summary.values_at("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count") == [examples.size, 0, 0, 0] && examples.all? { |e| e.fetch("status") == "passed" }
+              rows = examples.map do |e|
+                id = e.fetch("id").delete_prefix("./")
+                group = id.partition("[")[0]
+                # Each mirrored file generates two examples in a shared definition.
+                # Its local group number depends on the worker's file list.
+                key = group.end_with?("/source_file_definition.rb") ? e.fetch("full_description") : id
+                digest = Digest::SHA256.hexdigest(JSON.generate([group, key, e.fetch("file_path").delete_prefix("./"), e.fetch("line_number")]))
+                [group, digest]
+              end
+              [File.basename(path), rows.sort]
+            end
+          end
+          def record(label, rows)
+            puts "#{label}-COUNT #{rows.size}"
+            rows.group_by(&:first).sort.each do |path, checks|
+              checks.map(&:last).sort.each_slice(12) { |part| puts "#{label} #{path} #{part.join(' ')}" }
+            end
+          end
+          Dir.mktmpdir("inventory-") do |root|
+            if scope == "other"
+              Dir.mkdir(File.join(root, "global"))
+              manifest = File.join(root, "global", "worker-1.json")
+              sh env, *rspec_cmd, *all, "--dry-run", "--format", "json", "--out", manifest, verbose: false
+              selected = inventory(File.dirname(manifest)).values.flatten(1)
+              puts "Dry run selected #{selected.size} examples in #{all.size} files"
+              record("PLANNED", selected)
+            end
+            expected, actual = %w[dry actual].map do |mode|
+              dir = File.join(root, mode)
+              Dir.mkdir(dir)
+              opts = mode == "dry" ? ["--dry-run"] : []
+              if parallel
+                opts += ["--format", "progress"] unless mode == "dry"
+                opts += ["--format", "json", "--out", "#{dir}/worker-$TEST_ENV_NUMBER.json"]
+                run_parallel_rspec(["--group-by", "filesize", *files], env: env, test_options: opts.join(" "))
+              else
+                opts += ["--format", "documentation"] unless mode == "dry"
+                sh env, *rspec_cmd, *files, *filter, *opts, "--format", "json", "--out", "#{dir}/worker-1.json", verbose: false
+              end
+              inventory(dir)
+            end
+            abort "Missing or changed worker inventory" unless expected == actual
+            rows = actual.values.flatten(1)
+            abort "No examples found" if rows.empty?
+            abort "Expected one gameplay case" if !filter.empty? && rows.size != 1
+            puts "Verified #{rows.size} examples across #{actual.size} workers"
+            record("COVERED", rows)
+            puts "COVERED-FILES #{files.size}"
+          end
+          RUBY
