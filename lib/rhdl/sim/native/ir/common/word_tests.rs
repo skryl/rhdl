@@ -15,9 +15,8 @@ pub(super) fn check_wide_probes(active: impl Fn(&CoreSimulator) -> bool) {
         ],
         "exprs":[{"kind":"literal","value":"340282366920938463481821351505477763075","width":129}]
     });
-    let payload = |unit: &serde_json::Value| {
-        json!({"circt_json_version":1,"modules":[unit]}).to_string()
-    };
+    let payload =
+        |unit: &serde_json::Value| json!({"circt_json_version":1,"modules":[unit]}).to_string();
     let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
     assert!(active(&sim));
     for input in [0, 255, 17] {

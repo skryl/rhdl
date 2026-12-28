@@ -53,6 +53,39 @@ RSpec.describe 'CIRCT register presets' do
     end
   end
 
+  %i[arcilator verilator].each do |backend|
+    it "applies the initial value once and preserves a separate asynchronous reset on #{backend}", timeout: 90 do
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+      RHDL::Sim::Session.open(unit, backend: backend) do |sim|
+        sim.poke(:clk, 0).poke(:rst, 0).poke(:data, 17).evaluate.expect(:y, 165)
+        sim.step(:clk).expect(:y, 17)
+        sim.poke(:rst, 1).evaluate.expect(:y, 3)
+        sim.poke(:rst, 0).evaluate.expect(:y, 3)
+        sim.poke(:data, 6).step(:clk).expect(:y, 6)
+      end
+    end
+
+    it "initializes packed storage and keeps array reset and capture distinct on #{backend}", timeout: 90 do
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+        hw.module @bank(in %clk : i1, in %rst : i1, in %d : i16, out q : i16, out r : i16) {
+          %clock = seq.to_clock %clk
+          %words = hw.bitcast %d : (i16) -> !hw.array<2xi8>
+          %data = seq.firreg %words clock %clock preset 41986 : !hw.array<2xi8>
+          %copy = seq.firreg %data clock %clock reset sync %rst, %words preset 31685 : !hw.array<2xi8>
+          %q = hw.bitcast %data : (!hw.array<2xi8>) -> i16
+          %r = hw.bitcast %copy : (!hw.array<2xi8>) -> i16
+          hw.output %q, %r : i16, i16
+        }
+      MLIR
+      RHDL::Sim::Session.open(unit, backend: backend) do |sim|
+        sim.poke(:clk, 0).poke(:rst, 0).poke(:d, 5).evaluate.expect(:q, 41986).expect(:r, 31685)
+        sim.step(:clk).expect(:q, 5).expect(:r, 41986)
+        sim.poke(:d, 0xABCD).poke(:rst, 1).step(:clk).expect(:q, 0xABCD).expect(:r, 0xABCD)
+        sim.poke(:d, 12).poke(:rst, 0).step(:clk).expect(:q, 12).expect(:r, 0xABCD)
+      end
+    end
+  end
+
   def capture_trace(payload, active_low)
     sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
     [[1, 0, 2], [0, 1, 17], [0, 0, 42], [1, 1, 37]].map do |reset, enable, data|
