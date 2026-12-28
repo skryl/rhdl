@@ -677,19 +677,19 @@ module RHDL
         end
 
         def runner_run_cycles(n, key_data = 0, key_ready = false, mode: RUNNER_RUN_MODE_BASIC)
+          values = Fiddle::Pointer.malloc(20, Fiddle::RUBY_FREE) do |result_buf|
+            ok = @fn_runner_run.call(
+              @ctx,
+              n,
+              key_data,
+              key_ready ? 1 : 0,
+              mode,
+              result_buf
+            )
+            return nil if ok == 0
 
-          result_buf = Fiddle::Pointer.malloc(20)
-          ok = @fn_runner_run.call(
-            @ctx,
-            n,
-            key_data,
-            key_ready ? 1 : 0,
-            mode,
-            result_buf
-          )
-          return nil if ok == 0
-
-          values = result_buf[0, 20].unpack('llLLL')
+            result_buf[0, 20].unpack('llLLL')
+          end
           result = {
             text_dirty: values[0] != 0,
             key_cleared: values[1] != 0,
@@ -916,11 +916,11 @@ module RHDL
         end
 
         def run_gb_cycles(n)
-
-          result_buf = Fiddle::Pointer.malloc(20)
-          ok = @fn_runner_run.call(@ctx, n, 0, 0, RUNNER_RUN_MODE_FULL, result_buf)
-          return { cycles_run: 0, frames_completed: 0 } if ok == 0
-          values = result_buf[0, 20].unpack('llLLL')
+          values = Fiddle::Pointer.malloc(20, Fiddle::RUBY_FREE) do |result_buf|
+            ok = @fn_runner_run.call(@ctx, n, 0, 0, RUNNER_RUN_MODE_FULL, result_buf)
+            return { cycles_run: 0, frames_completed: 0 } if ok == 0
+            result_buf[0, 20].unpack('llLLL')
+          end
           {
             cycles_run: values[2],
             frames_completed: values[4]
@@ -1053,10 +1053,11 @@ module RHDL
         def core_blob(op)
           len = @fn_sim_blob.call(@ctx, op, nil, 0)
           return '' if len.nil? || len.to_i <= 0
-          buf = Fiddle::Pointer.malloc(len)
-          actual = @fn_sim_blob.call(@ctx, op, buf, len)
-          return '' if actual.nil? || actual.to_i <= 0
-          buf[0, actual]
+          Fiddle::Pointer.malloc(len, Fiddle::RUBY_FREE) do |buf|
+            actual = @fn_sim_blob.call(@ctx, op, buf, len)
+            return '' if actual.nil? || actual.to_i <= 0
+            buf[0, actual]
+          end
         end
 
         def parse_runner_json_blob(op)
@@ -1077,9 +1078,10 @@ module RHDL
           length = [length.to_i, 0].max
           return [] if length.zero?
 
-          buf = Fiddle::Pointer.malloc(length)
-          read_len = @fn_runner_mem.call(@ctx, RUNNER_MEM_OP_READ, space, offset, buf, length, flags)
-          buf[0, read_len].unpack('C*')
+          Fiddle::Pointer.malloc(length, Fiddle::RUBY_FREE) do |buf|
+            read_len = @fn_runner_mem.call(@ctx, RUNNER_MEM_OP_READ, space, offset, buf, length, flags)
+            buf[0, read_len].unpack('C*')
+          end
         end
 
         def runner_probe(op, arg0 = 0)
@@ -1258,7 +1260,7 @@ module RHDL
         end
 
         def create_simulator(bytes)
-          error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+          error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
           error_ptr[0, Fiddle::SIZEOF_VOIDP] = [0].pack('Q')
 
           @ctx = @fn_create.call(bytes, bytes.bytesize, @sub_cycles, error_ptr)
@@ -1415,11 +1417,11 @@ module RHDL
         end
 
         def scratch_ulong_ptr
-          @scratch_ulong_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_LONG)
+          @scratch_ulong_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_LONG, Fiddle::RUBY_FREE)
         end
 
         def scratch_pointer_ptr
-          @scratch_pointer_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+          @scratch_pointer_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
         end
 
         def clear_ulong_ptr!(ptr)
@@ -1455,11 +1457,11 @@ module RHDL
         end
 
         def scratch_wide_in_ptr
-          @scratch_wide_in_ptr ||= Fiddle::Pointer.malloc(16)
+          @scratch_wide_in_ptr ||= Fiddle::Pointer.malloc(16, Fiddle::RUBY_FREE)
         end
 
         def scratch_wide_out_ptr
-          @scratch_wide_out_ptr ||= Fiddle::Pointer.malloc(16)
+          @scratch_wide_out_ptr ||= Fiddle::Pointer.malloc(16, Fiddle::RUBY_FREE)
         end
       end
 

@@ -303,7 +303,7 @@ module RHDL
           def compile
             return false unless cap?(SIM_CAP_COMPILE)
 
-            error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+            error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
             clear_pointer_ptr!(error_ptr)
             result = core_exec(SIM_EXEC_COMPILE, 0, 0, error_ptr)
             return result[:value] != 0 if result[:ok]
@@ -451,11 +451,12 @@ module RHDL
           def runner_run_cycles(n, key_data = 0, key_ready = false, mode: RUNNER_RUN_MODE_BASIC)
             return nil unless @fn_runner_run
 
-            result_buf = Fiddle::Pointer.malloc(20)
-            ok = @fn_runner_run.call(@ctx, n, key_data, key_ready ? 1 : 0, mode, result_buf)
-            return nil if ok == 0
+            values = Fiddle::Pointer.malloc(20, Fiddle::RUBY_FREE) do |result_buf|
+              ok = @fn_runner_run.call(@ctx, n, key_data, key_ready ? 1 : 0, mode, result_buf)
+              return nil if ok == 0
 
-            values = result_buf[0, 20].unpack('llLLL')
+              result_buf[0, 20].unpack('llLLL')
+            end
             {
               text_dirty: values[0] != 0,
               key_cleared: values[1] != 0,
@@ -820,7 +821,7 @@ module RHDL
           end
 
           def create_simulator
-            error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+            error_ptr = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
             clear_pointer_ptr!(error_ptr)
             @ctx = @fn_create.call(@config_json, @config_json.bytesize, @sub_cycles, error_ptr)
 
@@ -840,11 +841,11 @@ module RHDL
           end
 
           def load_caps!
-            caps_buf = Fiddle::Pointer.malloc(4)
+            caps_buf = Fiddle::Pointer.malloc(4, Fiddle::RUBY_FREE)
             caps_buf[0, 4] = [0].pack('L')
             @sim_caps_flags = @fn_sim_get_caps.call(@ctx, caps_buf) != 0 ? caps_buf[0, 4].unpack1('L') : 0
 
-            runner_caps = Fiddle::Pointer.malloc(16)
+            runner_caps = Fiddle::Pointer.malloc(16, Fiddle::RUBY_FREE)
             runner_caps[0, 16] = "\0" * 16
             if @fn_runner_get_caps && @fn_runner_get_caps.call(@ctx, runner_caps) != 0
               @runner_caps_kind, @runner_caps_mem_spaces, @runner_caps_control_ops, @runner_caps_probe_ops =
@@ -1009,11 +1010,12 @@ module RHDL
             len = @fn_sim_blob.call(@ctx, op, nil, 0)
             return '' if len.nil? || len.to_i <= 0
 
-            buf = Fiddle::Pointer.malloc(len)
-            actual = @fn_sim_blob.call(@ctx, op, buf, len)
-            return '' if actual.nil? || actual.to_i <= 0
+            Fiddle::Pointer.malloc(len, Fiddle::RUBY_FREE) do |buf|
+              actual = @fn_sim_blob.call(@ctx, op, buf, len)
+              return '' if actual.nil? || actual.to_i <= 0
 
-            buf[0, actual]
+              buf[0, actual]
+            end
           end
 
           def parse_runner_json_blob(op)
@@ -1056,9 +1058,10 @@ module RHDL
           def runner_mem_read(space, offset, length, flags)
             return [] unless @fn_runner_mem
 
-            buf = Fiddle::Pointer.malloc(length)
-            read_len = @fn_runner_mem.call(@ctx, RUNNER_MEM_OP_READ, space, offset, buf, length, flags)
-            buf[0, read_len].unpack('C*')
+            Fiddle::Pointer.malloc(length, Fiddle::RUBY_FREE) do |buf|
+              read_len = @fn_runner_mem.call(@ctx, RUNNER_MEM_OP_READ, space, offset, buf, length, flags)
+              buf[0, read_len].unpack('C*')
+            end
           end
 
           def runner_probe(op, arg0 = 0)
@@ -1107,7 +1110,7 @@ module RHDL
           end
 
           def scratch_ulong_ptr
-            @scratch_ulong_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_LONG)
+            @scratch_ulong_ptr ||= Fiddle::Pointer.malloc(Fiddle::SIZEOF_LONG, Fiddle::RUBY_FREE)
           end
 
           def clear_ulong_ptr!(ptr)
@@ -1127,11 +1130,11 @@ module RHDL
           end
 
           def scratch_wide_in_ptr
-            @scratch_wide_in_ptr ||= Fiddle::Pointer.malloc(16)
+            @scratch_wide_in_ptr ||= Fiddle::Pointer.malloc(16, Fiddle::RUBY_FREE)
           end
 
           def scratch_wide_out_ptr
-            @scratch_wide_out_ptr ||= Fiddle::Pointer.malloc(16)
+            @scratch_wide_out_ptr ||= Fiddle::Pointer.malloc(16, Fiddle::RUBY_FREE)
           end
 
           def clear_pointer_ptr!(ptr)

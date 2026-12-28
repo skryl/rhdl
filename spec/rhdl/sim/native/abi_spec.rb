@@ -6,6 +6,40 @@ require 'rhdl/sim/native/ir/simulator'
 require 'rhdl/sim/native/abi'
 
 RSpec.describe RHDL::Sim::Native::ABI do
+  [RHDL::Sim::Native::ABI::Simulator, RHDL::Sim::Native::IR::Simulator].each do |simulator_class|
+    it "releases temporary buffers on success, early return and exceptions in #{simulator_class}" do
+      simulator = simulator_class.allocate
+      buffer = nil
+      simulator.instance_variable_set(:@fn_runner_mem, lambda do |_ctx, _op, _space, _offset, ptr, len, _flags|
+        buffer = ptr
+        ptr[0, len] = 'ab'
+        len
+      end)
+      expect(simulator.runner_read_memory(0, 2)).to eq([97, 98])
+      expect(buffer).to be_freed
+
+      simulator.instance_variable_set(:@fn_runner_run, lambda do |*args|
+        buffer = args.last
+        0
+      end)
+      expect(simulator.runner_run_cycles(1)).to be_nil
+      expect(buffer).to be_freed
+
+      simulator.instance_variable_set(:@fn_sim_blob, lambda do |_ctx, _op, ptr, _len|
+        next 2 unless ptr
+
+        buffer = ptr
+        raise 'trace read failed'
+      end)
+      expect { simulator.trace_to_vcd }.to raise_error('trace read failed')
+      expect(buffer).to be_freed
+
+      scratch = simulator.send(:scratch_ulong_ptr)
+      expect(simulator.send(:scratch_ulong_ptr)).to equal(scratch)
+      expect(scratch.free.to_i).to eq(Fiddle::RUBY_FREE)
+    end
+  end
+
   it 'loads the simulation library without publishing its ABI symbols globally' do
     simulator = described_class::Simulator.allocate
     expect(Fiddle::Handle).to receive(:new).with('runner.so', Fiddle::RTLD_LAZY)
