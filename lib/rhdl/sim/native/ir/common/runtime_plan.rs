@@ -179,6 +179,20 @@ impl ModuleIR {
         let regs = r.list(|r| Ok(RegDef {
             name: r.text()?, width: r.width()?, reset_value: r.integer()?,
         }))?;
+        // All backends index ports, nets and registers by the same physical
+        // name. A duplicate would silently replace the first slot. Memory
+        // names are resolved separately, and uses may repeat freely.
+        {
+            let mut names = HashSet::new();
+            for name in ports.iter().map(|p| p.name.as_str())
+                .chain(nets.iter().map(|n| n.name.as_str()))
+                .chain(regs.iter().map(|r| r.name.as_str()))
+            {
+                if !names.insert(name) {
+                    return Err(format!("Duplicate plan signal {name}"));
+                }
+            }
+        }
         let mut exprs = Vec::new();
         for _ in 0..r.count()? {
             exprs.push(r.expr(&exprs)?);
@@ -202,6 +216,89 @@ impl ModuleIR {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One output driven by an internal wire and a registered memory read.
+    // Use the output name for the memory too. Only the signal directory is shared.
+    fn signal_plan(input: &str, output: &str, wire: &str, reg: &str) -> Vec<u8> {
+        fn word(data: &mut Vec<u8>, n: u32) {
+            data.extend(n.to_le_bytes());
+        }
+        fn text(data: &mut Vec<u8>, s: &str) {
+            word(data, s.len() as u32);
+            data.extend_from_slice(s.as_bytes());
+        }
+        fn signal(data: &mut Vec<u8>, name: &str) {
+            text(data, name);
+            word(data, 1);
+        }
+
+        let mut data = Vec::new();
+        text(&mut data, "top");
+        word(&mut data, 2);
+        for (name, dir) in [(input, 0), (output, 1)] {
+            signal(&mut data, name);
+            word(&mut data, dir);
+        }
+        word(&mut data, 1);
+        signal(&mut data, wire);
+        word(&mut data, 1);
+        signal(&mut data, reg);
+        text(&mut data, "0");
+
+        word(&mut data, 4); // expressions
+        for name in [input, reg, wire] {
+            word(&mut data, 0); // signal
+            word(&mut data, 1);
+            text(&mut data, name);
+        }
+        word(&mut data, 8); // memory read, address expression 0
+        word(&mut data, 1);
+        text(&mut data, output);
+        word(&mut data, 0);
+        word(&mut data, 2); // assignments
+        for (target, id) in [(wire, 1), (output, 2)] {
+            text(&mut data, target);
+            word(&mut data, id);
+        }
+        word(&mut data, 1); // process
+        text(&mut data, reg);
+        text(&mut data, input);
+        word(&mut data, 3);
+        word(&mut data, 0); // no asynchronous reset
+        word(&mut data, 1); // memory
+        signal(&mut data, output);
+        word(&mut data, 2); // depth
+        word(&mut data, 0); // no initial data
+        word(&mut data, 0); // no write ports
+
+        let mut bytes = b"RHDP".to_vec();
+        word(&mut bytes, 1);
+        word(&mut bytes, data.len() as u32);
+        bytes.extend([1; 64]); // host-checked identity and checksum
+        bytes.extend(data);
+        bytes
+    }
+
+    #[test]
+    fn rejects_duplicate_plan_signals_across_storage_classes() {
+        for (input, output, wire, reg) in [
+            ("x", "x", "wire", "reg"),
+            ("x", "q", "x", "reg"),
+            ("clk", "x", "wire", "x"),
+            ("clk", "q", "x", "x"),
+        ] {
+            let bytes = signal_plan(input, output, wire, reg);
+            assert_eq!(ModuleIR::from_plan(&bytes).unwrap_err(), "Duplicate plan signal x");
+        }
+    }
+
+    #[test]
+    fn accepts_distinct_plan_signals_and_a_separate_memory_namespace() {
+        let bytes = signal_plan("clk", "u__q", "u__q_2", "u__q_3");
+        let module = ModuleIR::from_plan(&bytes).unwrap();
+        assert_eq!(module.memories[0].name, module.ports[1].name);
+        assert_eq!(module.processes[0].statements[0].target, "u__q_3");
+    }
 
     #[test]
     fn rejects_truncated_records_and_untrusted_counts_before_allocation() {
