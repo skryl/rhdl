@@ -577,13 +577,11 @@ task default: 'spec:short'
 
 namespace :web do
   web_dir = File.expand_path('web', __dir__)
-  web_node_modules_dir = File.join(web_dir, 'node_modules')
+  visualizer_dir = File.expand_path('packages/circt-visualizer', __dir__)
 
+  # A previous installation can have all registry dependencies but lack
+  # the local visualizer or still link to source files replaced by an editor.
   install_web_dependencies = lambda do
-    # A checkout can already have node_modules from before the checkpoint
-    # validator was added. Both the verifier and the browser import SHA-256.
-    return if File.file?(File.join(web_node_modules_dir, '@noble', 'hashes', 'sha2.js'))
-
     Dir.chdir(web_dir) do
       sh 'bun install --frozen-lockfile'
     end
@@ -600,6 +598,8 @@ namespace :web do
     watch_interval = (Float(ENV.fetch('WEB_WATCH_INTERVAL', '0.75')) rescue 0.75)
     watch_interval = 0.75 unless watch_interval.positive?
     watch_targets = [
+      File.join(visualizer_dir, 'src'),
+      File.join(visualizer_dir, 'package.json'),
       File.join(web_dir, 'app'),
       File.join(web_dir, 'assets'),
       File.join(web_dir, 'index.html'),
@@ -740,7 +740,7 @@ namespace :web do
           puts "[web] Detected #{changed_count} changed file(s); rebuilding..."
           build_ok = false
           Dir.chdir(web_dir) do
-            build_ok = system('bun', 'run', 'build')
+            build_ok = system('bun', 'install', '--frozen-lockfile') && system('bun', 'run', 'build')
           end
 
           if build_ok
@@ -881,7 +881,7 @@ namespace :desktop do
   task :install do
     check_bun.call
     Dir.chdir(desktop_dir) do
-      sh 'bun install'
+      sh 'bun install --frozen-lockfile'
     end
   end
 
