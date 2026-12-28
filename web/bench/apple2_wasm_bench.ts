@@ -13,6 +13,7 @@
 
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { runChecked, verifyLoad } from './runner_checks';
 
 // --------------- constants mirroring the C ABI ---------------
 
@@ -116,7 +117,7 @@ if (!wasmPath || !romPath || !ramPath || !cyclesStr) {
   process.exit(1);
 }
 
-const cycles = parseInt(cyclesStr, 10);
+const cycles = Number(cyclesStr);
 
 const wasmBytes  = readFileSync(wasmPath);
 const romData    = readFileSync(romPath);
@@ -126,6 +127,7 @@ const model = planPath ? readFileSync(planPath) : new Uint8Array();
 const t0 = performance.now();
 const instance = await instantiateWasm(wasmBytes);
 const e = instance.exports;
+if (!e.runner_run) throw new Error('Unsupported WASM benchmark: runner_run with cycle counts is required');
 const loadMs = performance.now() - t0;
 
 // Prepare RHDP plan in WASM memory (compiler needs it; arcilator ignores it)
@@ -158,22 +160,26 @@ dealloc(e, errPtr, 4);
 const initMs = performance.now() - t1;
 
 // Verify runner kind
-const kind = e.runner_probe ? n(e.runner_probe(ctx, RUNNER_PROBE_KIND, 0)) : 0;
+const kind = n(e.runner_probe?.(ctx, RUNNER_PROBE_KIND, 0));
+if (kind !== 1) throw new Error('Expected an Apple II WASM runner');
 
 // Load ROM (with patched reset vector → $B82A)
 const rom = new Uint8Array(romData);
+if (rom.length !== 0x3000) throw new Error('Expected a 12 KiB Apple II ROM');
 rom[0x2FFC] = 0x2A;  // low byte
 rom[0x2FFD] = 0xB8;  // high byte
 const romPtr = alloc(e, rom.length);
 writeBytes(e, rom, romPtr);
-e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ROM, 0, romPtr, rom.length, 0);
+verifyLoad('Apple II ROM',
+  e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ROM, 0, romPtr, rom.length, 0), rom.length);
 dealloc(e, romPtr, rom.length);
 
 // Load RAM (first 48 KB)
 const ramLen = Math.min(ramData.length, 48 * 1024);
 const ramPtr = alloc(e, ramLen);
 writeBytes(e, ramData.subarray(0, ramLen), ramPtr);
-e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_MAIN, 0, ramPtr, ramLen, 0);
+verifyLoad('Apple II RAM',
+  e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_MAIN, 0, ramPtr, ramLen, 0), ramLen);
 dealloc(e, ramPtr, ramLen);
 
 // Reset
@@ -183,20 +189,14 @@ e.sim_exec(ctx, SIM_EXEC_RESET, 0, 0, outPtr, 0);
 // Warmup
 const resultSize = 20;
 const resultPtr  = alloc(e, resultSize);
-e.runner_run(ctx, 3, 0, 0, 0, resultPtr);
+runChecked(e, ctx, 3, resultPtr);
 
 // Signal count
 e.sim_exec(ctx, SIM_EXEC_SIGNAL_COUNT, 0, 0, outPtr, 0);
 const signalCount = new Uint32Array(e.memory.buffer, outPtr, 1)[0];
 
 // Benchmark
-const tRun = performance.now();
-e.runner_run(ctx, cycles, 0, 0, 0, resultPtr);
-const runMs = performance.now() - tRun;
-
-const runResult = new Int32Array(e.memory.buffer, resultPtr, 5);
-const cyclesRun     = runResult[2];
-const speakerToggle = runResult[3];
+const { cyclesRun, runMs, speakerToggles } = runChecked(e, ctx, cycles, resultPtr);
 
 // Read PC via sim_signal PEEK on pc_debug
 let pc = 0;
@@ -224,15 +224,15 @@ const result = {
   ok: true,
   wasm_path: wasmPath,
   wasm_size: wasmBytes.length,
-  cycles: cyclesRun || cycles,
+  cycles: cyclesRun,
   run_ms: runMs,
   init_ms: initMs,
   load_ms: loadMs,
-  cycles_per_sec: (cyclesRun || cycles) / (runMs / 1000),
+  cycles_per_sec: cyclesRun / (runMs / 1000),
   final_pc: pc,
   signal_count: signalCount,
   runner_kind: kind,
-  speaker_toggles: speakerToggle
+  speaker_toggles: speakerToggles
 };
 
 process.stdout.write(JSON.stringify(result) + '\n');

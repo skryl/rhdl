@@ -217,7 +217,7 @@ async function replay(panel: Locator, data: Awaited<ReturnType<typeof measure>>,
   }, { ...data, plain });
 }
 
-const server = await createStaticServer(import.meta.dir + '/..');
+const server = await createStaticServer(import.meta.dir + '/..', { distOnly: true });
 try {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -275,8 +275,8 @@ try {
       if (id === backend) measuredRawFps = directFps;
     }
     assert.deepEqual(errors, []);
+    assert.equal(data.workerDots, data.shots.at(-1)!.dots, 'Clock did not run entirely in the worker');
     if (target > 0) {
-      assert.equal(data.workerDots, data.shots.at(-1)!.dots, 'Clock did not run entirely in the worker');
       assert.equal(stats.missing, 0, 'Hardware frames missing at presentation');
       assert.equal(stats.repeated, 0, 'Repeated presentation of a hardware frame');
       if (backend !== 'compiler') assert.equal(stats.dots, stats.completed * dotsPerFrame, 'Partial scanout');

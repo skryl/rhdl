@@ -127,7 +127,7 @@ function rates(runs: Run[]) {
 
 let baseline: Run['work'] | undefined;
 let traceChanges: number | undefined;
-const server = await createStaticServer(import.meta.dir + '/..');
+const server = await createStaticServer(import.meta.dir + '/..', { distOnly: true });
 try {
   const browser = await chromium.launch({ headless: true });
   try {

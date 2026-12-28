@@ -77,7 +77,8 @@ async function measure(page: Page, backend: string) {
   await page.click('#resetBtn');
   await panel.getByRole('button', { name: 'Resume', exact: true }).click();
   const ui = await panel.evaluate(async (el, count) => {
-    const { sim } = (el as unknown as { board: GameBoySession }).board;
+    const { board } = el as unknown as { board: GameBoySession };
+    const { sim } = board;
     const rates = [];
     let time = performance.now();
     let frame = sim.runner_frame_count();
@@ -86,6 +87,7 @@ async function measure(page: Page, backend: string) {
         await new Promise(requestAnimationFrame);
         if (performance.now() - time > 120000) throw new Error('Game Boy stopped advancing');
       } while (sim.runner_frame_count() - frame < 6);
+      if (!board.workerActive || board.usingFallback) throw new Error('Game Boy UI must clock in a worker');
       const now = performance.now();
       const current = sim.runner_frame_count();
       if (i > 0) rates.push(1000 * (current - frame) / (now - time));
@@ -100,7 +102,7 @@ async function measure(page: Page, backend: string) {
   return raw.checks;
 }
 
-const server = await createStaticServer(import.meta.dir + '/..');
+const server = await createStaticServer(import.meta.dir + '/..', { distOnly: true });
 try {
   const browser = await chromium.launch({ headless: true });
   try {

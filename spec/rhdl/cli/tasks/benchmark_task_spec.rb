@@ -90,6 +90,73 @@ RSpec.describe RHDL::CLI::Tasks::BenchmarkTask do
     end
   end
 
+  {
+    web_apple2: :prepare_web_wasm_backends,
+    web_riscv: :prepare_web_riscv_wasm_backends
+  }.each do |type, prepare|
+    describe "#{type} workload status" do
+      let(:task) { described_class.new(type: type, cycles: 100) }
+      let(:backends) { [{ name: 'Compiler', wasm_path: 'compiler.wasm' }] }
+      let(:report) do
+        { ok: true, cycles: 100, wasm_size: 1024, init_ms: 1, run_ms: 2,
+          final_pc: 32, signal_count: 8, cycles_per_sec: 50_000 }
+      end
+      let(:success) { instance_double(Process::Status, success?: true) }
+
+      before do
+        allow(ENV).to receive(:[]).and_call_original
+        allow(ENV).to receive(:[]).with('RHDL_BENCH_BACKENDS').and_return(nil)
+        allow(File).to receive(:exist?).and_call_original
+        allow(File).to receive(:exist?).with(/\.(?:bin|rom|img)\z/).and_return(true)
+        allow(task).to receive(:command_available?).with('bun').and_return(true)
+        allow(task).to receive(prepare).and_return(backends)
+        allow(Open3).to receive(:capture2e).and_return([report.to_json, success])
+      end
+
+      it 'allows optional backends to be absent during discovery' do
+        expect { task.run }.to output(/Compiler\s+OK/).to_stdout
+        backends.clear
+        expect { task.run }.to output(/No WASM backends available/).to_stdout
+      end
+
+      it 'reports available timings but rejects an incomplete explicit selection' do
+        allow(ENV).to receive(:[]).with('RHDL_BENCH_BACKENDS').and_return('compiler,verilator')
+        expect do
+          expect { task.run }.to raise_error(RuntimeError, /Unavailable requested backends: verilator/)
+        end.to output(/Compiler\s+OK/).to_stdout
+      end
+
+      it 'rejects an explicit selection even when no backends could be prepared' do
+        allow(ENV).to receive(:[]).with('RHDL_BENCH_BACKENDS').and_return('Compiler, unknown')
+        backends.clear
+        expect do
+          expect { task.run }.to raise_error(RuntimeError, /Unavailable requested backends: compiler, unknown/)
+        end.to output(/No WASM backends available/).to_stdout
+      end
+
+      it 'requires the benchmark runtime even during automatic discovery' do
+        allow(task).to receive(:command_available?).with('bun').and_return(false)
+        expect { task.run }.to raise_error(RuntimeError, /Bun is required/)
+      end
+
+      it 'runs the remaining comparison and fails after printing the summary' do
+        backends << { name: 'Verilator', wasm_path: 'verilator.wasm' }
+        failure = instance_double(Process::Status, success?: false)
+        allow(Open3).to receive(:capture2e).and_return(['execution failed', failure], [report.to_json, success])
+        expect do
+          expect { task.run }.to raise_error(RuntimeError, /Failed web benchmarks: Compiler/)
+        end.to output(/Compiler\s+FAIL.*Verilator\s+OK/m).to_stdout
+      end
+
+      it 'rejects a short run even when the subprocess succeeded' do
+        allow(Open3).to receive(:capture2e).and_return([report.merge(cycles: 99).to_json, success])
+        expect do
+          expect { task.run }.to raise_error(RuntimeError, /Failed web benchmarks: Compiler/)
+        end.to output(/Incomplete benchmark: 99 of 100/).to_stdout
+      end
+    end
+  end
+
   describe '#benchmark_gates' do
     before(:each) do
       skip 'Netlist interpreter backend unavailable' unless netlist_interpreter_available?

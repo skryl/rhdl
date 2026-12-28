@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+require 'open3'
 require_relative '../task'
 require_relative '../config'
 
@@ -994,16 +996,10 @@ module RHDL
           bench_script = File.expand_path('../../../../web/bench/apple2_wasm_bench.ts', __dir__)
 
           unless File.exist?(rom_path) && File.exist?(karateka_path)
-            puts "Error: ROM or Karateka memory dump not found"
-            puts "  ROM: #{rom_path}"
-            puts "  RAM: #{karateka_path}"
-            return
+            raise "Missing Apple II ROM or memory dump: #{rom_path}, #{karateka_path}"
           end
 
-          unless command_available?('bun')
-            puts "Error: Bun not found in PATH (required for WASM benchmarks)"
-            return
-          end
+          raise 'Bun is required for WASM benchmarks' unless command_available?('bun')
 
           cycles = options[:cycles] || 100_000
           runner_filter = (ENV['RHDL_BENCH_BACKENDS'] || '')
@@ -1020,11 +1016,6 @@ module RHDL
           # Build WASM artifacts
           wasm_backends = prepare_web_wasm_backends(runner_filter)
 
-          if wasm_backends.empty?
-            puts "No WASM backends available. Ensure CIRCT tools or Rust wasm32 target are installed."
-            return
-          end
-
           results = []
 
           wasm_backends.each do |backend|
@@ -1038,15 +1029,7 @@ module RHDL
               cmd = ['bun', bench_script, backend[:wasm_path], rom_path, karateka_path, cycles.to_s]
               cmd << backend[:plan_path] if backend[:plan_path]
 
-              output = `#{cmd.shelljoin} 2>&1`
-              unless $?.success?
-                puts "FAILED"
-                puts "  Error: #{output.lines.first(3).join('  ')}"
-                results << { name: backend[:name], status: :failed, error: output.lines.first&.strip }
-                next
-              end
-
-              data = JSON.parse(output.lines.last)
+              data = run_web_benchmark(cmd, cycles)
 
               puts "done"
               puts "  WASM size: #{format('%.1f', data['wasm_size'] / 1024.0)} KB"
@@ -1071,7 +1054,7 @@ module RHDL
             end
           end
 
-          print_benchmark_summary(results, cycles)
+          finish_web_benchmarks(results, cycles, runner_filter)
         end
 
         # Benchmark RISC-V web WASM backends (Rust AOT compiler + Arcilator + Verilator) via Bun
@@ -1081,16 +1064,10 @@ module RHDL
           bench_script = File.expand_path('../../../../web/bench/riscv_wasm_bench.ts', __dir__)
 
           unless File.exist?(kernel_path) && File.exist?(fs_path)
-            puts "Error: xv6 kernel or xv6_fs.img not found"
-            puts "  Kernel: #{kernel_path}"
-            puts "  Filesystem: #{fs_path}"
-            return
+            raise "Missing xv6 kernel or filesystem: #{kernel_path}, #{fs_path}"
           end
 
-          unless command_available?('bun')
-            puts "Error: Bun not found in PATH (required for WASM benchmarks)"
-            return
-          end
+          raise 'Bun is required for WASM benchmarks' unless command_available?('bun')
 
           cycles = options[:cycles] || 100_000
           runner_filter = (ENV['RHDL_BENCH_BACKENDS'] || '')
@@ -1105,10 +1082,6 @@ module RHDL
           puts
 
           wasm_backends = prepare_web_riscv_wasm_backends(runner_filter)
-          if wasm_backends.empty?
-            puts "No WASM backends available. Ensure CIRCT tools or Rust wasm32 target are installed."
-            return
-          end
 
           results = []
 
@@ -1123,15 +1096,7 @@ module RHDL
               cmd = ['bun', bench_script, backend[:wasm_path], kernel_path, fs_path, cycles.to_s]
               cmd << backend[:plan_path] if backend[:plan_path]
 
-              output = `#{cmd.shelljoin} 2>&1`
-              unless $?.success?
-                puts "FAILED"
-                puts "  Error: #{output.lines.first(3).join('  ')}"
-                results << { name: backend[:name], status: :failed, error: output.lines.first&.strip }
-                next
-              end
-
-              data = JSON.parse(output.lines.last)
+              data = run_web_benchmark(cmd, cycles)
 
               puts "done"
               puts "  WASM size: #{format('%.1f', data['wasm_size'] / 1024.0)} KB"
@@ -1156,10 +1121,39 @@ module RHDL
             end
           end
 
-          print_benchmark_summary(results, cycles)
+          finish_web_benchmarks(results, cycles, runner_filter)
         end
 
         private
+
+        def run_web_benchmark(cmd, cycles)
+          output, status = Open3.capture2e(*cmd)
+          raise "Bun benchmark failed: #{output.lines.first(3).join('  ')}" unless status.success?
+
+          data = JSON.parse(output.lines.last)
+          unless data['ok'] == true && data['cycles'] == cycles
+            raise "Incomplete benchmark: #{data['cycles'].inspect} of #{cycles} cycles"
+          end
+
+          data
+        end
+
+        # Report all attempted backends before failing a requested comparison.
+        # Discovery may legitimately omit optional tools on a developer machine.
+        def finish_web_benchmarks(results, cycles, requested)
+          if results.empty?
+            puts "No WASM backends available. Ensure CIRCT tools or Rust wasm32 target are installed."
+          else
+            print_benchmark_summary(results, cycles)
+          end
+
+          missing = requested - results.map { |result| result[:name].downcase.to_sym }
+          failed = results.filter_map { |result| result[:name] if result[:status] == :failed }
+          errors = []
+          errors << "Failed web benchmarks: #{failed.join(', ')}" if failed.any?
+          errors << "Unavailable requested backends: #{missing.join(', ')}" if missing.any?
+          raise errors.join("\n") if errors.any?
+        end
 
         def print_benchmark_summary(results, cycles)
           puts
@@ -1221,8 +1215,6 @@ module RHDL
         # Build/locate WASM backends for the web Apple II benchmark.
         # Returns an array of { name:, wasm_path:, plan_path: } hashes.
         def prepare_web_wasm_backends(runner_filter)
-          require 'shellwords'
-
           project_root = File.expand_path('../../../..', __dir__)
           pkg_dir = File.join(project_root, 'web', 'assets', 'pkg')
 
@@ -1303,8 +1295,6 @@ module RHDL
         # Build/locate WASM backends for the web RISC-V benchmark.
         # Returns an array of { name:, wasm_path:, plan_path: } hashes.
         def prepare_web_riscv_wasm_backends(runner_filter)
-          require 'shellwords'
-
           project_root = File.expand_path('../../../..', __dir__)
           pkg_dir = File.join(project_root, 'web', 'assets', 'pkg')
           backends = []
