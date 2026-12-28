@@ -161,11 +161,12 @@ module RHDL
           len = [length.to_i, 0].max
           return [] if len.zero?
 
-          out = Fiddle::Pointer.malloc(len)
-          read_len = @fn_runner_read_memory.call(@ctx, offset.to_i & 0xFFFF, len, out).to_i
-          return [] if read_len <= 0
+          Fiddle::Pointer.malloc(len, Fiddle::RUBY_FREE) do |out|
+            read_len = @fn_runner_read_memory.call(@ctx, offset.to_i & 0xFFFF, len, out).to_i
+            return [] if read_len <= 0
 
-          out[0, read_len].unpack('C*')
+            out[0, read_len].unpack('C*')
+          end
         end
 
         def runner_write_memory(offset, data, mapped: true)

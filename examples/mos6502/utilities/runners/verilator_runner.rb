@@ -336,26 +336,18 @@ module RHDL
     def run_instructions_with_opcodes(n)
       return [] unless @sim && @sim_run_instructions_fn
 
-      # Allocate buffers for results
-      # Each opcode is packed as: (pc << 16) | (opcode << 8) | sp
-      opcodes_buf = Fiddle::Pointer.malloc(n * 8)  # unsigned long = 8 bytes
-      halted_buf = Fiddle::Pointer.malloc(4)       # unsigned int = 4 bytes
-
-      count = @sim_run_instructions_fn.call(@sim.raw_context, n, opcodes_buf, n, halted_buf)
-      @halted = halted_buf.to_s(4).unpack1('L') != 0
-
-      # Unpack results
-      results = []
-      raw = opcodes_buf.to_s(count * 8)
-      count.times do |i|
-        packed = raw[i * 8, 8].unpack1('Q')
-        pc = (packed >> 16) & 0xFFFF
-        opcode = (packed >> 8) & 0xFF
-        sp = packed & 0xFF
-        results << [pc, opcode, sp]
+      # Each opcode is packed as (pc << 16) | (opcode << 8) | sp.
+      raw = Fiddle::Pointer.malloc(n * 8, Fiddle::RUBY_FREE) do |opcodes|
+        Fiddle::Pointer.malloc(4, Fiddle::RUBY_FREE) do |halted|
+          count = @sim_run_instructions_fn.call(@sim.raw_context, n, opcodes, n, halted)
+          @halted = halted.to_s(4).unpack1('L') != 0
+          opcodes.to_s(count * 8)
+        end
       end
 
-      results
+      raw.unpack('Q*').map do |packed|
+        [(packed >> 16) & 0xFFFF, (packed >> 8) & 0xFF, packed & 0xFF]
+      end
     end
 
     private

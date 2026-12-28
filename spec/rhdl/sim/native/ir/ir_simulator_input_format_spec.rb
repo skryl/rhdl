@@ -1146,7 +1146,7 @@ RSpec.describe 'IR simulator input formats' do
   describe 'simulator lifecycle' do
     it 'destroys the native context at most once when closed repeatedly' do
       sim = RHDL::Sim::Native::IR::Simulator.allocate
-      ctx = Fiddle::Pointer.malloc(1)
+      ctx = Fiddle::Pointer.malloc(1, Fiddle::RUBY_FREE)
       destroy_calls = []
 
       sim.instance_variable_set(:@ctx, ctx)
