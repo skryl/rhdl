@@ -1,6 +1,6 @@
 // Renderer-agnostic theme system.
 
-import { asRecord, type ElementColorResult, type ThemePalette } from '../lib/types';
+import { asRecord, type ElementColorResult, type ThemePalette } from './types.js';
 
 interface ElementColorOptions {
   viewportScale?: number;

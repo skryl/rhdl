@@ -1,11 +1,7 @@
-import { createCanvasRenderer } from '../renderers/canvas_renderer';
-import { createWebGLRenderer } from '../renderers/webgl_renderer';
-import { SchematicActivity } from '../renderers/schematic_activity';
-import type {
-  GraphViewport,
-  RenderList,
-  ThemePalette
-} from '../lib/types';
+import {
+  createCanvasRenderer, createWebGLRenderer, SchematicActivity,
+  type GraphViewport, type RenderList, type ThemePalette
+} from '@circt/visualizer';
 
 type RenderBackend = 'webgl' | 'canvas2d';
 

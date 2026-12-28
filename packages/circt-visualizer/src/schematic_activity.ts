@@ -1,4 +1,4 @@
-import type { RenderList, RenderNet, RenderPin, RenderWire } from '../lib/types';
+import type { RenderList, RenderNet, RenderPin, RenderWire } from './types.js';
 
 // Both ends keep the same order until ELK supplies a new layout. The
 // activity flags are the only fields that change during simulation.

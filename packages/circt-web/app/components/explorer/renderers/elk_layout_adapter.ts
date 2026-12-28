@@ -2,12 +2,8 @@
 // Builds an ELK graph from the RenderList, runs layout, and applies positions back.
 
 import ELK, { type ElkNode, type ElkPort, type ElkExtendedEdge } from 'elkjs/lib/elk-api';
-import {
-  asRecord,
-  type RenderList,
-  type RenderPin,
-  type RenderWire
-} from '../lib/types';
+import type { RenderList, RenderPin, RenderWire } from '@circt/visualizer';
+import { asRecord } from '../lib/types';
 
 interface ElkSectionPoint {
   x: number;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSpatialIndex } from '../../../../app/components/explorer/renderers/spatial_index';
+import { buildSpatialIndex } from '@circt/visualizer';
 
 function makeRenderList() {
   const sym1 = { id: 's1', type: 'component', x: 100, y: 100, width: 178, height: 72, componentId: 'cpu' };

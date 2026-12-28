@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWebGLRenderer } from '../../../../app/components/explorer/renderers/webgl_renderer';
-import type { RenderList, RenderNet, RenderPin, RenderSymbol, RenderWire } from '../../../../app/components/explorer/lib/types';
+import { createWebGLRenderer } from '@circt/visualizer';
+import type { RenderList, RenderNet, RenderPin, RenderSymbol, RenderWire } from '@circt/visualizer';
 
 type GlCall = { method: string; args: unknown[] };
 

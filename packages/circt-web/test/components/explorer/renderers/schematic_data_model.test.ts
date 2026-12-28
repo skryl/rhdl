@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRenderList, applyLayoutPositions } from '../../../../app/components/explorer/renderers/schematic_data_model';
+import { buildRenderList, applyLayoutPositions } from '@circt/visualizer';
 
 // --- fixtures ---
 

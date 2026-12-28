@@ -1,7 +1,7 @@
 // Live signal activity updater for RenderList.
 // Operates on RenderList element properties directly.
 
-import type { HighlightedSignal, RenderList } from '../lib/types';
+import type { HighlightedSignal, RenderList } from './types.js';
 
 interface UpdateRenderActivityOptions {
   renderList?: RenderList | null;

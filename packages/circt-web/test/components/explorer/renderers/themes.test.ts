@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getThemePalette, resolveElementColors } from '../../../../app/components/explorer/renderers/themes';
+import { getThemePalette, resolveElementColors } from '@circt/visualizer';
 
 test('getThemePalette shenzhen returns expected colors', () => {
   const p = getThemePalette('shenzhen');

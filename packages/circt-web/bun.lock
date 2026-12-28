@@ -5,6 +5,7 @@
     "": {
       "name": "@circt/web",
       "dependencies": {
+        "@circt/visualizer": "file:../circt-visualizer",
         "@noble/hashes": "^2.5.1",
         "cytoscape": "^3.30.2",
         "elkjs": "^0.9.3",
@@ -24,6 +25,8 @@
   },
   "packages": {
     "@babel/runtime": ["@babel/runtime@7.28.6", "", {}, "sha512-05WQkdpL9COIMz4LjTxGpPNCdlpyimKppYNoJ5Di5EUObifl8t4tuLuUBBZEpoLYOmfvIWrsp9fCl0HoPRVTdA=="],
+
+    "@circt/visualizer": ["@circt/visualizer@file:../circt-visualizer", { "devDependencies": { "typescript": "5.9.3" } }],
 
     "@lit-labs/ssr-dom-shim": ["@lit-labs/ssr-dom-shim@1.5.1", "", {}, "sha512-Aou5UdlSpr5whQe8AA/bZG0jMj96CoJIWbGfZ91qieWu5AWUMKw8VR/pAkQkJYvBNhmCcWnZlyyk5oze8JIqYA=="],
 

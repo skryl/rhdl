@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCanvasRenderer } from '../../../../app/components/explorer/renderers/canvas_renderer';
+import { createCanvasRenderer } from '@circt/visualizer';
 
 type CanvasCall = { method: string; args: unknown[] };
 type MockCtxTarget = { calls: CanvasCall[]; _canvas: unknown } & Record<PropertyKey, unknown>;

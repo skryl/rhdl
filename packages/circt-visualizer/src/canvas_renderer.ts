@@ -1,7 +1,7 @@
 // Canvas 2D renderer for RTL schematic RenderList.
 
-import { symbolShapes } from './symbols';
-import { drawLegend, resolveWireStrokeWidth } from './themes';
+import { symbolShapes } from './symbols.js';
+import { drawLegend, resolveWireStrokeWidth } from './themes.js';
 import type {
   GraphViewport,
   RenderList,
@@ -10,7 +10,7 @@ import type {
   RenderSymbol,
   RenderWire,
   ThemePalette
-} from '../lib/types';
+} from './types.js';
 
 interface CanvasLike {
   width: number;

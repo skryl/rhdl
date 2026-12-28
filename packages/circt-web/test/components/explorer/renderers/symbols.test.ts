@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { symbolShapes, SYMBOL_TYPES } from '../../../../app/components/explorer/renderers/symbols';
+import { symbolShapes, SYMBOL_TYPES } from '@circt/visualizer';
 
 test('symbolShapes has entries for all expected types', () => {
   for (const type of SYMBOL_TYPES) {

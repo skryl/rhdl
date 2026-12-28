@@ -9,7 +9,7 @@ import {
   type RenderSymbol,
   type RenderWire,
   type UnknownRecord
-} from '../lib/types';
+} from './types.js';
 
 function deriveSymbolType(classes: unknown): string {
   const cls = String(classes || '');

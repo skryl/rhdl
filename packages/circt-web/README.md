@@ -2,6 +2,8 @@
 
 This Bun project owns the browser application, simulation workers, fixture
 checks and production bundle. The workspace's `web/` link opens this directory.
+Keep the `circt-visualizer/` checkout alongside this project. Bun installs
+that package locally for both the main bundle and the schematic worker.
 
 ```sh
 bun install --frozen-lockfile

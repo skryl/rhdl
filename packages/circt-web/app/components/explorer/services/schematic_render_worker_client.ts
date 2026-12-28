@@ -1,9 +1,4 @@
-import type {
-  GraphViewport,
-  RenderList,
-  ThemePalette
-} from '../lib/types';
-import { SchematicActivity } from '../renderers/schematic_activity';
+import { SchematicActivity, type GraphViewport, type RenderList, type ThemePalette } from '@circt/visualizer';
 
 const DEFAULT_SCHEMATIC_RENDER_WORKER_PATH = './assets/pkg/schematic_render_worker.js';
 

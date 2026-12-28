@@ -1,8 +1,8 @@
 // WebGL 2.0 renderer for RTL schematic RenderList.
 // Draws rects and thick wire segments in two instanced passes.
 
-import { RECT_VERTEX, RECT_FRAGMENT, LINE_VERTEX, LINE_FRAGMENT } from './webgl_shaders';
-import { resolveElementColors } from './themes';
+import { RECT_VERTEX, RECT_FRAGMENT, LINE_VERTEX, LINE_FRAGMENT } from './webgl_shaders.js';
+import { resolveElementColors } from './themes.js';
 import type {
   GraphViewport,
   RenderList,
@@ -11,7 +11,7 @@ import type {
   RenderSymbol,
   RenderWire,
   ThemePalette
-} from '../lib/types';
+} from './types.js';
 
 type RectLike = (RenderSymbol & { type: string }) | (RenderNet & { type: 'net' }) | (RenderPin & { type: 'pin' });
 

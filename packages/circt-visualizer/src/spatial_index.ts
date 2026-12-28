@@ -2,7 +2,7 @@
 // Uses simple array scan with priority ordering.
 // Priority: pins > nets > symbols (topmost visual layer wins).
 
-import type { RenderList, RenderNet, RenderPin, RenderSymbol, SpatialIndex } from '../lib/types';
+import type { RenderList, RenderNet, RenderPin, RenderSymbol, SpatialIndex } from './types.js';
 
 type HitElement = RenderPin | RenderNet | RenderSymbol;
 

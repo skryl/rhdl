@@ -26,6 +26,7 @@
     "typescript": "^5.7.0"
   },
   "dependencies": {
+    "@circt/visualizer": "file:../circt-visualizer",
     "@noble/hashes": "^2.5.1",
     "cytoscape": "^3.30.2",
     "elkjs": "^0.9.3",

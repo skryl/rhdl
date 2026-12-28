@@ -1,3 +1,4 @@
+import type { SchematicElement } from '@circt/visualizer';
 import {
   asRecord,
   asStringArray,
@@ -7,7 +8,6 @@ import {
   type ExplorerRuntimeLike,
   type ExplorerStateLike,
   type SchematicBundleEntry,
-  type SchematicElement,
   type UnknownRecord
 } from './types';
 

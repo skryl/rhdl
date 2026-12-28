@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSchematicRenderWorkerClient } from '../../../../app/components/explorer/services/schematic_render_worker_client';
-import type { RenderList, ThemePalette } from '../../../../app/components/explorer/lib/types';
-import { getThemePalette } from '../../../../app/components/explorer/renderers/themes';
-import { SchematicActivity } from '../../../../app/components/explorer/renderers/schematic_activity';
+import type { RenderList, ThemePalette } from '@circt/visualizer';
+import { getThemePalette, SchematicActivity } from '@circt/visualizer';
 
 function createClient(failure?: 'construct' | 'transfer' | 'init' | 'resize') {
   const events: string[] = [];

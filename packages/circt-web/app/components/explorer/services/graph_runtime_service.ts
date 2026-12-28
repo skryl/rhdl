@@ -1,25 +1,20 @@
 import { toBigInt } from '../../../core/lib/numeric_utils';
 import { nodeDisplayPath } from '../lib/model_utils';
 
-import { buildRenderList } from '../renderers/schematic_data_model';
-import { createCanvasRenderer } from '../renderers/canvas_renderer';
-import { createWebGLRenderer } from '../renderers/webgl_renderer';
-import { buildSpatialIndex } from '../renderers/spatial_index';
+import {
+  buildRenderList, buildSpatialIndex, createCanvasRenderer, createWebGLRenderer,
+  drawLegend, getThemePalette, updateRenderActivity,
+  type GraphViewport, type RenderList, type SpatialIndex, type ThemePalette
+} from '@circt/visualizer';
 import { bindD3Interactions } from '../renderers/interactions';
 import { runElkLayout } from '../renderers/elk_layout_adapter';
-import { updateRenderActivity } from '../renderers/render_activity';
-import { getThemePalette, drawLegend } from '../renderers/themes';
 import { createSchematicRenderWorkerClient } from './schematic_render_worker_client';
 import type {
   ComponentModel,
   ComponentNode,
   ExplorerDomRefs,
   ExplorerGraphLike,
-  ExplorerStateLike,
-  GraphViewport,
-  RenderList,
-  SpatialIndex,
-  ThemePalette
+  ExplorerStateLike
 } from '../lib/types';
 
 const MIN_GRAPH_SCALE = 0.05;

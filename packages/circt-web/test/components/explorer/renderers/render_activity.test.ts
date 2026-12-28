@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateRenderActivity } from '../../../../app/components/explorer/renderers/render_activity';
+import { updateRenderActivity } from '@circt/visualizer';
 
 function makeRenderList() {
   const net1 = { id: 'n1', signalName: 'clk', liveName: 'top__clk', valueKey: 'top::clk', active: false, toggled: false, selected: false };

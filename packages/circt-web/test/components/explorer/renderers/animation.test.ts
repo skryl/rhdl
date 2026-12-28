@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAnimationState } from '../../../../app/components/explorer/renderers/animation';
+import { createAnimationState } from '@circt/visualizer';
 
 test('createAnimationState returns object with tick and getWireAnimation', () => {
   const anim = createAnimationState();
