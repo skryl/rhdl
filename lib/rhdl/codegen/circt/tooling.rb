@@ -118,12 +118,12 @@ module RHDL
           data = input.fetch(:stdout)
           llhd = Host.materialize_initializers(data)
           if llhd
-            host = Host.executable
-            commands << shell_join([host, 'materialize-initializers'])
+            host_command = ->(operation) { shell_join([Host.executable(operation), operation]) }
+            commands << host_command.call('materialize-initializers')
             wrapped = stage.call(%w[circt-opt --llhd-wrap-procedural-ops --emit-bytecode], llhd)
             return wrapped unless wrapped[:success]
 
-            commands << shell_join([host, 'lower-scf'])
+            commands << host_command.call('lower-scf')
             flow = Host.lower_scf(wrapped.fetch(:stdout))
             passes = %w[circt-opt --llhd-inline-calls --symbol-dce]
             passes << '--sroa' if cmd.include?('--sroa')
@@ -131,7 +131,7 @@ module RHDL
             inferred = stage.call(passes, flow)
             return inferred unless inferred[:success]
 
-            commands << shell_join([host, 'attach-presets'])
+            commands << host_command.call('attach-presets')
             data = Host.attach_presets(inferred.fetch(:stdout))
           end
           flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }

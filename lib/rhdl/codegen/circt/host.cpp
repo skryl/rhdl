@@ -410,6 +410,7 @@ int main(int argc, char **argv) {
       inspect(root);
     else if (string(argv[1]) == "arc-presets")
       ArcPreset::prepare(root);
+#ifdef RHDL_IMPORT_PASSES
     else if (string(argv[1]) == "materialize-initializers")
       Initializers(root).materialize();
     else if (string(argv[1]) == "lower-scf") {
@@ -417,7 +418,9 @@ int main(int argc, char **argv) {
       // earlier can introduce illegal control-flow blocks in hw.module.
       runPasses(root, {mlirCreateConversionSCFToControlFlowPass()}, "SCF to CF conversion failed");
       writeBytecode(root);
-    } else if (string(argv[1]) == "attach-presets")
+    }
+#endif
+    else if (string(argv[1]) == "attach-presets")
       Initializers(root).attachPresets();
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);

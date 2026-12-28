@@ -15,8 +15,9 @@ module RHDL
         SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
         DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
+        PASS_LIBRARIES = %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } +
-                     %w[MLIRCAPIIR CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms] +
+                     ['MLIRCAPIIR'] + PASS_LIBRARIES +
                      MLIR_DIALECTS.map { |d| "MLIRCAPI#{d}" }).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
                    %w[mlir-c/IR.h mlir-c/Pass.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
@@ -33,15 +34,21 @@ module RHDL
           File.expand_path('../..', File.realpath(Verifier.require_tool!('circt-opt')))
         end
 
-        def executable
+        def executable(operation = nil)
           root = prefix
           missing = missing_files(root)
           unless missing.empty?
             raise "Incomplete #{Verifier::RELEASE} host at #{root} (#{missing.join(', ')}). Run rake deps:circt."
           end
 
+          # Only these import stages run conversion passes. Keep their shared
+          # libraries out of the process that inspects each verified design.
+          passes = %w[materialize-initializers lower-scf].include?(operation)
+          libraries = passes ? LIBRARIES : LIBRARIES - PASS_LIBRARIES
           compiler = Shellwords.split(ENV.fetch('CXX', 'c++'))
-          key = Digest::SHA256.hexdigest([*SOURCES.map { |file| File.binread(file) }, Verifier::RELEASE, RUBY_PLATFORM, root, *compiler].join("\0"))
+          compiler << '-DRHDL_IMPORT_PASSES' if passes
+          key = Digest::SHA256.hexdigest([*SOURCES.map { |file| File.binread(file) }, Verifier::RELEASE,
+                                          RUBY_PLATFORM, root, *compiler, *libraries].join("\0"))
           cache = File.join(ENV.fetch('XDG_CACHE_HOME') { File.expand_path('~/.cache') }, 'rhdl', 'circt')
           path = File.join(cache, key)
           return path if File.executable?(path)
@@ -54,7 +61,7 @@ module RHDL
             Dir.mktmpdir('build-', cache) do |dir|
               output = File.join(dir, 'host')
               command = [*compiler, '-std=c++17', '-O2', "-I#{root}/include", SOURCE,
-                         "-L#{root}/lib", "-Wl,-rpath,#{root}/lib", *LIBRARIES.map { |lib| "-l#{lib}" }, '-o', output]
+                         "-L#{root}/lib", "-Wl,-rpath,#{root}/lib", *libraries.map { |lib| "-l#{lib}" }, '-o', output]
               log, status = Open3.capture2e(*command)
               raise "Cannot build #{Verifier::RELEASE} host bridge\n#{log}" unless status.success?
 
@@ -65,7 +72,7 @@ module RHDL
         end
 
         def run(command, bytecode, *args)
-          out, error, status = Open3.capture3(executable, command, *args, stdin_data: bytecode, binmode: true)
+          out, error, status = Open3.capture3(executable(command), command, *args, stdin_data: bytecode, binmode: true)
           raise ArgumentError, "CIRCT #{command} failed (#{status})\n#{error}" unless status.success?
 
           out

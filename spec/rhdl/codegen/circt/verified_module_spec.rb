@@ -14,6 +14,16 @@ RSpec.describe 'Verified CIRCT module boundary' do
     MLIR
   end
 
+  it 'loads conversion passes only for import operations that need them', timeout: 60 do
+    host = circt::Host
+    reader = host.executable('inspect')
+    importer = host.executable('materialize-initializers')
+    expect(importer).not_to eq(reader)
+    expect(host.executable('lower-scf')).to eq(importer)
+    expect(host.executable('attach-presets')).to eq(reader)
+    expect(host.executable).to eq(reader)
+  end
+
   it 'keeps typed clocks and operation origins across text and bytecode without raising Ruby' do
     expect(circt::Import).not_to receive(:from_mlir)
     design = circt::Design.from_mlir(register)
