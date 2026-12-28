@@ -37,6 +37,7 @@ const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
 const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 48;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 8_192;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;
+const SCHEDULED_SAMPLES_PER_FN: usize = 256;
 const LARGE_RUSTC_SOURCE_BYTES_THRESHOLD: usize = 8 * 1024 * 1024;
 const RUNTIME_RUSTC_OPT_LEVEL: &str = "2";
 const RUNTIME_RUSTC_CODEGEN_UNITS: &str = "64";
@@ -2886,11 +2887,32 @@ impl CoreSimulator {
     // The inline tick samples the whole model. The scheduled sampler
     // leaves unsupported expressions and wide destinations to the host.
     fn generate_register_samples(&self, scheduled: bool) -> String {
-        let slots = self.seq_exprs.iter().enumerate()
+        let slots: Vec<_> = self.seq_exprs.iter().enumerate()
             .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])
-            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));
+            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))
+            .collect();
+        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {
+            return self.generate_sample_block(&slots, scheduled);
+        }
+
+        // Keep the optimizer's working set bounded on large imported designs.
+        // Every helper reads the same pre-edge signals. Only next_regs changes,
+        // and its original slot numbers include holes sampled by the host.
+        let mut code = String::new();
+        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {
+            code.push_str("    #[inline(never)]\n");
+            code.push_str(&format!(
+                "    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\n"
+            ));
+            code.push_str(&self.generate_sample_block(chunk, true));
+            code.push_str(&format!("    }}\n    sample_chunk_{i}(s, wh, ow, next_regs);\n"));
+        }
+        code
+    }
+
+    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {
         let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();
-        for (_, expr) in slots.clone() {
+        for &(_, expr) in slots {
             for sig_idx in self.expr_dependencies(expr) {
                 *seq_use_counts.entry(sig_idx).or_insert(0) += 1;
             }
@@ -2910,7 +2932,7 @@ impl CoreSimulator {
         }
 
         let mut state = ExprCodegenState::default();
-        for (seq, expr) in slots {
+        for &(seq, expr) in slots {
             let width = self.widths[self.seq_targets[seq]];
             let mut lines = Vec::new();
             let mut value = self.expr_to_rust_ptr_cached_emitting(
@@ -3397,8 +3419,8 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "aot"))]
-    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {
-        let fixture = serde_json::json!({
+    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {
+        let mut fixture = serde_json::json!({
             "circt_json_version": 1, "modules": [{
                 "name": "slices",
                 "ports": [
@@ -3408,6 +3430,7 @@ mod tests {
                     {"name": "current", "direction": "out", "width": 257}
                 ],
                 "regs": [{"name": "wide", "width": 257}, {"name": "saved", "width": 8}],
+                "exprs": [{"kind": "signal", "name": "saved", "width": 8}],
                 "assigns": [
                     {"target": "previous", "expr": {"kind": "signal", "name": "saved", "width": 8}},
                     {"target": "current", "expr": {"kind": "signal", "name": "wide", "width": 257}}
@@ -3421,18 +3444,37 @@ mod tests {
                 ]}]
             }]
         });
+        // Slot zero runs on the host. The last copy is in a different
+        // compiled helper from saved and must still read its old value.
+        let module = &mut fixture["modules"][0];
+        for i in 0..SCHEDULED_SAMPLES_PER_FN {
+            let name = format!("copy_{i}");
+            module["regs"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": name, "width": 8
+            }));
+            module["processes"][0]["statements"].as_array_mut().unwrap().push(serde_json::json!({
+                "kind": "seq_assign", "target": name,
+                "expr": {"kind": "expr_ref", "id": 0, "width": 8}
+            }));
+        }
+        let last_copy = format!("copy_{}", SCHEDULED_SAMPLES_PER_FN - 1);
         let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();
+        assert!(!core.compiled_samples[0]);
+        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));
         let code = core.generate_core_code(false);
+        assert!(code.contains("sample_chunk_1("));
         core.compile_code(&code).unwrap();
         assert!(core.compiled_sample_fn.is_some());
         assert!(core.compiled_tick().is_none());
-        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {
+        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {
             core.poke_word_by_name("word", 3, data << 8).unwrap();
             core.poke("clk", 0).unwrap();
             core.tick();
             core.poke("clk", 1).unwrap();
             core.tick();
             assert_eq!(core.peek("previous").unwrap(), previous);
+            assert_eq!(core.peek("copy_0").unwrap(), older);
+            assert_eq!(core.peek(&last_copy).unwrap(), older);
             assert_eq!(core.peek_word_by_name("current", 3).unwrap(), data << 8);
         }
     }
