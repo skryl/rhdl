@@ -13,9 +13,10 @@ bundle exec rake hygiene:check
 The hygiene task validates:
 
 1. `.gitmodules` and gitlink parity.
-2. `.gitignore` coverage for current simulator native paths.
+2. Package-local `.gitignore` rules for Rust builds, web dependencies and test output.
 3. No tracked ephemeral probe/test-run files.
 4. Shared-asset symlink policy for duplicated Apple2/MOS6502 software assets.
+5. Obsolete namespace and require checks in the Ruby SDK and example gems.
 
 ## Shared Asset Policy (Apple2/MOS6502)
 

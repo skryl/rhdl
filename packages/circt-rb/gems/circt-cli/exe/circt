@@ -8,9 +8,13 @@ require "circt/cli"
 # Command Handlers using CLI Tasks
 # =============================================================================
 
+def command_name
+  File.basename($PROGRAM_NAME) == 'rhdl' ? 'rhdl' : 'circt'
+end
+
 def show_help
   puts <<~HELP
-    Usage: rhdl <command> [options]
+    Usage: #{command_name} <command> [options]
 
     Commands:
       tui           Launch interactive TUI debugger
@@ -25,7 +29,7 @@ def show_help
       regenerate    Clean and regenerate all output files
       hygiene       Run repository hygiene checks
 
-    Run 'rhdl <command> --help' for more information on a command.
+    Run '#{command_name} <command> --help' for more information on a command.
   HELP
 end
 
@@ -38,15 +42,15 @@ def handle_tui(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl tui [options] <ComponentRef>
+      Usage: #{command_name} tui [options] <ComponentRef>
 
       Launch the interactive TUI debugger for HDL components.
 
       Examples:
-        rhdl tui RHDL::HDL::Counter
-        rhdl tui sequential/counter
-        rhdl tui RHDL::HDL::ALU --signals inputs
-        rhdl tui --list
+        #{command_name} tui RHDL::HDL::Counter
+        #{command_name} tui sequential/counter
+        #{command_name} tui RHDL::HDL::ALU --signals inputs
+        #{command_name} tui --list
 
       Keyboard Controls (in TUI):
         Space     Step one cycle
@@ -103,18 +107,18 @@ def handle_diagram(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl diagram [options] [ComponentRef]
+      Usage: #{command_name} diagram [options] [ComponentRef]
 
       Generate circuit diagrams for HDL components.
 
       Single component mode:
-        rhdl diagram RHDL::HDL::ALU --level component --format svg
+        #{command_name} diagram RHDL::HDL::ALU --level component --format svg
 
       Batch mode (generate all diagrams):
-        rhdl diagram --all
-        rhdl diagram --all --mode component
-        rhdl diagram --all --mode hierarchical
-        rhdl diagram --all --mode gate
+        #{command_name} diagram --all
+        #{command_name} diagram --all --mode component
+        #{command_name} diagram --all --mode hierarchical
+        #{command_name} diagram --all --mode gate
 
       Options:
     BANNER
@@ -155,20 +159,20 @@ def handle_export(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl export [options] [ComponentRef]
+      Usage: #{command_name} export [options] [ComponentRef]
 
       Export HDL components to Verilog.
 
       Single component mode:
-        rhdl export --lang verilog --out ./output RHDL::HDL::Counter
+        #{command_name} export --lang verilog --out ./output RHDL::HDL::Counter
 
       Batch mode (export all components):
-        rhdl export --all
-        rhdl export --all --scope lib
-        rhdl export --all --scope examples
+        #{command_name} export --all
+        #{command_name} export --all --scope lib
+        #{command_name} export --all --scope examples
 
       CIRCT tooling export:
-        rhdl export --lang verilog --tool firtool --out ./output RHDL::HDL::Counter
+        #{command_name} export --lang verilog --tool firtool --out ./output RHDL::HDL::Counter
 
       Options:
     BANNER
@@ -213,7 +217,7 @@ def handle_import(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl import [options]
+      Usage: #{command_name} import [options]
 
       Verilog and SystemVerilog use circt-verilog. Mixed VHDL projects
       use GHDL staging. Use --mode circt for an existing MLIR file.
@@ -221,11 +225,11 @@ def handle_import(args)
       Compiling a design requires CIRCT firtool-1.143.0.
 
       Examples:
-        rhdl import --mode verilog --input ./cpu.v --out ./generated
-        rhdl import --mode mixed --manifest ./import.yml --out ./generated
-        rhdl import --mode mixed --input ./rtl/top.sv --top top --out ./generated
-        rhdl import --mode verilog --input ./cpu.v --out ./generated --no-raise
-        rhdl import --mode circt --input ./cpu.mlir --out ./generated
+        #{command_name} import --mode verilog --input ./cpu.v --out ./generated
+        #{command_name} import --mode mixed --manifest ./import.yml --out ./generated
+        #{command_name} import --mode mixed --input ./rtl/top.sv --top top --out ./generated
+        #{command_name} import --mode verilog --input ./cpu.v --out ./generated --no-raise
+        #{command_name} import --mode circt --input ./cpu.mlir --out ./generated
 
       Options:
     BANNER
@@ -242,7 +246,7 @@ def handle_import(args)
     opts.on('--extern NAME', 'Declare unresolved external module (repeatable)') { |v| options[:extern_modules] << v }
     opts.on('--report FILE', 'Write import report JSON (default: <out>/import_report.json)') { |v| options[:report] = v }
     opts.on('--[no-]raise', 'Raise CIRCT MLIR into RHDL DSL (default: true)') { |v| options[:raise_to_dsl] = v }
-    opts.on('--[no-]format', 'Format raised RHDL output with RuboCop (default: false)') { |v| options[:format_output] = v }
+    opts.on('--[no-]format', 'Format raised RHDL output with SyntaxTree (default: false)') { |v| options[:format_output] = v }
     opts.on('--top NAME', 'Top module name for verification and raising') { |v| options[:top] = v }
     opts.on('-h', '--help', 'Show this help') do
       puts opts
@@ -259,7 +263,7 @@ def handle_import(args)
   parser.parse!(args)
   RHDL::CLI::Tasks::ImportTask.new(options).run
 rescue OptionParser::ParseError => e
-  abort "rhdl import: #{e.message}"
+  abort "#{command_name} import: #{e.message}"
 end
 
 def handle_gates(args)
@@ -272,15 +276,15 @@ def handle_gates(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl gates [options]
+      Usage: #{command_name} gates [options]
 
       Gate-level synthesis - export components to primitive gate netlists.
 
       Commands:
-        rhdl gates --export    Export all components to JSON netlists
-        rhdl gates --simcpu    Export SimCPU datapath components
-        rhdl gates --stats     Show gate-level synthesis statistics
-        rhdl gates --clean     Clean gate-level output
+        #{command_name} gates --export    Export all components to JSON netlists
+        #{command_name} gates --simcpu    Export SimCPU datapath components
+        #{command_name} gates --stats     Show gate-level synthesis statistics
+        #{command_name} gates --clean     Clean gate-level output
 
       Options:
     BANNER
@@ -323,16 +327,16 @@ def handle_disk(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl disk <command> [options] FILE
+      Usage: #{command_name} disk <command> [options] FILE
 
       Disk image utilities for Apple II.
 
       Commands:
-        rhdl disk info FILE            Show disk image information
-        rhdl disk convert FILE         Convert disk to binary file
-        rhdl disk boot FILE            Extract boot sector
-        rhdl disk tracks FILE          Extract specific tracks
-        rhdl disk memdump FILE         Boot disk and dump memory (requires ROM)
+        #{command_name} disk info FILE            Show disk image information
+        #{command_name} disk convert FILE         Convert disk to binary file
+        #{command_name} disk boot FILE            Extract boot sector
+        #{command_name} disk tracks FILE          Extract specific tracks
+        #{command_name} disk memdump FILE         Boot disk and dump memory (requires ROM)
 
       Options:
     BANNER
@@ -387,7 +391,7 @@ end
 
 def show_examples_help
   puts <<~HELP
-    Usage: rhdl examples <subcommand> [options]
+    Usage: #{command_name} examples <subcommand> [options]
 
     Run example emulators.
 
@@ -400,16 +404,16 @@ def show_examples_help
         sparc64       SPARC64 CIRCT import workflow
 
       Examples:
-        rhdl examples mos6502 --demo
-        rhdl examples mos6502 --appleiigo --disk game.dsk
-        rhdl examples apple2 --demo
-        rhdl examples apple2 --mode netlist --sim jit --demo
-        rhdl examples gameboy --demo
-        rhdl examples riscv --xv6
-        rhdl examples ao486 import --out examples/ao486/import
-        rhdl examples sparc64 import
+        #{command_name} examples mos6502 --demo
+        #{command_name} examples mos6502 --appleiigo --disk game.dsk
+        #{command_name} examples apple2 --demo
+        #{command_name} examples apple2 --mode netlist --sim jit --demo
+        #{command_name} examples gameboy --demo
+        #{command_name} examples riscv --xv6
+        #{command_name} examples ao486 import --out examples/ao486/import
+        #{command_name} examples sparc64 import
 
-    Run 'rhdl examples <subcommand> --help' for more information.
+    Run '#{command_name} examples <subcommand> --help' for more information.
   HELP
 end
 
@@ -440,16 +444,16 @@ def handle_examples_mos6502(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl examples mos6502 [options] [FILE]
+      Usage: #{command_name} examples mos6502 [options] [FILE]
 
       MOS 6502 emulator with multiple simulation backends.
 
       Commands:
-        rhdl examples mos6502                Run the emulator (default)
-        rhdl examples mos6502 --build        Assemble the mini monitor ROM
-        rhdl examples mos6502 --demo         Run emulator in demo mode
-        rhdl examples mos6502 --appleiigo    Run with AppleIIGo ROM
-        rhdl examples mos6502 --clean        Clean ROM output files
+        #{command_name} examples mos6502                Run the emulator (default)
+        #{command_name} examples mos6502 --build        Assemble the mini monitor ROM
+        #{command_name} examples mos6502 --demo         Run emulator in demo mode
+        #{command_name} examples mos6502 --appleiigo    Run with AppleIIGo ROM
+        #{command_name} examples mos6502 --clean        Clean ROM output files
 
       Simulation modes:
         --mode isa              ISA-level simulation (default, fastest)
@@ -466,11 +470,11 @@ def handle_examples_mos6502(args)
         --sim compile           AOT compiled (fastest, slow startup)
 
       Examples:
-        rhdl examples mos6502 --karateka
-        rhdl examples mos6502 --mode ir --sim compile --karateka
-        rhdl examples mos6502 --mode isa --sim native --karateka
-        rhdl examples mos6502 --mode verilog --karateka
-        rhdl examples mos6502 --appleiigo --disk game.dsk --hires
+        #{command_name} examples mos6502 --karateka
+        #{command_name} examples mos6502 --mode ir --sim compile --karateka
+        #{command_name} examples mos6502 --mode isa --sim native --karateka
+        #{command_name} examples mos6502 --mode verilog --karateka
+        #{command_name} examples mos6502 --appleiigo --disk game.dsk --hires
 
       Options:
     BANNER
@@ -533,15 +537,15 @@ def handle_examples_apple2(args)
 
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl examples apple2 [options] [FILE]
+      Usage: #{command_name} examples apple2 [options] [FILE]
 
       Apple II HDL emulator - cycle-accurate simulation with netlist support.
 
       Commands:
-        rhdl examples apple2                Run the emulator (default)
-        rhdl examples apple2 --demo         Run emulator in demo mode
-        rhdl examples apple2 --appleiigo    Run with AppleIIGo ROM
-        rhdl examples apple2 --karateka     Run Karateka directly
+        #{command_name} examples apple2                Run the emulator (default)
+        #{command_name} examples apple2 --demo         Run emulator in demo mode
+        #{command_name} examples apple2 --appleiigo    Run with AppleIIGo ROM
+        #{command_name} examples apple2 --karateka     Run Karateka directly
 
       Simulation modes:
         --mode ruby               Ruby behavioral simulation (default)
@@ -558,10 +562,10 @@ def handle_examples_apple2(args)
         --sim compile             AOT compiled (fastest, slow startup)
 
       Examples:
-        rhdl examples apple2 --demo
-        rhdl examples apple2 --mode netlist --sim jit --demo
-        rhdl examples apple2 --mode ir --sim compile --karateka
-        rhdl examples apple2 --mode verilog --karateka
+        #{command_name} examples apple2 --demo
+        #{command_name} examples apple2 --mode netlist --sim jit --demo
+        #{command_name} examples apple2 --mode ir --sim compile --karateka
+        #{command_name} examples apple2 --mode verilog --karateka
 
       Options:
     BANNER
@@ -598,12 +602,12 @@ def handle_examples_apple2(args)
 end
 
 def handle_examples_riscv(args)
-  script = File.join(RHDL::CLI::Config.examples_dir, 'riscv/bin/riscv')
+  script = RHDL::CLI::Config.example_file!('riscv/bin/riscv')
   exec(script, *args)
 end
 
 def handle_examples_gameboy(args)
-  script = File.join(RHDL::CLI::Config.examples_dir, 'gameboy/bin/gameboy')
+  script = RHDL::CLI::Config.example_file!('gameboy/bin/gameboy')
   exec(script, *args)
 end
 
@@ -635,25 +639,25 @@ def handle_examples(args)
 end
 
 def handle_examples_ao486(args)
-  script = File.join(RHDL::CLI::Config.examples_dir, 'ao486/bin/ao486')
+  script = RHDL::CLI::Config.example_file!('ao486/bin/ao486')
   exec(script, *args)
 end
 
 def handle_examples_sparc64(args)
-  script = File.join(RHDL::CLI::Config.examples_dir, 'sparc64/bin/sparc64')
+  script = RHDL::CLI::Config.example_file!('sparc64/bin/sparc64')
   exec(script, *args)
 end
 
 def handle_generate(args)
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl generate [options]
+      Usage: #{command_name} generate [options]
 
       Generate all output files (diagrams + HDL exports).
 
       This is equivalent to running:
-        rhdl diagram --all
-        rhdl export --all
+        #{command_name} diagram --all
+        #{command_name} export --all
 
       Options:
     BANNER
@@ -671,14 +675,14 @@ end
 def handle_clean(args)
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl clean [options]
+      Usage: #{command_name} clean [options]
 
       Clean generated files and local build artifacts.
 
       This is equivalent to running:
-        rhdl diagram --clean
-        rhdl export --clean
-        rhdl gates --clean
+        #{command_name} diagram --clean
+        #{command_name} export --clean
+        #{command_name} gates --clean
         rake native:clean
 
       Also removes local simulator/web/temp build directories:
@@ -707,13 +711,13 @@ end
 def handle_regenerate(args)
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl regenerate [options]
+      Usage: #{command_name} regenerate [options]
 
       Clean and regenerate all output files.
 
       This is equivalent to running:
-        rhdl clean
-        rhdl generate
+        #{command_name} clean
+        #{command_name} generate
 
       Options:
     BANNER
@@ -731,7 +735,7 @@ end
 def handle_hygiene(args)
   parser = OptionParser.new do |opts|
     opts.banner = <<~BANNER
-      Usage: rhdl hygiene [options]
+      Usage: #{command_name} hygiene [options]
 
       Run repository hygiene checks (submodules, ignore rules, tracked ephemera, shared symlink policy).
 
@@ -752,36 +756,42 @@ end
 # Main Entry Point
 # =============================================================================
 
-command = ARGV.shift
+begin
+  command = ARGV.shift
 
-case command
-when 'tui'
-  handle_tui(ARGV)
-when 'diagram', 'diagrams'
-  handle_diagram(ARGV)
-when 'export', 'exports'
-  handle_export(ARGV)
-when 'import'
-  handle_import(ARGV)
-when 'gates', 'gate'
-  handle_gates(ARGV)
-when 'examples'
-  handle_examples(ARGV)
-when 'disk'
-  handle_disk(ARGV)
-when 'generate', 'generate_all'
-  handle_generate(ARGV)
-when 'clean', 'clean_all'
-  handle_clean(ARGV)
-when 'regenerate'
-  handle_regenerate(ARGV)
-when 'hygiene'
-  handle_hygiene(ARGV)
-when '-h', '--help', 'help', nil
-  show_help
-else
-  $stderr.puts "Unknown command: #{command}"
-  $stderr.puts ""
-  show_help
-  exit 1
+  case command
+  when 'tui'
+    handle_tui(ARGV)
+  when 'diagram', 'diagrams'
+    handle_diagram(ARGV)
+  when 'export', 'exports'
+    handle_export(ARGV)
+  when 'import'
+    handle_import(ARGV)
+  when 'gates', 'gate'
+    handle_gates(ARGV)
+  when 'examples'
+    handle_examples(ARGV)
+  when 'disk'
+    handle_disk(ARGV)
+  when 'generate', 'generate_all'
+    handle_generate(ARGV)
+  when 'clean', 'clean_all'
+    handle_clean(ARGV)
+  when 'regenerate'
+    handle_regenerate(ARGV)
+  when 'hygiene'
+    handle_hygiene(ARGV)
+  when '-v', '--version'
+    puts CIRCT::VERSION
+  when '-h', '--help', 'help', nil
+    show_help
+  else
+    $stderr.puts "Unknown command: #{command}"
+    $stderr.puts ""
+    show_help
+    exit 1
+  end
+rescue ArgumentError, OptionParser::ParseError => e
+  abort "#{command_name}: #{e.message}"
 end

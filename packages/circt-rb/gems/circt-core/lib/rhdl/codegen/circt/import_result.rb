@@ -3,19 +3,20 @@
 module RHDL
   module Codegen
     module CIRCT
-      # Only compatibility diagnostics and pre-HW arrow signatures load the
-      # old assembly reader. Native compilation, ordinary import and raising
-      # all walk the same verified operations.
-      autoload :Import, 'rhdl/codegen/circt/import'
-
       Diagnostic = Struct.new(:severity, :message, :line, :column, :op, keyword_init: true)
 
       class ImportResult
         attr_reader :modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
 
+        def self.compatibility_reader
+          return Import if defined?(Import)
+
+          raise FrontendError, "Legacy assembly requires the circt-import gem and require 'circt/import'"
+        end
+
         def self.read(text, strict:, top:, extern_modules:, resolve_forward_refs:, llhd_only:)
           if llhd_only || !resolve_forward_refs
-            return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules,
+            return compatibility_reader.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules,
                                     resolve_forward_refs: resolve_forward_refs, llhd_only: llhd_only)
           end
 
@@ -25,7 +26,7 @@ module RHDL
           library.report
         rescue ArgumentError => error
           if error.is_a?(InvalidModule) && (historical?(text) || incomplete?(text, error))
-            return Import.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
+            return compatibility_reader.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
           end
 
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'import.verify')

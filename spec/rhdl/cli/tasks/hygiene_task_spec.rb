@@ -55,38 +55,25 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
 
     it 'checks required and forbidden entries in .gitignore' do
       Dir.mktmpdir('rhdl_hygiene_gitignore_spec') do |dir|
-        FileUtils.mkdir_p(File.join(dir, 'lib/rhdl/sim/native/netlist/netlist_interpreter'))
-        FileUtils.mkdir_p(File.join(dir, 'lib/rhdl/sim/native/netlist/netlist_jit'))
-        FileUtils.mkdir_p(File.join(dir, 'lib/rhdl/sim/native/netlist/netlist_compiler'))
-
-        %w[
-          lib/rhdl/sim/native/netlist/netlist_interpreter/.gitignore
-          lib/rhdl/sim/native/netlist/netlist_jit/.gitignore
-          lib/rhdl/sim/native/netlist/netlist_compiler/.gitignore
-        ].each do |path|
-          File.write(File.join(dir, path), "/target/\n/lib/\n")
+        File.write(File.join(dir, '.gitignore'), "/.tmp/\n")
+        excludes = {
+          'packages/circt-web' => %w[/node_modules/ /dist/ /test-results/],
+          'packages/circt-runtime' => %w[**/target/ /ir/ir_*/lib/ /netlist/netlist_*/lib/ /ir/ir_compiler/*.json]
+        }
+        %w[interpreter jit compiler].each do |kind|
+          excludes["packages/circt-runtime/netlist/netlist_#{kind}"] = %w[/target/ /lib/]
         end
-
-        File.write(File.join(dir, '.gitignore'), <<~GITIGNORE)
-          /.tmp/
-          /web/test-results/
-          lib/rhdl/sim/native/netlist/netlist_interpreter/target/
-          lib/rhdl/sim/native/netlist/netlist_interpreter/lib/
-          lib/rhdl/sim/native/netlist/netlist_jit/target/
-          lib/rhdl/sim/native/netlist/netlist_jit/lib/
-          lib/rhdl/sim/native/netlist/netlist_compiler/target/
-          lib/rhdl/sim/native/netlist/netlist_compiler/lib/
-          lib/rhdl/sim/native/ir/ir_interpreter/target/
-          lib/rhdl/sim/native/ir/ir_interpreter/lib/
-          lib/rhdl/sim/native/ir/ir_jit/target/
-          lib/rhdl/sim/native/ir/ir_jit/lib/
-          lib/rhdl/sim/native/ir/ir_compiler/target/
-          lib/rhdl/sim/native/ir/ir_compiler/lib/
-          lib/rhdl/sim/native/ir/ir_compiler/*.json
-        GITIGNORE
-
+        excludes.each do |path, rules|
+          FileUtils.mkdir_p(File.join(dir, path))
+          File.write(File.join(dir, path, '.gitignore'), rules.join("\n"))
+        end
         task = described_class.new(root: dir)
         expect(task.send(:check_ignore_rules)).to eq([])
+
+        File.write(File.join(dir, 'packages/circt-web/.gitignore'), "/node_modules/\n/dist/\n")
+        File.write(File.join(dir, '.gitignore'), "/.tmp/\nlib/rhdl/codegen/ir/sim/ir_jit/target/\n")
+        expect(task.send(:check_ignore_rules)).to include(a_string_matching(%r{packages/circt-web/.*test-results}),
+                                                         a_string_matching(/stale ignore/))
       end
     end
 
@@ -112,6 +99,9 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
       Dir.mktmpdir('rhdl_hygiene_legacy_patterns_spec') do |dir|
         FileUtils.mkdir_p(File.join(dir, 'lib/rhdl'))
         FileUtils.mkdir_p(File.join(dir, 'docs'))
+        package = File.join(dir, 'packages/circt-rb/gems/circt-dsl/lib')
+        FileUtils.mkdir_p(package)
+        File.write(File.join(package, 'stale.rb'), 'RHDL::Export.run!')
 
         File.write(File.join(dir, 'lib/rhdl/legacy.rb'), <<~RUBY)
           module Legacy
@@ -130,6 +120,7 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
         failures = task.send(:check_legacy_namespace_patterns)
 
         expect(failures).to include(a_string_matching(/RHDL::Export/))
+        expect(failures).to include(a_string_matching(%r{circt-dsl/lib/stale.rb}))
         expect(failures).to include(a_string_matching(/removed codegen IR paths/))
         expect(failures).to include(a_string_matching(/removed Verilog generator/))
         expect(failures).to include(a_string_matching(/Codegen::Structure/))

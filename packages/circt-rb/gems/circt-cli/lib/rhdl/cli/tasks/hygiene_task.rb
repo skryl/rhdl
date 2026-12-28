@@ -34,34 +34,20 @@ module RHDL
           lib/rhdl/codegen/ir/sim/ir_compiler/*.json
         ].freeze
 
-        REQUIRED_IGNORE_ENTRIES = %w[
-          /.tmp/
-          /web/test-results/
-          lib/rhdl/sim/native/netlist/netlist_interpreter/target/
-          lib/rhdl/sim/native/netlist/netlist_interpreter/lib/
-          lib/rhdl/sim/native/netlist/netlist_jit/target/
-          lib/rhdl/sim/native/netlist/netlist_jit/lib/
-          lib/rhdl/sim/native/netlist/netlist_compiler/target/
-          lib/rhdl/sim/native/netlist/netlist_compiler/lib/
-          lib/rhdl/sim/native/ir/ir_interpreter/target/
-          lib/rhdl/sim/native/ir/ir_interpreter/lib/
-          lib/rhdl/sim/native/ir/ir_jit/target/
-          lib/rhdl/sim/native/ir/ir_jit/lib/
-          lib/rhdl/sim/native/ir/ir_compiler/target/
-          lib/rhdl/sim/native/ir/ir_compiler/lib/
-          lib/rhdl/sim/native/ir/ir_compiler/*.json
-        ].freeze
+        REQUIRED_IGNORE_ENTRIES = %w[/.tmp/].freeze
 
-        REQUIRED_LOCAL_CRATE_IGNORES = {
-          'lib/rhdl/sim/native/netlist/netlist_interpreter/.gitignore' => %w[/target/ /lib/],
-          'lib/rhdl/sim/native/netlist/netlist_jit/.gitignore' => %w[/target/ /lib/],
-          'lib/rhdl/sim/native/netlist/netlist_compiler/.gitignore' => %w[/target/ /lib/]
+        REQUIRED_PACKAGE_IGNORES = {
+          'packages/circt-web/.gitignore' => %w[/node_modules/ /dist/ /test-results/],
+          'packages/circt-runtime/.gitignore' => %w[**/target/ /ir/ir_*/lib/ /netlist/netlist_*/lib/ /ir/ir_compiler/*.json],
+          'packages/circt-runtime/netlist/netlist_interpreter/.gitignore' => %w[/target/ /lib/],
+          'packages/circt-runtime/netlist/netlist_jit/.gitignore' => %w[/target/ /lib/],
+          'packages/circt-runtime/netlist/netlist_compiler/.gitignore' => %w[/target/ /lib/]
         }.freeze
 
         TRACKED_EPHEMERA = %w[
           .tmp/riscv_ext_probe.err
           .tmp/riscv_ext_probe.s
-          web/test-results/.last-run.json
+          packages/circt-web/test-results/.last-run.json
         ].freeze
 
         DEFAULT_SHARED_SYMLINKS = {
@@ -94,6 +80,8 @@ module RHDL
           Rakefile
           exe/rhdl
           lib/**/*.rb
+          packages/circt-rb{,-examples}/gems/*/lib/**/*.rb
+          packages/circt-rb/gems/*/exe/*
           examples/*/utilities/**/*.rb
           examples/*/hdl/**/*.rb
           examples/*/bin/*
@@ -102,6 +90,7 @@ module RHDL
 
         LEGACY_SCAN_EXCLUSIONS = %w[
           lib/rhdl/cli/tasks/hygiene_task.rb
+          packages/circt-rb/gems/circt-cli/lib/rhdl/cli/tasks/hygiene_task.rb
         ].freeze
 
         def run
@@ -181,16 +170,16 @@ module RHDL
             failures << ".gitignore is missing required ignore entry: #{entry}" unless effective.include?(entry)
           end
 
-          REQUIRED_LOCAL_CRATE_IGNORES.each do |path, required_entries|
+          REQUIRED_PACKAGE_IGNORES.each do |path, required_entries|
             abs = File.join(root, path)
             unless File.exist?(abs)
-              failures << "Missing crate-local ignore file: #{path}"
+              failures << "Missing package ignore file: #{path}"
               next
             end
 
-            crate_lines = File.readlines(abs, chomp: true).map(&:strip)
+            package_lines = File.readlines(abs, chomp: true).map(&:strip)
             required_entries.each do |entry|
-              failures << "#{path} missing required entry: #{entry}" unless crate_lines.include?(entry)
+              failures << "#{path} missing required entry: #{entry}" unless package_lines.include?(entry)
             end
           end
 

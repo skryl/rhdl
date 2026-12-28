@@ -89,7 +89,7 @@ module RHDL
           rescue InvalidModule => error
             raise unless ImportResult.incomplete?(text, error)
 
-            report = Import.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
+            report = ImportResult.compatibility_reader.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
             return [report, nil]
           end
           report = ImportResult.from_design(design)

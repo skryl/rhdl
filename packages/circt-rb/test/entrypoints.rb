@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
-# Run each public entry point independently. No Bundler or monorepo load path
-# may supply a dependency that was left out of the gem.
-require 'rubygems'
+# Use a fresh interpreter for every require. RubyGems may otherwise activate
+# a gem left out of the dependencies, hiding a broken focused installation.
 require 'rbconfig'
+require 'rubygems'
 
 entries = {
   'circt/core' => 'CIRCT::Compiler',
@@ -25,17 +25,70 @@ entries = {
   'circt' => 'CIRCT::Verifier'
 }
 
+env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'PATH' => '',
+        'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR) }
 entries.each do |entry, constant|
-  env = { 'RUBYOPT' => nil, 'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR), 'BUNDLE_GEMFILE' => nil }
   code = <<~'RUBY'
     require 'rubygems'
     entry, constant = ARGV
     name = entry.tr('/', '-')
     gem name, '= 0.1.0.pre.1'
+    declared = Gem.loaded_specs.keys
     require entry
     Object.const_get(constant)
-    abort "missing #{name}" unless Gem.loaded_specs.key?(name)
+    spec = Gem.loaded_specs.fetch(name)
+    source = File.join(spec.full_gem_path, 'lib', "#{entry}.rb")
+    abort "#{entry} came from outside the installed package" unless $LOADED_FEATURES.include?(source)
+    extra = (Gem.loaded_specs.keys - declared).grep(/\Acirct(?:-|$)/)
+    abort "#{entry} loaded undeclared dependencies: #{extra}" unless extra.empty?
+
+    if defined?(CIRCT::Backends)
+      expected = {
+        'circt/sim/rust' => %i[interpreter jit compiler],
+        'circt/sim/arcilator' => [:arcilator],
+        'circt/sim/verilator' => [:verilator],
+        'circt' => %i[interpreter jit compiler arcilator verilator]
+      }
+      actual = CIRCT::Backends.default.entries.keys
+      abort "Unexpected backends for #{entry}: #{actual}" unless expected.fetch(entry, []).sort == actual.sort
+    end
+
+    if entry == 'circt/core'
+      require 'circt/verifier'
+      abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
+      abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
+    elsif entry == 'circt'
+      require 'rhdl'
+      require 'rhdl/cli'
+      abort 'Incompatible legacy require' unless CIRCT::HDL.equal?(RHDL::HDL)
+    end
   RUBY
-  abort "Failed to load #{entry}" unless system(env, RbConfig.ruby, '-e', code, entry, constant)
+  system(env, RbConfig.ruby, '-e', code, entry, constant, exception: true)
 end
-puts "Loaded #{entries.length} SDK gems independently."
+
+# Bypass RubyGems entirely. Only Ruby's standard library and the two selected
+# lib directories are visible. No compiler, native backend or board is loaded.
+paths = %w[circt-core circt-dsl].map do |name|
+  File.join(Gem::Specification.find_by_name(name, '= 0.1.0.pre.1').full_gem_path, 'lib')
+end
+minimal = <<~'RUBY'
+  require 'circt/dsl'
+  class AndGate < CIRCT::Component
+    include CIRCT::DSL::Behavior
+    input :a
+    input :b
+    output :y
+    behavior { y <= a & b }
+  end
+  gate = AndGate.new('and')
+  [0, 1].product([0, 1]).each do |a, b|
+    gate.set_input(:a, a)
+    gate.set_input(:b, b)
+    gate.propagate
+    abort 'wrong reference result' unless gate.get_output(:y) == (a & b)
+  end
+  abort 'unexpected dependencies' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
+RUBY
+system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
+       paths.join(File::PATH_SEPARATOR), '-e', minimal, exception: true)
+puts "Loaded #{entries.length} SDK gems independently and ran the tool-free interpreter."

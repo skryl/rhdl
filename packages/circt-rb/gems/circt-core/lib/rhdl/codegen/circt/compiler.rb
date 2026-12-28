@@ -114,7 +114,10 @@ module RHDL
         end
 
         def mixed(path, top:, out_dir: nil, tool_args: [], wired_or: [])
-          require 'rhdl/codegen/circt/mixed_sources'
+          unless defined?(MixedSources)
+            raise FrontendError, "VHDL and mixed-source compilation require the circt-import gem and require 'circt/import'"
+          end
+
           return Dir.mktmpdir('rhdl-mixed') { |dir| mixed(path, top: top, out_dir: dir, tool_args: tool_args, wired_or: wired_or) } unless out_dir
 
           manifest = MixedStaging::SUPPORTED_MIXED_MANIFEST_EXTENSIONS.include?(File.extname(path).downcase)

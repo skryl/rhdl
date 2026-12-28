@@ -116,7 +116,9 @@ module RHDL
       # A compiled translation unit already owns its top symbol and the
       # parameter bindings of every child. Export it without re-elaborating.
       def compiled_design(component, top_name)
-        return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(RHDL::Sim::Component)
+        if defined?(RHDL::Sim::Component) && component.is_a?(RHDL::Sim::Component)
+          return CIRCT::Design.from_instance(component, top_name: top_name)
+        end
         return unless component.is_a?(CIRCT::Design)
 
         if top_name && top_name.to_s != component.top.name.to_s
@@ -181,24 +183,31 @@ module RHDL
         )
       end
 
+      def raising_adapter
+        return CIRCT::Raise if defined?(CIRCT::Raise)
+
+        raise CIRCT::FrontendError, "Ruby raising requires the circt-raise gem and require 'circt/raise'"
+      end
+      private :raising_adapter
+
       # Raise CIRCT nodes/MLIR into in-memory Ruby DSL source strings.
       def raise_circt_sources(nodes_or_mlir, top: nil, strict: false)
-        CIRCT::Raise.to_sources(nodes_or_mlir, top: top, strict: strict)
+        raising_adapter.to_sources(nodes_or_mlir, top: top, strict: strict)
       end
 
       # Raise CIRCT nodes/MLIR into Ruby DSL source files.
       def raise_circt(nodes_or_mlir, out_dir:, top: nil, strict: false, format: false)
-        CIRCT::Raise.to_dsl(nodes_or_mlir, out_dir: out_dir, top: top, strict: strict, format: format)
+        raising_adapter.to_dsl(nodes_or_mlir, out_dir: out_dir, top: top, strict: strict, format: format)
       end
 
       # Format a directory of raised RHDL DSL files.
       def format_raised_dsl(out_dir)
-        CIRCT::Raise.format_output_dir(out_dir)
+        raising_adapter.format_output_dir(out_dir)
       end
 
       # Raise CIRCT nodes/MLIR into loaded Ruby DSL component classes.
       def raise_circt_components(nodes_or_mlir, namespace: Module.new, top: nil, strict: false)
-        CIRCT::Raise.to_components(nodes_or_mlir, namespace: namespace, top: top, strict: strict)
+        raising_adapter.to_components(nodes_or_mlir, namespace: namespace, top: top, strict: strict)
       end
 
       def write_circt(component, path:, top_name: nil)
@@ -213,6 +222,8 @@ module RHDL
 
       # Find named DSL classes and HDL components with hardware declarations.
       def discover_components
+        return [] unless defined?(RHDL::Sim::Component) && defined?(RHDL::Component)
+
         # A sequential block, memory or child hierarchy can define the
         # whole module. Such components need no combinational behavior block.
         definitions = %i[behavior_defined? sequential_defined? memory_dsl_defined? structure_defined?]

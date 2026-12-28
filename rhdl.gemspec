@@ -25,23 +25,20 @@ Gem::Specification.new do |spec|
   spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/master/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  # Bundler evaluates this file on every CLI startup. Walking the complete
-  # Linux checkout and Cargo build trees adds tens of thousands of files.
-  spec.files = Dir.chdir(__dir__) do
-    roots = %w[lib docs examples exe LICENSE README.md CHANGELOG.md]
-    if File.exist?(".git")
-      begin
-        paths = IO.popen(["git", "ls-files", "-z", "--", *roots], err: File::NULL, &:read)
-        # Git lists submodules as directory entries. Only ship tracked files.
-        next paths.split("\0").select { |path| File.file?(path) } if $?.success?
-      rescue Errno::ENOENT
-        # A source archive or build host may have no Git executable.
-      end
-    end
-    Dir["lib/**/*", "docs/**/*", "examples/**/*", "exe/*", "LICENSE", "README.md", "CHANGELOG.md"].select do |path|
-      File.file?(path)
-    end
-  end
+  # This unregistered compatibility project is for the checkout only. RubyGems
+  # already has an unrelated rhdl gem. Releases use packages/circt-rb instead.
+  spec.metadata['allowed_push_host'] = 'https://local.invalid'
+
+  # Use an explicit source list, including in source archives without Git.
+  # Never walk board ROMs, OS images, reference submodules or build trees.
+  spec.files = Dir.glob(%w[
+    LICENSE README.md CHANGELOG.md docs/*.md exe/rhdl
+    lib/**/*.rb lib/rhdl/sim/native/port_abi.h
+    examples/*/bin/* examples/*/firmware/*.s
+    examples/frontends/*.mjs examples/backends/*.rb
+    examples/*/utilities/{,*/}*.{rb,h,hpp}
+    examples/mos6502/utilities/simulators/isa_simulator_native/{Cargo.toml,Cargo.lock,build.rs,src/*.rs}
+  ], base: __dir__).select { |file| File.file?(File.join(__dir__, file)) }
 
   # Retain the checkout compatibility gem for existing local workflows. Expand
   # only package payloads, including source files under native directory links.

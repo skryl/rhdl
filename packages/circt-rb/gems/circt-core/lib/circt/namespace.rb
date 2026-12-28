@@ -7,7 +7,7 @@ module RHDL
   end
 
   def self.minimal_runtime?
-    (defined?(ENV) && ENV['RHDL_MINIMAL_RUNTIME'] == '1') || (defined?(RUBY_ENGINE) && RUBY_ENGINE == 'mruby')
+    RUBY_ENGINE == 'mruby' || ENV['RHDL_MINIMAL_RUNTIME'] == '1'
   end
 end
 

@@ -29,23 +29,6 @@
 /examples/mos6502/utilities/simulators/isa_simulator_native/target/
 /examples/mos6502/utilities/simulators/isa_simulator_native/lib/
 
-# Native extension build artifacts (sim/native/netlist)
-lib/rhdl/sim/native/netlist/netlist_interpreter/target/
-lib/rhdl/sim/native/netlist/netlist_interpreter/lib/
-lib/rhdl/sim/native/netlist/netlist_jit/target/
-lib/rhdl/sim/native/netlist/netlist_jit/lib/
-lib/rhdl/sim/native/netlist/netlist_compiler/target/
-lib/rhdl/sim/native/netlist/netlist_compiler/lib/
-
-# Native extension build artifacts (sim/native/ir)
-lib/rhdl/sim/native/ir/ir_interpreter/target/
-lib/rhdl/sim/native/ir/ir_interpreter/lib/
-lib/rhdl/sim/native/ir/ir_jit/target/
-lib/rhdl/sim/native/ir/ir_jit/lib/
-lib/rhdl/sim/native/ir/ir_compiler/target/
-lib/rhdl/sim/native/ir/ir_compiler/lib/
-lib/rhdl/sim/native/ir/ir_compiler/*.json
-
 # Verilator build artifacts
 .verilator_build/
 .verilator_build_*/
@@ -57,9 +40,6 @@ lib/rhdl/sim/native/ir/ir_compiler/*.json
 
 # HDL build artifacts (Verilator/Arcilator for example systems)
 .hdl_build/
-
-# Legacy browser test output (package-local build rules in packages/circt-web)
-/web/test-results/
 
 # xv6 local build artifacts
 /examples/riscv/software/xv6/fs.img

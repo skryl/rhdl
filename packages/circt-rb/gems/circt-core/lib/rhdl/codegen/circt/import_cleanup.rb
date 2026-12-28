@@ -19,7 +19,7 @@ module RHDL
         # linked or verified. Verify the completed unit before compiling it.
         def parse_imported_core_mlir(text, strict: true, top: nil, extern_modules: [], resolve_forward_refs: false,
                                      llhd_only: false)
-          Import.from_mlir(
+          ImportResult.compatibility_reader.from_mlir(
             text,
             strict: strict,
             top: top,

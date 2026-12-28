@@ -38,6 +38,11 @@ RSpec.describe 'RHDL gem' do
     )
   end
 
+  it 'keeps the checkout gem local and excludes ROMs, disks and firmware images' do
+    expect(gemspec.metadata.fetch('allowed_push_host')).to eq('https://local.invalid')
+    expect(gemspec.files.grep(%r{/software/|\.(?:gb|bin|rom|img|dsk|cpio|dtb|elf)\z}i)).to be_empty
+  end
+
   it 'includes the library and example assets without vendoring submodules or generated builds' do
     files = gemspec.files
     expect(files).to include('exe/rhdl', 'lib/rhdl.rb', 'examples/gameboy/bin/gameboy',
