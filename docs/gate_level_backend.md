@@ -7,7 +7,7 @@ runtime alone.
 
 ## Overview
 
-The [synthesis adapter](../lib/rhdl/codegen/netlist/synthesis.rb) takes
+The [synthesis adapter](../packages/circt-rb/gems/circt-synth/lib/rhdl/codegen/netlist/synthesis.rb) takes
 the selected hierarchy and runs CIRCT Synth on a private copy. The gate
 backend maps the result to nets and state cells, then schedules the logic
 for lane simulation. The same design can be exported with firtool or run

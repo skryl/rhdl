@@ -527,7 +527,7 @@ does not imply that the runner can play games that require it.
 
 ### MBC1
 
-The [MBC1 component](../examples/gameboy/hdl/mappers/mbc1.rb) uses
+The [MBC1 component](../packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/hdl/mappers/mbc1.rb) uses
 five bank bits from writes to `$2000–$3FFF` and two upper bits from
 `$4000–$5FFF`. A low bank value of zero selects one. Writes to
 `$6000–$7FFF` set the mode. Writing `$0A` in `$0000–$1FFF` enables RAM.

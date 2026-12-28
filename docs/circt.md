@@ -120,7 +120,7 @@ top in the same file gets a distinct model ID. The default cache lives
 under `$XDG_CACHE_HOME/rhdl/models` or `~/.cache/rhdl/models`.
 
 The board runners keep build directories for their C++ device wrappers.
-[BuildManifest](../lib/rhdl/codegen/build_manifest.rb) checks the HDL,
+[BuildManifest](../packages/circt-rb/gems/circt-core/lib/rhdl/codegen/build_manifest.rb) checks the HDL,
 included headers, compiler versions and build options before reusing a
 binary. A changed file invalidates the cache even if its timestamp stays
 the same. Each Arcilator receipt covers both the executable model and its
@@ -560,7 +560,7 @@ of those child processes.
 
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and
-compiled IR to the runtime comparison. The [CPU probe map](../examples/gameboy/utilities/import/cpu_probes.rb)
+compiled IR to the runtime comparison. The [CPU probe map](../packages/circt-rb-examples/gems/circt-gameboy/lib/circt/examples/gameboy/utilities/import/cpu_probes.rb)
 uses the T80 instruction decoder input, the low 16 bits of the first
 save-state bus for the program counter and the live CPU data input.
 Arcilator observes these ports on a private copy of the MLIR. The native

@@ -4,7 +4,7 @@ Use the [Ruby or native harness](#ruby-and-native-harnesses) to run a program on
 
 ## Overview
 
-The 8-bit CPU is defined in [Ruby HDL](../examples/8bit/hdl/cpu/cpu.rb). Its datapath includes the following components.
+The 8-bit CPU is defined in [Ruby HDL](../packages/circt-rb-examples/gems/circt-cpu8/lib/circt/examples/cpu8/hdl/cpu/cpu.rb). Its datapath includes the following components.
 
 - 8-bit data bus and 16-bit address space (64KB addressable memory)
 - Single accumulator (ACC) register
@@ -112,7 +112,7 @@ instance :decoder, InstructionDecoder
 
 ### Nibble-Encoded Instructions
 
-The [decoder](../examples/8bit/hdl/cpu/instruction_decoder.rb) takes
+The [decoder](../packages/circt-rb-examples/gems/circt-cpu8/lib/circt/examples/cpu8/hdl/cpu/instruction_decoder.rb) takes
 `n` from the low four bits of a single opcode byte. LDA and STA reserve
 the values 0 and 1 for indirect and direct addressing. CALL reserves
 0 for its two-byte form. Use the long jumps below for destinations

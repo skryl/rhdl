@@ -110,7 +110,7 @@ When the full suite ran three workers, one
 saw the compiler grow from 1,196 to 12,538 MiB of resident memory just
 before the runner shut down.
 
-The [new generator](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)
+The [new generator](../packages/circt-runtime/ir/ir_compiler/src/core.rs)
 splits large scheduled samplers into functions of at most 256 inputs.
 Each function reads the same pre-edge signals and fills the original
 positions in the next-state buffer. The simulator commits state after
