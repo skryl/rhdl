@@ -35,25 +35,54 @@ for design in counter cpu8 mos6502; do
 done
 ```
 
-[Run 52195400263](https://github.com/skryl/rhdl/actions/runs/52195400263/job/161404561189)
-compared `0fc3d6f8` with `dcc613a6` on the same Ubuntu 24.04 runner.
-It alternated the two revisions for 12 pairs, pinned the process to one CPU
-and used an empty temporary directory per invocation. Each cell gives the
-median for the previous JSON path followed by the median for a binary plan.
-The byte count covers the simulator input alone.
+[The paired comparison](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906279)
+ran `0fc3d6f8` and `ff604f1a` on an AMD EPYC 7763 with Ubuntu 24.04,
+Ruby 3.3.14, Rust 1.101.0 and CIRCT `firtool-1.143.0`. It alternated the
+two revisions for 12 pairs, pinned the process to one CPU and used an empty
+temporary directory per invocation. Each cell gives the median for the
+previous JSON path followed by the median for a binary plan. The byte
+count covers the simulator input alone. Loading starts with the input
+already in memory. The tick benchmark resets each design and runs it
+without a program or ROM. Peak memory is the Ruby process’s high-water
+mark. It excludes child processes such as `rustc`.
 
-| Design | Bytes | Cold export (ms) | Repeat export (ms) | First load (ms) | Cached load (ms) | 100k ticks (ms) | Peak MiB |
+| Design | Simulator input (bytes) | Cold export (ms) | Repeat export (ms) | First load (ms) | Cached load (ms) | 100k ticks (ms) | Peak MiB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Counter | 2,561 → 733 | 173 → 201 | 0.97 → 0.51 | 71 → 70 | 0.26 → 0.14 | 1.16 → 1.19 | 48.9 → 47.1 |
-| 8-bit CPU | 82,272 → 22,600 | 227 → 258 | 24.26 → 6.95 | 178 → 160 | 3.26 → 1.30 | 11.60 → 11.89 | 52.3 → 49.8 |
-| MOS 6502 | 513,395 → 86,695 | 477 → 529 | 168.07 → 37.26 | 1,041 → 1,224 | 18.62 → 5.74 | 37.50 → 38.72 | 74.3 → 65.9 |
+| Counter | 2,561 → 733 | 208 → 244 | 1.31 → 0.69 | 80 → 80 | 0.32 → 0.19 | 1.43 → 1.40 | 48.8 → 47.3 |
+| 8-bit CPU | 82,272 → 22,600 | 270 → 306 | 30.98 → 8.48 | 211 → 187 | 3.96 → 1.64 | 14.40 → 14.44 | 52.0 → 49.6 |
+| MOS 6502 | 513,395 → 86,695 | 581 → 621 | 207.06 → 47.55 | 1,313 → 1,392 | 21.57 → 6.92 | 58.59 → 54.34 | 74.3 → 65.7 |
 
-The host reads and verifies the full hierarchy before lowering. Cold exports
-took 11–16% longer. For the 6502, the first native load took 18% longer,
-while repeat exports took 78% less time and cached loads took 69% less.
-The native compiler shares expression records and uses signal widths when
-loading narrow values. The 100,000-tick runs took 2–3% longer across the
-three designs. Timings vary with hardware, libraries and tool versions.
+Cold export took 36–40 ms longer. Both revisions verify the module. The
+new path starts a host process to read its hierarchy and writes and
+validates the cached plan and manifest. A separate
+[host startup check](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
+measured a median of 25 ms to inspect a simple module with 141 libraries
+loaded, compared with 109 ms for the conversion host with 394 libraries.
+Only the import passes that convert control flow or initializers need
+the larger host.
+
+The MLIR now carries source locations. Text size increased from 1,352 to
+1,527 bytes for the counter, from 57,969 to 65,059 for the 8-bit CPU and
+from 495,626 to 511,674 for the MOS 6502. The corresponding execution
+inputs shrank by 71–83%. For the MOS 6502, first native load took 6%
+longer, repeat export took 77% less time and cached load took 68% less
+time.
+
+[An eight-pair experiment](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371769)
+traced the earlier first-load regression to compiling generated Rust.
+The new plan reduced parent process CPU time from 33.1 ms on a saved
+JSON input to 6.5 ms. Compiling the generated Rust took 1,193 ms, up
+from 1,011 ms. Both the native
+tick function and the instruction loops forced a copy of the register
+sampling code. The generator now lets rustc decide when to share it.
+
+[Five trials per board](https://github.com/skryl/rhdl/actions/runs/52216663630)
+compared only the inlining change on the branch using Rust 1.100.1.
+Removing forced inlining cut median Rust compilation time by 27% on
+Apple II, 8% on MOS 6502 and 5% on RISC-V. The Game Boy run served
+as a control because it uses a separate path without this helper.
+Each board matched all 50 register samples across variants. The
+RISC-V and Game Boy samples included only the program counter.
 
 ## Benchmarking Rake Tasks
 
