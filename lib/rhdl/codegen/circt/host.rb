@@ -18,8 +18,7 @@ module RHDL
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + ['MLIRCAPIIR'] +
                      MLIR_DIALECTS.map { |d| "MLIRCAPI#{d}" }).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
-                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h] +
-                   MLIR_DIALECTS.map { |d| "mlir-c/Dialect/#{d}.h" }).freeze
+                   %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
 
         module_function
 

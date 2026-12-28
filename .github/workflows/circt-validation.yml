@@ -22,7 +22,7 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect a hold with an explicit initial value
+      - name: Check a hold with an explicit initial value
         run: |
           cat > "$RUNNER_TEMP/control.sv" <<'SV'
           module control(input clk, reset, clear, enable, input [7:0] data, output [7:0] q);

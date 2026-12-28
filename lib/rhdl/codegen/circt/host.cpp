@@ -13,10 +13,7 @@
 #include <circt-c/Dialect/Synth.h>
 #include <mlir-c/BuiltinAttributes.h>
 #include <mlir-c/BuiltinTypes.h>
-#include <mlir-c/Dialect/Arith.h>
 #include <mlir-c/Dialect/ControlFlow.h>
-#include <mlir-c/Dialect/Func.h>
-#include <mlir-c/Dialect/SCF.h>
 #include <mlir-c/IR.h>
 
 #include <cstdint>
@@ -28,6 +25,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+// Only the dialect registrations are needed. Some dialect headers also
+// include generated pass declarations outside the installed C API tree.
+extern "C" {
+MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Arith, arith);
+MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Func, func);
+MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(SCF, scf);
+}
 
 namespace {
 using std::string;
