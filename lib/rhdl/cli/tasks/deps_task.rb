@@ -187,17 +187,23 @@ module RHDL
           missing.concat(circt_host_missing) if missing.empty?
           if missing.empty?
             puts "[OK] arcilator tools are installed (CIRCT #{CIRCT_RELEASE})"
-            return
+          else
+            puts "[MISSING] CIRCT #{CIRCT_RELEASE} tools missing or incompatible: #{missing.join(', ')}"
+            install_arcilator(platform)
+            remaining = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
+            remaining.concat(circt_host_missing) if remaining.empty?
+            unless remaining.empty?
+              raise "CIRCT #{CIRCT_RELEASE} installation failed for #{remaining.join(', ')}"
+            end
+            puts "[OK] arcilator tools installed successfully (CIRCT #{CIRCT_RELEASE})"
           end
 
-          puts "[MISSING] CIRCT #{CIRCT_RELEASE} tools missing or incompatible: #{missing.join(', ')}"
-          install_arcilator(platform)
-          remaining = checks.reject { |tool, cmd| command_healthy?(tool, cmd) }.keys
-          remaining.concat(circt_host_missing) if remaining.empty?
-          unless remaining.empty?
-            raise "CIRCT #{CIRCT_RELEASE} installation failed for #{remaining.join(', ')}"
-          end
-          puts "[OK] arcilator tools installed successfully (CIRCT #{CIRCT_RELEASE})"
+          # Verify the compiler and linker once during setup, outside any
+          # test's time budget. Subsequent calls reuse the content-addressed hosts.
+          host = RHDL::Codegen::CIRCT::Host
+          host.executable
+          host.executable('materialize-initializers')
+          puts '[OK] CIRCT inspection and conversion hosts are built'
         end
 
         # Check test dependencies status

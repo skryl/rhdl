@@ -5,6 +5,7 @@ require 'rhdl/cli'
 
 RSpec.describe RHDL::CLI::Tasks::DepsTask do
   def stub_dependency_environment(task, firtool: true, arcilator: true, circt_verilog: true, llc: true)
+    allow(RHDL::Codegen::CIRCT::Host).to receive(:executable)
     allow(task).to receive(:circt_host_missing).and_return([])
     allow(task).to receive(:command_available?).and_return(false)
     allow(task).to receive(:command_available?).with('iverilog').and_return(true)
@@ -158,6 +159,13 @@ RSpec.describe RHDL::CLI::Tasks::DepsTask do
 
       it 'checks for verilator availability' do
         expect { task.run }.to output(/verilator/).to_stdout
+      end
+
+      it 'builds both host variants even with an existing pinned toolchain' do
+        host = RHDL::Codegen::CIRCT::Host
+        expect(host).to receive(:executable).with(no_args)
+        expect(host).to receive(:executable).with('materialize-initializers')
+        task.install_circt
       end
 
       it 'installs the CIRCT toolchain when just circt-opt is missing' do

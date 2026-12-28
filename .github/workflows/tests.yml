@@ -169,6 +169,12 @@ jobs:
           bun run typecheck
           bun run test:short
 
+      - name: Check the desktop shell
+        working-directory: web/desktop
+        run: |
+          bun install
+          bun run typecheck
+
       - name: Verify checked-in simulators against fresh designs and the production bundle
         run: bundle exec rake hygiene:check web:check
 

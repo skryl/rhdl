@@ -23,20 +23,38 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check probe labels against physical names, forward references and prefix conventions
-        run: bundle exec rspec --format documentation spec/rhdl/codegen/circt/{origins,flatten}_spec.rb
-  desktop-tests:
+      - name: Install the Verilog reference
+        run: sudo apt-get update -qq && sudo apt-get install -y iverilog verilator ghdl
+      - name: Run binary plan regression tests
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec --format documentation spec/rhdl/sim/native/ir/plan_spec.rb \
+            spec/rhdl/codegen/circt/{verified_module,tooling,arc_probes}_spec.rb \
+            spec/rhdl/codegen/netlist_design_spec.rb --example 'Native binary plans' --example 'CIRCT source origins' \
+            --example 'Verified CIRCT module boundary' --example 'after synthesis' --example 'executes CIRCT Synth'
+          bundle exec rspec --format documentation spec/rhdl/codegen/circt/{tooling,arc_probes}_spec.rb spec/rhdl/codegen/schematic_live_signals_spec.rb spec/rhdl/cli/tasks/deps_task_spec.rb
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -rbenchmark - <<'RUBY'
+          h = RHDL::Codegen::CIRCT::Host
+          bc = RHDL::Codegen::CIRCT::Verifier.compile("module { hw.module @M(in %a : i8, out y : i8) { hw.output %a : i8 } }").bytecode
+          ref = h.run("inspect", bc)
+          [h.executable, h.executable("materialize-initializers")].each do |exe|
+            times = Array.new(13) do
+              1000 * Benchmark.realtime do
+                out, err, status = Open3.capture3(exe, "inspect", stdin_data: bc, binmode: true)
+                abort err unless status.success? && out==ref
+              end
+            end
+            puts "HOST #{exe} loaded #{Open3.capture2e("ldd",exe).first.lines.length} libraries, median #{times.sort[6]} ms."
+          end
+          RUBY
+  rust:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Test the desktop prebuild validation
-        working-directory: web
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run every Rust engine test after removing assembly parsing
         run: |
-          set -euo pipefail
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun test test/core/runtime/bundled_simulators.test.ts test/core/runtime/test_levels.test.ts
-          cd desktop
-          bun install
-          bun run typecheck
+          for crate in ir_interpreter ir_compiler ir_jit; do
+            cargo test --locked --manifest-path lib/rhdl/sim/native/ir/$crate/Cargo.toml
+          done
