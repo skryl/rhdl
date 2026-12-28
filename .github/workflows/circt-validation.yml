@@ -9,17 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  rake:
+  order:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        workers: [3, 2]
-    timeout-minutes: 355
+    timeout-minutes: 40
     env:
-      LEVEL: 'full'
       OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: ${{ matrix.workers }}
+      PARALLEL_TEST_PROCESSORS: '3'
       RHDL_FAIL_ON_PENDING: '1'
       RSPEC_SEED: '45412'
       RSPEC_QUIET_OUTPUT: '1'
@@ -78,98 +73,42 @@ jobs:
             -o "$RUNNER_TEMP/apple2dead.bin"
           echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
-      - name: Run the documented Rake entry point on one checkout
+      - name: Reconstruct the worker order for the full suite without executing it
         run: |
           set -euo pipefail
           (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          echo "Clean checkout, $PARALLEL_TEST_PROCESSORS workers, level $LEVEL"
-          mkdir -p "$RUNNER_TEMP/progress"
-          export RUN_STATE="$RUNNER_TEMP/progress"
-          cat > "$RUNNER_TEMP/probe.rb" <<'RUBY'
-          require 'rspec/core'
-          class WorkerProgress
-            def initialize
-              @file = File.join(ENV.fetch('RUN_STATE'), "worker-#{ENV.fetch('TEST_ENV_NUMBER')}.log")
-              @n = 0
-              @start = nil
-            end
-            def update(event)
-              line = "STEP #{ENV.fetch('TEST_ENV_NUMBER')} #{Process.pid} #{@n} #{event}"
-              File.write(@file, line + "\n")
-            end
-            def example_started(notification)
-              example = notification.example
-              @start = Time.now
-              @n += 1
-              update("#{@start.to_i} #{example.id} #{example.full_description.slice(0,150)}")
-            end
-            def example_finished(notification)
-              x = notification.example
-              seconds = Time.now - (@start || Time.now)
-              if seconds >= 3 || @n % 100 == 0 || x.execution_result.status != :passed
-                STDERR.puts "BOUNDARY #{ENV.fetch('TEST_ENV_NUMBER')} #{@n} #{seconds.round(2)}s #{x.execution_result.status} #{x.id} #{x.full_description.slice(0,150)}"
-              end
-              update("finished #{x.id}")
-            end
-            def example_group_started(notification)
-              update("group #{notification.group.metadata[:location]}")
-            end
-          end
-          if ENV.key?('TEST_ENV_NUMBER') && ENV['RUN_STATE']
-            RSpec.configure do |config|
-              config.before(:suite) do
-                STDERR.puts "WORKER #{ENV.fetch('TEST_ENV_NUMBER')} pid #{Process.pid} process group #{Process.getpgrp}"
-                config.reporter.register_listener(WorkerProgress.new, :example_started, :example_finished, :example_group_started)
-              end
-            end
-            module SignalLogging
-              def kill(sig, *pids)
-                if sig.to_s != '0'
-                  STDERR.puts "PROCESS #{Process.pid} #{sig.inspect} #{pids.inspect} #{caller(1,4).join(' ').slice(0,460)}"
+          bundle exec ruby -rrake -rjson -rtmpdir - <<'RUBY'
+          load "Rakefile"
+          Rake::Task["build:setup:binstubs"].invoke
+          base = SpecLevels.environment(:full)
+          files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS[:all]), :full)
+          puts "Full #{files.size} files"
+          [3, 2].each do |parallel|
+            Dir.mktmpdir('discovery-') do |dir|
+              env = base.merge("PARALLEL_TEST_PROCESSORS" => parallel.to_s)
+              run_parallel_rspec(files, env: env, test_options: "--dry-run --format json --out #{dir}/worker-$TEST_ENV_NUMBER.json")
+              workers = Dir.glob(File.join(dir, "worker-*.json")).sort
+              raise "Invalid worker count" unless workers.size == parallel
+              count = workers.sum do |path|
+                part = File.basename(path, ".json").delete_prefix("worker-")
+                worker = part.empty? ? "1" : part
+                rows = JSON.parse(File.read(path)).fetch("examples")
+                puts "SPLIT #{parallel} #{worker} #{rows.size}"
+                last = nil
+                rows.each_with_index do |item, index|
+                  file = item.fetch("file_path").delete_prefix("./spec/")
+                  if index.zero? || file != last
+                    puts "GROUP #{parallel} #{worker} #{index + 1} #{file}"
+                  end
+                  id = item.fetch("id").delete_prefix("./spec/")
+                  if file.match?(%r{integration|gameplay|parity|runtime_inventory|xv6|boot|system_import|rakefile_interface|ir_runner_mlir_|^(?:examples|rhdl)/.*(?:benchmark|linux|compile|native)/}) && !file.end_with?("source_file_definition.rb")
+                    puts "CASE #{parallel} #{worker} #{index + 1} #{id} #{item.fetch('description').slice(0,100)}"
+                  end
+                  last = file
                 end
-                super
+                rows.size
               end
+              abort "Inventory mismatch: #{count}" unless count == 6818
             end
-            Process.singleton_class.prepend(SignalLogging)
           end
           RUBY
-          monitor_resources() {
-            while true; do
-              echo "RESOURCE $(date -u +%T)"
-              cat "$RUN_STATE"/worker-*.log 2>/dev/null || :
-              free -m | grep -E 'Mem:|Swap:'
-              df -h / | tail -1
-              ps -eo pid,ppid,pgid,comm,rss,pcpu --sort=-rss | head -13 || :
-              cat /proc/pressure/memory | head -1 || :
-              sleep 25
-            done
-          }
-          monitor_resources &
-          monitor_pid=$!
-          trap 'kill "$monitor_pid" 2>/dev/null || :' EXIT
-          if test "$PARALLEL_TEST_PROCESSORS" -eq 3; then
-            export SPEC_OPTS="--require $RUNNER_TEMP/probe.rb"
-          fi
-          time setsid --wait bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
-          ruby -e '
-            text = File.read(ARGV.fetch(0))
-            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
-            total = rows.sum { |n, _, _| n.to_i }
-            abort "Missing worker summary" unless rows.size == Integer(ENV.fetch("PARALLEL_TEST_PROCESSORS"))
-            expected = { "short" => 2327, "med" => 5412, "full" => 6818 }.fetch(ENV.fetch("LEVEL"))
-            abort "Inventory mismatch: #{total} versus #{expected}" if total != expected
-            abort "Seed override ignored" unless text.scan(/^Randomized with seed 45412$/).size >= Integer(ENV.fetch("PARALLEL_TEST_PROCESSORS"))
-            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
-            puts "All workers combined: #{total} examples"
-          ' "$RUNNER_TEMP/reports"
-          df -h .
-  cleanup:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Locate relevant process cleanup and timeout contracts
-        run: |
-          git grep -nE 'Process\.(kill|spawn|setsid|setpgid|detach|wait)|\b([pP]?kill(all)?|shutdown|reboot|poweroff|setsid|pgroup|trap)\b|SIG(TERM|QUIT|INT|KILL)|RHDL_WRAPPED_SPEC' -- '*.rb' '*.rake' Rakefile '*.sh' | cut -c1-250 || :
-          git grep -nE '\b(kill|killpg|pkill|killall|raise|setsid|reboot|poweroff)\(' -- 'lib/*.rs' 'examples/*.rs' 'spec/*.cpp' | cut -c1-200 || :
