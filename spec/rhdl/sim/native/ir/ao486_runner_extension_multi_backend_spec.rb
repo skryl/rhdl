@@ -88,7 +88,7 @@ RSpec.describe 'IR AO486 runner extension across native backends' do
     )
   end
 
-  def clock_probe_json(backend, gated:)
+  def clock_probe(gated:)
     clk = ir::Signal.new(name: :clk, width: 1)
     rst_n = ir::Signal.new(name: :rst_n, width: 1)
     bus_clk = gated ? ir::BinaryOp.new(op: :&, left: clk, right: rst_n, width: 1) : clk
@@ -109,7 +109,7 @@ RSpec.describe 'IR AO486 runner extension across native backends' do
       ],
       instances: [], memories: [], write_ports: [], sync_read_ports: [], parameters: {}
     )
-    RHDL::Sim::Native::IR.sim_json(ir::Package.new(modules: [mod]), backend: backend)
+    ir::Package.new(modules: [mod])
   end
 
   def build_read_harness_package(beats: 1)
@@ -385,13 +385,23 @@ RSpec.describe 'IR AO486 runner extension across native backends' do
       skip "#{backend} backend not available" unless backend_available?(backend)
 
       [false, true].each do |gated|
-        sim = RHDL::Sim::Native::IR::Simulator.new(clock_probe_json(backend, gated: gated), backend: backend)
-        # The first cycle is reset, so only the ungated domain sees its edge.
-        sim.runner_run_cycles(1)
-        expect(sim.peek('observed_count')).to eq(gated ? 0 : 1)
-        sim.runner_run_cycles(4)
-        expect(sim.peek('observed_count')).to eq(gated ? 4 : 5)
-        expect(sim.peek('bus_clk')).to eq(1)
+        package = clock_probe(gated: gated)
+        mlir = RHDL::Codegen::CIRCT::MLIR.generate(package)
+        design = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+        saved = RHDL::Sim::Native::IR.sim_json(package, backend: backend)
+        [design, saved].each do |input|
+          sim = RHDL::Sim::Native::IR::Simulator.new(input, backend: backend)
+          expect(sim.has_signal?('bus_clk')).to be(true)
+          # The first cycle is reset, so only the ungated domain sees its edge.
+          sim.runner_run_cycles(1)
+          expect(sim.peek('observed_count')).to eq(gated ? 0 : 1)
+          expect(sim.peek('bus_clk')).to eq(gated ? 0 : 1)
+          sim.runner_run_cycles(4)
+          expect(sim.peek('observed_count')).to eq(gated ? 4 : 5)
+          expect(sim.peek('bus_clk')).to eq(1)
+        ensure
+          sim&.close
+        end
       end
     end
 

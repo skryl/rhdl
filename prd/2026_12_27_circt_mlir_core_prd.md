@@ -257,6 +257,24 @@ comparison traces each output, state update, memory write and child input
 through named probes. Swapping same-width ports or changing an operand
 produces a mismatch.
 
+The [SPARC64 import suite](https://github.com/skryl/rhdl/actions/runs/52189500045/job/161385621006)
+passed 508 examples. It lowers each requested cell and its dependencies.
+Changing a second requested root is detected even when the first still
+matches. The [AO486 import suite](https://github.com/skryl/rhdl/actions/runs/52190880423/job/161390072573)
+passed 168 examples including 128 clocks of cache initialization, reset
+during initialization and a one-cycle CPU request. It ran the same
+stimulus on the imported module, the in-memory projection and fresh MLIR
+from Ruby.
+
+[Chromium on the refreshed package](https://github.com/skryl/rhdl/actions/runs/52187684281/job/161385183756)
+passed 558 tests across 125 files. Live presentation reached 59.80 FPS
+with zero repeats or missing frames over 600 intervals. Replaying those
+inputs without pacing verified 601 states per backend at 85.45 FPS on
+scheduled Verilator, 8.63 on plain Verilator and 4.53 on Arcilator. All
+six panels sustained 59.81 FPS with tracing off. With tracing on, the
+component graph measured 56.61 FPS and the other five measured at least
+59.80 FPS. These are observations on a shared CPU runner.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace

@@ -59,10 +59,7 @@ module RHDL
               values[reg.name.to_s] = " preset 0x#{bits.to_s(16)}"
             end
             @assigns_by_target = Hash.new { |h, k| h[k] = [] }
-            @internal_assign_targets = Set.new
-            @llhd_signal_tokens = {}
-            @llhd_probe_tokens = {}
-            @llhd_time_token = nil
+            @probe_wires = {}
             @memory_tokens = {}
             @memory_by_name = {}
             @used_memories = Set.new
@@ -88,7 +85,6 @@ module RHDL
             emit_reg_processes
             emit_instances
             emit_instance_probes
-            emit_internal_assign_drivers
             emit_memory_write_ports
             emit_async_memory_updates
             emit_output
@@ -114,7 +110,6 @@ module RHDL
 
           def build_assign_map
             @assigns_by_target.clear
-            @internal_assign_targets.clear
 
             @mod.assigns.each do |assign|
               target = assign.target.to_s
@@ -452,10 +447,16 @@ module RHDL
               next if names.include?(name)
               next if name.include?('__') && scopes.include?(name.rpartition('__').first)
 
-              width = find_value_width(token)
+              @values[name] = probe_wire(name, token)
+            end
+          end
+
+          def probe_wire(name, value)
+            @probe_wires[name] ||= begin
+              width = find_value_width(value)
               wire = fresh(width)
-              @lines << "  #{wire} = hw.wire #{token} name #{mlir_string(name)} : #{iwidth(width)}"
-              @values[name] = wire
+              @lines << "  #{wire} = hw.wire #{value} name #{mlir_string(name)} : #{iwidth(width)}"
+              wire
             end
           end
 
@@ -541,81 +542,6 @@ module RHDL
             end
           end
 
-          # Detect and unwrap the clock-gated compreg pattern produced by
-          # circt-verilog when lowering `always @(posedge clk or negedge rst)`:
-          #
-          #   Mux(cond=Mux(CLK, enable, 0), when_true=WRITE_VAL, when_false=SELF)
-          #
-          # The enable contains the correct FSM values (including non-zero assignments
-          # like cpx_ready<=1 in WAKEUP state). The outer mux incorrectly uses a
-          # constant as WRITE_VAL instead of the FSM-computed value.
-          #
-          # Returns the unwrapped inner expression (the enable branch which contains
-          # the correct FSM logic), or nil if the pattern doesn't match.
-          # Detect and unwrap the clock-gated async reset pattern:
-          #   Mux(cond=Mux(CLK, Mux(!RST, 1, FSM_enable), 0), 0, SELF)
-          #
-          # Returns a hash with :data_expr (FSM value), :reset_signal, :reset_value
-          # for emission as seq.firreg with async reset, or nil if no match.
-          def unwrap_clock_gated_compreg(expr, reg_name, clock_name)
-            return nil unless expr.is_a?(IR::Mux)
-
-            # Outer: Mux(clock_gate, write_val, self)
-            return nil unless expr.when_false.is_a?(IR::Signal) &&
-                              expr.when_false.name.to_s == reg_name.to_s
-
-            # Clock gate: Mux(CLK, enable_with_reset, 0)
-            cond = expr.condition
-            return nil unless cond.is_a?(IR::Mux)
-            return nil unless cond.when_false.is_a?(IR::Literal) && cond.when_false.value.to_i == 0
-            return nil unless cond.condition.is_a?(IR::Signal) &&
-                              cond.condition.name.to_s == clock_name.to_s
-
-            enable_with_reset = cond.when_true
-
-            # Try to split enable_with_reset into: Mux(reset_cond, 1, FSM_value)
-            # Where reset_cond is typically (!rstn) or (rstn ^ 1)
-            reset_signal = nil
-            reset_active_high = false
-            fsm_value = enable_with_reset
-
-            if enable_with_reset.is_a?(IR::Mux) &&
-               enable_with_reset.when_true.is_a?(IR::Literal) &&
-               enable_with_reset.when_true.value.to_i == 1
-              # Mux(reset_cond, 1, FSM_cascade)
-              reset_cond = enable_with_reset.condition
-              if reset_cond.is_a?(IR::BinaryOp) && reset_cond.op == :^ &&
-                 reset_cond.right.is_a?(IR::Literal) && reset_cond.right.value.to_i == 1
-                # Condition is (rstn ^ 1) = !rstn → active-high reset
-                reset_signal = reset_cond.left
-                reset_active_high = true
-              elsif reset_cond.is_a?(IR::Signal)
-                reset_signal = reset_cond
-                reset_active_high = true
-              end
-              fsm_value = enable_with_reset.when_false if reset_signal
-            end
-
-            # The FSM value: when enable is active AND not reset, this is the
-            # value being written. The write_val from the broken outer mux is 0,
-            # but the FSM cascade in the enable contains the correct values.
-            # Build: Mux(fsm_enable, fsm_value_as_data, self)
-            # where fsm_value IS the enable (1 when the state enables writing).
-            data_expr = IR::Mux.new(
-              condition: fsm_value,
-              when_true: fsm_value,
-              when_false: expr.when_false,
-              width: expr.width
-            )
-
-            {
-              data_expr: data_expr,
-              reset_signal: reset_signal,
-              reset_active_high: reset_active_high,
-              reset_value: 0  # async reset always clears to 0 in this pattern
-            }
-          end
-
           def lower_seq_statements(statements, seq_state:, target_order:)
             touched = Set.new
 
@@ -677,23 +603,6 @@ module RHDL
             end
             types = outputs.map { |port| iwidth(port.width) }
             @lines << "  hw.output #{values.join(', ')} : #{types.join(', ')}"
-          end
-
-          def emit_internal_assign_drivers
-            @mod.assigns.each do |assign|
-              target = assign.target.to_s
-              next unless @internal_assign_targets.include?(target)
-              next if output_self_assign?(assign, target)
-
-              width = find_width(target)
-              signal_token = ensure_llhd_signal(target, width)
-              time_token = ensure_llhd_time_token
-
-              @resolving << target
-              expr_value = emit_expr(assign.expr)
-              @resolving.delete(target)
-              @lines << "  llhd.drv #{signal_token}, #{expr_value} after #{time_token} : #{iwidth(width)}"
-            end
           end
 
           def emit_memory_read(expr)
@@ -902,10 +811,6 @@ module RHDL
           def resolve_signal(name, width)
             key = name.to_s
             return @values[key] if @values.key?(key)
-
-            if @internal_assign_targets.include?(key)
-              return probe_llhd_signal(key, width)
-            end
 
             if @instance_output_tokens.key?(key)
               @values[key] = @instance_output_tokens[key]
@@ -1263,6 +1168,12 @@ module RHDL
 
             raw = resolve_signal(key, 1)
             raw_width = find_width(key)
+            # A direct alias and a gated clock both need a stable probe.
+            # An SSA spelling alone disappears in bytecode.
+            if raw_width == 1 && !@port_directions.key?(key) && !@register_names.include?(key) &&
+               @assigns_by_target.fetch(key, []).one?
+              raw = @values[key] = probe_wire(key, raw)
+            end
             raw = resize_value(raw, raw_width, 1) if raw_width != 1
 
             clock = fresh(1)
@@ -1340,83 +1251,6 @@ module RHDL
 
           def input_port?(name)
             @port_directions[name.to_s] == 'in'
-          end
-
-          def output_port?(name)
-            @port_directions[name.to_s] == 'out'
-          end
-
-          def ensure_llhd_signal(name, width)
-            key = name.to_s
-            return @llhd_signal_tokens[key] if @llhd_signal_tokens.key?(key)
-
-            init = emit_zero(width)
-            signal_token = fresh(width)
-            @lines << "  #{signal_token} = llhd.sig name #{mlir_string(key)} #{init} : #{iwidth(width)}"
-            @llhd_signal_tokens[key] = signal_token
-            signal_token
-          end
-
-          def probe_llhd_signal(name, width)
-            key = name.to_s
-            return @llhd_probe_tokens[key] if @llhd_probe_tokens.key?(key)
-
-            signal_token = ensure_llhd_signal(key, width)
-            probe_token = fresh(width)
-            @lines << "  #{probe_token} = llhd.prb #{signal_token} : #{iwidth(width)}"
-            @llhd_probe_tokens[key] = probe_token
-            @values[key] = probe_token
-          end
-
-          def ensure_llhd_time_token
-            return @llhd_time_token if @llhd_time_token
-
-            @llhd_time_token = fresh(1)
-            @lines << "  #{@llhd_time_token} = llhd.constant_time <0s, 1d, 0e>"
-            @llhd_time_token
-          end
-
-          def output_self_assign?(assign, target)
-            return false unless output_port?(target)
-            return false unless assign.expr.is_a?(IR::Signal)
-
-            assign.expr.name.to_s == target.to_s
-          end
-
-          def preserve_non_output_assign_target?(target, exprs, referenced_in_assign_exprs)
-            return true if exprs.length > 1
-            return true if exprs.any? { |expr| !expr.is_a?(IR::Signal) }
-            return true if referenced_in_assign_exprs.include?(target.to_s)
-
-            false
-          end
-
-          def collect_signal_refs_from_expr(expr, out)
-            case expr
-            when IR::Signal
-              out << expr.name.to_s
-            when IR::UnaryOp
-              collect_signal_refs_from_expr(expr.operand, out)
-            when IR::BinaryOp
-              collect_signal_refs_from_expr(expr.left, out)
-              collect_signal_refs_from_expr(expr.right, out)
-            when IR::Mux
-              collect_signal_refs_from_expr(expr.condition, out)
-              collect_signal_refs_from_expr(expr.when_true, out)
-              collect_signal_refs_from_expr(expr.when_false, out)
-            when IR::Concat
-              Array(expr.parts).each { |part| collect_signal_refs_from_expr(part, out) }
-            when IR::Slice
-              collect_signal_refs_from_expr(expr.base, out)
-            when IR::Resize
-              collect_signal_refs_from_expr(expr.expr, out)
-            when IR::Case
-              collect_signal_refs_from_expr(expr.selector, out)
-              expr.cases.each_value { |branch| collect_signal_refs_from_expr(branch, out) }
-              collect_signal_refs_from_expr(expr.default, out)
-            when IR::MemoryRead
-              collect_signal_refs_from_expr(expr.addr, out)
-            end
           end
 
           # A blocking write to a slice preserves the other bits temporarily.
