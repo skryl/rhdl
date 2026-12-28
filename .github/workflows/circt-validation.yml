@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        probe: [shape, compile, no-lto]
+        probe: [samples, both]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -64,6 +64,62 @@ jobs:
             lib/rhdl/sim/native/ir/ir_jit -> target
             lib/rhdl/sim/native/ir/ir_compiler -> target
             examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Trial compiler changes in this disposable checkout
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
+          src = file.read_text()
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;\nconst SCHEDULED_SAMPLES_PER_FN: usize = 256;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let slots = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for (_, expr) in slots.clone() {"
+          new = "        let slots: Vec<_> = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))\n            .collect();\n        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {\n            return self.generate_sample_block(&slots, scheduled);\n        }\n\n        // Keep the optimizer's working set bounded on large imported designs.\n        // Every helper reads the same pre-edge signals. Only next_regs changes,\n        // and its original slot numbers include holes sampled by the host.\n        let mut code = String::new();\n        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {\n            code.push_str(\"    #[inline(never)]\\n\");\n            code.push_str(&format!(\n                \"    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\\n\"\n            ));\n            code.push_str(&self.generate_sample_block(chunk, true));\n            code.push_str(&format!(\"    }}\\n    sample_chunk_{i}(s, wh, ow, next_regs);\\n\"));\n        }\n        code\n    }\n\n    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for &(_, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (seq, expr) in slots {"
+          new = "        for &(seq, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {\n        let fixture"
+          new = "    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {\n        let mut fixture"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          new = "        // Slot zero runs on the host. The last copy is in a different\n        // compiled helper from saved and must still read its old value.\n        let module = &mut fixture[\"modules\"][0];\n        for i in 0..SCHEDULED_SAMPLES_PER_FN {\n            let name = format!(\"copy_{i}\");\n            module[\"regs\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"name\": name, \"width\": 8\n            }));\n            module[\"processes\"][0][\"statements\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"kind\": \"seq_assign\", \"target\": name,\n                \"expr\": {\"kind\": \"signal\", \"name\": \"saved\", \"width\": 8}\n            }));\n        }\n        let last_copy = format!(\"copy_{}\", SCHEDULED_SAMPLES_PER_FN - 1);\n        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        assert!(code.contains(\"sample_chunk_1(\"));\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {"
+          new = "        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);"
+          new = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);\n            assert_eq!(core.peek(&last_copy).unwrap(), older);"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          if [[ "$PROBE" == both ]]; then
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
+          src = file.read_text()
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 8_192;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 2_048;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 256;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          fi
+          git diff --stat
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml scheduled_sample
 
       - name: Build native extensions
         run: |
