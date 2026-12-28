@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  projection:
+  mixed:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,30 +22,34 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Test source reuse with file-level aliases and bytecode
-        run: bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb --example 'complete verified scope' --example 'without raising Ruby' --format documentation
+      - name: Install the VHDL frontend
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ghdl
+          ghdl --version
+      - name: Inspect debug locations reported by the pinned tools
+        run: |
+          cat > "$RUNNER_TEMP/example.sv" <<'SV'
+          `line 31 "design_source.sv" 0
+          module example(input [3:0] a, output [3:0] y);
+            assign y = a ^ 4'b1001;
+          endmodule
+          SV
+          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/example.sv"
+          circt-verilog --help | grep -iE 'locat|path.*map|line.*direct|source.*file' || true
+          sed -i '/^    unit = compiler.compile/i\    Dir.mktmpdir do |stage|\n      result = described_class.new(input: wrapper).stage(out_dir: stage)\n      puts File.read(result.fetch(:provenance).fetch(:pure_verilog_files).find { |r| r[:generated] }.fetch(:path))\n    end' spec/rhdl/codegen/circt/mixed_sources_spec.rb
+          sed -i '/^    unit = compiler.compile/a\    puts unit.mlir' spec/rhdl/codegen/circt/mixed_sources_spec.rb
+          RSPEC_QUIET_OUTPUT=0 bundle exec rspec spec/rhdl/codegen/circt/mixed_sources_spec.rb --format documentation
 
-  full:
-    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+  measurements:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [lib]
-    timeout-minutes: 355
-    env:
-      SCOPE: ${{ matrix.scope }}
-      OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: '3'
-      RSPEC_QUIET_OUTPUT: '0'
-      RHDL_IMPORT_PARITY_PROGRESS: '1'
-
+    timeout-minutes: 80
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          submodules: recursive
-
+          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          path: baseline
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -55,76 +59,48 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
-          bundle exec rake deps:install
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Build both checkouts with identical locked dependencies
         run: |
           set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+          ruby -v
+          rustc --version
+          firtool --version
+          (cd baseline && bundle config set --local path "$GITHUB_WORKSPACE/vendor/bundle" && bundle check)
+          for crate in ir_compiler ir_interpreter ir_jit; do
+            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
+            diff -q "baseline/$file" "$file"
+          done
+          (cd baseline && bundle exec rake native:build native:check)
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+      - name: Reproduce the original 28 examples
+        working-directory: baseline
         run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Run every spec file including cold builds and guest operating systems
+          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
+      - name: Compare twelve alternating pairs per design
         run: |
           set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          if [[ "$SCOPE" = sparc64-* ]]; then
-            bundle exec ruby -rrake -e '
-              load "Rakefile"
-              all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
-              files = all.group_by do |path|
-                case path
-                when %r{/integration/} then "sparc64-integration"
-                when %r{/import/} then "sparc64-import"
-                when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
-                else "sparc64-runners"
-                end
-              end.fetch(ENV.fetch("SCOPE"))
-              puts "Checking #{files.size} of the #{all.size} SPARC64 files"
-              sh SpecLevels.environment(:full), *rspec_cmd, *files, "--format", "documentation"
-            '
-          elif [ "$SCOPE" = "other" ]; then
-            bundle exec ruby -rrake -e '
-              load "Rakefile"
-              all = spec_files_for_pattern(SPEC_PATHS[:all])
-              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
-              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
-              files = all - scoped
-              puts "Checking #{files.length} remaining files out of #{all.length}"
-              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
-            '
-          else
-            bundle exec rake "pspec:full[$SCOPE]"
-          fi
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU $cpu"
+          for pair in {1..12}; do
+            for design in counter cpu8 mos6502; do
+              if (( pair % 2 == 1 )); then order="baseline ."; else order=". baseline"; fi
+              for root in $order; do
+                tmp=$(mktemp -d)
+                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/script/benchmark_circt.rb" "$design")
+                rm -rf "$tmp"
+              done
+            done
+          done
