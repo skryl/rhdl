@@ -26,7 +26,7 @@ entries = {
 }
 
 entries.each do |entry, constant|
-  env = { 'RUBYOPT' => nil, 'RUBYLIB' => nil, 'BUNDLE_GEMFILE' => nil }
+  env = { 'RUBYOPT' => nil, 'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR), 'BUNDLE_GEMFILE' => nil }
   code = <<~'RUBY'
     require 'rubygems'
     entry, constant = ARGV

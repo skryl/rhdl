@@ -3,8 +3,8 @@
 require 'json'
 require 'set'
 require 'time'
-require_relative '../circt/module_view'
-require_relative '../circt/flat_names'
+require 'rhdl/codegen/circt/module_view'
+require 'rhdl/codegen/circt/flat_names'
 
 module RHDL
   module Codegen
@@ -17,7 +17,7 @@ module RHDL
 
           design ||= top_class.to_circt_design
           hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
-          require_relative '../circt/typed_view'
+          require 'rhdl/codegen/circt/typed_view'
           sim_ir ||= CIRCT::TypedView.lower(design)
         end
 

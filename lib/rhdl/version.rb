@@ -1,3 +1,1 @@
-module RHDL
-  VERSION = "1.0.0"
-end
+../../packages/circt-rb/gems/circt/lib/rhdl/version.rb

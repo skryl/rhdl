@@ -3,8 +3,8 @@
 require 'fileutils'
 require 'fiddle'
 require 'rbconfig'
-require_relative '../../atomic_file'
-require_relative '../../build_manifest'
+require 'rhdl/codegen/atomic_file'
+require 'rhdl/codegen/build_manifest'
 
 module RHDL
   module Codegen

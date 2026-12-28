@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "lib/rhdl/version"
+require_relative "packages/circt-runtime/ruby_sources"
 
 Gem::Specification.new do |spec|
   spec.name          = "rhdl"
@@ -41,6 +42,18 @@ Gem::Specification.new do |spec|
       File.file?(path)
     end
   end
+
+  # Retain the checkout compatibility gem for existing local workflows. Expand
+  # only package payloads, including source files under native directory links.
+  native_dir = 'lib/rhdl/sim/native'
+  spec.files += CirctRuntime::RubySources.files(File.join(__dir__, native_dir)).map do |source|
+    File.join(native_dir, source)
+  end
+  Dir.glob('packages/circt-rb{,-examples}/gems/*/*.gemspec', base: __dir__).each do |file|
+    package = Gem::Specification.load(File.join(__dir__, file))
+    spec.files += package.files.map { |entry| File.join(File.dirname(file), entry) }
+  end
+  spec.files = spec.files.uniq.sort
 
   spec.bindir = "exe"
   spec.executables = ["rhdl"]

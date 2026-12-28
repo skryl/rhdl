@@ -4,7 +4,7 @@ require 'fileutils'
 require_relative 'ir'
 require_relative 'primitives'
 require_relative 'toposort'
-require_relative '../circt/design'
+require 'rhdl/codegen/circt/design'
 require_relative 'bit_vectors'
 require_relative 'synthesis'
 

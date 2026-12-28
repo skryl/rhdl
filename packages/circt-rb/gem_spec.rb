@@ -1,0 +1,49 @@
+# frozen_string_literal: true
+
+require_relative 'gems/circt-core/lib/circt/version'
+
+module CirctGem
+  def self.build(path, summary:, dependencies:, external: {}, native: nil)
+    dir = File.dirname(path)
+    Gem::Specification.new do |spec|
+      spec.name = File.basename(path, '.gemspec')
+      spec.version = CIRCT::VERSION
+      spec.authors = ['Alex Skryl']
+      spec.summary = summary
+      spec.homepage = 'https://github.com/skryl/rhdl'
+      spec.license = 'MIT'
+      spec.required_ruby_version = '>= 3.1'
+      spec.metadata['source_code_uri'] = spec.homepage
+      spec.metadata['rubygems_mfa_required'] = 'true'
+      spec.metadata['allowed_push_host'] = 'https://rubygems.org'
+      spec.require_paths = ['lib']
+      spec.files = %w[LICENSE README.md] + Dir.glob('lib/**/*.rb', base: dir)
+      spec.files.concat(native_files(dir, native)) if native
+      if File.directory?(File.join(dir, 'exe'))
+        spec.bindir = 'exe'
+        spec.executables = Dir.children(File.join(dir, 'exe')).sort
+        spec.files.concat(spec.executables.map { |file| "exe/#{file}" })
+      end
+      dependencies.each { |name| spec.add_runtime_dependency name, "= #{spec.version}" }
+      external.each { |name, version| spec.add_runtime_dependency name, version }
+    end
+  end
+
+  # Only the monorepo has directory links. Ship regular source files, never
+  # links to a developer's machine, Cargo build trees or prebuilt libraries.
+  def self.native_files(dir, family)
+    native_dir = 'lib/rhdl/sim/native'
+    case family
+    when :host
+      Dir.glob('lib/rhdl/codegen/circt/native/*.{cpp,h}', base: dir)
+    when :abi
+      ["#{native_dir}/port_abi.h"]
+    when :ir, :netlist
+      require_relative '../circt-runtime/ruby_sources'
+      files = CirctRuntime::RubySources.files(File.join(dir, native_dir), family: family)
+      files.map { |file| File.join(native_dir, file) }
+    else
+      raise ArgumentError, "Unknown native component #{family}"
+    end
+  end
+end

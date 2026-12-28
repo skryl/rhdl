@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-require_relative '../circt/typed_view'
-require_relative '../circt/design'
+require 'rhdl/codegen/circt/typed_view'
+require 'rhdl/codegen/circt/design'
 
 module RHDL
   module Codegen
