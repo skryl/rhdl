@@ -3,6 +3,7 @@
 require 'json'
 require 'digest/sha2'
 require 'pathname'
+require_relative '../../codegen/circt/tooling'
 require_relative '../../codegen/circt/typed_view'
 require 'time'
 require 'base64'
@@ -188,9 +189,14 @@ module RHDL
           wrappers = ['lib/rhdl/cli/tasks/web_generate_task.rb',
                       'lib/rhdl/cli/tasks/utilities/web_*_build.rb',
                       'lib/rhdl/cli/tasks/utilities/gameboy_schedule/*.rb',
-                      'lib/rhdl/codegen/circt/{tooling,arcilator_presets}.rb',
                       'examples/riscv/utilities/runners/hdl_*.h']
-          Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|
+          # Arcilator also runs the native CIRCT host after the hierarchy
+          # export. Keep its source list in sync with native build receipts.
+          root = Pathname.new(PROJECT_ROOT)
+          arc_sources = RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES.map do |source|
+            Pathname.new(source).relative_path_from(root).to_s
+          end
+          (Dir.glob(wrappers, base: PROJECT_ROOT) + arc_sources).sort.each do |path|
             inputs[path] = Digest::SHA256.file(File.join(PROJECT_ROOT, path)).hexdigest
           end
           inputs['circt'] = RHDL::Codegen::CIRCT::Verifier::RELEASE

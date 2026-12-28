@@ -179,7 +179,11 @@ jobs:
           bun run typecheck
 
       - name: Verify checked-in simulators against fresh designs and the production bundle
-        run: bundle exec rake hygiene:check web:check
+        run: |
+          bundle exec rake hygiene:check web:check
+          presets=(web/app/components/runner/config/generated_presets.{mjs,ts})
+          git ls-files --error-unmatch -- "${presets[@]}" > /dev/null
+          git diff --exit-code HEAD -- "${presets[@]}"
 
       - name: Exercise packaged programs, simulation workers, Game Boy controls and panel rendering in Chromium
         working-directory: web

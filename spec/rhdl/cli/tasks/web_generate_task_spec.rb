@@ -118,10 +118,13 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
   describe 'WASM freshness' do
     let(:task) { described_class.new }
 
-    it 'detects changed shared Rust, design and binary bytes regardless of mtime' do
+    it 'detects changed Rust, CIRCT host, design and binary bytes regardless of mtime' do
       Dir.mktmpdir do |dir|
         stub_const("#{described_class}::PKG_DIR", dir)
         stub_const("#{described_class}::SIM_DIR", dir)
+        stub_const("#{described_class}::PROJECT_ROOT", dir)
+        header = File.join(dir, 'arc_presets.h')
+        stub_const('RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES', [header])
         stub_const("#{described_class}::WASM_BUILD_STAMP_PATH", File.join(dir, '.stamp'))
         design = File.join(dir, 'test.json')
         stub_const("#{described_class}::AOT_INPUTS", { 'cpu' => [design, 'test.wasm'] })
@@ -132,9 +135,11 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
           File.join(dir, "#{name}.wasm")
         end
         allow(task).to receive(:runner_exports).and_return([])
-        [common, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each { |path| File.write(path, 'original') }
+        [common, header, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each do |path|
+          File.write(path, 'original')
+        end
         task.send(:mark_wasm_build_complete!, task.send(:wasm_inputs))
-        [common, design, binary, *aux].each do |path|
+        [common, header, design, binary, *aux].each do |path|
           expect(task.send(:wasm_backends_built?)).to be(true)
           File.write(path, 'changed')
           File.utime(0, 0, path)
