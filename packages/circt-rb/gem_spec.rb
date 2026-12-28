@@ -35,7 +35,16 @@ module CirctGem
     native_dir = 'lib/rhdl/sim/native'
     case family
     when :host
-      Dir.glob('lib/rhdl/codegen/circt/native/*.{cpp,h}', base: dir)
+      # A glob silently yields an empty gem if the sibling checkout or the
+      # directory link is missing. Keep this list in sync with Host::SOURCES.
+      %w[host.cpp divider.h rewrite.h arc_probes.h arc_presets.h initializers.h
+         lower_processes.h resolve_signals.h].map do |file|
+        path = "lib/rhdl/codegen/circt/native/#{file}"
+        unless File.file?(File.join(dir, path))
+          raise ArgumentError, "Missing #{path}. Check out circt-host beside circt-rb with Git symlinks enabled."
+        end
+        path
+      end
     when :abi
       ["#{native_dir}/port_abi.h"]
     when :ir, :netlist

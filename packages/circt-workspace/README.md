@@ -34,6 +34,13 @@ The legacy `rhdl.gemspec` is a local development descriptor. Public SDK
 names start with `circt`. The root Gemfile resolves exact versions from
 path sources, so installation can be tested before any package is published.
 
+When upgrading an existing checkout, use a separate Git worktree if you
+want to keep its local build products. Switching branches replaces some
+directories with compatibility links. Git can remove ignored files under
+those directories, including `web/dist`, `web/node_modules` and the Rust
+`target` directories. Reinstall dependencies and rebuild native extensions
+in the new worktree. Initialize submodules there before running board imports.
+
 From the monorepo root, run `bundle install`, then select the smallest
 check covering a change.
 

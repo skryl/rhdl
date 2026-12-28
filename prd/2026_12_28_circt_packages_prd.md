@@ -94,3 +94,12 @@ checks remain available. No registry or repository migration occurs in CI.
 - Launching Bundler from a board directory initially dropped the workspace
   path gems. Resolving the glob from the Gemfile directory preserves all 25
   gems and passes a frozen-lockfile regression test from `examples/gameboy`.
+- An archive of just the Ruby sources originally produced a strict core gem
+  without its host. Builds now reject missing host or runtime trees and
+  incomplete Cargo packages. With all declared siblings present, a fresh
+  RubyGems home installed both umbrellas and all 25 gems from local archives.
+  The packaged JavaScript and Rust examples also ran outside the checkout.
+- Six register vectors from models built at the stable tag replayed on all
+  five SDK backends without CIRCT. The native compiler used Rust and a linker
+  to populate its cache on first open. All five replayed with an empty PATH
+  once the native cache was warm.

@@ -97,8 +97,10 @@ use `require 'circt/examples/cpu8'` for the optional educational CPU.
 
 ## Build a gem
 
-Build from a gem's directory. Keep the sibling `circt-host` and
-`circt-runtime` projects available when building the core and native adapters.
+Build from a gem's directory with Git symlinks enabled. To build
+`circt-core`, check out `circt-host` beside `circt-rb`. For
+`circt-sim-rust` and `circt-sim-gates`, also check out `circt-runtime`
+beside `circt-rb`. Missing native source trees cause the build to fail.
 The gemspecs materialize their source files in the package. Consumers of a
 built gem need no checkout links.
 

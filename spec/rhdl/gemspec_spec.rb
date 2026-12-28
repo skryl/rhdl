@@ -1,11 +1,39 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'fileutils'
 require 'open3'
+require 'tmpdir'
+require_relative '../../packages/circt-rb/gem_spec'
 
 RSpec.describe 'RHDL gem' do
   let(:root) { File.expand_path('../..', __dir__) }
   let(:gemspec) { Gem::Specification.load(File.join(root, 'rhdl.gemspec')) }
+
+  { host: 'circt-host', ir: 'circt-runtime', netlist: 'circt-runtime' }.each do |family, project|
+    it "rejects a missing #{family} source tree when building the gem outside the workspace" do
+      Dir.mktmpdir do |dir|
+        expect { CirctGem.native_files(dir, family) }.to raise_error(ArgumentError, /#{project}/)
+      end
+    end
+  end
+
+  it 'rejects a partially checked out engine before packaging it' do
+    Dir.mktmpdir do |dir|
+      root = File.join(dir, 'lib/rhdl/sim/native/netlist')
+      %w[common/mod.rs netlist_interpreter/Cargo.toml netlist_interpreter/src/lib.rs].each do |file|
+        FileUtils.mkdir_p(File.dirname(File.join(root, file)))
+        FileUtils.touch(File.join(root, file))
+      end
+      expect { CirctGem.native_files(dir, :netlist) }.to raise_error(ArgumentError, %r{netlist_interpreter/Cargo\.lock})
+    end
+  end
+
+  it 'includes exactly the sources used by the typed host' do
+    dir = File.join(root, 'packages/circt-rb/gems/circt-core')
+    files = CirctGem.native_files(dir, :host).map { |path| File.realpath(path, dir) }
+    expect(files).to match_array(RHDL::Codegen::CIRCT::Host::SOURCES.map { |path| File.realpath(path) })
+  end
 
   it 'resolves every local path gem from within a board checkout with a frozen lockfile' do
     env = { 'BUNDLE_GEMFILE' => File.join(root, 'Gemfile'), 'BUNDLE_FROZEN' => 'true' }
