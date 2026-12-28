@@ -89,6 +89,21 @@ RSpec.describe 'CIRCT source origins' do
     end
   end
 
+  it 'keeps a generated clock from claiming an explicit data wire' do
+    unit = circt::Design.from_mlir(<<~MLIR)
+      hw.module @Top(in %clk : !seq.clock, in %d : i8, out edge : i1, out data : i8) {
+        %fall = seq.clock_inv %clk
+        %bit = seq.from_clock %fall
+        %wire = hw.wire %d name "inverted_clock_2" : i8 loc("data.sv":1:1)
+        hw.output %bit, %wire : i1, i8
+      }
+    MLIR
+    expect(unit.flat.nets.to_h { |net| [net.name, net.width] })
+      .to include('inverted_clock_2' => 8, 'inverted_clock_2_2' => 1)
+    expect(unit.debug_map.resolve('inverted_clock_2').map(&:file)).to eq(['data.sv'])
+    expect(unit.debug_map.resolve('inverted_clock_2_2')).to be_empty
+  end
+
   it 'carries source files and verified hints with direct MLIR and bytecode' do
     Dir.mktmpdir do |root|
       source = File.join(root, 'logic.sv')

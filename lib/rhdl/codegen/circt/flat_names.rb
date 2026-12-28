@@ -8,13 +8,15 @@ module RHDL
       # with a real u__y_2. The source map uses the same instance scopes.
       class FlatNames
         REGISTERS = %w[seq.compreg seq.compreg.ce seq.firreg].freeze
-        attr_reader :prefix, :children, :labels, :storage, :probes
+        attr_reader :prefix, :children, :labels, :storage, :probes, :state_outputs
 
-        def self.build(hierarchy, top, prefix: '')
+        def self.build(hierarchy, top, prefix: '', local: false)
           root = new(prefix)
           conflicts = []
-          root.reserve(hierarchy, top, conflicts)
+          aliases = []
+          root.reserve(hierarchy, top, conflicts, aliases, local: local)
           conflicts.each { |scope, label| scope.labels[label] = scope.fresh(label) }
+          aliases.each { |labels, key, port| labels[key] = labels.fetch(port) }
           root
         end
 
@@ -26,50 +28,26 @@ module RHDL
           @children = {}.compare_by_identity
           @storage = {}.compare_by_identity
           @probes = {}.compare_by_identity
-          @allocated = {}
+          @state_outputs = {}
         end
 
-        def reserve(hierarchy, name, conflicts)
+        def reserve(hierarchy, name, conflicts, aliases, local: false)
           mod = hierarchy.fetch(name)
-          mod.ports.each { |port| claim(port.name, conflicts) }
-          duplicates = []
-          candidates = {}
-          mod.operations.each do |op|
-            next unless op.results.one? && op.name != 'hw.instance'
-
-            probe = self.class.probe_label(op)
-            candidates[probe] = candidates.key?(probe) ? nil : op if probe
-            label = storage_label(op, probe)
-            next if label.to_s.empty?
-
-            if @labels.key?(label)
-              duplicates << [op, label]
+          reserve_labels(mod)
+          folded = local || @prefix.empty? ? {} : folded_registers(mod)
+          @labels.each_key do |label|
+            if folded.key?(label)
+              aliases << [@labels, label, folded.fetch(label)]
             else
-              @storage[op] = label
               claim(label, conflicts)
             end
           end
-          candidates.each do |label, op|
-            next if !op || @labels.key?(label)
+          return if local
 
-            @probes[op] = label
-            claim(label, conflicts)
-          end
-          # A named wire may legally shadow a port or another wire. Bind the
-          # result by operation identity, independent of SSA traversal order.
-          suffix = Hash.new(1)
-          duplicates.each do |op, base|
-            begin
-              suffix[base] += 1
-              label = "#{base}_#{suffix[base]}"
-            end while @labels.key?(label)
-            @storage[op] = label
-            claim(label, conflicts)
-          end
           mod.instances.each do |op|
             path = "#{@prefix}#{op.attributes.fetch('instanceName')}__"
             child = @children[op] = self.class.new(path, @taken, @suffixes)
-            child.reserve(hierarchy, op.attributes.fetch('moduleName'), conflicts)
+            child.reserve(hierarchy, op.attributes.fetch('moduleName'), conflicts, aliases)
           end
         end
 
@@ -84,19 +62,16 @@ module RHDL
           names.first.delete_prefix('rhdl.')
         end
 
-        def allocated?(label)
-          @allocated.key?(label)
+        def reserved?(label)
+          @taken.key?("#{@prefix}#{label}")
         end
 
-        def allocate(label)
-          label = label.to_s
-          name = @labels[label] unless allocated?(label)
-          name ||= fresh(label)
-          @allocated[label] = true
-          @allocated[name.delete_prefix(@prefix)] = true
-          name
+        def storage_name(op)
+          label = @storage[op]
+          label ? @labels.fetch(label) : fresh(yield)
         end
 
+        # A compiler-created helper can never consume a reserved user name.
         def fresh(label)
           base = "#{@prefix}#{label}"
           name = base
@@ -114,12 +89,83 @@ module RHDL
 
         private
 
+        # The hierarchical projection uses these same local labels. A
+        # schematic must never infer wire identity from its traversal order.
+        def reserve_labels(mod)
+          mod.ports.each { |port| @labels[port.name] = nil }
+          duplicates = []
+          candidates = {}
+          mod.operations.each do |op|
+            next unless op.results.one? && op.name != 'hw.instance'
+
+            probe = self.class.probe_label(op)
+            if probe && op.results.first.depth.zero? && op.name != 'seq.firmem'
+              candidates[probe] = candidates.key?(probe) ? nil : op
+            end
+            label = storage_label(op, probe)
+            next if label.to_s.empty?
+
+            if @labels.key?(label)
+              duplicates << [op, label]
+            else
+              @storage[op] = label
+              @labels[label] = nil
+            end
+          end
+          candidates.each do |label, op|
+            next if !op || @labels.key?(label)
+
+            @probes[op] = label
+            @labels[label] = nil
+          end
+          # A wire may legally shadow a port or another wire. Preserve all
+          # explicit labels, including any that already have numeric suffixes.
+          suffix = Hash.new(1)
+          duplicates.each do |op, base|
+            begin
+              suffix[base] += 1
+              label = "#{base}_#{suffix[base]}"
+            end while @labels.key?(label)
+            @storage[op] = label
+            @labels[label] = nil
+          end
+        end
+
+        # A debugger or a boot ROM can write a child's registered output.
+        # Bind its storage to the first matching pin driven by that exact SSA
+        # result. Additional outputs, slices and muxes stay independent nets.
+        def folded_registers(mod)
+          output = mod.operations.find { |op| op.name == 'hw.output' }
+          return {} unless output
+
+          registers = {}
+          @storage.each_key do |op|
+            next unless REGISTERS.include?(op.name) && op.results.first.depth.zero?
+
+            registers[op.results.first.id] = op
+          end
+          aliases = {}
+          outputs = mod.ports.select { |port| port.direction == :out }
+          outputs.zip(output.operands).each do |port, id|
+            reg = registers[id]
+            next unless reg
+
+            name = reg.attributes['name']
+            next unless name == port.name || name == "#{port.name}_q"
+
+            @state_outputs[port.name] = id
+            aliases[@storage.fetch(reg)] = port.name
+            registers.delete(id)
+          end
+          aliases
+        end
+
         def storage_label(op, probe)
           name = op.attributes['name']
           if op.results.first.depth.positive? || op.name == 'seq.firmem'
             return op.attributes['rhdl.memory'] || name
           end
-          return name if op.name == 'hw.wire'
+          return name || "wire_#{op.results.first.id}" if op.name == 'hw.wire'
           return unless REGISTERS.include?(op.name)
 
           # Make the actual register visible before the first evaluation.

@@ -63,4 +63,54 @@ RSpec.describe RHDL::Codegen::Schematic do
     expect(live_names(scopes.fetch('top'))).to include('u.y' => 'u__y', 'u__v.y' => 'u__v__y_2')
     expect(live_names(scopes.fetch('u')).fetch('v.y')).to eq('u__v__y')
   end
+
+  it 'links shadowing wires to the correct operands even when a real wire occupies the first suffix' do
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @Top(in %a : i8, in %d : i8, out left : i8, out right : i8) {
+        %w = hw.wire %d name "a" : i8 loc("first.sv":3:4)
+        %v = hw.wire %a name "a_2" : i8 loc("second.sv":5:6)
+        hw.output %w, %v : i8, i8
+      }
+    MLIR
+    top = components(described_class.bundle(design: design)).fetch('top')
+    expect(design.flat.nets.map(&:name)).to contain_exactly('a_3', 'a_2')
+    { 'left' => ['a_3', 'first.sv'], 'right' => ['a_2', 'second.sv'] }.each do |port, (name, file)|
+      assign = top.fetch(:symbols).find { |symbol| symbol[:label] == "= #{port}" }
+      input = top.fetch(:pins).find { |pin| pin[:symbol_id] == assign.fetch(:id) && pin[:direction] == 'in' }
+      expect(input[:live_name]).to eq(name)
+      expect(design.debug_map.resolve(name).map(&:file)).to eq([file])
+      expect(design.debug_map.resolve(port)).to eq(design.debug_map.resolve(name))
+    end
+  end
+
+  it 'links a child register to its physical output without indexing a phantom storage signal' do
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @Storage(in %clk : !seq.clock, in %d : i8, out pc : i8, out pc_q : i8) {
+        %pc_q = seq.firreg %d clock %clk : i8 loc("storage.sv":7:8)
+        hw.output %pc_q, %pc_q : i8, i8
+      }
+      hw.module @Top(in %clk : !seq.clock, in %u__pc : i8, out left : i8, out right : i8) {
+        %drive = hw.wire %u__pc name "drive" : i8 loc("input.sv":2:3)
+        %a, %b = hw.instance "u" @Storage(clk: %clk : !seq.clock, d: %drive : i8) -> (pc: i8, pc_q: i8)
+        hw.output %a, %b : i8, i8
+      }
+    MLIR
+    scopes = components(described_class.bundle(design: design))
+    top = live_names(scopes.fetch('top'))
+    child = scopes.fetch('u')
+    flat = design.flat
+    expect(flat.regs.map(&:name)).to eq(['u__pc_2'])
+    register = child.fetch(:nets).find { |net| net[:declared_kind] == :reg }
+    expect(register[:live_name]).to eq('u__pc_2')
+    expect(live_names(child)).to include('pc' => 'u__pc_2', 'pc_q' => 'u__pc_q', 'd' => 'u__d')
+    expect(top).to include('u.pc' => 'u__pc_2', 'u.pc_q' => 'u__pc_q', 'u.d' => 'u__d')
+    index = design.debug_map
+    expect(index.resolve(top.fetch('u.d')).map(&:file)).to eq(['input.sv'])
+    expect(index.resolve('u__pc')).to be_empty
+    %w[u__pc_2 u__pc_q left right].each do |name|
+      expect(index.resolve(name).map(&:file)).to eq(['storage.sv'])
+    end
+    actual = (flat.ports + flat.nets + flat.regs).map(&:name)
+    expect(index.to_h.fetch('signals').keys - actual).to be_empty
+  end
 end

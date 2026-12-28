@@ -49,7 +49,7 @@ module RHDL
           @slices = {}
           @holds = {}
           @outputs = []
-          @scope = scope || (local ? FlatNames.new(prefix) : FlatNames.build(hierarchy, name, prefix: prefix))
+          @scope = scope || FlatNames.build(hierarchy, name, prefix: prefix, local: local)
           @children = {}.compare_by_identity
           @read_latencies = {}
           @hints = {}.compare_by_identity
@@ -61,7 +61,7 @@ module RHDL
 
         def build
           output = @mod.operations.find { |op| op.name == 'hw.output' }
-          declare_ports(output&.operands || [])
+          declare_ports
           @mod.operations.each { |op| declare_firmem(op) if op.name == 'seq.firmem' }
           @mod.operations.each { |op| declare(op) }
           # Graph regions allow forward references. Start at the observed
@@ -98,9 +98,9 @@ module RHDL
         def expose_probes
           @scope.probes.each do |op, label|
             expr = @values[op.results.first.id]
-            next unless expr.is_a?(IR::Expr) && !@scope.allocated?(label)
+            next unless expr.is_a?(IR::Expr)
 
-            target = net(label, expr.width)
+            target = net(@scope.labels.fetch(label), expr.width)
             drive(target.name, expr)
           end
         end
@@ -109,31 +109,15 @@ module RHDL
           raise Unsupported.new("#{@mod.name} #{op.name} at #{op.location} (#{reason})", operation: op.name)
         end
 
-        # A flattened child's registered output can be the storage slot
-        # itself. A separate net here would overwrite debugger and boot-ROM
-        # writes to the public pin on the next settle. Require direct SSA
-        # identity so that a muxed, sliced or inverted output stays a wire.
-        def state_output?(port, id)
-          return false unless @probes && !@prefix.empty? && port.direction == :out
-          return false if @values.key?(id) # A second output aliases the same register.
-
-          op = @producers[id]
-          return false unless op && REGISTERS.include?(op.name) && op.results.first.depth.zero?
-
-          name = op.attributes['name']
-          name == port.name || name == "#{port.name}_q"
-        end
-
-        def declare_ports(output_ids)
+        def declare_ports
           input = 0
           @mod.ports.each do |port|
-            name = unique(port.name)
+            name = @scope.labels.fetch(port.name)
             raise Unsupported, "Unsupported port type #{port.type} on #{name}" if port.width.zero?
 
             signal = IR::Signal.new(name: name, width: port.width)
-            id = output_ids[@outputs.length]
-            if state_output?(port, id)
-              @values[id] = signal
+            if @scope.state_outputs.key?(port.name)
+              @values[@scope.state_outputs.fetch(port.name)] = signal
             elsif @prefix.empty?
               @model.ports << IR::Port.new(name: name, direction: port.direction, width: port.width)
             else
@@ -148,35 +132,26 @@ module RHDL
           end
         end
 
-        def unique(base)
-          @scope.allocate(base)
-        end
-
         def declare(op)
           result = op.results.first
           case op.name
           when 'seq.firmem.read_port'
             if @read_latencies[op.operands.first] == 1
-              @values[result.id] = IR::Signal.new(name: unique("read_#{result.id}"), width: result.width)
+              @values[result.id] = IR::Signal.new(name: @scope.fresh("read_#{result.id}"), width: result.width)
             end
           when *REGISTERS
             return declare_array(op) if result.depth.positive?
             return if @values.key?(result.id)
 
-            name = (@scope.storage[op] || op.attributes['name']).to_s
-            name = "reg_#{result.id}" if name.empty?
-            if @local
-              source = FlatNames.probe_label(op)
-              name = source if source && name == "#{source}_q" && !@scope.allocated?(source)
-            end
-            @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
+            name = @scope.storage_name(op) { "reg_#{result.id}" }
+            @values[result.id] = IR::Signal.new(name: name, width: result.width)
           when 'hw.instance'
             child = @hierarchy.fetch(op.attributes.fetch('moduleName'))
             scope = @scope.children.fetch(op) unless @local
             @children[op] = [child, scope]
             child.ports.select { |p| p.direction == :out }.zip(op.results).each do |port, output|
               @values[output.id] = if @local
-                                     net("#{op.attributes.fetch('instanceName')}.#{port.name}", port.width)
+                                     net(@scope.fresh("#{op.attributes.fetch('instanceName')}.#{port.name}"), port.width)
                                    else
                                      IR::Signal.new(name: scope.labels.fetch(port.name), width: port.width)
                                    end
@@ -208,8 +183,7 @@ module RHDL
           end
         end
 
-        def net(base, width)
-          name = unique(base)
+        def net(name, width)
           @model.nets << IR::Net.new(name: name, width: width)
           IR::Signal.new(name: name, width: width)
         end
@@ -221,7 +195,7 @@ module RHDL
         def materialize(expr, base)
           return expr.name if expr.is_a?(IR::Signal)
 
-          target = net(base, expr.width)
+          target = net(@scope.fresh(base), expr.width)
           drive(target.name, expr)
           target.name
         end
@@ -298,7 +272,7 @@ module RHDL
             hold ||= gates.include?('comb.and') && gates.include?('comb.or')
             unsupported(op, 'combinational cycle') unless hold
 
-            return @holds[id] ||= net("hold_#{id}", op.results.first.width)
+            return @holds[id] ||= net(@scope.fresh("hold_#{id}"), op.results.first.width)
           end
 
           @active[id] = true
@@ -306,8 +280,8 @@ module RHDL
           if (feedback = @holds.delete(id))
             drive(feedback.name, expr)
             expr = feedback
-          elsif (hint = @hints[op]) && !@scope.allocated?(hint)
-            wire = net(hint, expr.width)
+          elsif (hint = @hints[op]) && !@scope.reserved?(hint)
+            wire = net(@scope.fresh(hint), expr.width)
             drive(wire.name, expr)
             expr = wire
           end
@@ -365,7 +339,7 @@ module RHDL
           when 'hw.constant'
             IR::Literal.new(value: integer(attrs.fetch('value'), width), width: width)
           when 'hw.wire'
-            wire = net(@scope.storage[op] || attrs['name'] || "wire_#{result.id}", width)
+            wire = net(@scope.storage_name(op) { "wire_#{result.id}" }, width)
             drive(wire.name, args.first)
             wire
           when 'seq.to_clock', 'seq.from_clock' then args.first

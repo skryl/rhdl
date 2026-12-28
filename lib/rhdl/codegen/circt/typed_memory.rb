@@ -15,9 +15,8 @@ module RHDL
         def memory(op, words: nil)
           result = op.results.first
           unsupported(op, 'expected a one-dimensional integer memory') if result.element_width.zero?
-          name = (@scope.storage[op] || op.attributes['rhdl.memory'] || op.attributes['name']).to_s
-          name = "mem_#{result.id}" if name.empty?
-          mem = IR::Memory.new(name: unique(name), width: result.element_width, depth: result.depth,
+          name = @scope.storage_name(op) { "mem_#{result.id}" }
+          mem = IR::Memory.new(name: name, width: result.element_width, depth: result.depth,
                                initial_data: words)
           @model.memories << mem
           @values[result.id] = mem
@@ -272,7 +271,7 @@ module RHDL
 
           if previous && !active.equal?(one)
             combined = IR::BinaryOp.new(op: :|, left: previous, right: active, width: 1)
-            wire = net('array_enable', 1)
+            wire = net(@scope.fresh('array_enable'), 1)
             drive(wire.name, combined)
             active = wire
           end
