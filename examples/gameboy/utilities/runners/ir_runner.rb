@@ -60,7 +60,6 @@ module RHDL
       attr_reader :sim
 
       IMPORT_DEBUG_SIGNALS = Import::CpuProbes::FLAT.merge(
-        gb_core_cpu_di: 'gb_core__cpu__DI',
         lcd_on: 'lcd_on', lcd_clkena: 'lcd_clkena', lcd_vsync: 'lcd_vsync',
         gb_core_boot_rom_enabled: 'gb_core__boot_rom_enabled',
         video_lcdc: 'gb_core__video__lcdc', video_scy: 'gb_core__video__scy',
@@ -550,7 +549,7 @@ module RHDL
           end
           probes
         end
-        @debug_signals.transform_values { |name| @sim.peek(name) }
+        @debug_signals.to_h { |key, name| [key, read_probe(name)] }
       end
 
       def cpu_state
@@ -601,10 +600,15 @@ module RHDL
 
       private
 
+      def read_probe(name)
+        value = @sim.peek(name)
+        name == IMPORT_DEBUG_SIGNALS[:gb_core_cpu_pc] ? value & 0xFFFF : value
+      end
+
       def program_counter
         # The bus can be reading operands or I/O while the actual PC is zero.
         [IMPORT_DEBUG_SIGNALS[:gb_core_cpu_pc], HANDWRITTEN_DEBUG_SIGNALS[:gb_core_cpu_pc], 'debug_pc'].each do |name|
-          return @sim.peek(name) if signal_available?(name)
+          return read_probe(name) if signal_available?(name)
         end
         return 0 unless signal_available?('ext_bus_addr')
 

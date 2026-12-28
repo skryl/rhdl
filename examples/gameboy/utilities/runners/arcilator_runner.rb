@@ -111,8 +111,7 @@ module RHDL
           gb_core_reset_r: { names: ['gb_core/reset_r', 'gb_core/rt_tmp_1_1'], preferred_type: 'register', required: false },
           gb_core_boot_rom_enabled: { names: ['gb_core/boot_rom_enabled', 'gb_core/rt_tmp_22_1'], preferred_type: 'register', required: false },
           gb_core_boot_q: { name: 'gb_core/boot_rom/rt_tmp_1_8', preferred_type: 'register', required: false },
-          **Import::CpuProbes::PATHS.transform_values { |name| { name: name, preferred_type: 'register', required: false } },
-          gb_core_cpu_di: { name: 'gb_core/cpu/DI', preferred_type: 'wire', required: false },
+          **Import::CpuProbes::SIGNALS.transform_values { |name, _| { name: name, preferred_type: 'wire', required: false } },
           speed_ctrl_ce: { names: ['lcd_ce', 'speed_ctrl/rt_tmp_1_1'], preferred_type: 'output', required: false },
           speed_ctrl_ce_n: { name: 'speed_ctrl/rt_tmp_2_1', preferred_type: 'register', required: false },
           speed_ctrl_ce_2x: { name: 'speed_ctrl/rt_tmp_3_1', preferred_type: 'register', required: false },
@@ -863,7 +862,8 @@ module RHDL
         def runner_source_digest
           @runner_source_digest ||= Digest::SHA1.hexdigest(
             [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb'),
-             File.join(__dir__, '../import/system_importer.rb'), *RHDL::Codegen::CIRCT::Host::SOURCES,
+             File.join(__dir__, '../import/system_importer.rb'), File.join(__dir__, '../import/cpu_probes.rb'),
+             *RHDL::Codegen::CIRCT::Host::SOURCES,
              *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/**/*.rb', __dir__)].sort]
               .map { |path| Digest::SHA1.file(path).hexdigest }.join
           )[0, 12]
@@ -955,7 +955,7 @@ module RHDL
               else
                 core_mlir_path
               end
-            mlir_input_path = tap_cpu_input(mlir_input_path) if using_import_wrapper?
+            mlir_input_path = tap_cpu_ports(mlir_input_path) if using_import_wrapper?
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: mlir_input_path,
               work_dir: arc_dir,
@@ -1044,16 +1044,12 @@ module RHDL
           mlir_path
         end
 
-        # GHDL's n166_q holds the previous T80 byte. Tap the live CPU
-        # port before flattening so Arc qualifies it as gb_core/cpu/DI.
-        # Keep the imported source and saved core free of debug operations.
-        def tap_cpu_input(mlir_path)
-          source = File.read(mlir_path)
-          header = /^[ \t]*hw\.module (?:private )?@GBse\([^\n]*\bin %DI : i8\b[^\n]*\{\n/
-          return mlir_path unless source.match?(header)
-
+        def tap_cpu_ports(mlir_path)
+          source = RHDL::Codegen::CIRCT::Host.tap_ports(
+            File.binread(mlir_path), top: state_top_name, ports: Import::CpuProbes::PORTS
+          )
           observed = File.join(build_dir, 'gameboy_observed.mlir')
-          File.write(observed, source.sub(header) { |line| line + "    arc.tap %DI {names = [\"DI\"]} : i8\n" })
+          File.binwrite(observed, source)
           observed
         end
 

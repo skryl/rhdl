@@ -26,6 +26,15 @@ RSpec.describe RHDL::Examples::GameBoy::IrRunner do
       end
     end
 
+    it 'reads only the PC from the packed T80 state and keeps the live bus byte' do
+      signals['gb_core__cpu__u0__ireg_savestate_t80_1__din'] = (1 << 61) | 0x00D3
+      signals['gb_core__cpu__DI'] = 0xFE
+      signals['gb_core__cpu__u0__di'] = 0x21
+      signals['gb_core__cpu__u0__mcode__ir'] = 0x18
+      expect(runner.cpu_state[:pc]).to eq(0x00D3)
+      expect(runner.debug_state).to include(gb_core_cpu_pc: 0x00D3, gb_core_cpu_di: 0xFE, gb_core_cpu_ir: 0x18)
+    end
+
     it 'falls back to the full bus address only without a CPU probe' do
       expect(runner.cpu_state[:pc]).to eq(0xFF0F)
     end

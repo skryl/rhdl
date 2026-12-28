@@ -122,7 +122,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           }
         end
 
-        states << { 'name' => 'gb_core/cpu/u0/n1787_q', 'type' => 'register', 'offset' => 256, 'numBits' => 16 }
+        states << { 'name' => 'gb_core/cpu/u0/ireg_savestate_t80_1/din', 'type' => 'wire', 'offset' => 256, 'numBits' => 16 }
         states << { 'name' => 'gb_core/video/scy', 'type' => 'register', 'offset' => 258, 'numBits' => 8 }
 
         File.write(
@@ -219,24 +219,27 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
   end
 
   describe 'imported CPU bus observation' do
-    it 'taps the live GBse data input in the simulation copy and leaves other modules untouched' do
+    it 'taps the live GBse data port in the simulation copy and leaves the source intact' do
       Dir.mktmpdir('rhdl_gameboy_observed') do |dir|
         source = <<~MLIR
-          hw.module private @GBse(in %CLK_n : i1, in %DI : i8, out y : i8) {
+          hw.module private @GBse(in %DI : i8, out y : i8) {
             hw.output %DI : i8
+          }
+          hw.module @Board(in %data : i8, out byte : i8) {
+            %b = hw.instance "cpu" @GBse(DI: %data: i8) -> (y: i8)
+            hw.output %b : i8
           }
         MLIR
         original = File.join(dir, 'original.mlir')
         File.write(original, source)
         runner = described_class.allocate
         allow(runner).to receive(:build_dir).and_return(dir)
-        observed = File.read(runner.send(:tap_cpu_input, original))
+        allow(runner).to receive(:state_top_name).and_return('Board')
+        stub_const('RHDL::Examples::GameBoy::Import::CpuProbes::PORTS', { 'cpu/DI' => 8 })
+        observed = File.read(runner.send(:tap_cpu_ports, original))
         expect(observed).to include('arc.tap %DI {names = ["DI"]} : i8')
         expect(File.read(original)).to eq(source)
-
-        other = source.sub('@GBse', '@Other')
-        File.write(original, other)
-        expect(File.read(runner.send(:tap_cpu_input, original))).to eq(other)
+        expect(observed.scan('arc.tap').size).to eq(1)
       end
     end
   end
