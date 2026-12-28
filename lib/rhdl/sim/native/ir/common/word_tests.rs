@@ -19,7 +19,7 @@ pub(super) fn check_wide_probes(active: impl Fn(&CoreSimulator) -> bool) {
         json!({"circt_json_version":1,"modules":[unit]}).to_string()
     };
     let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
-    assert!active(&sim);
+    assert!(active(&sim));
     for input in [0, 255, 17] {
         sim.poke("d", input).unwrap();
         sim.poke_word_by_name("tie", 2, 0).unwrap();

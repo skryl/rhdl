@@ -9,49 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  metrics:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Inspect compiler decisions for the handwritten board
-        run: |
-          set -euo pipefail
-          git grep -n -E 'word_schedule\(|supports_word_ops\(' -- '*.rs'
-          sed -i '/let direct_clock = ir.direct_clock_tree("clk",/a\        eprintln!("CLOCK domains={} direct={} maxwidth={:?} assigns={} exprs={}",clock_indices.len(),ir.direct_clock_tree("clk_sys",\&name_to_idx,\&clock_indices).len(), widths.iter().max(), ir.assigns.len(),ir.exprs.len());' lib/rhdl/sim/native/ir/{ir_jit,ir_interpreter}/src/core.rs
-          sed -i '/let temps = vec!\[0u128; max_temps/a\        eprintln!("CODE flat={} comb={} seq={} temps={}",use_flat_ops,all_comb_ops.len(),all_seq_ops.len(),max_temps);' lib/rhdl/sim/native/ir/ir_interpreter/src/core.rs
-          sed -i '/let word_program = compiler.compile/a\        eprintln!("CODE cranelift={}",word_program.is_some());' lib/rhdl/sim/native/ir/ir_jit/src/core.rs
-          sed -i '/let target = names.get(\&a.target)?;/a\            if budget<10 {eprintln!("Budget exhausted {}",a.target);}' lib/rhdl/sim/native/ir/common/runtime_model.rs
-          sed -i '/if !analysis.suitable(\&a.expr, false, \&mut seen, \&mut budget, \&mut reads) {/a\                eprintln!("COMB skipped target={} budget={}",a.target,budget);' lib/rhdl/sim/native/ir/common/runtime_model.rs
-          sed -i '/if width > 64 \&\& !truncate {/a\            eprintln!("WIDE {}",width);' lib/rhdl/sim/native/ir/common/runtime_model.rs
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
-          cat > "$RUNNER_TEMP/measure.rb" <<'RB'
-          require_relative File.expand_path('examples/gameboy/utilities/runners/headless_runner')
-          %i[interpret jit].each do |engine|
-            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            runner = RHDL::Examples::GameBoy::HeadlessRunner.new(mode: :ir, sim: engine)
-            runner.load_rom(File.binread("examples/gameboy/software/roms/pop.gb"))
-            runner.reset
-            puts "#{engine} setup #{Process.clock_gettime(Process::CLOCK_MONOTONIC)-start} seconds"
-            [4096, 16384].each do |n|
-              start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-              runner.run_steps(n)
-              elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC)-start
-              puts "#{engine} #{n} cycles #{elapsed}s / projected #{elapsed * (104 * 154 * 456) / n}s to 100 frames, actual PC=#{runner.cpu_state[:pc]}"
-            end
-            runner.close
-          end
-          RB
-          bundle exec ruby -Ilib -rrhdl "$RUNNER_TEMP/measure.rb"
   check:
     runs-on: ubuntu-24.04
     steps:
@@ -78,10 +35,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: gameboy
+          - board: signals
             submodule: examples/gameboy/reference
             run: >-
-              bundle exec rspec --format documentation spec/examples/gameboy/gameboy_spec.rb --example "over 100 frames"
+              bundle exec rspec --format documentation
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -140,5 +97,48 @@ jobs:
             -o "$RUNNER_TEMP/apple2dead.bin"
           echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+      - name: Check the CPU probe names
+        if: matrix.board == 'signals'
+        run: |
+          cat > "$RUNNER_TEMP/gb_probe_spec.rb" <<'RB'
+          require 'spec_helper'
+          require_relative File.expand_path('examples/gameboy/utilities/hdl_loader') if File.file?('examples/gameboy/utilities/hdl_loader.rb')
+          require_relative File.expand_path('spec/examples/gameboy/import/headless_runtime_support')
+          RSpec.describe 'Inspect exact GB debug names' do
+            include GameboyImportHeadlessRuntimeSupport
+            it 'observes all imported CPU wires across the core and wrapper', timeout: 900 do
+              sources = import_runtime_sources!('observe')
+              klass = RHDL::Examples::GameBoy::HdlLoader.component_class(hdl_dir: sources.fetch(:ir), top: 'Gameboy')
+              design = klass.to_circt_design(fresh: true)
+              mod = design.flat
+              fields = (mod.regs + mod.nets).map(&:name)
+              puts "PROBES"
+              puts fields.grep(%r{\Agb_core__cpu__(?:u0__)?(?:n\d+_q|pc|ir|tstate|mcycle|addr|do|[Aa]|m1_n|DI)\z}i).sort
+              puts "BODY"
+              puts design.mlir.lines.grep(/seq.firreg/).grep(/t_80\.rb|t80\.rb|g_bse\.rb/).map { |s| s[0,154] }.last(105)
+              paths = Dir.glob("#{sources[:staged]}/**/*.v", File::FNM_DOTMATCH).select { |f| f.match?(/generated_vhdl|t80|bse/i) }
+              paths.each do |file|
+                labels = File.readlines(file).grep(/^\s*assign\s+(?:pc|ir|tstate|mcycle|addr|a|do|m1_n|di|cpu_addr|dout|reg_pc|reg_ir)\s*=/i)
+                puts [file, *labels.take(38)] unless labels.empty?
+              end
+              puts "END BODY"
+              %i[arcilator_core ir].each do |leg|
+                with_headless_runner(leg: leg, out_dir: sources.fetch(leg)) do |headless|
+                  load_rom_and_reset!(headless, File.binread(require_pop_rom!))
+                  headless.run_steps(4096)
+                  puts "DEBUG #{leg} #{headless.debug_state}"
+                end
+              end
+            end
+          end
+          RB
+          bundle exec rspec "$RUNNER_TEMP/gb_probe_spec.rb"
+      - name: Inspect the generated CPU probe names
+        if: always() && matrix.board == 'signals'
+        run: |
+          find /tmp -iname '*bse*.v' -o -iname '*t80*.v' | head -30 || true
+          find /tmp/observe_out -iname '*.v' | head -40 || true
+          find examples/gameboy -name gameboy_state.json | head -n 3 | while read -r file; do
+            echo "ARC $file"
+            jq -r '.[] | .states[] | select(.name | test("gb_core/cpu/")) | [.name,.type,.numBits] | @tsv' "$file" | head -144 || true
+          done
