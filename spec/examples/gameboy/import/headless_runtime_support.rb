@@ -98,7 +98,7 @@ module GameboyImportHeadlessRuntimeSupport
     legs
   end
 
-  def import_gameboy!(out_dir:, workspace:, emit_runtime_json: true)
+  def import_gameboy!(out_dir:, workspace:, emit_runtime_json: false)
     importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(
       output_dir: out_dir,
       workspace_dir: workspace,
@@ -122,7 +122,7 @@ module GameboyImportHeadlessRuntimeSupport
     [out_dir, workspace]
   end
 
-  def import_runtime_sources!(prefix, emit_runtime_json: true)
+  def import_runtime_sources!(prefix, emit_runtime_json: false)
     out_dir, workspace = stable_import_dirs(prefix)
     import_gameboy!(out_dir: out_dir, workspace: workspace, emit_runtime_json: emit_runtime_json)
     ruby_dir = raised_ruby_dir(out_dir: out_dir, workspace: workspace)
@@ -303,12 +303,12 @@ module GameboyImportHeadlessRuntimeSupport
     {
       pc: sampled_pc,
       opcode: debug.fetch(:gb_core_cpu_ir) & 0xFF,
-      tstate: debug.fetch(:gb_core_cpu_tstate, 0).to_i & 0x7,
-      mcycle: debug.fetch(:gb_core_cpu_mcycle, 0).to_i & 0x7,
-      addr: debug.fetch(:gb_core_cpu_addr, 0).to_i & 0xFFFF,
-      rd_n: debug.fetch(:gb_core_cpu_rd_n, 0).to_i & 0x1,
-      wr_n: debug.fetch(:gb_core_cpu_wr_n, 0).to_i & 0x1,
-      m1_n: debug.fetch(:gb_core_cpu_m1_n, 0).to_i & 0x1,
+      tstate: debug.fetch(:gb_core_cpu_tstate) & 0x7,
+      mcycle: debug.fetch(:gb_core_cpu_mcycle) & 0x7,
+      addr: debug.fetch(:gb_core_cpu_addr) & 0xFFFF,
+      rd_n: debug.fetch(:gb_core_cpu_rd_n) & 0x1,
+      wr_n: debug.fetch(:gb_core_cpu_wr_n) & 0x1,
+      m1_n: debug.fetch(:gb_core_cpu_m1_n) & 0x1,
       frame_count: headless.frame_count.to_i,
       cycles: headless.cycle_count.to_i
     }

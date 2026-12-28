@@ -20,6 +20,37 @@ RSpec.describe RHDL::Examples::Apple2::ArcilatorRunner do
     end
   end
 
+  it 'rebuilds on a design change or swapped state file and reuses identical hardware' do
+    Dir.mktmpdir do |dir|
+      stub_const("#{described_class}::BUILD_DIR", dir)
+      hardware = RHDL::Examples::Apple2::Apple2
+      source = 'revision one'
+      state = File.join(dir, 'apple2_state.json')
+      library = runner.send(:shared_lib_path)
+      builds = []
+      allow(hardware).to receive(:to_mlir_hierarchy).with(top_name: 'apple2_apple2') { source }
+      allow(RHDL::Codegen::CIRCT::Tooling).to receive(:prepare_arcilator_input_from_circt_mlir) do |**args|
+        { success: true, arcilator_input_mlir_path: args.fetch(:mlir_path) }
+      end
+      allow(runner).to receive(:compile_arcilator) do |path|
+        builds << File.read(path)
+        File.write(state, JSON.generate([builds.last]))
+      end
+      allow(runner).to receive(:build_shared_library) { File.write(library, builds.last) }
+      allow(runner).to receive(:load_shared_library).with(library)
+
+      2.times { runner.send(:build_arcilator_simulation) }
+      expect(builds).to eq(['revision one'])
+      source = 'revision two'
+      runner.send(:build_arcilator_simulation)
+      expect(File.read(library)).to eq(source)
+      File.write(state, '[]')
+      runner.send(:build_arcilator_simulation)
+      expect(builds).to eq(['revision one', 'revision two', 'revision two'])
+      expect(JSON.parse(File.read(state))).to eq([source])
+    end
+  end
+
   describe 'architecture-aware arcilator build commands' do
     it 'adds a macOS arm64 target triple to clang compile commands' do
       commands = []

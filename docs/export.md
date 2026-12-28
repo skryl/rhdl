@@ -72,13 +72,14 @@ bundle exec rspec spec/rhdl/codegen/export_verilog_spec.rb
 
 ## Gate-Level Synthesis
 
-The gate-level backend lowers a verified, flattened CIRCT design to
+The gate-level backend runs CIRCT Synth on a private copy of a verified
+design and translates the result to
 `RHDL::Codegen::Netlist::IR` with dense one-bit net indices and primitive gates.
 
 ### Overview
 
 - Multi-bit buses are bit-blasted into per-bit nets
-- The lowering pass flattens connections and emits primitive gates plus DFFs
+- The adapter connects instances, logic primitives, flip-flops and memory cells
 - Native backends evaluate gates in topological order with packed 64-lane bitmasks
 - Supported backends: `:interpreter`, `:jit`, `:compiler`
 
@@ -87,7 +88,8 @@ The gate-level backend lowers a verified, flattened CIRCT design to
 | File | Description |
 |------|-------------|
 | `lib/rhdl/codegen/netlist/ir.rb` | Gate-level IR and JSON serialization |
-| `lib/rhdl/codegen/netlist/lower.rb` | Lowering pass from flattened CIRCT operations to gates |
+| `lib/rhdl/codegen/netlist/synthesis.rb` | CIRCT Synth passes and the typed network |
+| `lib/rhdl/codegen/netlist/lower.rb` | Net connectivity and state cells |
 | `lib/rhdl/codegen/netlist/toposort.rb` | Topological scheduling for gate evaluation |
 | `lib/rhdl/sim/native/netlist/simulator.rb` | Runtime simulator wrapper for interpreter/JIT/compiler backends |
 

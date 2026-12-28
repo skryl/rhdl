@@ -1,12 +1,22 @@
-//! One CIRCT runtime JSON reader for native, AOT and WebAssembly builds.
+//! Compatibility reader for previously exported CIRCT runtime JSON v1.
 //! Input expressions may be inline or interned. Only storage policy varies.
-use super::{binary_expr, mux_expr};
+use super::model::ModuleIR;
 use crate::signal_value::SignedSignalValue;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(super) fn normalize(payload: &str) -> Result<Value, String> {
+pub(super) fn decode(payload: &[u8]) -> Result<ModuleIR, String> {
+    let text = std::str::from_utf8(payload).map_err(|_| "Invalid UTF-8 in legacy model")?;
+    let mut normalized = normalize(text).map_err(|e| format!("Failed to parse IR JSON: {e}"))?;
+    lower_clocked_reads(&mut normalized)?;
+    let mut module: ModuleIR = serde_json::from_value(normalized)
+        .map_err(|e| format!("Failed to parse normalized IR payload: {e}"))?;
+    module.prepare()?;
+    Ok(module)
+}
+
+fn normalize(payload: &str) -> Result<Value, String> {
     let mut parser = serde_json::Deserializer::from_str(payload);
     parser.disable_recursion_limit();
     let mut root = Value::deserialize(&mut parser).map_err(|e| e.to_string())?;
@@ -658,14 +668,14 @@ fn take_array(obj: &mut Map<String, Value>, key: &str) -> Vec<Value> {
     }
 }
 
-pub(super) fn array_field<'a>(obj: &'a Map<String, Value>, key: &str) -> &'a [Value] {
+fn array_field<'a>(obj: &'a Map<String, Value>, key: &str) -> &'a [Value] {
     obj.get(key)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
-pub(super) fn value_to_string(value: Option<&Value>) -> String {
+fn value_to_string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(s)) => s.clone(),
         Some(v) => match v {
@@ -697,7 +707,7 @@ fn value_to_u64(value: Option<&Value>) -> u64 {
     value_to_i64(value).max(0) as u64
 }
 
-pub(super) fn value_to_usize(value: Option<&Value>) -> usize {
+fn value_to_usize(value: Option<&Value>) -> usize {
     value_to_u64(value) as usize
 }
 
@@ -770,4 +780,103 @@ fn intern_expr(expr: Value, normalized_exprs: &mut Vec<Value>) -> Value {
 fn expr_width(expr: Option<&Value>) -> Option<usize> {
     let obj = expr?.as_object()?;
     obj.get("width").map(|w| value_to_usize(Some(w)))
+}
+
+// Sample synchronous reads alongside ordinary registers, before memory
+// writes commit. This also gives a read-only port its own clock domain.
+fn lower_clocked_reads(module: &mut Value) -> Result<(), String> {
+    let Some(ports) = module["sync_read_ports"].as_array_mut() else {
+        return Ok(());
+    };
+    let ports = std::mem::take(ports);
+    for port in ports {
+        let memory = port["memory"].as_str().ok_or("Missing read memory")?;
+        let target = port["data"].as_str().ok_or("Missing read target")?;
+        let width = module["memories"].as_array().into_iter().flatten()
+            .find(|mem| mem["name"] == memory)
+            .and_then(|mem| mem["width"].as_u64())
+            .ok_or_else(|| format!("Unknown read memory {memory}"))? as usize;
+        let mut expr = memory_read_expr(memory, port["addr"].clone(), width);
+        if !port["enable"].is_null() {
+            expr = mux_expr(port["enable"].clone(), expr, signal_expr(target.to_string(), width), width);
+        }
+        let process = serde_json::json!({
+            "name": format!("{target}_read"), "clocked": true, "clock": port["clock"],
+            "statements": [{"target": target, "expr": expr}]
+        });
+        module["processes"].as_array_mut().ok_or("Missing process list")?.push(process);
+    }
+    Ok(())
+}
+
+fn binary_expr(op: &str, left: Value, right: Value, width: usize) -> Value {
+    // Reduce signed CIRCT operations to the same fixed-width primitives for
+    // every engine. No host-width cast or signed host overflow is involved.
+    let sign = |v: &Value| slice_expr(v.clone(), value_to_usize(v.get("width")).saturating_sub(1), 1);
+    let change_sign = |v: Value, negative: Value| {
+        let minus = binary_expr("-", literal_expr(0, width), v.clone(), width);
+        mux_expr(negative, minus, v, width)
+    };
+    match op {
+        "slt" | "sle" | "sgt" | "sge" => {
+            let lhs_sign = sign(&left);
+            let rhs_sign = sign(&right);
+            let different = binary_expr("^", lhs_sign.clone(), rhs_sign.clone(), 1);
+            let result_if_different = if op.starts_with("sl") { lhs_sign } else { rhs_sign };
+            let pred = match op { "slt" => "<", "sle" => "<=", "sgt" => ">", _ => ">=" };
+            return mux_expr(different, result_if_different, binary_expr(pred, left, right, 1), 1);
+        }
+        ">>>" => {
+            let negative = sign(&left);
+            let invert = |x| unary_expr("~", x, width);
+            let shifted = binary_expr(">>", invert(left.clone()), right.clone(), width);
+            return mux_expr(negative, invert(shifted), binary_expr(">>", left, right, width), width);
+        }
+        "divs" | "mods" => {
+            let lhs_sign = sign(&left);
+            let rhs_sign = sign(&right);
+            let lhs = change_sign(left, lhs_sign.clone());
+            let rhs = change_sign(right, rhs_sign.clone());
+            let negative = if op == "mods" { lhs_sign } else { binary_expr("^", lhs_sign, rhs_sign, 1) };
+            let magnitude = binary_expr(if op == "mods" { "%" } else { "/" }, lhs, rhs, width);
+            return change_sign(magnitude, negative);
+        }
+        _ => {}
+    }
+    let mut out = Map::new();
+    out.insert("kind".to_string(), Value::String("binary".to_string()));
+    out.insert("op".to_string(), Value::String(op.to_string()));
+    out.insert("left".to_string(), left);
+    out.insert("right".to_string(), right);
+    out.insert("width".to_string(), Value::from(width as u64));
+    Value::Object(out)
+}
+
+fn mux_expr(condition: Value, when_true: Value, when_false: Value, width: usize) -> Value {
+    let mut out = Map::new();
+    out.insert("kind".to_string(), Value::String("mux".to_string()));
+    out.insert("condition".to_string(), condition);
+    out.insert("when_true".to_string(), when_true);
+    out.insert("when_false".to_string(), when_false);
+    out.insert("width".to_string(), Value::from(width as u64));
+    Value::Object(out)
+}
+
+fn slice_expr(base: Value, low: usize, width: usize) -> Value {
+    let mut out = Map::new();
+    out.insert("kind".to_string(), Value::String("slice".to_string()));
+    out.insert("base".to_string(), base);
+    out.insert("range_begin".to_string(), Value::from(low as u64));
+    out.insert("range_end".to_string(), Value::from((low + width) as u64));
+    out.insert("width".to_string(), Value::from(width as u64));
+    Value::Object(out)
+}
+
+fn memory_read_expr(memory: &str, addr: Value, width: usize) -> Value {
+    let mut out = Map::new();
+    out.insert("kind".to_string(), Value::String("memory_read".to_string()));
+    out.insert("memory".to_string(), Value::String(memory.to_string()));
+    out.insert("addr".to_string(), addr);
+    out.insert("width".to_string(), Value::from(width as u64));
+    Value::Object(out)
 }

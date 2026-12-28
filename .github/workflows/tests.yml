@@ -15,10 +15,69 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Check Ruby reference simulation before installing tools
+        run: bundle exec rspec spec/rhdl/dsl_minimal_runtime_spec.rb
+      - name: Install the pinned host compiler
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Verify the CIRCT host API without a native simulator
+        run: |
+          bundle exec rspec spec/rhdl/gemspec_spec.rb spec/rhdl/codegen/circt/{verified_module,origins,arc_probes}_spec.rb \
+            spec/rhdl/cli/tasks/deps_task_spec.rb
+
+      - name: Verify web plan and metadata separation
+        run: bundle exec rspec spec/rhdl/cli/tasks/web_generate_task_spec.rb
+      - name: Verify the optional Synth backend on the Ruby lane simulator
+        run: |
+          bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb --example "executes CIRCT Synth"
+          bundle exec rspec spec/rhdl/sim/native/netlist/state_parity_spec.rb --example "with ruby"
+      - name: Test compiled plans and tool-free replay
+        run: |
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml model::plan::tests
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec spec/rhdl/sim/native/ir/plan_spec.rb
+          bundle exec rspec spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
+            --example 'seq.firmem' --example 'hw.array_create'
+          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on interpreter" --example "independent sessions" --example "independent backend"
+      - name: Check mux feedback and board probe names
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/feedback_spec.rb
+          bundle exec rspec spec/examples/gameboy/utilities/ir_runner_spec.rb --example 'precompiled handwritten board'
+      - name: Verify AO486 Rust source selection
+        run: |
+          bundle exec rspec spec/examples/ao486/integration/ir_runner_boot_smoke_spec.rb \
+            --example "regenerates the native" --example "failed CPU optimization" --example "rejects unsupported"
+      - name: Test model identity and SPARC64 import isolation
+        run: |
+          bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
+            --example 'compiled models' --example 'does not pre-reject compiler-backed' \
+            --example 'importer-managed' --example 'loads independent import roots'
+      - name: Run directed interpreter board checks
+        run: |
+          bundle exec rspec spec/examples/8bit/hdl/cpu/circt_program_spec.rb \
+            spec/examples/riscv/ir_runner_backend_parity_spec.rb --example 'on interpreter'
+      - name: Check standalone RTL adapters
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ghdl verilator
+          bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on arcilator" --example "on verilator"
+          bundle exec rspec spec/rhdl/codegen/circt/{compiler,mixed_sources}_spec.rb
+
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04
@@ -58,6 +117,7 @@ jobs:
       - name: Cache Rust build outputs
         uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             lib/rhdl/sim/native/netlist/netlist_interpreter -> target
             lib/rhdl/sim/native/netlist/netlist_jit -> target
@@ -79,6 +139,32 @@ jobs:
             cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$crate/Cargo.toml"
           done
 
+      - name: Exercise the native compiler and backend contracts
+        run: |
+          bundle exec rspec spec/rhdl/sim/session_spec.rb spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb \
+            spec/rhdl/codegen/circt/{design_parity,register_preset,register_reset,memory_parity}_spec.rb
+
+      - name: Run CPU vectors with the typed lowering
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rspec spec/examples/8bit/hdl/cpu/{circt_program,ir_runner_extension}_spec.rb \
+            spec/examples/gameboy/{import,utilities}/ir_runner_spec.rb \
+            spec/examples/riscv/ir_runner_backend_parity_spec.rb
+          bundle exec rspec spec/examples/apple2/hdl/apple2_spec.rb --example 'Apple II Simulator Modes'
+
+      - name: Verify board import and cache boundaries
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rspec spec/examples/sparc64/runners/{ir_runner,import_loader}_spec.rb \
+            spec/examples/gameboy/import/{headless_runtime_support,system_importer}_spec.rb \
+            spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb
+
+      - name: Compare Synth state and memory across lane engines
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb spec/rhdl/sim/native/netlist/state_parity_spec.rb
+
       - name: Check the web simulator
         working-directory: web
         run: |
@@ -86,16 +172,30 @@ jobs:
           bun run typecheck
           bun run test:short
 
-      - name: Verify checked-in simulators against fresh designs and the production bundle
-        run: bundle exec rake hygiene:check web:check
+      - name: Check the desktop shell
+        working-directory: web/desktop
+        run: |
+          bun install
+          bun run typecheck
 
-      - name: Exercise simulation workers, Game Boy controls and panel rendering in Chromium
+      - name: Verify checked-in simulators against fresh designs and the production bundle
+        run: |
+          bundle exec rake hygiene:check web:check
+          presets=(web/app/components/runner/config/generated_presets.{mjs,ts})
+          git ls-files --error-unmatch -- "${presets[@]}" > /dev/null
+          git diff --exit-code HEAD -- "${presets[@]}"
+
+      - name: Exercise packaged programs, simulation workers, Game Boy controls and panel rendering in Chromium
         working-directory: web
         env:
           RHDL_REQUIRE_CHROMIUM: "1"
+          RHDL_TEST_DIST_ONLY: "1"
         run: |
           bunx playwright install --with-deps chromium --only-shell
           bun test \
+            test/integration/cpu8bit_default_bin_autoload.test.ts \
+            test/integration/mos6502_compiler_backend.test.ts \
+            test/integration/riscv_runner_load_flow.test.ts \
             test/integration/simulation_worker.test.ts \
             test/integration/gameboy_runner.test.ts \
             test/integration/renderer_visibility.test.ts \
@@ -112,5 +212,6 @@ jobs:
       - name: Run test suite (parallel)
         env:
           RSPEC_QUIET_OUTPUT: "1"
+          RHDL_FAIL_ON_PENDING: "1"
         # Retain all non-slow files, including cold import and board checks.
         run: bundle exec rake 'pspec[all]'

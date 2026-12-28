@@ -9,12 +9,15 @@ require 'open3'
 require 'rbconfig'
 require 'shellwords'
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 require_relative '../hdl_loader'
 require_relative '../output/speaker'
 require_relative '../renderers/lcd_renderer'
 require_relative '../import/verilog_wrapper'
+require_relative '../import/system_importer'
 require_relative '../import/cpu_probes'
+require 'rhdl/codegen/circt/arcilator_presets'
 
 module RHDL
   module Examples
@@ -110,8 +113,7 @@ module RHDL
           gb_core_reset_r: { names: ['gb_core/reset_r', 'gb_core/rt_tmp_1_1'], preferred_type: 'register', required: false },
           gb_core_boot_rom_enabled: { names: ['gb_core/boot_rom_enabled', 'gb_core/rt_tmp_22_1'], preferred_type: 'register', required: false },
           gb_core_boot_q: { name: 'gb_core/boot_rom/rt_tmp_1_8', preferred_type: 'register', required: false },
-          **Import::CpuProbes::PATHS.transform_values { |name| { name: name, preferred_type: 'register', required: false } },
-          gb_core_cpu_di: { name: 'gb_core/cpu/DI', preferred_type: 'wire', required: false },
+          **Import::CpuProbes::SIGNALS.transform_values { |name, _| { name: name, preferred_type: 'wire', required: false } },
           speed_ctrl_ce: { names: ['lcd_ce', 'speed_ctrl/rt_tmp_1_1'], preferred_type: 'output', required: false },
           speed_ctrl_ce_n: { name: 'speed_ctrl/rt_tmp_2_1', preferred_type: 'register', required: false },
           speed_ctrl_ce_2x: { name: 'speed_ctrl/rt_tmp_3_1', preferred_type: 'register', required: false },
@@ -810,12 +812,19 @@ module RHDL
           import_support_paths_info.fetch(:verilog_paths)
         end
 
-        def wrapper_source_digest
-          return unless selected_import_verilog_path
+        def import_verilog_inputs
+          @import_verilog_inputs ||= verilog_inputs(selected_import_verilog_path, *import_support_verilog_paths)
+        end
 
-          @wrapper_source_digest ||= verilog_inputs(
-            selected_import_verilog_path, *import_support_verilog_paths
-          ).fetch(:source_digest)
+        def wrapper_source_digest
+          import_verilog_inputs.fetch(:source_digest) if selected_import_verilog_path
+        end
+
+        def source_inputs
+          return rhdl_source_dependency_paths if @use_rhdl_source
+          return import_verilog_inputs.fetch(:dependency_paths) if selected_import_verilog_path
+
+          wrapping_imported_core? ? [core_mlir_path, *rhdl_source_dependency_paths] : [core_mlir_path]
         end
 
         def source_kind
@@ -859,10 +868,16 @@ module RHDL
           end
         end
 
+        def runner_sources
+          [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb'),
+           File.join(__dir__, '../import/system_importer.rb'), File.join(__dir__, '../import/cpu_probes.rb'),
+           *RHDL::Codegen::CIRCT::Host::SOURCES,
+           *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/**/*.rb', __dir__)].sort]
+        end
+
         def runner_source_digest
           @runner_source_digest ||= Digest::SHA1.hexdigest(
-            [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb')]
-              .map { |path| Digest::SHA1.file(path).hexdigest }.join
+            runner_sources.map { |path| Digest::SHA1.file(path).hexdigest }.join
           )[0, 12]
         end
 
@@ -932,15 +947,12 @@ module RHDL
           lib_path = shared_lib_path
           jit_bc_path = linked_bitcode_path
 
-          # The selected HDL, wrapper and runner are hashed in build_artifact_stem.
-          deps = Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
-
-          needs_rebuild =
-            !File.exist?(jit_mode? ? jit_bc_path : lib_path) ||
-            !File.exist?(state_path) ||
-            deps.any? { |path| File.mtime(path) > File.mtime(jit_mode? ? jit_bc_path : lib_path) }
-
-          if needs_rebuild
+          RHDL::Codegen::BuildManifest.build(
+            inputs: [*runner_sources, *source_inputs],
+            outputs: [jit_mode? ? jit_bc_path : lib_path, state_path],
+            tools: %w[circt-verilog circt-opt arcilator llc clang clang++ g++ llvm-link],
+            options: { top: state_top_name, source: source_kind, jit: jit_mode?, artifact: build_artifact_stem }
+          ) do
             mlir_input_path =
               if @use_rhdl_source
                 build_rhdl_mlir!(mlir_path: import_source_mlir_path)
@@ -957,7 +969,7 @@ module RHDL
               else
                 core_mlir_path
               end
-            mlir_input_path = tap_cpu_input(mlir_input_path) if using_import_wrapper?
+            mlir_input_path = tap_cpu_ports(mlir_input_path) if using_import_wrapper?
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: mlir_input_path,
               work_dir: arc_dir,
@@ -1012,16 +1024,16 @@ module RHDL
           VERILOG
           File.write(verilog_path, source_text)
 
-          result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
-            verilog_path: verilog_path,
-            out_path: mlir_path,
-            extra_args: ["--top=#{top_name}"]
+          # Normalize the same sprite buses as the importer before adding
+          # any backend-specific arc.tap operations to the debug copy.
+          design = RHDL::Codegen::CIRCT::Compiler.new.compile(
+            verilog_path, frontend: :verilog, top: top_name, wired_or: Import::SystemImporter::WIRED_OR
           )
-          existing_log = File.file?(log_path) ? File.read(log_path) : ''
-          File.write(log_path, existing_log + result.fetch(:stdout, '') + result.fetch(:stderr, ''))
-          return mlir_path if result[:success]
-
-          raise "Imported Verilog -> MLIR conversion failed:\n#{result[:stdout]}\n#{result[:stderr]}"
+          File.binwrite(mlir_path, design.mlir)
+          mlir_path
+        rescue RHDL::Codegen::CIRCT::FrontendError => e
+          File.open(log_path, 'a') { |file| file.puts(e.message) }
+          raise
         end
 
         # The cartridge and boot ROM attach to the generated wrapper.
@@ -1030,9 +1042,9 @@ module RHDL
         def build_wrapped_core_mlir!(mlir_path:)
           source = File.read(core_mlir_path)
           design = RHDL::Codegen::CIRCT::Design.from_mlir(source, top: imported_core_top_name) do |imported|
-            children = { gb_core: imported.top }
+            children = { gb_core: imported.definitions.fetch(imported.top_name) }
             if import_wrapper_info['uses_imported_speedcontrol']
-              children[:speed_ctrl] = imported.modules.find { |mod| mod.name.to_s == 'speedcontrol' }
+              children[:speed_ctrl] = imported.definitions['speedcontrol']
               raise ArgumentError, 'Missing speedcontrol in saved Game Boy core' unless children[:speed_ctrl]
             end
             rhdl_component_class.build_circt_module(top_name: wrapper_module_name, children: children)
@@ -1046,16 +1058,12 @@ module RHDL
           mlir_path
         end
 
-        # GHDL's n166_q holds the previous T80 byte. Tap the live CPU
-        # port before flattening so Arc qualifies it as gb_core/cpu/DI.
-        # Keep the imported source and saved core free of debug operations.
-        def tap_cpu_input(mlir_path)
-          source = File.read(mlir_path)
-          header = /^[ \t]*hw\.module (?:private )?@GBse\([^\n]*\bin %DI : i8\b[^\n]*\{\n/
-          return mlir_path unless source.match?(header)
-
+        def tap_cpu_ports(mlir_path)
+          source = RHDL::Codegen::CIRCT::Host.tap_ports(
+            File.binread(mlir_path), top: state_top_name, ports: Import::CpuProbes::PORTS
+          )
           observed = File.join(build_dir, 'gameboy_observed.mlir')
-          File.write(observed, source.sub(header) { |line| line + "    arc.tap %DI {names = [\"DI\"]} : i8\n" })
+          File.binwrite(observed, source)
           observed
         end
 
@@ -1106,6 +1114,7 @@ module RHDL
           {
             module_name: mod.fetch('name'),
             state_size: mod.fetch('numStateBytes').to_i,
+            initial_fn: mod['initialFnSym'],
             signals: signals
           }
         end
@@ -1207,6 +1216,7 @@ module RHDL
             #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{defines}
             #define STATE_SIZE #{state_size}
@@ -1578,6 +1588,7 @@ module RHDL
               SimContext* ctx = static_cast<SimContext*>(malloc(sizeof(SimContext)));
               if (!ctx) return nullptr;
               memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               memset(ctx->rom, 0, sizeof(ctx->rom));
               memset(ctx->boot_rom, 0, sizeof(ctx->boot_rom));
               memset(ctx->framebuffer, 0, sizeof(ctx->framebuffer));
@@ -2288,6 +2299,7 @@ module RHDL
             #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{defines}
             #define STATE_SIZE #{state_size}
@@ -2661,6 +2673,7 @@ module RHDL
               SimContext* ctx = static_cast<SimContext*>(malloc(sizeof(SimContext)));
               if (!ctx) return nullptr;
               memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               memset(ctx->rom, 0, sizeof(ctx->rom));
               memset(ctx->boot_rom, 0, sizeof(ctx->boot_rom));
               memset(ctx->vram, 0, sizeof(ctx->vram));

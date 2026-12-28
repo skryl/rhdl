@@ -265,23 +265,12 @@ module GameBoyImportUnitSupport
   def convert_verilog_to_mlir(verilog_source, base_dir:, top:)
     FileUtils.mkdir_p(base_dir)
     verilog_path = File.join(base_dir, "regenerated.v")
-    core_mlir_path = File.join(base_dir, "regenerated.core.mlir")
     File.write(verilog_path, verilog_source)
 
-    result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(
-      verilog_path: verilog_path,
-      out_path: core_mlir_path,
-      tool: 'circt-verilog',
-      extra_args: ["--top=#{top}"]
-    )
-    expect(result[:success]).to be(true), "Verilog->CIRCT failed:\n#{result[:command]}\n#{result[:stderr]}"
-    text = File.read(core_mlir_path)
-    return text unless text.include?('llhd.')
-
-    lowered = RHDL::Codegen::CIRCT::Tooling.lower_core_control_flow(core_mlir_path)
-    cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(lowered, top: top, strict: true)
-    expect(cleanup.success?).to be(true), diagnostic_summary(cleanup.import_result)
-    cleanup.cleaned_text
+    RHDL::Codegen::CIRCT::Compiler.new.compile(
+      verilog_path, frontend: :verilog, top: top,
+      wired_or: RHDL::Examples::GameBoy::Import::SystemImporter::WIRED_OR
+    ).mlir
   end
 
   def module_signatures_from_mlir(mlir_source, top: nil)
@@ -300,7 +289,7 @@ module GameBoyImportUnitSupport
   def module_signature_from_component(component, module_name)
     emitted_mlir =
       if component.respond_to?(:to_ir_hierarchy)
-        component.to_ir_hierarchy(top_name: module_name)
+        component.to_ir_hierarchy(top_name: module_name, fresh: true)
       else
         component.to_ir(top_name: module_name)
       end

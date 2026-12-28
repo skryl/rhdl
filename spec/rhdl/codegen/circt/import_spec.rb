@@ -500,9 +500,16 @@ RSpec.describe RHDL::Codegen::CIRCT::Import do
           raised = RHDL::Codegen::CIRCT::Raise.to_sources(result.modules.first, top: 'bridge', strict: true)
           scope = Module.new
           scope.module_eval(raised.sources.fetch('bridge'))
-          recompiled = scope.const_get(:Bridge).to_circt_nodes.processes.first
-          expect(recompiled.reset_active_low).to eq(process.reset_active_low)
-          expect(recompiled.reset_values.transform_keys(&:to_s)).to eq(process.reset_values)
+          # A seq.firreg carries reset per register. Reassemble the table
+          # through the output operands and check that held has no reset.
+          recompiled = scope.const_get(:Bridge).to_circt_nodes
+          outputs = recompiled.assigns.filter_map do |a|
+            [a.expr.name.to_s, a.target.to_s] if a.expr.is_a?(RHDL::Codegen::CIRCT::IR::Signal)
+          end.to_h
+          resets = recompiled.processes.select(&:reset)
+          expect(resets).to all(have_attributes(reset_active_low: process.reset_active_low, reset: 'rst'))
+          table = resets.flat_map { |entry| entry.reset_values.to_a }.to_h
+          expect(table.transform_keys { |name| outputs.fetch(name.to_s, name.to_s) }).to eq(process.reset_values)
         end
       end
     end

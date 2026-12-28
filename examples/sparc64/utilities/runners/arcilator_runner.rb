@@ -18,6 +18,7 @@ require 'open3'
 require 'rbconfig'
 
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/codegen/circt/tooling'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 
@@ -291,7 +292,12 @@ module RHDL
           obj_path = object_file_path
           lib_path = shared_lib_path
 
-          if rebuild_required?(lib_path: lib_path, state_path: state_path)
+          RHDL::Codegen::BuildManifest.build(
+            inputs: dependency_paths, outputs: [lib_path, state_path],
+            tools: %w[circt-verilog circt-opt arcilator llc clang clang++ g++],
+            options: { top: @top_module_name, source: source_kind, cleanup: @cleanup_mode, flags: ARC_FLAGS,
+                       import_args: (staged_verilog_import_args if source_kind == :staged_verilog) }
+          ) do
             source_mlir_path = resolve_source_mlir_input!
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: source_mlir_path,
@@ -359,16 +365,11 @@ module RHDL
           ]
         end
 
-        def rebuild_required?(lib_path:, state_path:)
-          return true unless File.file?(lib_path) && File.file?(state_path)
-
-          dependency_paths.any? { |path| File.mtime(path) > File.mtime(lib_path) }
-        end
-
         def dependency_paths
           paths = [
             __FILE__,
             File.join(__dir__, 'wishbone_cycle.hpp'),
+            *RHDL::Codegen::CIRCT::Host::SOURCES,
             File.expand_path('../integration/constants.rb', __dir__),
             *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
           ]
@@ -409,7 +410,8 @@ module RHDL
             end
           end
 
-          { module_name: mod.fetch('name'), state_size: mod.fetch('numStateBytes').to_i, signals: signals }
+          { module_name: mod.fetch('name'), state_size: mod.fetch('numStateBytes').to_i,
+            initial_fn: mod['initialFnSym'], signals: signals }
         end
 
         def locate_all_signals(states, name)
@@ -601,6 +603,7 @@ module RHDL
             #include <vector>
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{signal_defs}
             #define STATE_SIZE #{state_size}
@@ -795,6 +798,7 @@ module RHDL
 
             void initialize_model(SimContext* ctx) {
               std::memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               // Extended reset: toggle clock for 100 cycles with reset held high
               // to fully initialize all internal pipeline stages.
               write_all_SYS_RESET_I(ctx->state, 1u);

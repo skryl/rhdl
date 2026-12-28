@@ -83,7 +83,10 @@ RSpec.describe 'RHDL DSL multiple sequential blocks' do
     targets = ir.processes.flat_map do |process|
       Array(process.statements).map(&:target)
     end.compact.map(&:to_sym)
-    expect(targets).to include(:q, :r)
+    drivers = ir.assigns.to_h { |a| [a.target.to_sym, a.expr.name.to_sym] }
+    expect(drivers.keys).to include(:q, :r)
+    expect(targets).to contain_exactly(*drivers.values_at(:q, :r))
+    expect(ir.processes.map { |p| p.statements.first.expr.name.to_s }).to contain_exactly('a', 'b')
   end
 
   it 'samples a derived falling-edge clock and asynchronous reset from the current inputs' do
@@ -123,12 +126,15 @@ RSpec.describe 'RHDL DSL multiple sequential blocks' do
 
   it 'preserves reset metadata when flattening child sequential processes' do
     ir = reset_parent_fixture.to_flat_circt_nodes
-    process = ir.processes.find { |entry| entry.name.to_s == 'child__seq_logic' }
+    storage = 'child__q'
+    expect(ir.regs.count { |reg| reg.name.to_s == storage }).to eq(1)
+    expect(ir.assigns.map(&:target)).not_to include(storage)
+    process = ir.processes.find { |entry| entry.statements.any? { |s| s.target.to_s == storage } }
 
     expect(process).not_to be_nil
     expect(process.reset.to_s).to eq('child__rst_l')
     expect(process.reset_active_low).to eq(true)
-    expect(process.reset_values).to eq('child__q' => 0)
+    expect(process.reset_values).to eq(storage => 0)
   end
 
   it 'resolves the signal table once and builds only proxies used by each block' do

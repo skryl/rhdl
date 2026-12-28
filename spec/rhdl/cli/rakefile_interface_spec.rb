@@ -152,17 +152,24 @@ RSpec.describe 'Rakefile interface' do
 
     it 'defers shared cold builds even if a warm example was cheap' do
       files = spec_files_for_pattern('spec/')
-      fast = 'spec/examples/gameboy/hdl/cpu/alu_spec.rb'
-      regular = 'spec/examples/gameboy/hdl/cpu/sm83_spec.rb'
+      fast = %w[
+        spec/examples/gameboy/hdl/cpu/alu_spec.rb
+        spec/examples/ao486/import/unit/module_signature_spec.rb
+        spec/rhdl/codegen/circt/typed_array_spec.rb
+        spec/rhdl/codegen/schematic_live_signals_spec.rb
+        spec/rhdl/dsl_minimal_runtime_spec.rb
+      ]
+      regular = %w[spec/examples/gameboy/hdl/cpu/sm83_spec.rb spec/rhdl/sim/session_spec.rb]
       heavy = %w[
         spec/examples/gameboy/import/gameplay_spec.rb
         spec/examples/ao486/integration/runner_interface_spec.rb
         spec/examples/sparc64/runners/import_loader_spec.rb
         spec/examples/apple2/integration/apple2_deadtest_spec.rb
       ]
-      expect(SpecLevels.select(files, :short)).to include(fast)
-      expect(SpecLevels.select(files, :short)).not_to include(regular)
-      expect(SpecLevels.select(files, :med)).to include(regular)
+      short = SpecLevels.select(files, :short)
+      expect(short).to include(*fast)
+      expect(short & regular).to be_empty
+      expect(SpecLevels.select(files, :med)).to include(*regular)
       expect(SpecLevels.select(files, :med)).to include('spec/examples/ao486/import/shared_memory_primitives_spec.rb')
       expect(SpecLevels.select(files, :med) & heavy).to be_empty
       mirrored = files.grep(%r{/import/unit/[^/]+/})
@@ -178,6 +185,32 @@ RSpec.describe 'Rakefile interface' do
         expect(SpecLevels.environment(level)).to eq(flags.to_h { |name| [name, level == :full ? '1' : nil] })
       end
       expect(ENV.slice(*flags)).to eq(before)
+    end
+
+    it 'replays the requested seed and rejects skipped examples in strict runs', timeout: 30 do
+      require 'open3'
+      require 'tmpdir'
+
+      root = File.expand_path('../../..', __dir__)
+      Dir.mktmpdir('rhdl-worker') do |dir|
+        File.write(File.join(dir, 'probe_spec.rb'), <<~'RUBY')
+          RSpec.describe 'isolated worker' do
+            it('reports its seed') { expect(RSpec.configuration.seed).to eq(Integer(ENV.fetch('EXPECTED_SEED'))) }
+            it('requires an optional tool') { skip 'missing tool' }
+          end
+        RUBY
+        command = [RbConfig.ruby, "-I#{root}/lib", "-I#{root}/spec", Gem.bin_path('rspec-core', 'rspec'),
+                   '--options', File.join(root, '.rspec'), 'probe_spec.rb']
+        env = { 'SPEC_OPTS' => nil, 'RSPEC_SEED' => '101', 'EXPECTED_SEED' => '101', 'RHDL_FAIL_ON_PENDING' => nil }
+        output, status = Open3.capture2e(env, *command, chdir: dir)
+        expect(status).to be_success, output
+        expect(output).to include('2 examples, 0 failures, 1 pending')
+
+        env.merge!('RHDL_FAIL_ON_PENDING' => '1', 'EXPECTED_SEED' => '45412')
+        output, status = Open3.capture2e(env, *command, '--seed', '45412', chdir: dir)
+        expect(status).not_to be_success
+        expect(output).to include('2 examples, 0 failures, 1 pending', 'Pending or skipped examples: 1')
+      end
     end
 
     it 'rejects unknown scopes before starting a child process' do

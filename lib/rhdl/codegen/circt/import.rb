@@ -1,28 +1,14 @@
 # frozen_string_literal: true
+
+# Legacy syntax and reports for incomplete translation units. See ImportResult
+# for the verified, typed implementation used by public import and raising.
 require 'set'
 require 'timeout'
+require_relative 'import_result'
 
 module RHDL
   module Codegen
     module CIRCT
-      Diagnostic = Struct.new(:severity, :message, :line, :column, :op, keyword_init: true)
-
-      class ImportResult
-        attr_reader :modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
-
-        def initialize(modules:, diagnostics: [], module_spans: {}, op_census: {}, module_diagnostics: {})
-          @modules = modules
-          @diagnostics = diagnostics
-          @module_spans = module_spans
-          @op_census = op_census
-          @module_diagnostics = module_diagnostics
-        end
-
-        def success?
-          @diagnostics.none? { |d| d.severity.to_s == 'error' }
-        end
-      end
-
       module Import
         module_function
 
@@ -77,6 +63,21 @@ module RHDL
             @element_width = element_width
             super(width: element_width.to_i)
           end
+        end
+
+        # Compatibility report for fragments that omit declarations. These
+        # reports never supply an executable Design.
+        def partial_report(text, error:, strict:, top:, extern_modules:)
+          raise error if text.b.start_with?("ML\xefR".b)
+
+          result = from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
+          return result if result.diagnostics.any? { |diag| diag.op == 'import.closure' }
+
+          names = result.modules.map { |mod| mod.name.to_s }
+          unresolved = result.modules.flat_map(&:instances).map { |inst| inst.module_name.to_s } - names
+          return result if unresolved.any? && (unresolved - extern_modules.map(&:to_s)).empty?
+
+          raise error
         end
 
         def from_mlir(text, strict: false, top: nil, extern_modules: [], resolve_forward_refs: true,
@@ -3555,8 +3556,13 @@ module RHDL
             return
           end
 
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.wire\s+(#{SSA_TOKEN_PATTERN})(?:\s+name\s+"[^"]*")?\s*:\s*i(\d+)\z/o))
+            value_map[m[1]] = lookup_value(value_map, m[2], width: m[3].to_i)
+            return
+          end
+
           if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*hw\.bitcast\s+(.+)\s*:\s*\((.+)\)\s*->\s*(.+)\z/o))
-            source_token = normalize_value_token(m[2])
+            source_token = normalize_value_token(strip_trailing_attr_dict(m[2].strip))
             from_type = m[3].strip
             to_type = m[4].strip
 
@@ -4333,7 +4339,11 @@ module RHDL
         end
 
         def strip_trailing_loc(text)
-          text.sub(/\s+loc\([^()]*\)\s*\z/, '')
+          # Legacy imports may carry a named location with a nested file
+          # location. Quoted paths (including parentheses) are opaque here.
+          return text unless text.include?('loc(')
+
+          text.sub(/\s+loc(?<scope>\((?:[^"()]++|"(?:[^"\\]|\\.)*"|\g<scope>)*\))\s*\z/, '')
         end
 
         def strip_trailing_attr_dict(text)

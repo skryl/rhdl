@@ -9,7 +9,7 @@ simulators. See [Build pipeline](#build-pipeline) to work from a checkout.
 
 ## Features
 
-- Load RHDL-generated IR JSON
+- Load a saved `.rhdp` plan or a legacy runtime JSON file
 - Select a backend (Interpreter, Compiler (AOT), Arcilator or Verilator) for supported designs
 - Preconfigured runner presets (Generic, CPU, MOS 6502, Apple II, Game Boy, RISC-V xv6 and Linux)
 - One-click Apple II runner setup (IR + ROM load)
@@ -81,14 +81,20 @@ checkpoints](#game-boy-checkpoints) before verifying the new binaries.
 ```bash
 bundle exec rake web:check
 git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,gameboy_*,riscv_*}.wasm
+git add web/app/components/runner/config/generated_presets.{mjs,ts}
 ```
 
-Commit the stamp and binaries with the inputs that changed. CI checks
-source hashes, regenerated runtime JSON, the three auxiliary HDL hierarchies and
-each binary. The Pages workflow also checks the packaged file hashes.
+Commit the stamp, binaries and generated presets with the inputs that
+changed. CI checks source hashes, regenerated execution plans, the three
+auxiliary HDL hierarchies and each binary. The stamp covers the native
+CIRCT host and its headers because they transform Arcilator inputs after
+hierarchy export. CI also checks that regenerating both preset lists
+leaves their tracked contents unchanged. Each preset's JSON descriptor identifies
+its model, port directory and compatible binaries. The worker validates
+the plan ID, ABI, length and hashes before creating the simulator. The Pages workflow also checks the packaged file hashes.
 
-The checked-in builds used Rust 1.100.1, CIRCT `firtool-1.143.0`, Verilator
-5.032, Clang and LLD 19.1.7, and Emscripten 7.0.5 on Linux. Toolchain
+The checked-in builds used Rust 1.101.0, CIRCT `firtool-1.143.0`, Verilator
+5.032, Clang 22.0.0git and Emscripten 4.0.12 on Linux. Toolchain
 upgrades can change binary hashes. To check repeatability with the same
 tools, save a copy of `.web_build_stamp`, run `web:build` a second time
 and compare the stamps. The builders remap local source paths and use
@@ -146,8 +152,8 @@ a click.
 | Game Boy | Verilator | Interpreter, Compiler, Arcilator |
 
 A compiled board includes a particular hardware design. The selector
-disables incompatible choices. Use **Generic IR** for a custom RHDL
-runtime JSON design. An explicit backend choice carries over to another
+disables incompatible choices. Use **Generic IR** for a saved `.rhdp`
+plan or a legacy JSON design. An explicit backend choice carries over to another
 runner when the selected runner supports it.
 
 ### Run, Pause and Step
@@ -327,17 +333,24 @@ and package them with the ROMs.
 ## Desktop app (Electrobun)
 
 The [desktop prebuild](../web/desktop/scripts/prebuild.ts) copies
-`web/dist/` to `web/desktop/src/simulator`. It checks for both simulation
-workers and the schematic layout and drawing workers, then verifies every simulator
-binary against the checked-in build stamp. If files are missing or stale,
-it rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
-binary mismatch. The desktop package includes the Ruby terminal.
+`web/dist/` to `web/desktop/src/simulator`. It checks the terminal, both simulation
+workers and the schematic layout and drawing workers. It verifies each
+simulator binary and execution plan against the checked-in build stamp
+and every generated preset against its model ID. This includes the
+separate RISC-V Linux descriptor. The Game Boy check also validates
+the firmware, cartridge and backend-specific checkpoint files. The hook
+compares each preset’s startup files with the generated assets. Optional
+RISC-V software may be absent from both directories. If any check fails,
+the hook runs `bun run build:prod` once and checks the result again.
+Run `bundle exec rake web:check` to diagnose a binary mismatch. The
+desktop package includes the Ruby terminal.
 
 ```bash
 # From repository root
 bundle exec rake desktop:install   # Install Electrobun dependencies
+(cd web/desktop && bun run typecheck)
 bundle exec rake web:mruby        # Build the local Ruby terminal assets
-bundle exec rake web:bundle       # Ensure web/dist is fresh (or run `bun run build` in web/)
+bundle exec rake web:bundle       # Refresh web/dist (or run `bun run build:prod` in web/)
 bundle exec rake desktop:dev      # Build and launch desktop app in dev mode
 bundle exec rake desktop:build    # Build dev package output
 bundle exec rake desktop:release  # Build stable package output
@@ -425,19 +438,26 @@ bundle exec rake web:check
 The full level runs all unit and browser tests including both xv6
 shells. Install Emscripten and activate it in the
 current shell. Build the optional Ruby terminal before packaging the
-site. The tests serve the production bundle with the isolation headers
-needed by the terminal worker.
+site. The full suite serves only files under `web/dist` with the isolation
+headers needed by the terminal worker. A missing entry point, model or
+worker fails the test even if the original source file is available.
 
 ```bash
 bundle exec rake web:mruby web:check
 (cd web && bunx playwright install chromium && bun run test:full)
 ```
 
+On Linux with Chromium 145, the [medium run without mruby](https://github.com/skryl/rhdl/actions/runs/52219768797/job/161482695409)
+passed 561 tests in 65 seconds. The [full run](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161557801160)
+passed 565 in 11 minutes 28 seconds. These times exclude installation
+and bundling. The two xv6 boots account for most of the full run.
+
 Both med and full require Chromium and a production bundle. Full also
 checks for mruby and xv6 before running. The older `bun run test:integration`
 command runs only browser scenarios and permits missing dependencies to
 skip those cases. Set `RHDL_REQUIRE_CHROMIUM=1` to require Chromium for
-an individual browser test.
+an individual browser test. Add `RHDL_TEST_DIST_ONLY=1` to test the exact
+production files, as CI does for its Chromium tests.
 
 Useful integration suites:
 
@@ -543,7 +563,8 @@ paint the LCD. Run on an otherwise idle machine to compare timing.
 - `compiler` in the web UI is `ir_compiler` AOT (precompiled wasm), not runtime `rustc` compilation in-browser.
 - Terminal command help is available in-app via `help` and includes runner/backend/theme/sim/watch/breakpoint/memory actions.
 - Apple II / CPU runner assets are included under `assets/fixtures/`:
-  - `assets/fixtures/apple2/ir/apple2.json` (from `examples/apple2/hdl/apple2`)
+  - `assets/fixtures/apple2/ir/apple2.json` (metadata for the Apple II runner)
+  - `assets/fixtures/apple2/ir/apple2.rhdp` (binary plan for the worker)
   - `assets/fixtures/apple2/ir/apple2_sources.json` (`RHDL` + `Verilog` sources for Apple II components)
   - `assets/fixtures/apple2/ir/apple2_schematic.json` (precomputed schematic connectivity for Apple II)
   - `assets/fixtures/cpu/ir/cpu_sources.json` (`RHDL` + `Verilog` sources for CPU components)
@@ -728,11 +749,16 @@ silently falls back, runs a different machine or clocks hardware on the
 page. It also blocks replies during pause, reset and runner replacement,
 injects a worker failure, and checks a downloaded VCD at a breakpoint.
 
-After building, run the same worker and renderer checks used in CI.
+After building, run the same startup, worker and renderer checks used in CI.
+The CPU, MOS 6502 and RISC-V tests require a successful load at the expected
+address. A missing program fails the production tests.
 
 ```bash
 cd web
-RHDL_REQUIRE_CHROMIUM=1 bun test \
+RHDL_REQUIRE_CHROMIUM=1 RHDL_TEST_DIST_ONLY=1 bun test \
+  test/integration/cpu8bit_default_bin_autoload.test.ts \
+  test/integration/mos6502_compiler_backend.test.ts \
+  test/integration/riscv_runner_load_flow.test.ts \
   test/integration/simulation_worker.test.ts \
   test/integration/gameboy_runner.test.ts \
   test/integration/renderer_visibility.test.ts \

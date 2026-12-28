@@ -40,6 +40,7 @@ RSpec.describe RHDL::Examples::GameBoy::Import::IrRunner do
     design = RHDL::Codegen::CIRCT::Design.from_mlir(assembly, top: 'gb')
     json = design.runtime_json(compact_exprs: true)
     [{ mlir: assembly }, { runtime_json: json }, { runtime_json: JSON.parse(json) }].each do |args|
+      expect(RHDL::Sim::Native::IR).not_to receive(:sim_json) if args[:mlir]
       if args[:runtime_json]
         expect(RHDL::Codegen::CIRCT::Verifier).not_to receive(:verify!)
       end

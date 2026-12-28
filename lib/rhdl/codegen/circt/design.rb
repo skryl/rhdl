@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative 'verifier'
+require_relative 'host'
+require_relative 'source_map'
 
 module RHDL
   module Codegen
     module CIRCT
-      # A verified translation unit. Preserve the typed operations alongside
-      # the assembly so lowering retains named wires, memories and source
-      # locations that are otherwise lost when printing MLIR again.
+      # An immutable verified translation unit. A selected hierarchy and its
+      # backend-specific projections share the same unmodified bytecode.
       class Design
         # Reuse a verified design across consumers only when re-elaboration
         # produced the identical operation graph and source selections. Never
@@ -23,15 +23,36 @@ module RHDL
         PROJECTIONS = ObjectSpace::WeakMap.new
         PROJECTION_LOCK = Mutex.new
         private_constant :PROJECTIONS, :PROJECTION_LOCK
-        # Only the elaborator and importer can pair operations with assembly.
+        PROFILE = 'hw-comb-seq-1'
         private_class_method :new
 
-        attr_reader :modules, :top, :mlir, :top_mlir, :fingerprint, :source_map, :component_names,
-                    :external_state_modules, :runtime_mlir
+        attr_reader :mlir, :top_mlir, :fingerprint, :source_map, :component_names, :provenance,
+                    :external_state_modules, :bytecode, :top_name
 
-        # Public native consumers also accept typed nodes produced by imports
-        # and by hand. Verify these once as a complete translation unit before
-        # deriving the single module that the native ABI executes.
+        # A verified library can have several independent roots. Preserve
+        # its typed definitions for inspection without inventing a top or
+        # asking an assembly reader to interpret an already verified unit.
+        class TopSelectionError < ArgumentError
+          def initialize(source, definitions, missing: nil, roots: [])
+            super(missing ? "Unknown CIRCT top #{missing}" : "Expected a single top module, candidates [#{roots.sort.join(', ')}]")
+            @missing = missing
+            @source = source
+            @definitions = definitions
+          end
+
+          def report
+            report = ImportResult.from_library(@source, @definitions)
+            if @missing
+              report.diagnostics << Diagnostic.new(
+                severity: :error, message: "Top module '#{@missing}' not found in CIRCT package", op: 'import.closure'
+              )
+            end
+            report
+          end
+        end
+
+        # The explicit JSON exporter still accepts hand-built node packages.
+        # Select and project them through the same verified module as a design.
         def self.runtime_module(input)
           return input.flat if input.is_a?(self)
           return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
@@ -47,8 +68,7 @@ module RHDL
           root = root_module(modules)
           raise ArgumentError, 'Expected a single top module in CIRCT package' unless root
 
-          Verifier.verify!(MLIR.generate(modules))
-          root.instances.empty? ? root : Flatten.to_flat_module(modules, top: root.name)
+          from_mlir(MLIR.generate(modules), top: root.name).flat
         end
 
         def self.root_module(modules)
@@ -58,59 +78,58 @@ module RHDL
         end
         private_class_method :root_module
 
-        # Keep the importer's diagnostics available to the CLI even for a
-        # partially raised library or a design with declared black boxes.
-        # Only a complete hierarchy has an executable projection.
-        def self.import_mlir(text, top: nil, strict: true, extern_modules: [])
-          source = text.dup.freeze
-          result = Import.from_mlir(source, strict: strict, top: top, extern_modules: extern_modules)
-          return [result, nil] unless result.success?
+        # Keep a report even when the caller requested a partial library or
+        # supplied a list of intentionally unbound black boxes. Only verified
+        # hardware is eligible for execution and wrapper linking.
+        def self.import_mlir(text, top: nil, strict: true, extern_modules: [], &wrapper)
+          begin
+            design = from_mlir(text, top: top)
+          rescue TopSelectionError => library
+            return [library.report, nil]
+          rescue InvalidModule => error
+            raise unless ImportResult.incomplete?(text, error)
 
-          modules = result.modules
-          names = modules.map { |mod| mod.name.to_s }.to_set
-          unresolved = modules.any? { |mod| mod.instances.any? { |inst| !names.include?(inst.module_name.to_s) } }
-          return [result, nil] if unresolved
-
-          root = top.to_s.empty? ? root_module(modules) : modules.find { |mod| mod.name.to_s == top.to_s }
-          unless root
-            Verifier.verify!(source)
-            return [result, nil]
+            report = Import.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
+            return [report, nil]
           end
+          report = ImportResult.from_design(design)
+          return [report, nil] if design.hierarchy.values.any?(&:external?)
 
-          lines = source.lines
-          entries = (modules.reject { |mod| mod.equal?(root) } + [root]).map do |mod|
-            span = result.module_spans.fetch(mod.name.to_s)
-            [mod, lines[(span[:start_line] - 1)...span[:end_line]].join.strip]
-          end
-          design = new(entries, lines: lines, spans: result.module_spans) { source }
-          if block_given?
-            wrapper = yield design
-            unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == root.name.to_s }
-              raise ArgumentError, "Wrapper must instantiate imported top #{root.name}"
-            end
-
-            # Add a sibling of the imported top inside the original
-            # symbol table. Extracting just the hw.module bodies would
-            # drop the enclosing attributes and file-level MLIR aliases.
-            after_top = result.module_spans.fetch(root.name.to_s).fetch(:end_line)
-            design = new(entries + [[wrapper, nil]], lines: lines, spans: result.module_spans) do |body|
-              # Preserve span indexes for modules after the wrapper.
-              lines[after_top - 1] += "\n#{body}\n"
-              lines.join
-            end
-          end
-          [result, design]
+          [report, wrapper ? design.wrap(&wrapper) : design]
         end
 
-        # A caller may build a wrapper around the frozen imported design.
-        # Keep the root of the original design as the source of the port
-        # types, even if a separately raised class is available.
-        def self.from_mlir(text, top: nil, &wrapper)
-          result, design = import_mlir(text, top: top, &wrapper)
-          return design if design
+        def self.from_mlir(text, top: nil, emission: nil, hints: nil, &wrapper)
+          design = allocate
+          design.send(:initialize_verified, text, top, emission, hints)
+          wrapper ? design.wrap(&wrapper) : design
+        end
 
-          errors = result.diagnostics.map(&:message)
-          raise ArgumentError, errors.empty? ? 'Expected a single, fully bound top module in CIRCT package' : errors.join("\n")
+        def wrap
+          wrapper = yield self
+          unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == top_name }
+            raise ArgumentError, "Wrapper must instantiate imported top #{top_name}"
+          end
+
+          # A board can also bind a sibling definition in the translation
+          # unit. Build its stub from the verified interface without lowering
+          # the implementation or pulling unrelated roots into the model.
+          declarations = wrapper.instances.map { |inst| inst.module_name.to_s }.uniq.map do |name|
+            child = definitions.fetch(name) { raise ArgumentError, "Unknown wrapper dependency #{name}" }
+            ports = child.ports.map do |port|
+              IR::Port.new(name: port.name, direction: port.direction, width: port.width)
+            end
+            IR::ModuleOp.new(name: name, ports: ports, nets: [], regs: [], assigns: [], processes: [],
+                             parameters: child.attributes.fetch('parameters', {}))
+          end
+          lookup = MLIR.build_module_lookup(declarations)
+          stubs = declarations.map { |mod| MLIR::ModuleEmitter.new(mod).declaration }
+          sources = @source_files.dup
+          body = MLIR.generate_module(wrapper, module_lookup: lookup, sources: sources)
+          linked = Host.link_wrapper(bytecode, (stubs << body).join("\n"))
+          result = self.class.allocate
+          result.send(:initialize_verified, linked, wrapper.name, nil, @hints,
+                      generated: body, sources: sources, provenance: provenance)
+          result
         end
 
         def self.from_instance(component, top_name: nil)
@@ -120,13 +139,15 @@ module RHDL
           end
 
           hierarchy = Elaboration.new(klass, top_name, **Elaboration.capture(component))
-          cached_design(hierarchy.build({}, false))
+          cached_design(hierarchy.build(fresh: false))
         end
 
         def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
-          source = fresh ? {} : component.extract_module_texts_from_mlir(core_mlir_path)
           hierarchy = Elaboration.new(component, top_name, parameters: parameters, memory_data: memory_data)
-          entries = hierarchy.build(source, fresh)
+          entries = hierarchy.build(fresh: fresh)
+          source = hierarchy.imported_source(core_mlir_path) unless fresh
+          return new(entries, source: source) if source
+
           fresh ? new(entries) : cached_design(entries)
         end
 
@@ -169,34 +190,125 @@ module RHDL
         end
         private_class_method :graph_key
 
-        def initialize(entries, lines: nil, spans: nil)
-          @modules = entries.map(&:first)
-          @top = @modules.last
-          lookup = MLIR.build_module_lookup(@modules)
-          @component_names = entries.to_h { |mod, _text, class_name| [mod.name.to_s, class_name] }.freeze
-          @external_state_modules = entries.filter_map do |mod, _, _, external|
+        def initialize(entries, source: nil)
+          elaborated = entries.map(&:first)
+          @component_names = entries.to_h { |mod, class_name| [mod.name.to_s, class_name] }.freeze
+          @external_state_modules = entries.filter_map do |mod, _, external|
             mod.name.to_s if external
           end.freeze
+          if source
+            initialize_verified(source, elaborated.last.name, nil, nil)
+            return
+          end
+
+          lookup = MLIR.build_module_lookup(elaborated)
           @source_map = {}
-          bodies = entries.map do |mod, text|
-            @source_map[mod.name.to_s] = text ? :source : :generated
-            text || MLIR.generate_module(mod, module_lookup: lookup)
+          @source_files = {}
+          @provenance = {}.freeze
+          bodies = entries.map do |mod, _, _, source_root|
+            @source_map[mod.name.to_s] = :generated
+            MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files, source_root: source_root)
           end
           @top_mlir = bodies.last.freeze
-          @mlir = if block_given?
-                    yield(@top_mlir).freeze
-                  elsif bodies.length == 1
-                    @top_mlir
-                  else
-                    bodies.join("\n\n").freeze
-                  end
-          @fingerprint = Verifier.verify!(@mlir)
-          @runtime_mlir = spans ? project_runtime_mlir(lines, spans, lookup) : @mlir
+          @mlir = bodies.one? ? @top_mlir : bodies.join("\n\n").freeze
+          verified = Verifier.compile(@mlir)
+          @fingerprint = verified.fingerprint
+          @bytecode = verified.bytecode
+          @top_name = elaborated.last.name.to_s.dup.freeze
+          @views = {}
+          @view_lock = Mutex.new
+          freeze_graph(@source_files)
           @source_map.freeze
-          freeze_graph(@modules)
           @flat = {}
           @flat_lock = Mutex.new
           freeze
+        end
+
+        # Ordinary elaboration pays the inspection cost only when a typed
+        # consumer asks for it. Direct MLIR uses this same view to select a top.
+        def definitions
+          @view_lock.synchronize { @views[:definitions] ||= Host.read(bytecode) }
+        end
+
+        def top
+          typed_modules.last
+        end
+
+        def modules
+          typed_modules
+        end
+
+        def debug_map
+          all = hierarchy
+          @view_lock.synchronize do
+            # Build provenance includes the original input bytes. Operation
+            # identities must survive reopening the exact verified bytecode.
+            @views[:debug_map] ||= SourceMap.new(all, top_name, Digest::SHA256.hexdigest(bytecode), @source_files)
+          end
+        end
+
+        # LLHD has event semantics. Only the zero-delay forms the host can
+        # prove equivalent are eligible for cycle-based simulation or raising.
+        # Preserve the original definitions and source positions for inspection.
+        def execution_hierarchy
+          all = hierarchy
+          @view_lock.synchronize do
+            @views[:execution] ||= if all.values.any? { |mod| mod.operations.any? { |op| op.name == 'llhd.sig' } }
+                                     source = Host.project(bytecode, all.keys)
+                                     normalized = Host.normalize_signals(source)
+                                     reachable(Host.read(Verifier.compile(normalized).bytecode), top_name)
+                                   else
+                                     all
+                                   end
+          end
+        end
+
+        def typed_modules
+          all = execution_hierarchy
+          names = @hints && all.equal?(hierarchy) ? debug_map.verified_names(@hints) : {}
+          @view_lock.synchronize do
+            @views[:modules] ||= begin
+              require_relative 'typed_view'
+              result = all.keys.map { |name| TypedView.new(all, name, local: true, hints: names).build }
+              freeze_graph(result)
+              result
+            end
+          end
+        end
+
+        def interface
+          definitions.fetch(top_name).ports
+        end
+
+        def operations
+          definitions.fetch(top_name).operations
+        end
+
+        def hierarchy
+          all = definitions
+          @view_lock.synchronize { @views[:hierarchy] ||= reachable(all, top_name) }
+        end
+
+        def executable!
+          missing = hierarchy.values.select(&:external?).map(&:name)
+          raise ArgumentError, "Unbound external modules #{missing.join(', ')}" unless missing.empty?
+
+          self
+        end
+
+        def runtime_mlir
+          names = hierarchy.keys
+          return mlir if names.size == definitions.size
+
+          @view_lock.synchronize { @views[:selected] ||= Host.project(bytecode, names) }
+        end
+
+        # Compilation identity is distinct from the translation-unit digest.
+        # Include a namespace for the plan ABI and deterministic option order.
+        def model_key(backend, target: RUBY_PLATFORM, abi: 1, **options)
+          identity = [fingerprint, top_name, PROFILE, Verifier::RELEASE, backend.to_s,
+                      target.to_s, abi, canonical_options(options)]
+          Digest::SHA256.hexdigest(JSON.generate(identity))
         end
 
         def flat(prefix: '')
@@ -215,44 +327,68 @@ module RHDL
 
         private
 
-        # Native MLIR execution infers the root. Keep the selected hierarchy
-        # and file-level declarations, omitting only unrelated module bodies.
-        # The full, verified translation unit remains available for export.
-        def selected_hierarchy(lines, spans, lookup)
-          return @mlir if spans.size == 1
+        def initialize_verified(source, selected, emission, hints, generated: nil, sources: nil, provenance: nil)
+          verified = Verifier.compile(source)
+          @bytecode = verified.bytecode
+          @fingerprint = verified.fingerprint
+          @mlir = source.b.start_with?("ML\xefR".b) ? Host.project(bytecode) : source.dup.freeze
+          @views = {}
+          @view_lock = Mutex.new
+          @source_files = sources || Array(emission&.files).to_h { |file| [file.to_s, Digest::SHA256.file(file).hexdigest] }
+          freeze_graph(@source_files)
+          @provenance = provenance || (emission&.provenance ? JSON.parse(JSON.generate(emission.provenance)) : {})
+          freeze_graph(@provenance)
+          provided = hints || emission&.hints
+          @hints = JSON.parse(JSON.generate(provided)) if provided
+          freeze_graph(@hints) if @hints
+          all = definitions
+          if selected.to_s.empty?
+            roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
+            unless roots.size == 1
+              raise TopSelectionError.new(@mlir, all, roots: roots) if roots.any? || all.values.all?(&:external?)
 
-          omitted = spans.keys - Import.reachable_module_names(@top.name, lookup)
-          return @mlir if omitted.empty?
-
-          selected = lines.dup
-          omitted.each do |name|
-            span = spans.fetch(name)
-            selected.fill('', (span.fetch(:start_line) - 1)...span.fetch(:end_line))
+              raise ArgumentError, 'Expected a single top module, no root found'
+            end
+            selected = roots.first
           end
-          selected.join
+          @top_name = selected.to_s.dup.freeze
+          raise TopSelectionError.new(@mlir, all, missing: @top_name) unless all.key?(@top_name)
+          @top_mlir = generated&.freeze || @mlir
+          @source_map = hierarchy.keys.to_h do |name|
+            [name, generated && name == top_name ? :generated : :source]
+          end.freeze
+          @component_names ||= {}.freeze
+          @external_state_modules ||= [].freeze
+          @flat = {}
+          @flat_lock = Mutex.new
+          freeze
         end
 
-        def project_runtime_mlir(lines, spans, lookup)
-          text = selected_hierarchy(lines, spans, lookup)
-          # The native parser cannot read operation locations. CIRCT's
-          # standard assembly printer omits them without running any passes.
-          if text.include?('loc(') && text.match?(/^[ \t]*[^#\s][^\n]*[ \t]loc\(/)
-            text, error, status = Open3.capture3(Verifier.require_tool!('circt-opt'), '--mlir-disable-threading',
-                                                 stdin_data: text)
-            raise ArgumentError, "CIRCT runtime MLIR projection failed\n#{error}" unless status.success?
-          end
-          return @mlir if text.equal?(@mlir)
+        def reachable(all, name, done = {}, active = {})
+          return if done.key?(name)
+          raise ArgumentError, "Recursive CIRCT instance at #{name}" if active[name]
 
-          Verifier.verify!(text)
-          text.freeze
+          active[name] = true
+          mod = all.fetch(name) { raise ArgumentError, "Unresolved CIRCT module #{name}" }
+          mod.children.each { |child| reachable(all, child, done, active) }
+          active.delete(name)
+          done[name] = mod
+          active.empty? ? done.freeze : done
         end
 
+        def canonical_options(value)
+          case value
+          when Hash
+            value.map { |key, item| [key.to_s, canonical_options(item)] }.sort_by(&:first).to_h
+          when Array then value.map { |item| canonical_options(item) }
+          else value
+          end
+        end
+
+        # Resolve instance connections directly from typed operation results.
         def project_flat(prefix)
-          mod = if prefix.empty? && top.instances.empty?
-                  top
-                else
-                  Flatten.to_flat_module(modules, top: top.name, prefix: prefix)
-                end
+          require_relative 'typed_view'
+          mod = TypedView.lower(executable!, prefix: prefix)
           freeze_graph(mod)
           PROJECTION_LOCK.synchronize { PROJECTIONS[mod] = true }
           mod
@@ -299,24 +435,48 @@ module RHDL
             assign_names
           end
 
-          def build(source, fresh)
+          # Reuse requires the exact file and unchanged declarations for
+          # every reachable child. CIRCT selects symbols and prints the
+          # complete scope, including aliases and attributes on the module.
+          def imported_source(path)
+            return unless path && File.file?(path)
+
+            digests = @definitions.values.map do |definition|
+              return if definition.memory_data.any?
+
+              definition.component.imported_circt_source_digest(top_name: definition.name,
+                                                                parameters: definition.parameters)
+            end.uniq
+            return unless digests.length == 1 && digests.first
+
+            input = File.binread(path)
+            return unless Digest::SHA256.hexdigest(input) == digests.first
+
+            original = Design.from_mlir(input, top: @root.name)
+            names = @definitions.values.map(&:name)
+            return unless original.hierarchy.keys.sort == names.sort
+            return if original.hierarchy.values.any? { |mod| mod.operations.any? { |op| op.name.start_with?('llhd.') } }
+
+            Host.project(original.bytecode, names)
+          end
+
+          def build(fresh:)
             @modules = {}.compare_by_identity
             @definitions.values.map do |definition|
               component = definition.component
               children = definition.children.transform_values { |child| @modules.fetch(child) }
               args = { top_name: definition.name, parameters: definition.parameters, children: children }
               args[:memory_data] = definition.memory_data if definition.memory_data.any?
-              # Imported operations and source text describe the original
-              # memory contents. Regenerate any module with a loaded image.
-              mod, text = if fresh || definition.memory_data.any?
-                            [component.build_circt_module(**args), nil]
-                          else
-                            component.mlir_hierarchy_entry(source_module_texts: source, **args)
-                          end
+              # An image supplied by a live instance supersedes the initial
+              # contents of the imported definition.
+              mod = unless fresh || definition.memory_data.any?
+                      component.cached_imported_circt_module(top_name: definition.name, parameters: definition.parameters)
+                    end
+              mod ||= component.build_circt_module(**args)
               @modules[definition] = mod = bind_instances(mod, definition)
               behavior = component._behavior_block if component.respond_to?(:_behavior_block)
               external = behavior&.options&.fetch(:external_state, false)
-              [mod, text, component.name.to_s.dup.freeze, external]
+              [mod, component.name.to_s.dup.freeze, external, component.instance_variable_get(:@_rhdl_source_root)]
             end
           end
 

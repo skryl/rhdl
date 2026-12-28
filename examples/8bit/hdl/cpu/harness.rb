@@ -103,13 +103,12 @@ module RHDL
             @memory = RunnerMemory64K.new(@sim)
             ensure_runner_cpu8bit_mode!
           else
-            # Generate IR from CPU component
-            ir = RHDL::HDL::CPU::CPU.to_flat_circt_nodes
-            ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: @sim_backend)
+            design = RHDL::HDL::CPU::CPU.to_circt_design
+            plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: @sim_backend)
 
             require 'rhdl/sim/native/ir/simulator'
             @sim = RHDL::Sim::Native::IR::Simulator.new(
-              ir_json,
+              plan,
               backend: @sim_backend
             )
             @memory = Memory64K.new

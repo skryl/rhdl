@@ -27,6 +27,31 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
     end
   end
 
+  it 'ships a verified binary plan independently from the inspection metadata and schematic' do
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump_to_io)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:serialize_module)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:normalize_modules_for_runtime)
+    Dir.mktmpdir do |dir|
+      stub_const("#{described_class}::WEB_ROOT", dir)
+      design = RHDL::HDL::BitwiseNot.to_circt_design
+      file = File.join(dir, 'assets', 'fixtures', 'tiny', 'ir', 'tiny.json')
+      task = described_class.new
+      view = task.send(:write_model, design, file)
+      meta = JSON.parse(File.read(file))
+      expect(meta.fetch('ports').map { |port| port.fetch('name') }).to eq(%w[a y])
+      expect(meta.keys & %w[modules assigns exprs circt_json_version]).to be_empty
+      descriptor = meta.fetch('rhdl_model')
+      expect(descriptor.fetch('path')).to eq('./assets/fixtures/tiny/ir/tiny.rhdp')
+      bytes = File.binread(File.join(dir, descriptor.fetch('path')))
+      expect(Digest::SHA256.hexdigest(bytes)).to eq(descriptor.fetch('sha256'))
+      plan = RHDL::Sim::Native::IR::Plan.load(bytes, model_id: descriptor.fetch('model_id'))
+      expect(plan.bytes).to start_with('RHDP')
+      schematic = RHDL::Codegen::Schematic.bundle(design: design, sim_ir: view)
+      expect(schematic.fetch(:components)).not_to be_empty
+    end
+  end
+
   describe '#run' do
     it 'generates the current runner assets before building missing wasm' do
       task = described_class.new
@@ -93,10 +118,13 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
   describe 'WASM freshness' do
     let(:task) { described_class.new }
 
-    it 'detects changed shared Rust, design and binary bytes regardless of mtime' do
+    it 'detects changed Rust, CIRCT host, design and binary bytes regardless of mtime' do
       Dir.mktmpdir do |dir|
         stub_const("#{described_class}::PKG_DIR", dir)
         stub_const("#{described_class}::SIM_DIR", dir)
+        stub_const("#{described_class}::PROJECT_ROOT", dir)
+        header = File.join(dir, 'arc_presets.h')
+        stub_const('RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES', [header])
         stub_const("#{described_class}::WASM_BUILD_STAMP_PATH", File.join(dir, '.stamp'))
         design = File.join(dir, 'test.json')
         stub_const("#{described_class}::AOT_INPUTS", { 'cpu' => [design, 'test.wasm'] })
@@ -107,9 +135,11 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
           File.join(dir, "#{name}.wasm")
         end
         allow(task).to receive(:runner_exports).and_return([])
-        [common, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each { |path| File.write(path, 'original') }
+        [common, header, design, binary, *aux, File.join(dir, 'ir_interpreter.wasm')].each do |path|
+          File.write(path, 'original')
+        end
         task.send(:mark_wasm_build_complete!, task.send(:wasm_inputs))
-        [common, design, binary, *aux].each do |path|
+        [common, header, design, binary, *aux].each do |path|
           expect(task.send(:wasm_backends_built?)).to be(true)
           File.write(path, 'changed')
           File.utime(0, 0, path)

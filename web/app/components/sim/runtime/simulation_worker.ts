@@ -1,3 +1,5 @@
+import { boundPlan } from './execution_plan';
+
 // A WASM module can be structured-cloned without a second fetch, compile,
 // shared memory or cross-origin isolation. The worker gets its own instance.
 const modules = new WeakMap<WebAssembly.Instance, WebAssembly.Module>();
@@ -15,6 +17,7 @@ export interface SimulationSource {
 
 export interface WorkerInit<Init> extends Omit<SimulationSource, 'instance'> {
   module: WebAssembly.Module;
+  plan?: Uint8Array;
   init: Init;
 }
 
@@ -49,7 +52,8 @@ export class SimulationWorker<Init, Command, Result> {
     worker.addEventListener('messageerror', () => this.fail(new Error('Failed to receive simulation worker reply')));
     try {
       const { ir, backend } = source;
-      worker.postMessage({ module, ir, backend, init } satisfies WorkerInit<Init>);
+      const plan = boundPlan(source.instance);
+      worker.postMessage({ module, ir, backend, init, ...(plan && { plan }) } satisfies WorkerInit<Init>);
       this.watchdog = setTimeout(() => this.fail(new Error('Simulation worker timed out')), 30000);
     } catch (error) {
       this.destroy();

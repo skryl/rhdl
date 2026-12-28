@@ -19,10 +19,12 @@ module SpecLevels
     rhdl/cli/tasks/{ao486,apple2,benchmark,diagram,disk_convert,export,hygiene,mos6502,tui}_task
     rhdl/cli/tasks/{import_task_mixed,web*}
     rhdl/cli/tasks/utilities/*
-    rhdl/codegen/circt/{api,circt_core,feedback,flatten,import,import_cleanup,mlir}
-    rhdl/codegen/circt/{ordered_assignments,raise,runtime_json,to_mlir_hierarchy_performance}
-    rhdl/sim/native/{abi,debug/*}
+    rhdl/codegen/{build_manifest,schematic_live_signals}
+    rhdl/codegen/circt/{api,arc_probes,verified_module,origins,circt_core,feedback,flatten,import,import_cleanup,mlir}
+    rhdl/codegen/circt/{ordered_assignments,raise,runtime_json,to_mlir_hierarchy_performance,typed_array}
+    rhdl/sim/native/{abi,debug/*,ir/plan}
     examples/8bit/hdl/cpu/{assembler,behavioral_cpu,instruction_decoder}
+    examples/ao486/import/unit/module_signature
     examples/ao486/utilities/runners/*
     examples/apple2/{input,output}/*
     examples/gameboy/hdl/{cpu/alu,cpu/mcode,cpu/registers,dma/*,memory/*,timer}
@@ -43,7 +45,7 @@ module SpecLevels
     examples/apple2/integration/**/*
     examples/gameboy/hdl/{gb,ppu/video,ppu/video_pipeline}
     examples/gameboy/import/gameplay
-    examples/mos6502/integration/karateka_divergence
+    examples/mos6502/integration/{karateka_divergence,verilator_runner}
     examples/sparc64/integration/**/*
     examples/sparc64/runners/{import_loader,ir_runner_mlir_profile}
     rhdl/sim/native/ir/sparc64_runner_extension

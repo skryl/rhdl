@@ -27,19 +27,22 @@ end
 
 RSpec.describe 'CIRCT packed bus dependencies' do
   %i[interpreter jit compiler].each do |backend|
-    it "propagates independent slices in one #{backend} evaluation" do
-      json = RHDL::SpecFixtures::PackedWiring.to_circt_runtime_json
-      sim = RHDL::Sim::Native::IR::Simulator.new(json, backend: backend)
-      [[3, 5], [7, 0], [2, 6]].each do |a, b|
-        sim.poke('a', a)
-        sim.poke('b', b)
-        sim.evaluate
-        expect(sim.peek('combined')).to eq((b << 3) | a)
-        expect(sim.peek('left')).to eq((a << 3) | b)
-        expect(sim.peek('right')).to eq((b << 3) | a)
+    %i[plan json].each do |input|
+      it "propagates independent slices in one #{backend} evaluation from #{input}" do
+        design = RHDL::SpecFixtures::PackedWiring.to_circt_design
+        payload = input == :plan ? design : design.runtime_json
+        sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
+        [[3, 5], [7, 0], [2, 6]].each do |a, b|
+          sim.poke('a', a)
+          sim.poke('b', b)
+          sim.evaluate
+          expect(sim.peek('combined')).to eq((b << 3) | a)
+          expect(sim.peek('left')).to eq((a << 3) | b)
+          expect(sim.peek('right')).to eq((b << 3) | a)
+        end
+      ensure
+        sim&.close if sim.respond_to?(:close)
       end
-    ensure
-      sim&.close if sim.respond_to?(:close)
     end
   end
 end

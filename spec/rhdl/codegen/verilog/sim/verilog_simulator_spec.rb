@@ -63,6 +63,61 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
     end
   end
 
+  describe '#compile_cached' do
+    it 'shares self-contained RTL between import workers and recompiles a changed export' do
+      Dir.mktmpdir do |dir|
+        simulator = described_class.new(
+          backend: :verilator, build_dir: dir, library_basename: 'test', top_module: 'cpu'
+        )
+        simulator.prepare_build_dirs!
+        wrapper = File.join(dir, 'board.cpp')
+        File.write(wrapper, 'wrapper')
+        expect(simulator).to receive(:compile_backend).twice do |verilog_files:, **|
+          File.write(simulator.shared_library_path, File.read(verilog_files.fetch(0)))
+        end
+        builds = %w[v1 v1 v2].map do |export|
+          Dir.mktmpdir do |workspace|
+            path = File.join(workspace, 'cpu.sv')
+            File.write(path, export)
+            simulator.compile_cached(verilog_files: [path], wrapper_file: wrapper, dependencies: [],
+                                     input_names: { path => 'cpu.sv' })
+          end
+        end
+        expect(builds).to eq([true, false, true])
+        expect(File.read(simulator.shared_library_path)).to eq('v2')
+      end
+    end
+
+    it 'invalidates the binary when the HDL, wrapper, header, lowering flags or output change' do
+      Dir.mktmpdir do |dir|
+        sources = %w[cpu.v board.cpp board.h].map { |file| File.join(dir, file) }
+        sources.each { |path| File.write(path, 'v1') }
+        compile = lambda do |flags|
+          simulator = described_class.new(
+            backend: :verilator, build_dir: dir, library_basename: 'test', top_module: 'cpu',
+            extra_verilator_flags: flags
+          )
+          simulator.prepare_build_dirs!
+          allow(simulator).to receive(:compile_backend) { File.write(simulator.shared_library_path, 'library') }
+          simulator.compile_cached(verilog_files: [sources[0]], wrapper_file: sources[1], dependencies: [sources[2]])
+        end
+
+        expect(compile.call([])).to be(true)
+        expect(compile.call([])).to be(false)
+        sources.each do |path|
+          old = File.mtime(path)
+          File.write(path, 'v2')
+          File.utime(old, old, path)
+          expect(compile.call([])).to be(true)
+          expect(compile.call([])).to be(false)
+        end
+        expect(compile.call(['--public-flat-rw'])).to be(true)
+        File.write(Dir[File.join(dir, 'obj_dir/test/libtest.*')].fetch(0), 'foreign')
+        expect(compile.call(['--public-flat-rw'])).to be(true)
+      end
+    end
+  end
+
   describe '#compile_verilator' do
     it 'creates the per-library build directory on the first compilation' do
       Dir.mktmpdir('rhdl_cold_build') do |dir|
@@ -78,6 +133,26 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
         expect do
           builder.compile_backend(verilog_file: 'cpu.v', wrapper_file: 'wrapper.cpp')
         end.to raise_error(RuntimeError, /Verilator compilation failed/)
+      end
+    end
+
+    it 'includes a bounded compiler diagnostic when make fails on a disposable worker' do
+      Dir.mktmpdir('rhdl_failed_make') do |dir|
+        builder = described_class.new(backend: :verilator, build_dir: dir, library_basename: 'cpu',
+                                      top_module: 'cpu', verilator_prefix: 'Vcpu')
+        allow(builder).to receive(:system) do |*args, **options|
+          next true if args.first == 'verilator'
+
+          expect(args).to include('make')
+          options.fetch(:err).write("old output\n" * 1200 + "fatal error compiling Vcpu.cpp\n")
+          false
+        end
+        expect do
+          builder.compile_backend(verilog_file: 'cpu.v', wrapper_file: 'wrapper.cpp')
+        end.to raise_error(RuntimeError, /Verilator make failed/) do |error|
+          expect(error.message).to include('fatal error compiling Vcpu.cpp')
+          expect(error.message.bytesize).to be < 1024
+        end
       end
     end
 

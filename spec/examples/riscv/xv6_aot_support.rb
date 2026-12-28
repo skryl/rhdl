@@ -17,9 +17,9 @@ RSpec.shared_context 'xv6 native AOT compiler' do
   def build_xv6_aot_library(design)
     ir = RHDL::Sim::Native::IR
     crate = File.dirname(ir::COMPILER_EXT_DIR)
-    input = File.join(@aot_dir, 'design.json')
+    input = File.join(@aot_dir, 'design.rhdp')
     source = File.join(@aot_dir, 'aot_generated.rs')
-    File.binwrite(input, ir.sim_json(design, backend: :compiler))
+    File.binwrite(input, ir.compiled_plan(design, backend: :compiler).bytes)
     env = { 'CARGO_TARGET_DIR' => @aot_dir, 'RHDL_AOT_SOURCE' => source }
     [
       %w[run --locked --release --quiet --bin aot_codegen --] + [input, source],

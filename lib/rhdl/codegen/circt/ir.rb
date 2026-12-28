@@ -37,7 +37,7 @@ module RHDL
             @parameters = parameters
           end
 
-          def with(name: @name, instances: @instances)
+          def with(name: @name, instances: @instances, parameters: @parameters)
             self.class.new(name: name, ports: ports, nets: nets, regs: regs, assigns: assigns,
                            processes: processes, instances: instances, memories: memories,
                            write_ports: write_ports, sync_read_ports: sync_read_ports, parameters: parameters)
@@ -82,9 +82,10 @@ module RHDL
         end
 
         class Assign
-          attr_reader :target, :expr
+          attr_reader :target, :expr, :origin
 
-          def initialize(target:, expr:)
+          def initialize(target:, expr:, origin: nil)
+            @origin = origin
             @target = target
             @expr = expr
           end
@@ -116,9 +117,10 @@ module RHDL
         end
 
         class SeqAssign
-          attr_reader :target, :expr
+          attr_reader :target, :expr, :origin
 
-          def initialize(target:, expr:)
+          def initialize(target:, expr:, origin: nil)
+            @origin = origin
             @target = target
             @expr = expr
           end

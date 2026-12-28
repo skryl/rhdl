@@ -7,19 +7,20 @@ runtime alone.
 
 ## Overview
 
-`RHDL::Codegen::Netlist::Lower` flattens the specialized modules, expands
-buses to one-bit nets and schedules the combinational logic. The same
-compiler input can produce Verilog and a netlist. Verilog goes through
-`firtool` directly from the verified hierarchy.
+The [synthesis adapter](../lib/rhdl/codegen/netlist/synthesis.rb) takes
+the selected hierarchy and runs CIRCT Synth on a private copy. The gate
+backend maps the result to nets and state cells, then schedules the logic
+for lane simulation. The same design can be exported with firtool or run
+on any compatible word-level backend without synthesizing gates.
 
 ## Architecture
 
 ```text
-Ruby components → verified CIRCT design ──────────→ firtool → Verilog
+All frontends → verified CIRCT design ──────────→ firtool → Verilog
                        │
-                       └── flattened CIRCT operations
+                       └── CIRCT Synth
                                 │
-                         bit-level lowering
+                         gate wiring and state cells
                                 │
                          netlist and schedule
                              ├── JSON
@@ -69,7 +70,7 @@ clock input nets. SR latches have a separate `sr_latches` array.
 ## Supported Components
 
 The `rhdl gates --export` batch includes these 53 components. Custom
-components can also use the Ruby lowering API when their operations and
+components can also use the Ruby entry point when their operations and
 state can be expressed by the gate backend.
 
 ### Gates (13 components)
@@ -125,9 +126,9 @@ pass an array of those instances to `from_components`.
 
 ### Export to JSON
 
-Save the netlist produced above. Its JSON format differs from the
-[versioned runtime JSON](circt.md#compile-once-and-run) for the word-level
-IR simulator.
+Save the netlist produced above. This JSON records gate connectivity
+and state for the lane simulators. The [word-level backends](circt.md#compile-once-and-run)
+use separate model directories.
 
 ```ruby
 File.write('fa.netlist.json', ir.to_json)
@@ -159,69 +160,25 @@ bundle exec rake native:build native:check
 bundle exec rake bench:native[gates,5000000]
 ```
 
-## Lowering Algorithms
+## Synthesis and state
 
-### Arithmetic Lowering
+The pinned compiler accepts `--convert-comb-to-synth`. For arithmetic and
+comparisons the adapter also uses `--synth-lower-word-to-bits`,
+`--synth-lower-variadic` and `--synth-structural-hash`. The resulting
+AND-inverter graph can share logic between outputs. The exact network
+depends on the CIRCT release and may change on a toolchain upgrade.
 
-**Ripple Carry Adder:**
-```
-For each bit i from 0 to width-1:
-  sum[i] = a[i] XOR b[i] XOR carry[i]
-  carry[i+1] = (a[i] AND b[i]) OR (carry[i] AND (a[i] XOR b[i]))
+A primitive-only circuit can keep native XOR, OR and multiplexer cells.
+Array updates and transparent latch feedback require state-aware handling.
+The adapter leaves their muxes intact and avoids passes that require an
+acyclic integer graph. The lane runtime handles resets, enables, storage,
+memory initialization and port timing. Unsupported residual operations
+produce a diagnostic during compilation.
 
-Overflow = (a[MSB] == b[MSB]) AND (sum[MSB] != a[MSB])
-```
-
-**Array Multiplier:**
-```
-For each bit i of multiplier:
-  partial_product[i] = multiplicand AND multiplier[i]
-
-Sum all partial products using ripple adders:
-  result = PP[0] + (PP[1] << 1) + (PP[2] << 2) + ...
-```
-
-**Restoring Divider:**
-```
-remainder = dividend
-quotient = 0
-For each bit i from MSB to 0:
-  remainder = remainder - (divisor << i)
-  if remainder >= 0:
-    quotient[i] = 1
-  else:
-    remainder = remainder + (divisor << i)  # Restore
-    quotient[i] = 0
-```
-
-### Multiplexer Lowering
-
-**2-to-1 MUX** (primitive):
-```
-output = (sel AND when_true) OR (NOT sel AND when_false)
-```
-
-**4-to-1 MUX** (two-level tree):
-```
-mux_01 = MUX(sel[0], in[0], in[1])
-mux_23 = MUX(sel[0], in[2], in[3])
-output = MUX(sel[1], mux_01, mux_23)
-```
-
-**8-to-1 MUX** (three-level tree):
-```
-Similar pattern with 3 select bits
-```
-
-### Decoder Lowering
-
-**2-to-4 Decoder:**
-```
-out[0] = NOT a[1] AND NOT a[0]
-out[1] = NOT a[1] AND a[0]
-out[2] = a[1] AND NOT a[0]
-out[3] = a[1] AND a[0]
-```
+For a new gate component, compare the ports and lane outputs with its
+Ruby behavior. [State parity](../spec/rhdl/sim/native/netlist/state_parity_spec.rb)
+covers memory ordering and reset behavior. The Apple II diagnostic also
+exercises a complete processor in the gate simulator.
 
 ## Simulation Backends
 
@@ -329,7 +286,9 @@ bundle exec rspec spec/rhdl/codegen/netlist_design_spec.rb \
 ```
 lib/rhdl/codegen/netlist/
 ├── ir.rb           # Gate-level IR data structures
-├── lower.rb        # Flattened CIRCT operations to primitive gates
+├── synthesis.rb    # CIRCT Synth pass selection and typed gate view
+├── lower.rb        # Connectivity, state and memory cells
+├── bit_vectors.rb  # Bus wiring and cell controls
 ├── primitives.rb   # Gate primitive definitions
 └── toposort.rb     # Topological sorting
 

@@ -12,7 +12,7 @@ use std::process::Command;
 #[cfg(not(feature = "aot"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::runtime_frontend::parse_module;
+use crate::runtime_frontend::load_module;
 pub use crate::runtime_frontend::model::*;
 
 use crate::runtime_value::RuntimeValue;
@@ -32,9 +32,12 @@ pub(crate) type CompiledSampleFn =
 pub(crate) type CompiledTickFn = unsafe extern "C" fn(*mut SignalValue, usize, *mut SignalValue, *mut SignalValue, bool);
 
 const CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 256;
-const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 32;
+// Retain shared expression temporaries across nearby plan assignments without
+// handing the optimizer a single unbounded function on processor designs.
+const CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 48;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGN_THRESHOLD: usize = 8_192;
 const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;
+const SCHEDULED_SAMPLES_PER_FN: usize = 256;
 const LARGE_RUSTC_SOURCE_BYTES_THRESHOLD: usize = 8 * 1024 * 1024;
 const RUNTIME_RUSTC_OPT_LEVEL: &str = "2";
 const RUNTIME_RUSTC_CODEGEN_UNITS: &str = "64";
@@ -281,20 +284,32 @@ impl CoreSimulator {
     }
 
     pub fn design_id(json: &str) -> u64 {
+        Self::model_id(json.as_bytes())
+    }
+
+    pub fn model_id(payload: &[u8]) -> u64 {
         use std::hash::{DefaultHasher, Hasher};
         // Hash bytes directly so the host and wasm32 agree on lengths.
         let mut hash = DefaultHasher::new();
-        hash.write(json.trim().as_bytes());
+        if payload.starts_with(b"RHDP") {
+            hash.write(payload);
+        } else {
+            hash.write(payload.trim_ascii());
+        }
         hash.finish()
     }
 
     pub fn new(json: &str) -> Result<Self, String> {
+        Self::from_bytes(json.as_bytes())
+    }
+
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, String> {
         // AOT code indexes fixed buffers for one specific design.
         #[cfg(feature = "aot")]
-        if Self::design_id(json) != crate::aot_generated::DESIGN_ID {
+        if Self::model_id(payload) != crate::aot_generated::DESIGN_ID {
             return Err("AOT simulator does not match the supplied design. Rebuild the artifact or use the interpreter.".into());
         }
-        let mut ir: ModuleIR = parse_module(json)?;
+        let mut ir: ModuleIR = load_module(payload)?;
         let expr_count = ir.exprs.len();
 
         let mut signals = Vec::new();
@@ -552,6 +567,23 @@ impl CoreSimulator {
         expr: &ExprDef,
         runtime_signals: &HashSet<usize>,
     ) -> bool {
+        self.requires_runtime(expr, runtime_signals, &mut HashSet::new())
+    }
+
+    // Eligibility is an OR over the reachable nodes. Once a reference
+    // succeeds the query ends. A second visit can only repeat a false
+    // result. Keep the set local because runtime_signals changes by pass.
+    fn requires_runtime(
+        &self,
+        expr: &ExprDef,
+        runtime_signals: &HashSet<usize>,
+        seen: &mut HashSet<usize>,
+    ) -> bool {
+        if let ExprDef::ExprRef { id, .. } = expr {
+            if !seen.insert(*id) {
+                return false;
+            }
+        }
         match self.resolve_expr(expr) {
             ExprDef::Signal { name, width } => {
                 if *width > 256 {
@@ -569,7 +601,7 @@ impl CoreSimulator {
             ExprDef::ExprRef { .. } => false,
             ExprDef::UnaryOp { op, operand, width } => {
                 *width > 256 || (operand.width() > 128 && !matches!(op.as_str(), "~" | "not"))
-                    || self.expr_requires_runtime_eval(operand, runtime_signals)
+                    || self.requires_runtime(operand, runtime_signals, seen)
             }
             ExprDef::BinaryOp {
                 op,
@@ -583,12 +615,12 @@ impl CoreSimulator {
                 }
                 if Self::supports_compiled_wide_width(*width) {
                     !matches!(op.as_str(), "|" | "&" | "^" | "<<" | ">>")
-                        || self.expr_requires_runtime_eval(left, runtime_signals)
-                        || self.expr_requires_runtime_eval(right, runtime_signals)
+                        || self.requires_runtime(left, runtime_signals, seen)
+                        || self.requires_runtime(right, runtime_signals, seen)
                 } else {
                     left.width() > 128 || right.width() > 128
-                        || self.expr_requires_runtime_eval(left, runtime_signals)
-                        || self.expr_requires_runtime_eval(right, runtime_signals)
+                        || self.requires_runtime(left, runtime_signals, seen)
+                        || self.requires_runtime(right, runtime_signals, seen)
                 }
             }
             ExprDef::Mux {
@@ -598,9 +630,9 @@ impl CoreSimulator {
                 width,
             } => {
                 *width > 256
-                    || self.expr_requires_runtime_eval(condition, runtime_signals)
-                    || self.expr_requires_runtime_eval(when_true, runtime_signals)
-                    || self.expr_requires_runtime_eval(when_false, runtime_signals)
+                    || self.requires_runtime(condition, runtime_signals, seen)
+                    || self.requires_runtime(when_true, runtime_signals, seen)
+                    || self.requires_runtime(when_false, runtime_signals, seen)
             }
             ExprDef::Slice { base, width, .. } => {
                 if *width > 256 {
@@ -613,7 +645,7 @@ impl CoreSimulator {
                     {
                         false
                     }
-                    _ => self.expr_requires_runtime_eval(base, runtime_signals),
+                    _ => self.requires_runtime(base, runtime_signals, seen),
                     }
                 }
             }
@@ -621,10 +653,10 @@ impl CoreSimulator {
                 *width > 256
                     || parts
                         .iter()
-                        .any(|part| self.expr_requires_runtime_eval(part, runtime_signals))
+                        .any(|part| self.requires_runtime(part, runtime_signals, seen))
             }
             ExprDef::Resize { expr, width } => {
-                *width > 256 || self.expr_requires_runtime_eval(expr, runtime_signals)
+                *width > 256 || self.requires_runtime(expr, runtime_signals, seen)
             }
             ExprDef::MemRead {
                 memory,
@@ -638,7 +670,7 @@ impl CoreSimulator {
                         .and_then(|&idx| self.ir.memories.get(idx))
                         .map(|memory| memory.width > 128)
                         .unwrap_or(false)
-                    || self.expr_requires_runtime_eval(addr, runtime_signals)
+                    || self.requires_runtime(addr, runtime_signals, seen)
             }
         }
     }
@@ -1475,11 +1507,21 @@ impl CoreSimulator {
     /// Extract signal indices that an expression depends on
     pub fn expr_dependencies(&self, expr: &ExprDef) -> HashSet<usize> {
         let mut deps = HashSet::new();
-        self.collect_expr_deps(expr, &mut deps);
+        self.collect_expr_deps(expr, &mut deps, &mut HashSet::new());
         deps
     }
 
-    fn collect_expr_deps(&self, expr: &ExprDef, deps: &mut HashSet<usize>) {
+    fn collect_expr_deps(
+        &self,
+        expr: &ExprDef,
+        deps: &mut HashSet<usize>,
+        seen: &mut HashSet<usize>,
+    ) {
+        if let ExprDef::ExprRef { id, .. } = expr {
+            if !seen.insert(*id) {
+                return;
+            }
+        }
         match self.resolve_expr(expr) {
             ExprDef::Signal { name, .. } => {
                 if let Some(&idx) = self.name_to_idx.get(name) {
@@ -1492,30 +1534,30 @@ impl CoreSimulator {
             ExprDef::Literal { .. } => {}
             ExprDef::ExprRef { .. } => {}
             ExprDef::UnaryOp { operand, .. } => {
-                self.collect_expr_deps(operand, deps);
+                self.collect_expr_deps(operand, deps, seen);
             }
             ExprDef::BinaryOp { left, right, .. } => {
-                self.collect_expr_deps(left, deps);
-                self.collect_expr_deps(right, deps);
+                self.collect_expr_deps(left, deps, seen);
+                self.collect_expr_deps(right, deps, seen);
             }
             ExprDef::Mux { condition, when_true, when_false, .. } => {
-                self.collect_expr_deps(condition, deps);
-                self.collect_expr_deps(when_true, deps);
-                self.collect_expr_deps(when_false, deps);
+                self.collect_expr_deps(condition, deps, seen);
+                self.collect_expr_deps(when_true, deps, seen);
+                self.collect_expr_deps(when_false, deps, seen);
             }
             ExprDef::Slice { base, .. } => {
-                self.collect_expr_deps(base, deps);
+                self.collect_expr_deps(base, deps, seen);
             }
             ExprDef::Concat { parts, .. } => {
                 for part in parts {
-                    self.collect_expr_deps(part, deps);
+                    self.collect_expr_deps(part, deps, seen);
                 }
             }
             ExprDef::Resize { expr, .. } => {
-                self.collect_expr_deps(expr, deps);
+                self.collect_expr_deps(expr, deps, seen);
             }
             ExprDef::MemRead { addr, .. } => {
-                self.collect_expr_deps(addr, deps);
+                self.collect_expr_deps(addr, deps, seen);
             }
         }
     }
@@ -1854,7 +1896,7 @@ impl CoreSimulator {
             for (idx, _count) in &stable_cached {
                 let name = format!("c{}", comb_cache_counter);
                 comb_cache_counter += 1;
-                code.push_str(&format!("    let {} = *s.add({});\n", name, idx));
+                code.push_str(&format!("    let {} = {};\n", name, self.scalar_load("s", *idx)));
                 comb_cache_names.insert(*idx, name);
             }
             if !stable_cached.is_empty() {
@@ -2215,6 +2257,13 @@ impl CoreSimulator {
         )
     }
 
+    // The ABI uses u128 slots even for one-bit wires. Tell the optimizer
+    // which bits are live on both direct loads and cached input samples.
+    fn scalar_load(&self, signals_ptr: &str, idx: usize) -> String {
+        let mask = Self::mask_const(self.widths[idx]);
+        format!("(*{signals_ptr}.add({idx}) & {mask})")
+    }
+
     fn expr_to_rust_ptr_cached_emitting(
         &self,
         expr: &ExprDef,
@@ -2233,7 +2282,7 @@ impl CoreSimulator {
                         return temp.clone();
                     }
                 }
-                format!("(*{}.add({}))", signals_ptr, idx)
+                self.scalar_load(signals_ptr, idx)
             }
             ExprDef::SignalIndex { idx, .. } => {
                 if let Some(cache) = cache {
@@ -2241,7 +2290,7 @@ impl CoreSimulator {
                         return temp.clone();
                     }
                 }
-                format!("(*{}.add({}))", signals_ptr, idx)
+                self.scalar_load(signals_ptr, *idx)
             }
             ExprDef::Literal { value, width, parsed } => {
                 let word = parsed.as_ref().map(RuntimeValue::low_u128)
@@ -2838,11 +2887,32 @@ impl CoreSimulator {
     // The inline tick samples the whole model. The scheduled sampler
     // leaves unsupported expressions and wide destinations to the host.
     fn generate_register_samples(&self, scheduled: bool) -> String {
-        let slots = self.seq_exprs.iter().enumerate()
+        let slots: Vec<_> = self.seq_exprs.iter().enumerate()
             .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])
-            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));
+            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))
+            .collect();
+        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {
+            return self.generate_sample_block(&slots, scheduled);
+        }
+
+        // Keep the optimizer's working set bounded on large imported designs.
+        // Every helper reads the same pre-edge signals. Only next_regs changes,
+        // and its original slot numbers include holes sampled by the host.
+        let mut code = String::new();
+        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {
+            code.push_str("    #[inline(never)]\n");
+            code.push_str(&format!(
+                "    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\n"
+            ));
+            code.push_str(&self.generate_sample_block(chunk, true));
+            code.push_str(&format!("    }}\n    sample_chunk_{i}(s, wh, ow, next_regs);\n"));
+        }
+        code
+    }
+
+    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {
         let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();
-        for (_, expr) in slots.clone() {
+        for &(_, expr) in slots {
             for sig_idx in self.expr_dependencies(expr) {
                 *seq_use_counts.entry(sig_idx).or_insert(0) += 1;
             }
@@ -2857,12 +2927,12 @@ impl CoreSimulator {
         let mut seq_sample_code = String::new();
         for (i, sig_idx) in seq_cached.iter().enumerate() {
             let name = format!("r{}", i);
-            seq_sample_code.push_str(&format!("    let {} = *s.add({});\n", name, sig_idx));
+            seq_sample_code.push_str(&format!("    let {} = {};\n", name, self.scalar_load("s", *sig_idx)));
             seq_cache_names.insert(*sig_idx, name);
         }
 
         let mut state = ExprCodegenState::default();
-        for (seq, expr) in slots {
+        for &(seq, expr) in slots {
             let width = self.widths[self.seq_targets[seq]];
             let mut lines = Vec::new();
             let mut value = self.expr_to_rust_ptr_cached_emitting(
@@ -2945,8 +3015,9 @@ impl CoreSimulator {
             write_port_code.push_str("    }\n");
         }
 
+        // Let rustc share the sampler across the settled, edge-triggered and
+        // batched tick paths. Forcing a copy into each loop is expensive on CPUs.
         code.push_str("/// Sample next values for all sequential targets\n");
-        code.push_str("#[inline(always)]\n");
         code.push_str(&format!(
             "pub unsafe fn sample_next_regs_inline(signals: &mut [u128], next_regs: &mut [u128; {}]) {{\n",
             num_regs.max(1)
@@ -3249,19 +3320,90 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "aot"))]
+    fn generated_inputs_read_only_the_declared_bits_of_each_slot() {
+        let model = serde_json::json!({"circt_json_version":1, "modules":[{
+            "name":"lanes",
+            "ports":[
+                {"name":"a", "direction":"in", "width":9},
+                {"name":"b", "direction":"in", "width":73},
+                {"name":"y", "direction":"out", "width":9},
+                {"name":"z", "direction":"out", "width":73}
+            ],
+            "assigns":[
+                {"target":"y", "expr":{"kind":"signal", "name":"a", "width":9}},
+                {"target":"z", "expr":{"kind":"signal", "name":"b", "width":73}}
+            ]
+        }]});
+        let mut core = CoreSimulator::new(&model.to_string()).unwrap();
+        let code = core.generate_core_code(true);
+        core.compile_code(&code).unwrap();
+        // Fill the unused bits too. A full slot read leaks them to the
+        // output or performs needless high-word arithmetic downstream.
+        core.signals[0] = u128::MAX;
+        core.signals[1] = u128::MAX;
+        core.evaluate();
+        assert_eq!(core.signals[2], 511);
+        assert_eq!(core.signals[3], (1u128 << 73) - 1);
+    }
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
+    fn compiler_analysis_visits_shared_operands_once_per_root() {
+        // Forty shared doublings take 41 records. Expanding their paths
+        // during eligibility or dependency checks would exceed a trillion.
+        let mut exprs = vec![serde_json::json!({"kind":"signal", "name":"a", "width":64})];
+        for id in 0..40 {
+            let child = serde_json::json!({"kind":"expr_ref", "id":id, "width":64});
+            exprs.push(serde_json::json!({
+                "kind":"binary", "op":"+", "left":child, "right":child, "width":64
+            }));
+        }
+        let model = serde_json::json!({"circt_json_version":1, "modules":[{
+            "name":"shared", "ports":[
+                {"name":"a", "direction":"in", "width":64},
+                {"name":"y", "direction":"out", "width":64}
+            ],
+            "exprs":exprs, "assigns":[
+                {"target":"y", "expr":{"kind":"expr_ref", "id":40, "width":64}}
+            ]
+        }]});
+        let core = CoreSimulator::new(&model.to_string()).unwrap();
+        let root = &core.ir.assigns[0].expr;
+        assert_eq!(core.expr_dependencies(root), HashSet::from([0]));
+        assert!(!core.expr_requires_runtime_eval(root, &HashSet::new()));
+        assert!(core.expr_requires_runtime_eval(root, &HashSet::from([0])));
+        assert!(core.generate_core_code(false).len() < 200_000);
+    }
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
     fn generated_tick_settles_a_reset_chain_even_when_the_clock_is_low() {
-        let mlir = r#"
-hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
-  %clock = seq.to_clock %clk
-  %one = hw.constant true
-  %zero = hw.constant false
-  %clear = hw.constant 42 : i8
-  %state = seq.firreg %state clock %clock reset async %active, %clear preset 0xB : i8
-  %active = seq.firreg %zero clock %clock reset async %rst, %one preset 0x0 : i1
-  hw.output %state : i8
-}
-"#;
-        let mut core = CoreSimulator::new(mlir).unwrap();
+        let fixture = serde_json::json!({
+            "circt_json_version": 1, "modules": [{
+                "name": "chain",
+                "ports": [
+                    {"name": "clk", "direction": "in", "width": 1},
+                    {"name": "rst", "direction": "in", "width": 1},
+                    {"name": "y", "direction": "out", "width": 8}
+                ],
+                "regs": [
+                    {"name": "state", "width": 8, "reset_value": 11},
+                    {"name": "active", "width": 1, "reset_value": 0}
+                ],
+                "assigns": [{"target": "y", "expr": {"kind": "signal", "name": "state", "width": 8}}],
+                "processes": [
+                    {"name": "data", "clocked": true, "clock": "clk",
+                     "async_reset": {"signal": "active", "values": {"state": 42}},
+                     "statements": [{"kind": "seq_assign", "target": "state",
+                         "expr": {"kind": "signal", "name": "state", "width": 8}}]},
+                    {"name": "enable", "clocked": true, "clock": "clk",
+                     "async_reset": {"signal": "rst", "values": {"active": 1}},
+                     "statements": [{"kind": "seq_assign", "target": "active",
+                         "expr": {"kind": "literal", "value": 0, "width": 1}}]}
+                ]
+            }]
+        });
+        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();
         let code = core.generate_core_code(true);
         core.compile_code(&code).unwrap();
         assert!(core.compiled_tick().is_some());
@@ -3277,28 +3419,62 @@ hw.module @chain(in %clk: i1, in %rst: i1, out y: i8) {
 
     #[test]
     #[cfg(not(feature = "aot"))]
-    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {
-        let mlir = r#"
-hw.module @slices(in %clk: i1, in %word: i257, out previous: i8, out current: i257) {
-  %clock = seq.to_clock %clk
-  %wide = seq.compreg %word, %clock : i257
-  %byte = comb.extract %wide from 200 : (i257) -> i8
-  %saved = seq.compreg %byte, %clock : i8
-  hw.output %saved, %wide : i8, i257
-}
-"#;
-        let mut core = CoreSimulator::new(mlir).unwrap();
+    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {
+        let mut fixture = serde_json::json!({
+            "circt_json_version": 1, "modules": [{
+                "name": "slices",
+                "ports": [
+                    {"name": "clk", "direction": "in", "width": 1},
+                    {"name": "word", "direction": "in", "width": 257},
+                    {"name": "previous", "direction": "out", "width": 8},
+                    {"name": "current", "direction": "out", "width": 257}
+                ],
+                "regs": [{"name": "wide", "width": 257}, {"name": "saved", "width": 8}],
+                "exprs": [{"kind": "signal", "name": "saved", "width": 8}],
+                "assigns": [
+                    {"target": "previous", "expr": {"kind": "signal", "name": "saved", "width": 8}},
+                    {"target": "current", "expr": {"kind": "signal", "name": "wide", "width": 257}}
+                ],
+                "processes": [{"name": "sample", "clocked": true, "clock": "clk", "statements": [
+                    {"kind": "seq_assign", "target": "wide",
+                     "expr": {"kind": "signal", "name": "word", "width": 257}},
+                    {"kind": "seq_assign", "target": "saved",
+                     "expr": {"kind": "slice", "range_begin": 200, "range_end": 208, "width": 8,
+                              "base": {"kind": "signal", "name": "wide", "width": 257}}}
+                ]}]
+            }]
+        });
+        // Slot zero runs on the host. The last copy is in a different
+        // compiled helper from saved and must still read its old value.
+        let module = &mut fixture["modules"][0];
+        for i in 0..SCHEDULED_SAMPLES_PER_FN {
+            let name = format!("copy_{i}");
+            module["regs"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": name, "width": 8
+            }));
+            module["processes"][0]["statements"].as_array_mut().unwrap().push(serde_json::json!({
+                "kind": "seq_assign", "target": name,
+                "expr": {"kind": "expr_ref", "id": 0, "width": 8}
+            }));
+        }
+        let last_copy = format!("copy_{}", SCHEDULED_SAMPLES_PER_FN - 1);
+        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();
+        assert!(!core.compiled_samples[0]);
+        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));
         let code = core.generate_core_code(false);
+        assert!(code.contains("sample_chunk_1("));
         core.compile_code(&code).unwrap();
         assert!(core.compiled_sample_fn.is_some());
         assert!(core.compiled_tick().is_none());
-        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {
+        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {
             core.poke_word_by_name("word", 3, data << 8).unwrap();
             core.poke("clk", 0).unwrap();
             core.tick();
             core.poke("clk", 1).unwrap();
             core.tick();
             assert_eq!(core.peek("previous").unwrap(), previous);
+            assert_eq!(core.peek("copy_0").unwrap(), older);
+            assert_eq!(core.peek(&last_copy).unwrap(), older);
             assert_eq!(core.peek_word_by_name("current", 3).unwrap(), data << 8);
         }
     }

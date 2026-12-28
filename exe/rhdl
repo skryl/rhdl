@@ -216,10 +216,10 @@ def handle_import(args)
     opts.banner = <<~BANNER
       Usage: rhdl import [options]
 
-      Import paths:
-        1) Verilog -> (circt-verilog) -> CIRCT MLIR -> RHDL DSL
-        2) Mixed Verilog+VHDL -> (ghdl + circt-verilog) -> CIRCT MLIR -> RHDL DSL
-        3) CIRCT MLIR -> RHDL DSL
+      Verilog and SystemVerilog use circt-verilog. Mixed VHDL projects
+      use GHDL staging. Use --mode circt for an existing MLIR file.
+      Choose the root with --top. Use --no-raise to omit Ruby generation.
+      Compiling a design requires CIRCT firtool-1.143.0.
 
       Examples:
         rhdl import --mode verilog --input ./cpu.v --out ./generated
@@ -244,7 +244,7 @@ def handle_import(args)
     opts.on('--report FILE', 'Write import report JSON (default: <out>/import_report.json)') { |v| options[:report] = v }
     opts.on('--[no-]raise', 'Raise CIRCT MLIR into RHDL DSL (default: true)') { |v| options[:raise_to_dsl] = v }
     opts.on('--[no-]format', 'Format raised RHDL output with RuboCop (default: false)') { |v| options[:format_output] = v }
-    opts.on('--top NAME', 'Optional top module name for CIRCT->DSL raise') { |v| options[:top] = v }
+    opts.on('--top NAME', 'Top module name for verification and raising') { |v| options[:top] = v }
     opts.on('-h', '--help', 'Show this help') do
       puts opts
       exit 0

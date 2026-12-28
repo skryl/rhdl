@@ -93,19 +93,51 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
   end
 
   describe '.verilog_to_circt_mlir' do
-    it 'invokes circt-verilog import command with expected args and writes stdout to the target file' do
+    it 'passes original sources through Moore and feeds typed bytecode to the HW lowering' do
       Dir.mktmpdir('tooling_spec_import') do |dir|
         status = instance_double(Process::Status, success?: true)
         out_path = File.join(dir, 'out.mlir')
-        expected_cmd = described_class.circt_verilog_import_command(verilog_path: 'in.v')
-        expect(Open3).to receive(:capture3).with(*expected_cmd)
-                                             .and_return(["hw.module @in() {\n  hw.output\n}\n", '', status])
+        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
+                                            .and_return(['moore input', 'frontend warning', status])
+        allow(RHDL::Codegen::CIRCT::Host).to receive(:executable).and_return('/opt/rhdl/host')
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("llhd\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-opt', '--llhd-wrap-procedural-ops', '--emit-bytecode', stdin_data: "llhd\0"
+        ).and_return(["wrapped\0", '', status])
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:lower_scf).with("wrapped\0").and_return("flow\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-opt', '--llhd-inline-calls', '--symbol-dce', '--llhd-mem2reg',
+          '--llhd-hoist-signals', '--llhd-deseq', '--emit-bytecode', stdin_data: "flow\0"
+        ).and_return(["inferred\0", '', status])
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:attach_presets).with("inferred\0").and_return("bc\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: "bc\0"
+        ).and_return(["hw.module @in() {\n  hw.output\n}\n", '', status])
 
         result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: out_path)
         expect(result[:success]).to be(true)
-        expect(result[:command]).to eq(described_class.circt_verilog_import_command_string(verilog_path: 'in.v'))
+        expect(result[:command]).to include('--ir-moore', '/opt/rhdl/host materialize-initializers', '--llhd-deseq', 'attach-presets', '--ir-hw')
+        expect(result[:stderr]).to eq('frontend warning')
         expect(result[:output_path]).to eq(out_path)
         expect(File.read(out_path)).to include('hw.module @in')
+      end
+    end
+
+    it 'keeps the ordinary lowering for uninitialized hardware' do
+      status = instance_double(Process::Status, success?: true)
+      host = RHDL::Codegen::CIRCT::Host
+      expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
+                                         .and_return(['original', '', status])
+      expect(host).to receive(:materialize_initializers).with('original').and_return(nil)
+      expect(host).not_to receive(:lower_scf)
+      expect(host).not_to receive(:attach_presets)
+      expect(Open3).to receive(:capture3).with(
+        'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: 'original'
+      ).and_return(["hw.module @in() { hw.output }\n", '', status])
+      Dir.mktmpdir do |dir|
+        result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: File.join(dir, 'out.mlir'))
+        expect(result[:success]).to be(true)
+        expect(result[:command]).not_to include('--llhd-deseq')
       end
     end
 
@@ -130,19 +162,20 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
       end
     end
 
-    it 'passes an explicit top through to the shared import command' do
+    it 'selects the requested top before lowering and keeps the frontend diagnostic on failure' do
       Dir.mktmpdir('tooling_spec_import_top') do |dir|
-        status = instance_double(Process::Status, success?: true)
+        status = instance_double(Process::Status, success?: false)
         out_path = File.join(dir, 'out.mlir')
-        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-hw', '--top=foo', 'in.v')
-                                             .and_return(["module {\n}\n", '', status])
+        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', '--top=foo', 'in.v')
+                                             .and_return(['', 'invalid foo', status])
+        expect(RHDL::Codegen::CIRCT::Host).not_to receive(:materialize_initializers)
         result = described_class.verilog_to_circt_mlir(
           verilog_path: 'in.v', out_path: out_path, extra_args: ['--top=foo']
         )
-        expect(result[:success]).to be(true)
-        expect(result[:command]).to eq(
-          described_class.circt_verilog_import_command_string(verilog_path: 'in.v', extra_args: ['--top=foo'])
-        )
+        expect(result[:success]).to be(false)
+        expect(result[:stderr]).to eq('invalid foo')
+        expect(result[:command]).to include('--ir-moore', '--top')
+        expect(File.exist?(out_path)).to be(false)
       end
     end
 
@@ -292,6 +325,8 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         mlir_path = File.join(dir, 'dff.normalized.llhd.mlir')
         File.write(mlir_path, simple_dff_llhd)
 
+        expect(RHDL::Codegen::CIRCT::Compiler).to receive(:normalize).and_call_original
+        expect(RHDL::Codegen::CIRCT::ImportCleanup).not_to receive(:cleanup_imported_core_mlir)
         result = described_class.prepare_arc_mlir_from_circt_mlir(
           mlir_path: mlir_path,
           work_dir: File.join(dir, 'work'),
@@ -584,6 +619,14 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
     end
   end
 
+  describe RHDL::Codegen::CIRCT::ArcilatorPresets do
+    it 'uses only the optional initialization function reported by the layout' do
+      expect(described_class.initializer('bank_initial')).to include('bank_initial(state);')
+      expect(described_class.initializer(nil)).to include('(void)state;')
+      expect { described_class.initializer('invalid symbol') }.to raise_error(ArgumentError, /initializer/)
+    end
+  end
+
   describe '.prepare_arcilator_input_from_circt_mlir' do
     it 'packs only Arcilator array presets and preserves registers, reset values and port names' do
       skip 'circt-opt or arcilator not available' unless HdlToolchain.which('circt-opt') && HdlToolchain.which('arcilator')
@@ -605,8 +648,16 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         cleaned = File.read(prepared.fetch(:flattened_cleaned_hwseq_mlir_path))
         expect(cleaned).to include('preset 41986 : !hw.array<2xi8>')
         packed = File.read(input)
-        expect(packed).to include('preset 41986 {name = "data"} : i16')
-        expect(packed).to match(/sym @store reset sync %rst, %\S+ preset 31685 \{name = "s\/backup"\} : i16/)
+        registers = lambda do |source|
+          mod = RHDL::Codegen::CIRCT::Host.read(source).fetch('capture')
+          mod.operations.select { |op| op.name == 'seq.firreg' }
+        end
+        before = registers.call(cleaned)
+        after = registers.call(packed)
+        expect(after.map { |op| op.attributes.fetch('name') }).to eq(%w[data s/backup])
+        expect(after.map(&:attributes)).to eq(before.map(&:attributes))
+        expect(after.map { |op| op.results.first.type }).to eq(%w[i16 i16])
+        expect(after.map { |op| op.operands.length }).to eq([2, 4])
         state = File.join(dir, 'state.json')
         command = described_class.arcilator_command!(mlir_path: input, state_file: state,
                                                      out_path: File.join(dir, 'capture.ll'),

@@ -211,7 +211,7 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'routed', strict: true)
     expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
     component = raised.components.fetch('routed')
-    [component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true)].each do |payload|
+    [mlir, component.to_mlir_hierarchy, component.to_mlir_hierarchy(fresh: true)].each do |payload|
       with_sim(:interpreter, payload) do |sim|
         8.times do |n|
           %w[a b c].each_with_index { |name, i| sim.poke(name, n[2 - i]) }
@@ -222,6 +222,29 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
     end
   end
 
+  it 'uses the full operand width for every DSL reduction in the Ruby evaluator' do
+    stub_const('BitReductions', Class.new(RHDL::HDL::Component) do
+      include RHDL::DSL::Behavior
+      input :bits, width: 17
+      output :odd
+      output :any_set
+      output :all_set
+      behavior do
+        odd <= reduce_xor(bits)
+        any_set <= reduce_or(bits)
+        all_set <= reduce_and(bits)
+      end
+    end)
+    dut = BitReductions.new('dut')
+    [0, 1, 3, 0x10000, 0x1ffff].each do |bits|
+      dut.set_input(:bits, bits)
+      dut.propagate
+      expect(dut.get_output(:odd)).to eq(bits.to_s(2).count('1') & 1)
+      expect(dut.get_output(:any_set)).to eq(bits.zero? ? 0 : 1)
+      expect(dut.get_output(:all_set)).to eq(bits == 0x1ffff ? 1 : 0)
+    end
+  end
+
   it 'exports the DSL reduction as a single comb.parity' do
     stub_const('ParityReduction', Class.new(RHDL::Sim::Component) do
       input :bits, width: 17
@@ -229,11 +252,17 @@ RSpec.describe 'CIRCT design parity', timeout: 90 do
       behavior { result <= reduce_xor(bits) }
     end)
     expect(ParityReduction.to_mlir).to include('comb.parity %bits : i17')
-    dut = ParityReduction.new('dut')
-    [0, 1, 3, 0x10000, 0x1ffff].each do |value|
-      dut.set_input(:bits, value)
-      dut.propagate
-      expect(dut.get_output(:result)).to eq(value.to_s(2).count('1') & 1)
+    unit = ParityReduction.to_circt_design(top_name: 'parity')
+    raised = RHDL::Codegen.raise_circt_components(unit, strict: true)
+    expect(raised).to be_success
+    [ParityReduction, raised.components.fetch('parity')].each do |klass|
+      expect(klass.to_mlir_hierarchy(fresh: true)).to include('comb.parity')
+      dut = klass.new('dut')
+      [0, 1, 3, 0x10000, 0x1ffff].each do |value|
+        dut.set_input(:bits, value)
+        dut.propagate
+        expect(dut.get_output(:result)).to eq(value.to_s(2).count('1') & 1)
+      end
     end
   end
 

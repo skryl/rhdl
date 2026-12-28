@@ -21,8 +21,8 @@ module RHDL
           end
         end
 
-        def generate_module(mod, module_lookup: nil)
-          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {})
+        def generate_module(mod, module_lookup: nil, sources: nil, source_root: nil)
+          emitter = ModuleEmitter.new(mod, module_lookup: module_lookup || {}, sources: sources, source_root: source_root)
           emitter.emit
         end
 
@@ -35,8 +35,14 @@ module RHDL
         end
 
         class ModuleEmitter
-          def initialize(mod, module_lookup: {})
+          PROJECT_ROOT = File.expand_path('../../../..', __dir__).freeze
+
+          def initialize(mod, module_lookup: {}, sources: nil, source_root: nil)
             @mod = mod
+            @sources = sources
+            @source_root = source_root
+            @assign_origins = {}.compare_by_identity
+            @state_origins = {}
             @module_lookup = module_lookup
             @lines = []
             @temp_idx = 0
@@ -53,10 +59,7 @@ module RHDL
               values[reg.name.to_s] = " preset 0x#{bits.to_s(16)}"
             end
             @assigns_by_target = Hash.new { |h, k| h[k] = [] }
-            @internal_assign_targets = Set.new
-            @llhd_signal_tokens = {}
-            @llhd_probe_tokens = {}
-            @llhd_time_token = nil
+            @probe_wires = {}
             @memory_tokens = {}
             @memory_by_name = {}
             @used_memories = Set.new
@@ -69,15 +72,19 @@ module RHDL
             @processes = mod.processes + mod.sync_read_ports.map { |port| clocked_memory_read(port) }
           end
 
+          def declaration
+            header('hw.module.extern')
+          end
+
           def emit
             build_assign_map
             build_memory_map
             reserve_instance_outputs
-            emit_header
+            @lines << "#{header('hw.module')} {"
             emit_memories
             emit_reg_processes
             emit_instances
-            emit_internal_assign_drivers
+            emit_instance_probes
             emit_memory_write_ports
             emit_async_memory_updates
             emit_output
@@ -103,12 +110,47 @@ module RHDL
 
           def build_assign_map
             @assigns_by_target.clear
-            @internal_assign_targets.clear
 
             @mod.assigns.each do |assign|
               target = assign.target.to_s
               @assigns_by_target[target] << assign.expr
+              @assign_origins[assign.expr] = [target, assign.origin] if assign.origin
             end
+          end
+
+          def record_state_origins(statements)
+            statements.each do |stmt|
+              if stmt.is_a?(IR::If)
+                record_state_origins(stmt.then_statements)
+                record_state_origins(stmt.else_statements)
+              elsif stmt.respond_to?(:origin) && stmt.origin
+                @state_origins[stmt.target.to_s] = stmt.origin
+              end
+            end
+          end
+
+          def locate(target, origin)
+            return unless origin
+
+            path, line = origin
+            return if path.to_s.empty? || line.to_i < 1
+
+            # Generated packages can move between the local build cache and
+            # a clean checkout. Hash the real file but embed its package path.
+            file = if @source_root && path.start_with?("#{@source_root}/")
+                     path.delete_prefix("#{@source_root}/")
+                   elsif path.start_with?("#{PROJECT_ROOT}/")
+                     path.delete_prefix("#{PROJECT_ROOT}/")
+                   else
+                     File.basename(path)
+                   end
+            return if file.match?(/[[:cntrl:]]/)
+
+            if @sources && !@sources.key?(file) && File.file?(path)
+              @sources[file] = Digest::SHA256.file(path).hexdigest
+            end
+            label = mlir_string("rhdl.#{sanitize(target)}")
+            @lines[-1] = "#{@lines.last} loc(#{label}(#{mlir_string(file)}:#{line}:1))"
           end
 
           def build_memory_map
@@ -119,19 +161,19 @@ module RHDL
               @memory_by_name[memory.name.to_s] = memory
             end
 
-            @mod.write_ports.each do |write_port|
-              @used_memories << write_port.memory.to_s
+            # Typed import may connect an expression directly to a port.
+            # Discover reads on every consumer before deciding which memories
+            # can use an array and which need a multi-clock firmem.
+            visited = Set.new
+            @mod.write_ports.each do |port|
+              @used_memories << port.memory.to_s
+              collect_memory_reads([port.addr, port.enable, port.data], visited)
             end
-
-            @mod.assigns.each do |assign|
-              collect_memory_reads(assign.expr)
+            @mod.instances.each do |instance|
+              instance.connections.each { |port| collect_memory_reads(port.signal, visited) }
             end
-
-            @processes.each do |process|
-              process.statements.each do |statement|
-                collect_memory_reads(statement)
-              end
-            end
+            @mod.assigns.each { |assign| collect_memory_reads(assign.expr, visited) }
+            @processes.each { |process| collect_memory_reads(process.statements, visited) }
 
             # A single array register loses independent write clocks and is
             # expensive to lower for large RAMs. A zero-latency firmem retains
@@ -154,18 +196,19 @@ module RHDL
             end
           end
 
-          def emit_header
+          def header(kind)
             ports = @mod.ports.map do |port|
               direction = port.direction.to_s == 'out' ? 'out' : 'in'
               name = direction == 'out' ? sanitize(port.name) : "%#{sanitize(port.name)}"
               "#{direction} #{name}: #{iwidth(port.width)}"
             end
             module_params = module_params_suffix(@mod.parameters || {})
-            @lines << "hw.module @#{sanitize(@mod.name)}#{module_params}(#{ports.join(', ')}) {"
+            "#{kind} @#{sanitize(@mod.name)}#{module_params}(#{ports.join(', ')})"
           end
 
           def seed_known_widths
             @signal_widths = {}
+            @register_names = @mod.regs.map { |reg| reg.name.to_s }.to_set
             @port_directions = @mod.ports.to_h { |port| [port.name.to_s, port.direction.to_s] }
             [@mod.ports, @mod.regs, @mod.nets].each do |signals|
               signals.each do |signal|
@@ -193,6 +236,7 @@ module RHDL
             @processes.each do |process|
               next unless process.clocked
 
+              record_state_origins(process.statements)
               collect_seq_targets(Array(process.statements)).each do |target|
                 next if reg_tokens.key?(target)
 
@@ -385,6 +429,37 @@ module RHDL
             @lines << line
           end
 
+          # Bytecode has no SSA spellings. Use HW's named wire operation for
+          # observable, same-width aliases of an instance result, including
+          # fanout to several local nets. A child's own port is already named.
+          def emit_instance_probes
+            return if @instance_output_tokens.empty?
+
+            names = @mod.ports.map { |port| port.name.to_s }.to_set
+            scopes = @mod.instances.map { |inst| inst.name.to_s }.to_set
+            aliases = @instance_output_tokens.dup
+            @assigns_by_target.each do |target, exprs|
+              next unless exprs.one? && exprs.first.is_a?(IR::Signal)
+              token = @instance_output_tokens[exprs.first.name.to_s]
+              aliases[target] = token if token && find_width(target) == find_value_width(token)
+            end
+            aliases.each do |name, token|
+              next if names.include?(name)
+              next if name.include?('__') && scopes.include?(name.rpartition('__').first)
+
+              @values[name] = probe_wire(name, token)
+            end
+          end
+
+          def probe_wire(name, value)
+            @probe_wires[name] ||= begin
+              width = find_value_width(value)
+              wire = fresh(width)
+              @lines << "  #{wire} = hw.wire #{value} name #{mlir_string(name)} : #{iwidth(width)}"
+              wire
+            end
+          end
+
           def resolve_instance_module(module_name)
             key = module_name.to_s
             @module_lookup[key] || @module_lookup[sanitize(key)]
@@ -462,83 +537,9 @@ module RHDL
                 # constant-folded by arcilator, breaking async reset behavior.
                 @lines << "  #{reg} = seq.firreg #{input_value} clock #{clock_value}#{preset} : #{iwidth(width)}"
               end
+              locate(target, @state_origins[target.to_s])
               @values[target.to_s] = reg
             end
-          end
-
-          # Detect and unwrap the clock-gated compreg pattern produced by
-          # circt-verilog when lowering `always @(posedge clk or negedge rst)`:
-          #
-          #   Mux(cond=Mux(CLK, enable, 0), when_true=WRITE_VAL, when_false=SELF)
-          #
-          # The enable contains the correct FSM values (including non-zero assignments
-          # like cpx_ready<=1 in WAKEUP state). The outer mux incorrectly uses a
-          # constant as WRITE_VAL instead of the FSM-computed value.
-          #
-          # Returns the unwrapped inner expression (the enable branch which contains
-          # the correct FSM logic), or nil if the pattern doesn't match.
-          # Detect and unwrap the clock-gated async reset pattern:
-          #   Mux(cond=Mux(CLK, Mux(!RST, 1, FSM_enable), 0), 0, SELF)
-          #
-          # Returns a hash with :data_expr (FSM value), :reset_signal, :reset_value
-          # for emission as seq.firreg with async reset, or nil if no match.
-          def unwrap_clock_gated_compreg(expr, reg_name, clock_name)
-            return nil unless expr.is_a?(IR::Mux)
-
-            # Outer: Mux(clock_gate, write_val, self)
-            return nil unless expr.when_false.is_a?(IR::Signal) &&
-                              expr.when_false.name.to_s == reg_name.to_s
-
-            # Clock gate: Mux(CLK, enable_with_reset, 0)
-            cond = expr.condition
-            return nil unless cond.is_a?(IR::Mux)
-            return nil unless cond.when_false.is_a?(IR::Literal) && cond.when_false.value.to_i == 0
-            return nil unless cond.condition.is_a?(IR::Signal) &&
-                              cond.condition.name.to_s == clock_name.to_s
-
-            enable_with_reset = cond.when_true
-
-            # Try to split enable_with_reset into: Mux(reset_cond, 1, FSM_value)
-            # Where reset_cond is typically (!rstn) or (rstn ^ 1)
-            reset_signal = nil
-            reset_active_high = false
-            fsm_value = enable_with_reset
-
-            if enable_with_reset.is_a?(IR::Mux) &&
-               enable_with_reset.when_true.is_a?(IR::Literal) &&
-               enable_with_reset.when_true.value.to_i == 1
-              # Mux(reset_cond, 1, FSM_cascade)
-              reset_cond = enable_with_reset.condition
-              if reset_cond.is_a?(IR::BinaryOp) && reset_cond.op == :^ &&
-                 reset_cond.right.is_a?(IR::Literal) && reset_cond.right.value.to_i == 1
-                # Condition is (rstn ^ 1) = !rstn → active-high reset
-                reset_signal = reset_cond.left
-                reset_active_high = true
-              elsif reset_cond.is_a?(IR::Signal)
-                reset_signal = reset_cond
-                reset_active_high = true
-              end
-              fsm_value = enable_with_reset.when_false if reset_signal
-            end
-
-            # The FSM value: when enable is active AND not reset, this is the
-            # value being written. The write_val from the broken outer mux is 0,
-            # but the FSM cascade in the enable contains the correct values.
-            # Build: Mux(fsm_enable, fsm_value_as_data, self)
-            # where fsm_value IS the enable (1 when the state enables writing).
-            data_expr = IR::Mux.new(
-              condition: fsm_value,
-              when_true: fsm_value,
-              when_false: expr.when_false,
-              width: expr.width
-            )
-
-            {
-              data_expr: data_expr,
-              reset_signal: reset_signal,
-              reset_active_high: reset_active_high,
-              reset_value: 0  # async reset always clears to 0 in this pattern
-            }
           end
 
           def lower_seq_statements(statements, seq_state:, target_order:)
@@ -604,23 +605,6 @@ module RHDL
             @lines << "  hw.output #{values.join(', ')} : #{types.join(', ')}"
           end
 
-          def emit_internal_assign_drivers
-            @mod.assigns.each do |assign|
-              target = assign.target.to_s
-              next unless @internal_assign_targets.include?(target)
-              next if output_self_assign?(assign, target)
-
-              width = find_width(target)
-              signal_token = ensure_llhd_signal(target, width)
-              time_token = ensure_llhd_time_token
-
-              @resolving << target
-              expr_value = emit_expr(assign.expr)
-              @resolving.delete(target)
-              @lines << "  llhd.drv #{signal_token}, #{expr_value} after #{time_token} : #{iwidth(width)}"
-            end
-          end
-
           def emit_memory_read(expr)
             memory_name = expr.memory.to_s
             memory = @memory_by_name[memory_name]
@@ -665,7 +649,7 @@ module RHDL
             if node.is_a?(IR::MemoryRead)
               @used_memories << node.memory.to_s
               @async_memory_names << node.memory.to_s
-              collect_memory_reads(node.addr, visited)
+              return collect_memory_reads(node.addr, visited)
             end
 
             node.instance_variables.each do |ivar|
@@ -708,7 +692,8 @@ module RHDL
             bits = fresh(total_width)
             array_value = memory_token(memory.name)
             @lines << "  #{bits} = hw.constant #{memory_image(memory) || 0} : #{iwidth(total_width)}"
-            @lines << "  #{array_value} = hw.bitcast #{bits} : (#{iwidth(total_width)}) -> #{hw_array_type(memory.depth, memory.width)}"
+            @lines << "  #{array_value} = hw.bitcast #{bits} {rhdl.memory = #{mlir_string(memory.name)}} : " \
+                      "(#{iwidth(total_width)}) -> #{hw_array_type(memory.depth, memory.width)}"
             array_value
           end
 
@@ -827,10 +812,6 @@ module RHDL
             key = name.to_s
             return @values[key] if @values.key?(key)
 
-            if @internal_assign_targets.include?(key)
-              return probe_llhd_signal(key, width)
-            end
-
             if @instance_output_tokens.key?(key)
               @values[key] = @instance_output_tokens[key]
               return @values[key]
@@ -849,9 +830,10 @@ module RHDL
             assigned_exprs = @assigns_by_target[key]
             if assigned_exprs && !assigned_exprs.empty?
               assigned = preferred_assigned_expr(key, assigned_exprs)
-              # HW modules permit forward SSA references. A transparent latch
-              # must read its own mux result on the hold branch.
-              if assigned.is_a?(IR::Mux) && IR.references_signal?(assigned, key) &&
+              # HW modules permit forward SSA references. A latch may hold
+              # through a mux or its folded one-bit AND/OR equivalent.
+              gate = assigned.is_a?(IR::BinaryOp) && assigned.width == 1 && %i[& |].include?(assigned.op.to_sym)
+              if (assigned.is_a?(IR::Mux) || gate) && IR.references_signal?(assigned, key) &&
                  feedback_mask(assigned, key).positive?
                 @values[key] = @feedback_tokens[assigned.object_id] = named_token(sanitize(key), assigned.width)
               end
@@ -884,7 +866,7 @@ module RHDL
             end
 
             @active_exprs << expr_key
-
+            start = @lines.size
             case expr
             when IR::Literal
               emitted = emit_const(expr.value, expr.width)
@@ -931,10 +913,47 @@ module RHDL
               emitted = emit_zero(expr.respond_to?(:width) ? expr.width : 1)
             end
 
+            origin = @assign_origins[expr]
+            if origin && @lines.size > start && @lines.last.lstrip.start_with?("#{emitted} =")
+              locate(*origin)
+            end
             @expr_values[expr_key] = emitted
             emitted
           ensure
             @active_exprs.delete(expr_key) if expr_key
+          end
+
+          # Word-level feedback can be a DAG at bit granularity. If a slice
+          # reaches a concatenation already being emitted, materialize only
+          # the requested bits. Reading the whole bus here would accidentally
+          # replace independent data with the cycle guard's zero.
+          def packed_backedge(source, low, width)
+            seen = Set.new
+            while source.is_a?(IR::Signal)
+              key = source.name.to_s
+              return unless seen.add?(key) && !@values.key?(key)
+
+              drivers = @assigns_by_target.fetch(key, [])
+              return unless drivers.one?
+
+              source = drivers.first
+            end
+            return unless source.is_a?(IR::Concat) && @active_exprs.include?(source.object_id)
+            return if low + width > source.width
+
+            cursor = source.width
+            parts = source.parts.filter_map do |part|
+              cursor -= part.width
+              first = [low - cursor, 0].max
+              last = [low + width - cursor, part.width].min
+              next unless first < last
+              next part if first.zero? && last == part.width
+
+              IR::Slice.new(base: part, width: last - first, range: first...last)
+            end
+            return unless parts.sum(&:width) == width
+
+            parts.one? ? parts.first : IR::Concat.new(parts: parts, width: width)
           end
 
           def emit_slice(expr)
@@ -943,6 +962,10 @@ module RHDL
             low = [expr.range.begin.to_i, range_end].min
             target_width = [expr.width.to_i, 1].max
             source = expr.base
+            if source.is_a?(IR::Signal) && !@resolving.empty? &&
+               (part = packed_backedge(source, low, target_width))
+              return emit_expr(part)
+            end
 
             # A raised fixed-width operation may be expressed as the low
             # bits of a wider DSL sum or product. Emit it at operand width
@@ -971,6 +994,12 @@ module RHDL
             left_width = expr.left.respond_to?(:width) ? expr.left.width : find_value_width(left)
             right_width = expr.right.respond_to?(:width) ? expr.right.width : find_value_width(right)
             op = expr.op.to_s
+
+            if (out = @feedback_tokens[expr.object_id])
+              # Do not fold the operator that defines the forward reference.
+              return emit_comb(op == '&' ? 'and' : 'or', resize_value(left, left_width, 1),
+                               resize_value(right, right_width, 1), 1, out)
+            end
 
             case op
             when '+', :+
@@ -1139,6 +1168,12 @@ module RHDL
 
             raw = resolve_signal(key, 1)
             raw_width = find_width(key)
+            # A direct alias and a gated clock both need a stable probe.
+            # An SSA spelling alone disappears in bytecode.
+            if raw_width == 1 && !@port_directions.key?(key) && !@register_names.include?(key) &&
+               @assigns_by_target.fetch(key, []).one?
+              raw = @values[key] = probe_wire(key, raw)
+            end
             raw = resize_value(raw, raw_width, 1) if raw_width != 1
 
             clock = fresh(1)
@@ -1153,8 +1188,7 @@ module RHDL
             out
           end
 
-          def emit_comb(op, left, right, width)
-            out = fresh(width)
+          def emit_comb(op, left, right, width, out = fresh(width))
             @lines << "  #{out} = comb.#{op} #{left}, #{right} : #{iwidth(width)}"
             out
           end
@@ -1217,83 +1251,6 @@ module RHDL
 
           def input_port?(name)
             @port_directions[name.to_s] == 'in'
-          end
-
-          def output_port?(name)
-            @port_directions[name.to_s] == 'out'
-          end
-
-          def ensure_llhd_signal(name, width)
-            key = name.to_s
-            return @llhd_signal_tokens[key] if @llhd_signal_tokens.key?(key)
-
-            init = emit_zero(width)
-            signal_token = fresh(width)
-            @lines << "  #{signal_token} = llhd.sig name #{mlir_string(key)} #{init} : #{iwidth(width)}"
-            @llhd_signal_tokens[key] = signal_token
-            signal_token
-          end
-
-          def probe_llhd_signal(name, width)
-            key = name.to_s
-            return @llhd_probe_tokens[key] if @llhd_probe_tokens.key?(key)
-
-            signal_token = ensure_llhd_signal(key, width)
-            probe_token = fresh(width)
-            @lines << "  #{probe_token} = llhd.prb #{signal_token} : #{iwidth(width)}"
-            @llhd_probe_tokens[key] = probe_token
-            @values[key] = probe_token
-          end
-
-          def ensure_llhd_time_token
-            return @llhd_time_token if @llhd_time_token
-
-            @llhd_time_token = fresh(1)
-            @lines << "  #{@llhd_time_token} = llhd.constant_time <0s, 1d, 0e>"
-            @llhd_time_token
-          end
-
-          def output_self_assign?(assign, target)
-            return false unless output_port?(target)
-            return false unless assign.expr.is_a?(IR::Signal)
-
-            assign.expr.name.to_s == target.to_s
-          end
-
-          def preserve_non_output_assign_target?(target, exprs, referenced_in_assign_exprs)
-            return true if exprs.length > 1
-            return true if exprs.any? { |expr| !expr.is_a?(IR::Signal) }
-            return true if referenced_in_assign_exprs.include?(target.to_s)
-
-            false
-          end
-
-          def collect_signal_refs_from_expr(expr, out)
-            case expr
-            when IR::Signal
-              out << expr.name.to_s
-            when IR::UnaryOp
-              collect_signal_refs_from_expr(expr.operand, out)
-            when IR::BinaryOp
-              collect_signal_refs_from_expr(expr.left, out)
-              collect_signal_refs_from_expr(expr.right, out)
-            when IR::Mux
-              collect_signal_refs_from_expr(expr.condition, out)
-              collect_signal_refs_from_expr(expr.when_true, out)
-              collect_signal_refs_from_expr(expr.when_false, out)
-            when IR::Concat
-              Array(expr.parts).each { |part| collect_signal_refs_from_expr(part, out) }
-            when IR::Slice
-              collect_signal_refs_from_expr(expr.base, out)
-            when IR::Resize
-              collect_signal_refs_from_expr(expr.expr, out)
-            when IR::Case
-              collect_signal_refs_from_expr(expr.selector, out)
-              expr.cases.each_value { |branch| collect_signal_refs_from_expr(branch, out) }
-              collect_signal_refs_from_expr(expr.default, out)
-            when IR::MemoryRead
-              collect_signal_refs_from_expr(expr.addr, out)
-            end
           end
 
           # A blocking write to a slice preserves the other bits temporarily.
@@ -1403,6 +1360,14 @@ module RHDL
           # Register names survive firtool and arcilator lowering. Give the
           # state its own SSA identity even when it drives an eponymous port.
           def register_token(target, width)
+            # A hand-built register has no source location to restore its
+            # probe name from. seed_known_widths already reserved its name.
+            key = target.to_s
+            if @register_names.include?(key) && !@port_directions.key?(key) &&
+               !@state_origins.key?(key) && sanitize(key) == key
+              return "%#{key}"
+            end
+
             named_token("#{sanitize(target)}_q", width)
           end
 

@@ -95,7 +95,7 @@ module RHDL
                          import_strategy: DEFAULT_IMPORT_STRATEGY,
                          patches_dir: nil,
                          force_stub_hierarchy_sources: true,
-                         emit_runtime_json: true)
+                         emit_runtime_json: false)
             @reference_root = File.expand_path(reference_root)
             @top = top.to_s
             @top_file = File.expand_path(top_file)

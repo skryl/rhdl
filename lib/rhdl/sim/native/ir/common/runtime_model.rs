@@ -3,6 +3,8 @@
 use crate::runtime_value::RuntimeValue;
 use crate::signal_value::{deserialize_integer_text, SignalValue};
 use serde::Deserialize;
+#[path = "runtime_plan.rs"]
+mod plan;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -843,40 +845,90 @@ impl ExprDef {
     }
 }
 
+pub struct WordSchedule {
+    pub barriers: Vec<bool>,
+    pub wide_constants: Vec<(usize, RuntimeValue)>,
+}
+
 impl ModuleIR {
-    // Keep scalar bytecode and Cranelift on the same width and op contract.
-    pub fn supports_word_ops(
+    // Scalar bytecode and Cranelift can reuse a shared expression until
+    // a store changes a previously read signal. Budget the DAG as emitted.
+    pub fn word_schedule(
         &self,
         names: &HashMap<String, usize>,
         widths: &[usize],
         memories: &HashMap<String, usize>,
         mut budget: usize,
-    ) -> bool {
-        if widths.iter().any(|w| *w > 64)
+    ) -> Option<WordSchedule> {
+        if self.ports.iter().any(|p| p.width > 64)
+            || self.regs.iter().any(|r| r.width > 64)
             || self.memories.iter().any(|m| m.width > 64 || m.depth == 0)
         {
-            return false;
+            return None;
         }
+        // Preserve tied-off internal probes at their declared width. Only
+        // singly driven literals outside the scalar data path qualify.
+        let mut wide_nets: HashSet<_> = self.nets.iter()
+            .filter(|n| n.width > 64)
+            .map(|n| n.name.as_str())
+            .collect();
+        let mut wide_constants = Vec::new();
         let analysis = WordAnalysis {
             exprs: &self.exprs,
+            widths,
             name_to_idx: names,
             mem_name_to_idx: memories,
         };
         let mut seen = HashSet::new();
-        let mut check = |target: &String, expr: &ExprDef| {
-            seen.clear();
-            names.contains_key(target) && analysis.suitable(expr, false, &mut seen, &mut budget)
-        };
-        self.assigns.iter().all(|a| check(&a.target, &a.expr))
-            && self
-                .processes
-                .iter()
-                .flat_map(|p| &p.statements)
-                .all(|a| check(&a.target, &a.expr))
+        let mut reads = HashSet::new();
+        let mut barriers = Vec::new();
+        for a in &self.assigns {
+            let target = names.get(&a.target)?;
+            if widths[*target] > 64 {
+                if !wide_nets.remove(a.target.as_str()) {
+                    return None;
+                }
+                let literal = match &a.expr {
+                    ExprDef::ExprRef { id, .. } => self.exprs.get(*id)?,
+                    other => other,
+                };
+                let ExprDef::Literal { parsed: Some(value), .. } = literal else {
+                    return None;
+                };
+                wide_constants.push((*target, value.resize(a.expr.width()).resize(widths[*target])));
+                barriers.push(false);
+                continue;
+            }
+            if !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads) {
+                return None;
+            }
+            let invalidate = reads.contains(target);
+            barriers.push(invalidate);
+            if invalidate {
+                seen.clear();
+                reads.clear();
+            }
+        }
+
+        if !wide_nets.is_empty() {
+            return None;
+        }
+
+        // Sampling writes only to a separate next-state buffer.
+        seen.clear();
+        for a in self.processes.iter().flat_map(|p| &p.statements) {
+            if widths[*names.get(&a.target)?] > 64
+                || !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads)
+            {
+                return None;
+            }
+        }
+        Some(WordSchedule { barriers, wide_constants })
     }
 }
 
 struct WordAnalysis<'a> {
+    widths: &'a [usize],
     exprs: &'a [ExprDef],
     name_to_idx: &'a HashMap<String, usize>,
     mem_name_to_idx: &'a HashMap<String, usize>,
@@ -891,6 +943,7 @@ impl WordAnalysis<'_> {
         truncate: bool,
         seen: &mut HashSet<(usize, bool)>,
         budget: &mut usize,
+        reads: &mut HashSet<usize>,
     ) -> bool {
         if *budget == 0 {
             return false;
@@ -900,9 +953,12 @@ impl WordAnalysis<'_> {
         if width > 64 && !truncate {
             return false;
         }
-        let mut fits = |sub, low| self.suitable(sub, low, seen, budget);
+        let mut fits = |sub, low| self.suitable(sub, low, seen, budget, reads);
         match expr {
-            ExprDef::Signal { name, .. } => self.name_to_idx.contains_key(name),
+            ExprDef::Signal { name, .. } => self.name_to_idx.get(name).is_some_and(|idx| {
+                reads.insert(*idx);
+                self.widths[*idx] <= 64
+            }),
             ExprDef::Literal { .. } => true,
             ExprDef::SignalIndex { .. } => false,
             ExprDef::ExprRef { id, .. } => {
@@ -912,7 +968,7 @@ impl WordAnalysis<'_> {
                 }
                 self.exprs
                     .get(*id)
-                    .is_some_and(|sub| self.suitable(sub, low, seen, budget))
+                    .is_some_and(|sub| self.suitable(sub, low, seen, budget, reads))
             }
             ExprDef::UnaryOp { operand, op, .. } => {
                 matches!(

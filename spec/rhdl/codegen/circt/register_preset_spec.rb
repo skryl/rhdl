@@ -53,6 +53,39 @@ RSpec.describe 'CIRCT register presets' do
     end
   end
 
+  %i[arcilator verilator].each do |backend|
+    it "applies the initial value once and preserves a separate asynchronous reset on #{backend}", timeout: 90 do
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+      RHDL::Sim::Session.open(unit, backend: backend) do |sim|
+        sim.poke(:clk, 0).poke(:rst, 0).poke(:data, 17).evaluate.expect(:y, 165)
+        sim.step(:clk).expect(:y, 17)
+        sim.poke(:rst, 1).evaluate.expect(:y, 3)
+        sim.poke(:rst, 0).evaluate.expect(:y, 3)
+        sim.poke(:data, 6).step(:clk).expect(:y, 6)
+      end
+    end
+
+    it "initializes packed storage and keeps array reset and capture distinct on #{backend}", timeout: 90 do
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+        hw.module @bank(in %clk : i1, in %rst : i1, in %d : i16, out q : i16, out r : i16) {
+          %clock = seq.to_clock %clk
+          %words = hw.bitcast %d : (i16) -> !hw.array<2xi8>
+          %data = seq.firreg %words clock %clock preset 41986 : !hw.array<2xi8>
+          %copy = seq.firreg %data clock %clock reset sync %rst, %words preset 31685 : !hw.array<2xi8>
+          %q = hw.bitcast %data : (!hw.array<2xi8>) -> i16
+          %r = hw.bitcast %copy : (!hw.array<2xi8>) -> i16
+          hw.output %q, %r : i16, i16
+        }
+      MLIR
+      RHDL::Sim::Session.open(unit, backend: backend) do |sim|
+        sim.poke(:clk, 0).poke(:rst, 0).poke(:d, 5).evaluate.expect(:q, 41986).expect(:r, 31685)
+        sim.step(:clk).expect(:q, 5).expect(:r, 41986)
+        sim.poke(:d, 0xABCD).poke(:rst, 1).step(:clk).expect(:q, 0xABCD).expect(:r, 0xABCD)
+        sim.poke(:d, 12).poke(:rst, 0).step(:clk).expect(:q, 12).expect(:r, 0xABCD)
+      end
+    end
+  end
+
   def capture_trace(payload, active_low)
     sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
     [[1, 0, 2], [0, 1, 17], [0, 0, 42], [1, 1, 37]].map do |reset, enable, data|
@@ -155,6 +188,24 @@ RSpec.describe 'CIRCT register presets' do
     sim&.close
   end
 
+  def compile_verilog(source)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'source.v')
+      File.write(path, source)
+      RHDL::Codegen::CIRCT::Compiler.new.compile(path, frontend: :verilog, top: 'chip')
+    ensure
+      expect(File.read(path)).to eq(source)
+    end
+  end
+
+  def check_startup_and_shift(unit, output)
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 0).evaluate.expect(output, 1).expect(:n, 10)
+      sim.step(:clk).expect(output, 0).expect(:n, 4)
+      sim.poke(:d, 1).step(:clk).expect(output, 1).expect(:n, 9)
+    end
+  end
+
   it 'keeps grouped constant initializers after importing firtool-style Verilog again' do
     source = <<~VERILOG
       module chip(input clk, input d, output q, output [3:0] n);
@@ -172,53 +223,131 @@ RSpec.describe 'CIRCT register presets' do
         end
       endmodule
     VERILOG
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, 'source.v')
-      out = File.join(dir, 'design.mlir')
-      File.write(path, source)
-      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
-      expect(result[:success]).to be(true), result[:stderr]
-      expect(File.read(path)).to eq(source)
-      text = File.read(out)
-      expect(text).to match(/%state = seq\.firreg .*preset 0x1/)
-      expect(text).to match(/%word = seq\.firreg .*preset 0x[aA]/)
-    end
+    unit = compile_verilog(source)
+    expect(unit.top.regs.to_h { |reg| [reg.name, reg.initial_value] }).to include('state' => 1, 'word' => 10)
+    check_startup_and_shift(unit, :q)
   end
 
-  it 'leaves procedural initial blocks intact' do
+  it 'rejects a delayed initial procedure instead of silently converting it into a constant preset' do
     source = <<~VERILOG
       module chip(input clk, input d, output reg y);
         always @(posedge clk) y <= d;
         initial begin y = 0; #5 y = 1; end
       endmodule
     VERILOG
-    expect(RHDL::Codegen::CIRCT::VerilogInitializers.new(source).source).to eq(source)
+    expect { compile_verilog(source) }.to raise_error(ArgumentError, /delay|timing|LLHD|process|unsupported/i)
   end
 
   it 'keeps clocked Verilog outputs live with separate and declarative initializers' do
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, 'source.v')
-      out = File.join(dir, 'design.mlir')
-      source = <<~VERILOG
-        module chip(input clk, input d, output y, output [3:0] n);
-          reg q;
-          reg [3:0] word = 4'b1010;
-          assign y = q;
-          assign n = word;
-          always @(posedge clk) q <= d;
-          always @(posedge clk) word <= {word[2:0], d};
-          initial
-            q = 1'b1;
+    source = <<~VERILOG
+      module chip(input clk, input d, output y, output [3:0] n);
+        reg q;
+        reg [3:0] word = 4'b1010;
+        assign y = q;
+        assign n = word;
+        always @(posedge clk) q <= d;
+        always @(posedge clk) word <= {word[2:0], d};
+        initial
+          q = 1'b1;
+      endmodule
+    VERILOG
+    unit = compile_verilog(source)
+    expect(unit.top.regs.to_h { |reg| [reg.name, reg.initial_value] }).to include('q' => 1, 'word' => 10)
+    check_startup_and_shift(unit, :y)
+  end
+
+  it 'keeps a clocked value live through an initialized combinational alias' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg y);
+        reg state = 1'b1;
+        always @(posedge clk) state <= d;
+        always @* y = state;
+        initial y = 1'b1;
+      endmodule
+    VERILOG
+    expect(unit.mlir).not_to include('rhdl.initial')
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 0).evaluate.expect(:y, 1)
+      sim.step(:clk).expect(:y, 0)
+      sim.poke(:d, 1).step(:clk).expect(:y, 1)
+    end
+  end
+
+  it 'distinguishes an explicit zero from an uninitialized register on the same clock' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input [7:0] d, output [7:0] y, output [7:0] n);
+        reg [7:0] ctrl = 8'h00;
+        reg [7:0] ordinary;
+        always @(posedge clk) begin
+          ctrl <= d;
+          ordinary <= d;
+        end
+        assign y = ctrl;
+        assign n = ordinary;
+      endmodule
+    VERILOG
+    presets = unit.top.regs.to_h { |reg| [reg.name, reg.initial_value] }
+    expect(presets).to include('ctrl' => 0, 'ordinary' => nil)
+  end
+
+  it 'rejects conflicting initial blocks on the same variable' do
+    expect do
+      compile_verilog(<<~VERILOG)
+        module chip(input clk, input d, output reg y);
+          always @(posedge clk) y <= d;
+          initial y = 1'b0;
+          initial y = 1'b1;
         endmodule
       VERILOG
-      File.write(path, source)
-      result = RHDL::Codegen::CIRCT::Tooling.verilog_to_circt_mlir(verilog_path: path, out_path: out)
-      expect(result[:success]).to be(true), result[:stderr]
-      expect(File.read(path)).to eq(source)
-      ir = File.read(out)
-      expect(ir).to match(/%q = seq\.firreg .*preset 0x1/)
-      expect(ir).to match(/%word = seq\.firreg .*preset 0x[aA]/)
-      expect(ir).to include('hw.output %q, %word')
+    end.to raise_error(ArgumentError, /conflicting.*initial|multiple drivers/i)
+  end
+
+  it 'keeps the power-on value on both halves of a dual-edge sample' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg q);
+        initial q = 1'b1;
+        always @(clk) q = d;
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:d, 0).poke(:clk, 0).evaluate.expect(:q, 1)
+      sim.poke(:clk, 1).commit.expect(:q, 0)
+      sim.poke(:d, 1).evaluate.expect(:q, 0)
+      sim.poke(:clk, 0).commit.expect(:q, 1)
+    end
+  end
+
+  it 'applies a declaration value until a constant synchronous reset is sampled' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input [7:0] d, output [7:0] y);
+        reg [7:0] ctrl = 8'h00;
+        wire reset = 1'b1;
+        always @(posedge clk) begin
+          if (reset) ctrl <= 8'ha2;
+          else ctrl <= d;
+        end
+        assign y = ctrl;
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 22).evaluate.expect(:y, 0)
+      sim.step(:clk).expect(:y, 0xa2)
+    end
+  end
+
+  it 'uses the last blocking assignment within a single initial block' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg y);
+        always @(posedge clk) y <= d;
+        initial begin
+          y = 1'b0;
+          y = 1'b1;
+        end
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 0).evaluate.expect(:y, 1)
+      sim.step(:clk).expect(:y, 0)
     end
   end
 

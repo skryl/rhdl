@@ -28,6 +28,74 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
     MLIR
   end
 
+  it 'keeps ROMs read only by an instance operand or a write port during re-emission' do
+    source = <<~MLIR
+      hw.module @sink(in %d: i8, out y: i8) {
+        hw.output %d : i8
+      }
+      hw.module @fabric(in %clk: i1, in %a: i1, out direct: i8, out after: i8) {
+        %clock = seq.to_clock %clk
+        %first = hw.aggregate_constant [86 : i8, 18 : i8] : !hw.array<2xi8>
+        %d = hw.array_get %first[%a] : !hw.array<2xi8>, i1
+        %y = hw.instance "sample" @sink(d: %d: i8) -> (y: i8)
+        %second = hw.aggregate_constant [120 : i8, 52 : i8] : !hw.array<2xi8>
+        %word = hw.array_get %second[%a] : !hw.array<2xi8>, i1
+        %ram = seq.firmem 0, 1, undefined, port_order : <2 x 8>
+        %on = hw.constant true
+        seq.firmem.write_port %ram[%a] = %word, clock %clock enable %on : <2 x 8>
+        %q = seq.firmem.read_port %ram[%a], clock %clock : <2 x 8>
+        hw.output %y, %q : i8, i8
+      }
+    MLIR
+    circt = RHDL::Codegen::CIRCT
+    input = circt::Design.from_mlir(source)
+    emitted = circt::Design.from_mlir(circt::MLIR.generate(input.typed_modules))
+    raised = RHDL::Codegen.raise_circt_components(source, namespace: Module.new, top: 'fabric', strict: true)
+    expect(raised).to be_success, raised.diagnostics.map(&:message).join("\n")
+    top = raised.components.fetch('fabric')
+    [input, emitted, top.to_circt_design, top.to_circt_design(fresh: true)].each do |design|
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:a, 0).step(:clk).expect(:direct, 18).expect(:after, 52)
+        sim.poke(:a, 1).step(:clk).expect(:direct, 86).expect(:after, 120)
+      end
+    end
+  end
+
+  it 'lowers shared conditional array updates once and keeps last enabled write priority' do
+    # Each stage sees the previous array on both branches. Expanding this
+    # graph as a tree would generate a write port for every control path.
+    stages = (1..8).map do |n|
+      base = n == 1 ? '%words' : "%stage#{n - 1}"
+      <<~MLIR
+        %en#{n} = comb.extract %mask from #{n - 1} : (i8) -> i1
+        %d#{n} = hw.constant #{n} : i8
+        %write#{n} = hw.array_inject #{base}[%a], %d#{n} : !hw.array<2xi8>, i1
+        %stage#{n} = comb.mux %en#{n}, %write#{n}, #{base} : !hw.array<2xi8>
+      MLIR
+    end.join
+    source = <<~MLIR
+      hw.module @writes(in %clk: i1, in %a: i1, in %mask: i8, out q: i8, out preview: i8) {
+        %clock = seq.to_clock %clk
+        #{stages}
+        %words = seq.firreg %stage8 clock %clock : !hw.array<2xi8>
+        %q = hw.array_get %words[%a] : !hw.array<2xi8>, i1
+        %preview = hw.array_get %stage8[%a] : !hw.array<2xi8>, i1
+        hw.output %q, %preview : i8, i8
+      }
+    MLIR
+    unit = RHDL::Codegen::CIRCT::Design.from_mlir(source)
+    expect(unit.top.write_ports.size).to eq(8)
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      words = [0, 0]
+      [1, 0x15, 0xff, 0, 0x42, 0, 0, 4].each_with_index do |mask, i|
+        address = i & 1
+        sim.poke(:a, address).poke(:mask, mask).evaluate.expect(:q, words[address])
+        words[address] = mask.bit_length unless mask.zero?
+        sim.expect(:preview, words[address]).step(:clk).expect(:q, words[address])
+      end
+    end
+  end
+
   def feedback_trace(payload, backend)
     sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: backend)
     [[0, 1, 2, 0], [0, 1, 7, 2], [1, 0, 12, 0], [1, 1, 0, 2], [0, 1, 5, 0]].map do |reset, en, data, rd|
@@ -133,6 +201,9 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
         hw.output %q : i8
       }
     MLIR
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+    direct = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+    expect(snapshot_trace(direct, :interpreter)).to eq([15, 23, 73, 23, 73, 42])
     raised = RHDL::Codegen.raise_circt_components(mlir, namespace: Module.new, top: 'shared', strict: true)
     expect(raised.success?).to be(true), raised.diagnostics.map(&:message).join("\n")
     fresh = raised.components.fetch('shared').to_circt_design(fresh: true)
@@ -173,6 +244,56 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
         end
       endmodule
     SV
+  end
+
+  it 'emits a shared FIRRTL expression once and keeps two independent ROM addresses' do
+    skip 'Icarus Verilog is required' unless HdlToolchain.iverilog_available?
+
+    chain = (1..12).map { |i| "%v#{i} = comb.or %v#{i - 1}, %v#{i - 1} : i8" }
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @lookup(in %a: i2, in %b: i2, in %sel: i1, out q: i8) {
+        %packed = hw.constant 0x04030201 : i32
+        %rom = hw.bitcast %packed : (i32) -> !hw.array<4xi8>
+        %ra = hw.array_get %rom[%a] : !hw.array<4xi8>, i2
+        %rb = hw.array_get %rom[%b] : !hw.array<4xi8>, i2
+        %v0 = comb.mux %sel, %ra, %rb : i8
+        #{chain.join("\n")}
+        hw.output %v12 : i8
+      }
+    MLIR
+    firrtl = design.firrtl
+    expect(firrtl.scan('wire _rom_').size).to eq(2)
+    expect(firrtl.scan('or(').size).to eq(12)
+    result = Dir.mktmpdir { |dir| CirctHelper.firtool_to_verilog(firrtl, base_dir: dir) }
+    expect(result[:success]).to be(true), result[:error]
+    simulate_memory_verilog(result[:verilog], <<~SV)
+      module bench;
+        reg [1:0] a, b;
+        reg sel;
+        wire [7:0] q;
+        lookup dut(.*);
+        integer i;
+        initial for (i = 0; i < 32; i = i + 1) begin
+          {sel, a, b} = i[4:0];
+          #1 if (q !== (sel ? a : b) + 1) $fatal(1, "Wrong ROM word");
+        end
+      endmodule
+    SV
+  end
+
+  it 'unpacks signed and wide memory images at the exact element boundaries' do
+    [[4, 129, (3 << 128) | 1, [(1 << 128) | 1, 1, 0, 0]],
+     [3, 5, -2, [30, 31, 31]], [3, 5, 0x7ffe, [30, 31, 31]]].each do |depth, width, bits, expected|
+      mlir = <<~MLIR
+        hw.module @rom(in %addr: i2, out q: i#{width}) {
+          %packed = hw.constant #{bits} : i#{width * depth}
+          %rom = hw.bitcast %packed : (i#{width * depth}) -> !hw.array<#{depth}xi#{width}>
+          %word = hw.array_get %rom[%addr] : !hw.array<#{depth}xi#{width}>, i2
+          hw.output %word : i#{width}
+        }
+      MLIR
+      expect(RHDL::Codegen::CIRCT::Design.from_mlir(mlir).flat.memories.first.initial_data).to eq(expected)
+    end
   end
 
   it 'imports an integer bitcast into an array without dropping high ROM words' do
@@ -318,4 +439,28 @@ RSpec.describe 'CIRCT memory parity', timeout: 90 do
       end
     end
   end
+  it 'keeps low element numbering across array concatenation, slices, packing and fresh Ruby' do
+    text = <<~MLIR
+      hw.module @Window(in %index: i2, in %a: i8, in %b: i8, in %c: i8, in %d: i8, out y: i16) {
+        %hi = hw.array_create %a, %b : i8
+        %lo = hw.array_create %c, %d : i8
+        %all = "hw.array_concat"(%hi, %lo) : (!hw.array<2xi8>, !hw.array<2xi8>) -> !hw.array<4xi8>
+        %pair = hw.array_slice %all[%index] : (!hw.array<4xi8>) -> !hw.array<2xi8>
+        %bits = hw.bitcast %pair : (!hw.array<2xi8>) -> i16
+        hw.output %bits : i16
+      }
+    MLIR
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+    raised = RHDL::Codegen.raise_circt_components(design, strict: true)
+    expect(raised).to be_success
+    [design, raised.components.fetch('Window').to_circt_design(fresh: true)].each do |unit|
+      RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+        sim.poke(:a, 1).poke(:b, 2).poke(:c, 3).poke(:d, 4)
+        [0x0304, 0x0203, 0x0102].each_with_index do |expected, i|
+          sim.poke(:index, i).evaluate.expect(:y, expected)
+        end
+      end
+    end
+  end
+
 end

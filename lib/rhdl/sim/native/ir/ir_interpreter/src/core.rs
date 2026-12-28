@@ -3,7 +3,7 @@
 //! This is the generic simulation infrastructure without example-specific code.
 //! Extension modules add specialized functionality for specific use cases.
 
-use crate::runtime_frontend::parse_module;
+use crate::runtime_frontend::load_module;
 pub use crate::runtime_frontend::model::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,6 +24,21 @@ pub enum Operand {
     Signal(usize),
     Immediate(u64),
     Temp(usize),
+}
+
+// Pool entries cache the producer's full result. Width adjustments belong
+// to the individual use and cannot overwrite the value for a wider fanout.
+#[derive(Default)]
+struct FlatLocals {
+    count: usize,
+    values: HashMap<usize, Operand>,
+}
+
+impl FlatLocals {
+    fn invalidate(&mut self) {
+        self.count = 0;
+        self.values.clear();
+    }
 }
 
 /// Flattened operation with all arguments pre-resolved
@@ -142,6 +157,7 @@ pub struct CoreSimulator {
     pub output_names: Vec<String>,
     /// All combinational ops
     pub all_comb_ops: Vec<FlatOp>,
+    wide_constants: Vec<(usize, SignalValue, Vec<u64>)>,
     /// All sequential ops
     pub all_seq_ops: Vec<FlatOp>,
     /// Runtime combinational assignments used for wide modules
@@ -198,7 +214,11 @@ include!("../../common/runtime_eval.rs");
 
 impl CoreSimulator {
     pub fn new(json: &str) -> Result<Self, String> {
-        let ir: ModuleIR = parse_module(json)?;
+        Self::from_bytes(json.as_bytes())
+    }
+
+    pub fn from_bytes(payload: &[u8]) -> Result<Self, String> {
+        let ir: ModuleIR = load_module(payload)?;
         let expr_ref_use_counts = ir.expr_ref_use_counts();
         let expr_count = ir.exprs.len();
 
@@ -259,23 +279,33 @@ impl CoreSimulator {
         let mem_depths: Vec<usize> = ir.memories.iter().map(|m| m.depth).collect();
         let mem_widths: Vec<usize> = ir.memories.iter().map(|m| m.width).collect();
 
-        let use_flat_ops = ir.supports_word_ops(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
+        let schedule = ir.word_schedule(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
+        let use_flat_ops = schedule.is_some();
+        let mut locals = FlatLocals::default();
         let mut runtime_comb_assigns = Vec::new();
         // Compile combinational assignments in topological order
         let mut max_temps = 0usize;
         let mut all_comb_ops: Vec<FlatOp> = Vec::new();
-        for assign in &ir.assigns {
+        for (index, assign) in ir.assigns.iter().enumerate() {
             let Some(&target) = name_to_idx.get(&assign.target) else { continue; };
-            if use_flat_ops {
+            if let Some(schedule) = &schedule {
+                if widths[target] > 64 {
+                    continue;
+                }
                 max_temps = max_temps.max(Self::compile_to_flat_ops(
                     &assign.expr, target, None, &name_to_idx, &mem_name_to_idx,
-                    &widths, &ir.exprs, &mut all_comb_ops,
+                    &widths, &ir.exprs, &mut all_comb_ops, &mut locals,
                 ));
+                if schedule.barriers[index] {
+                    locals.invalidate();
+                }
             } else {
                 runtime_comb_assigns.push((target, assign.expr.clone()));
             }
         }
 
+        // All sequential RHS values observe one snapshot until commit.
+        locals.invalidate();
         let mut all_seq_ops = Vec::new();
         let mut seq_targets = Vec::new();
         let mut seq_clocks = Vec::new();
@@ -297,7 +327,7 @@ impl CoreSimulator {
                     if use_flat_ops {
                         max_temps = max_temps.max(Self::compile_to_flat_ops(
                             &stmt.expr, target_idx, Some(seq_targets.len()), &name_to_idx,
-                            &mem_name_to_idx, &widths, &ir.exprs, &mut all_seq_ops,
+                            &mem_name_to_idx, &widths, &ir.exprs, &mut all_seq_ops, &mut locals,
                         ));
                     }
                     seq_targets.push(target_idx);
@@ -366,6 +396,9 @@ impl CoreSimulator {
                 wide_signal_words[*idx] = value.high_words(widths[*idx]);
             }
         }
+        let wide_constants = schedule.into_iter().flat_map(|s| s.wide_constants)
+            .map(|(i, value)| (i, value.low_u128(), value.high_words(widths[i])))
+            .collect();
         Ok(Self {
             signals,
             temps,
@@ -374,6 +407,7 @@ impl CoreSimulator {
             input_names,
             output_names,
             all_comb_ops,
+            wide_constants,
             all_seq_ops,
             runtime_comb_assigns,
             seq_exprs,
@@ -540,10 +574,10 @@ impl CoreSimulator {
         widths: &[usize],
         pool: &[ExprDef],
         ops: &mut Vec<FlatOp>,
+        locals: &mut FlatLocals,
     ) -> usize {
-        let mut count = 0;
         let result = Self::compile_expr_to_flat(
-            expr, names, memories, widths, ops, &mut count, pool, &mut HashMap::new(),
+            expr, names, memories, widths, ops, &mut locals.count, pool, &mut locals.values,
         );
         let (op_type, dst, arg0) = match (register, result) {
             (Some(slot), value) => (OP_STORE_NEXT_REG, slot, FlatOp::encode_operand(value)),
@@ -551,7 +585,7 @@ impl CoreSimulator {
             (None, value) => (OP_COPY_TO_SIG, target, FlatOp::encode_operand(value)),
         };
         ops.push(FlatOp { op_type, dst, arg0, arg1: 0, arg2: Self::compute_mask(widths[target]) as u64 });
-        count
+        locals.count
     }
 
     fn compile_expr_to_flat(
@@ -562,7 +596,7 @@ impl CoreSimulator {
         ops: &mut Vec<FlatOp>,
         temp_counter: &mut usize,
         pool: &[ExprDef],
-        memo: &mut HashMap<(usize, usize), Operand>,
+        memo: &mut HashMap<usize, Operand>,
     ) -> Operand {
         match expr {
             ExprDef::Signal { name, .. } => {
@@ -586,12 +620,15 @@ impl CoreSimulator {
                 Operand::Temp(dst)
             }
             ExprDef::ExprRef { id, width } => {
-                // References are common subexpressions scoped to this assignment.
-                // A following assignment can overwrite one of the source signals.
-                if let Some(&value) = memo.get(&(*id, *width)) { return value; }
-                let mut result = Self::compile_expr_to_flat(
-                    &pool[*id], name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo,
-                );
+                let mut result = if let Some(&value) = memo.get(id) {
+                    value
+                } else {
+                    let value = Self::compile_expr_to_flat(
+                        &pool[*id], name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo,
+                    );
+                    memo.insert(*id, value);
+                    value
+                };
                 if *width < pool[*id].width() && *width < 64 {
                     let dst = *temp_counter;
                     *temp_counter += 1;
@@ -601,7 +638,6 @@ impl CoreSimulator {
                     });
                     result = Operand::Temp(dst);
                 }
-                memo.insert((*id, *width), result);
                 result
             }
             ExprDef::UnaryOp { op, operand, width } => {
@@ -1114,6 +1150,10 @@ impl CoreSimulator {
             return;
         }
 
+        for (i, low, high) in &self.wide_constants {
+            self.signals[*i] = *low;
+            self.wide_signal_words[*i].clone_from(high);
+        }
         let signals = &mut self.signals;
         let temps = &mut self.temps;
         let memories = &self.memory_arrays;
@@ -1308,10 +1348,75 @@ impl CoreSimulator {
 }
 
 #[cfg(test)]
+#[path = "../../common/word_tests.rs"]
+mod word_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn shared_pool_is_invalidated_by_a_write_to_a_previously_read_signal() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "feedback",
+                "ports": [{"name":"q","direction":"out","width":1},
+                          {"name":"next","direction":"out","width":1}],
+                "assigns": [
+                    {"target":"q","expr":{"kind":"expr_ref","id":0,"width":1}},
+                    {"target":"next","expr":{"kind":"expr_ref","id":0,"width":1}}
+                ],
+                "exprs": [{"kind":"binary","op":"^","width":1,
+                    "left":{"kind":"signal","name":"q","width":1},
+                    "right":{"kind":"literal","value":1,"width":1}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.use_flat_ops);
+        for _ in 0..4 {
+            sim.evaluate();
+            assert_ne!(sim.peek("q").unwrap(), sim.peek("next").unwrap());
+        }
+    }
+
+    #[test]
+    fn pooled_logic_emits_once_before_a_fanout_to_distinct_outputs() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name":"fanout",
+                "ports":[{"name":"a","direction":"in","width":8},
+                         {"name":"lo","direction":"out","width":4},
+                         {"name":"y","direction":"out","width":8},
+                         {"name":"z","direction":"out","width":8}],
+                "assigns":[
+                    {"target":"lo","expr":{"kind":"expr_ref","id":0,"width":4}},
+                    {"target":"y","expr":{"kind":"expr_ref","id":0,"width":8}},
+                    {"target":"z","expr":{"kind":"expr_ref","id":0,"width":8}}
+                ],
+                "exprs":[{"kind":"binary","op":"+","width":8,
+                    "left":{"kind":"signal","name":"a","width":8},
+                    "right":{"kind":"literal","value":1,"width":8}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.use_flat_ops);
+        for a in [0, 17, 254, 255] {
+            sim.poke("a", a).unwrap();
+            sim.evaluate();
+            assert_eq!(sim.peek("lo").unwrap(), (a + 1) & 15);
+            assert_eq!(sim.peek("y").unwrap(), (a + 1) & 255);
+            assert_eq!(sim.peek("z").unwrap(), (a + 1) & 255);
+        }
+        assert_eq!(sim.all_comb_ops.iter().filter(|op| op.op_type == OP_ADD).count(), 1);
+    }
+
+    #[test]
+    fn literal_tie_offs_retain_all_probe_bits_on_the_word_path() {
+        word_tests::check_wide_probes(|sim| sim.use_flat_ops);
+    }
     fn counter_noncompact_payload() -> String {
         json!({
             "circt_json_version": 1,

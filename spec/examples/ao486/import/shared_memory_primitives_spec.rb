@@ -48,6 +48,49 @@ RSpec.describe 'AO486 shared memory primitive staging' do
     end
   end
 
+  it 'preserves high-address masked writes and asynchronous clears through direct and raised MLIR', timeout: 120 do
+    root = File.expand_path('../../../../examples/common/memories', __dir__)
+    Dir.mktmpdir('ao486_ram') do |dir|
+      source = File.join(dir, 'ram_pair.sv')
+      File.write(source, <<~VERILOG)
+        `include "#{root}/altdpram.v"
+        `include "#{root}/altsyncram.v"
+        module ram_pair(input clk, clear, sync_clear, write, input [7:0] addr,
+                        input [15:0] data, input [1:0] mask, output [15:0] pipe_q, sync_q);
+          altdpram #(.width(16), .width_byteena(2)) pipe (
+            .inclock(clk), .outclock(clk), .aclr(clear), .sclr(sync_clear),
+            .rdaddress(addr), .wraddress(addr), .data(data), .wren(write), .byteena(mask),
+            .inclocken(1'b1), .outclocken(1'b1), .rdaddressstall(1'b0),
+            .wraddressstall(1'b0), .rden(1'b1), .q(pipe_q)
+          );
+          altsyncram #(.width_a(16), .width_b(16), .width_byteena_a(2),
+                       .address_reg_b("UNREGISTERED")) ram (
+            .clock0(clk), .clock1(clk), .clocken0(1'b1), .clocken1(1'b1),
+            .clocken2(1'b1), .clocken3(1'b1), .aclr0(clear), .aclr1(clear),
+            .addressstall_a(1'b0), .addressstall_b(1'b0), .address_a(addr),
+            .address_b(addr), .data_a(data), .byteena_a(mask), .wren_a(write),
+            .rden_a(1'b1), .rden_b(1'b1), .q_b(sync_q)
+          );
+        endmodule
+      VERILOG
+      direct = RHDL::Codegen::CIRCT::Compiler.new.compile(source, frontend: :systemverilog, top: 'ram_pair')
+      raised = RHDL::Codegen.raise_circt_components(direct.mlir, namespace: Module.new, top: 'ram_pair', strict: true)
+      expect(raised).to be_success, raised.diagnostics.map(&:message).join("\n")
+      [direct, raised.components.fetch('ram_pair').to_circt_design(fresh: true)].each do |design|
+        RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+          sim.poke(:addr, 253).poke(:write, 1).poke(:data, 0xcafe).poke(:mask, 3).step(:clk)
+          sim.poke(:write, 0).step(:clk).expect(:pipe_q, 0xcafe).expect(:sync_q, 0xcafe)
+          sim.poke(:clk, 0).poke(:clear, 1).evaluate.expect(:pipe_q, 0).expect(:sync_q, 0)
+          sim.poke(:clear, 0).evaluate.expect(:pipe_q, 0).expect(:sync_q, 0)
+          sim.poke(:write, 1).poke(:mask, 1).poke(:data, 0x1234).step(:clk)
+          sim.poke(:write, 0).step(:clk).expect(:pipe_q, 0x34).expect(:sync_q, 0x34)
+          sim.poke(:sync_clear, 1).evaluate.expect(:pipe_q, 0x34)
+          sim.step(:clk).expect(:pipe_q, 0).expect(:sync_q, 0x34)
+        end
+      end
+    end
+  end
+
   it 'stages shared memories and does not stub altdpram or altsyncram' do
     Dir.mktmpdir('ao486_shared_memories_out') do |out_dir|
       Dir.mktmpdir('ao486_shared_memories_ws') do |workspace|

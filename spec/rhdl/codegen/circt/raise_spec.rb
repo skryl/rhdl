@@ -796,6 +796,86 @@ RSpec.describe RHDL::Codegen::CIRCT::Raise do
   end
 
   describe '.to_components' do
+    it 'reports colliding Ruby instance names before publishing any of the raised classes' do
+      text = <<~MLIR
+        hw.module @Bank(in %a: i8, out q: i8) {
+          hw.output %a : i8
+        }
+        hw.module @Cache(in %a: i8, in %b: i8, out x: i8, out y: i8) {
+          %x = hw.instance "way.0" @Bank(a: %a: i8) -> (q: i8)
+          %y = hw.instance "way_0" @Bank(a: %b: i8) -> (q: i8)
+          hw.output %x, %y : i8, i8
+        }
+      MLIR
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+      namespace = Module.new
+      result = described_class.to_components(design, namespace: namespace, strict: true)
+      expect(result).not_to be_success
+      expect(result.components).to be_empty
+      expect(namespace.constants(false)).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/Cache.*way\.0.*way_0/)
+    end
+
+    it 'reports colliding Ruby port names on otherwise legal hardware' do
+      text = <<~MLIR
+        hw.module @Inputs(in %a.b: i8, in %a_b: i8, out y: i8) {
+          hw.output %a.b : i8
+        }
+      MLIR
+      design = RHDL::Codegen::CIRCT::Design.from_mlir(text)
+      result = described_class.to_sources(design)
+      expect(result.sources).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/Inputs.*a\.b.*a_b/)
+    end
+
+    it 'reports colliding Ruby constants before one raised module overwrites another' do
+      text = <<~MLIR
+        hw.module @a_b() { hw.output }
+        hw.module @a__b() { hw.output }
+      MLIR
+      result = described_class.to_sources(text, strict: true)
+      expect(result).not_to be_success
+      expect(result.sources).to be_empty
+      expect(result.diagnostics.map(&:message).join).to match(/a_b.*a__b.*AB/)
+    end
+
+    it 'raises text and bytecode from typed operations with the legacy assembly reader disabled' do
+      text = <<~MLIR
+        hw.module @increment(in %x: i8, out y: i8) {
+          %one = hw.constant 1 : i8
+          %sum = comb.add %x, %one : i8
+          hw.output %sum : i8
+        }
+      MLIR
+      bytecode = RHDL::Codegen::CIRCT::Design.from_mlir(text).bytecode
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      [text, bytecode].each do |input|
+        result = RHDL::Codegen.raise_circt_components(input, top: 'increment', strict: true)
+        expect(result).to be_success
+        component = result.components.fetch('increment')
+        expect(component.to_circt_design(fresh: true).operations.map(&:name)).to include('comb.add')
+        dut = component.new('dut')
+        dut.set_input(:x, 255)
+        dut.propagate
+        expect(dut.get_output(:y)).to eq(0)
+      end
+    end
+
+    it 'does not silently reinterpret broken modern assembly as a legacy source' do
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      malformed = "hw.module @broken(out y: i8) { hw.output %undeclared : i8 }"
+      result = described_class.to_components(malformed, strict: true)
+      expect(result).not_to be_success
+      expect(result.components).to be_empty
+      expect(result.diagnostics.first.op).to eq('raise.verify')
+    end
+
+    it 'keeps pre-profile arrow signatures available to existing Ruby source generators' do
+      result = described_class.to_sources(simple_mlir, strict: true)
+      expect(result).to be_success
+      expect(result.sources.keys).to eq(['simple'])
+    end
+
     it 'raises a verified design or import result instead of returning an empty success' do
       text = <<~MLIR
         hw.module @increment(in %x: i8, out y: i8) {

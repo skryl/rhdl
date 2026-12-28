@@ -3,6 +3,8 @@
 require 'json'
 require 'set'
 require 'time'
+require_relative '../circt/module_view'
+require_relative '../circt/flat_names'
 
 module RHDL
   module Codegen
@@ -15,7 +17,8 @@ module RHDL
 
           design ||= top_class.to_circt_design
           hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
-          sim_ir ||= design.flat
+          require_relative '../circt/typed_view'
+          sim_ir ||= CIRCT::TypedView.lower(design)
         end
 
         live_names = if sim_ir.is_a?(CIRCT::IR::ModuleOp)
@@ -27,6 +30,13 @@ module RHDL
                        end.to_set
                      end
 
+        # Keep the physical names assigned by the same verified hierarchy as
+        # the simulator. Caller-provided legacy hashes only have a set of names.
+        if design
+          definitions = design.execution_hierarchy
+          frame = CIRCT::FlatNames.build(definitions, design.top_name)
+          live_names = LiveSignals.new(definitions, design.top_name, frame, hierarchy, live_names)
+        end
         components = []
         walk_hierarchy(hierarchy, live_names: live_names, components: components, path_tokens: [], parent_path: nil)
         components.sort_by! { |entry| entry[:path].to_s }
@@ -43,14 +53,14 @@ module RHDL
       # Render the operations and specializations of the verified hierarchy.
       # A module with child instances cannot be compiled in isolation.
       def hierarchical_ir_hash(top_class: nil, design: top_class.to_circt_design, instance_name: 'top')
-        modules = design.modules.to_h { |mod| [mod.name.to_s, mod] }
+        modules = design.typed_modules.to_h { |mod| [mod.name.to_s, mod] }
         classes = design.component_names
-        classes = classes.merge(design.top.name.to_s => top_class.name.to_s) if top_class
-        render_scope(design.top, modules, classes, instance_name)
+        classes = classes.merge(design.top_name => top_class.name.to_s) if top_class
+        render_scope(modules.fetch(design.top_name), modules, classes, instance_name)
       end
 
       def render_scope(mod, modules, classes, instance_name)
-        view = CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true)
+        view = CIRCT::ModuleView.serialize_module(mod, expr_cache: {}, compact_exprs: true)
         node = deep_stringify_keys(view)
         node['instance_name'] = instance_name.to_s
         class_name = classes[mod.name.to_s]
@@ -63,6 +73,54 @@ module RHDL
         end
         node
       end
+
+      # An instance's output has a local net in its parent and a port in
+      # the child. Both point at the same physical signal. Match the ordered
+      # connections to the verified instance operations before drawing either.
+      class LiveSignals
+        attr_reader :children, :connections
+
+        def initialize(definitions, name, frame, node, available)
+          @labels = frame.labels.dup
+          @available = available
+          @connections = []
+          local = %w[ports nets regs].flat_map { |key| node.fetch(key).map { |entry| entry.fetch('name') } }.to_set
+          @children = definitions.fetch(name).instances.each_with_index.map do |op, index|
+            child = frame.children.fetch(op)
+            instance = node.fetch('instances').fetch(index)
+            connections = instance.fetch('connections').to_h do |port|
+              key = port.fetch('port_name')
+              signal = if port['direction'] == 'out'
+                         port.fetch('signal')
+                       else
+                         # A child input can be an expression, with no parent net.
+                         self.class.unique_label("#{instance.fetch('name')}.#{key}", local)
+                       end
+              @labels[signal] = child.labels.fetch(key)
+              [key, signal]
+            end
+            @connections << connections
+            self.class.new(definitions, op.attributes.fetch('moduleName'), child,
+                           node.fetch('children').fetch(index), available)
+          end
+        end
+
+        def resolve(name)
+          signal = @labels[name]
+          signal if @available.include?(signal)
+        end
+
+        def self.unique_label(base, taken)
+          label = base
+          suffix = 1
+          until taken.add?(label)
+            suffix += 1
+            label = "#{base}_#{suffix}"
+          end
+          label
+        end
+      end
+      private_constant :LiveSignals
 
       def walk_hierarchy(node, live_names:, components:, path_tokens:, parent_path:)
         path = path_tokens.empty? ? 'top' : path_tokens.join('.')
@@ -123,7 +181,9 @@ module RHDL
             raw: child,
             name: child_name,
             path: child_tokens.join('.'),
-            tokens: child_tokens
+            tokens: child_tokens,
+            signals: live_names.is_a?(LiveSignals) ? live_names.children.fetch(index) : live_names,
+            connections: live_names.is_a?(LiveSignals) ? live_names.connections.fetch(index) : nil
           }
         end
 
@@ -132,13 +192,14 @@ module RHDL
             next unless port.is_a?(Hash)
             port_name = port['name'].to_s.strip
             next if port_name.empty?
-            sig_ref = signal_ref(port_name, path_tokens, live_names, width: port['width'])
+            signal = child[:connections] ? child[:connections].fetch(port_name) : port_name
+            sig_ref = signal_ref(port_name, path_tokens, child[:signals], width: port['width'])
             {
               child_path: child[:path],
               child_name: child[:name],
               port_name: port_name,
               direction: port['direction'].to_s,
-              signal: port_name,
+              signal: signal,
               width: (port['width'].to_i.positive? ? port['width'].to_i : 1),
               live_name: sig_ref && sig_ref[:live_name]
             }.compact
@@ -229,7 +290,7 @@ module RHDL
         child_infos.each do |child|
           walk_hierarchy(
             child[:raw],
-            live_names: live_names,
+            live_names: child[:signals],
             components: components,
             path_tokens: child[:tokens],
             parent_path: path
@@ -252,6 +313,14 @@ module RHDL
         net_load_map = Hash.new { |h, k| h[k] = Set.new }
         wire_dedupe = {}
 
+        # Names such as u.y and u__y have the same display token. Preserve
+        # existing IDs unless a distinct symbol, pin or net already uses one.
+        ids = {}
+        taken = Set.new
+        id_for = lambda do |*parts|
+          ids[parts] ||= LiveSignals.unique_label(make_schematic_id(*parts), taken)
+        end
+
         add_symbol = lambda do |id:, type:, label:, attrs: {}|
           symbol = symbol_map[id]
           if symbol
@@ -272,7 +341,7 @@ module RHDL
         end
 
         ensure_pin = lambda do |symbol_id:, key:, name:, direction:, side:, signal_ref: nil|
-          pin_id = make_schematic_id('pin', path, symbol_id, key)
+          pin_id = id_for.call('pin', path, symbol_id, key)
           pin = pin_map[pin_id]
           normalized_direction = normalize_direction(direction)
           normalized_side = %w[left right top bottom].include?(side.to_s) ? side.to_s : 'left'
@@ -323,7 +392,7 @@ module RHDL
           width = signal_ref[:width].to_i
           width = 1 unless width.positive?
           net = {
-            id: make_schematic_id('net', path, signal_name),
+            id: id_for.call('net', path, signal_name),
             name: signal_name,
             width: width,
             live_name: signal_ref[:live_name],
@@ -348,7 +417,7 @@ module RHDL
 
           wire_dedupe[key] = true
           wire = {
-            id: make_schematic_id('wire', path, kind, wires.length + 1),
+            id: id_for.call('wire', path, kind, wires.length + 1),
             net_id: net[:id],
             from_pin_id: from_pin[:id],
             to_pin_id: to_pin[:id],
@@ -373,12 +442,12 @@ module RHDL
           end
         end
 
-        focus_symbol_id = make_schematic_id('sym', path, 'self')
+        focus_symbol_id = id_for.call('sym', path, 'self')
         add_symbol.call(id: focus_symbol_id, type: 'focus', label: component_name, attrs: { component_path: path })
 
         child_symbol_ids = {}
         child_infos.each do |child|
-          child_id = make_schematic_id('sym', path, 'child', child[:name])
+          child_id = id_for.call('sym', path, 'child', child[:name])
           child_symbol_ids[child[:path]] = child_id
           add_symbol.call(
             id: child_id,
@@ -401,7 +470,7 @@ module RHDL
           }
           ensure_net.call(signal_ref, :port)
 
-          io_symbol_id = make_schematic_id('sym', path, 'io', port[:name])
+          io_symbol_id = id_for.call('sym', path, 'io', port[:name])
           add_symbol.call(
             id: io_symbol_id,
             type: 'io',
@@ -497,7 +566,7 @@ module RHDL
           target_name = assign[:target].to_s.strip
           next if target_name.empty?
 
-          op_symbol_id = make_schematic_id('sym', path, 'op', 'assign', idx + 1)
+          op_symbol_id = id_for.call('sym', path, 'op', 'assign', idx + 1)
           add_symbol.call(
             id: op_symbol_id,
             type: 'op',
@@ -568,7 +637,7 @@ module RHDL
           return nil if mem.empty?
           return memory_symbol_ids[mem] if memory_symbol_ids.key?(mem)
 
-          mem_id = make_schematic_id('sym', path, 'memory', mem)
+          mem_id = id_for.call('sym', path, 'memory', mem)
           add_symbol.call(
             id: mem_id,
             type: 'memory',
@@ -803,6 +872,8 @@ module RHDL
         raw = signal_name.to_s.strip
         return nil if raw.empty?
 
+        return signal_set.resolve(raw) if signal_set.is_a?(LiveSignals)
+
         normalized = raw.gsub('.', '__')
         candidates = []
         if path_tokens && !path_tokens.empty?
@@ -866,7 +937,7 @@ module RHDL
                   when String then JSON.parse(ir_obj, max_nesting: false)
                   else
                     mod = CIRCT::Design.runtime_module(ir_obj)
-                    deep_stringify_keys(CIRCT::RuntimeJSON.serialize_module(mod, expr_cache: {}, compact_exprs: true))
+                    deep_stringify_keys(CIRCT::ModuleView.serialize_module(mod, expr_cache: {}, compact_exprs: true))
                   end
         normalize_ir_payload(payload)
       end

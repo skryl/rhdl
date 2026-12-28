@@ -1,13 +1,25 @@
 # frozen_string_literal: true
 
-require 'digest'
+require 'json'
+require 'tmpdir'
 require 'spec_helper'
-require 'rhdl/codegen/circt/runtime_json'
+require 'rhdl/sim/native/ir/plan'
 
 require_relative '../../../../examples/sparc64/utilities/runners/ir_runner'
 require_relative '../../../../examples/sparc64/utilities/integration/import_loader'
 
 RSpec.describe RHDL::Examples::SPARC64::IrRunner do
+  # Use the same verified boundary as an imported component. The expression
+  # fixtures below deliberately contain literals wider than the native word.
+  def wide_component(&block)
+    Class.new do
+      define_singleton_method(:to_circt_design) do
+        circt = RHDL::Codegen::CIRCT
+        circt::Design.from_mlir(circt::MLIR.generate(instance_exec(&block)))
+      end
+    end
+  end
+
   tagged_program_addr =
     RHDL::Examples::SPARC64::Integration::PROGRAM_BASE |
     (1 << RHDL::Examples::SPARC64::Integration::REQUESTER_TAG_SHIFT)
@@ -380,28 +392,26 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
 
   it 'does not pre-reject compiler-backed input that contains overwide non-zero literals in the default rustc mode' do
     ir = RHDL::Codegen::CIRCT::IR
-    wide_component_class = Class.new do
-      define_singleton_method(:to_flat_circt_nodes) do
-        ir::ModuleOp.new(
-          name: 'wide_top',
-          ports: [
-            ir::Port.new(name: 'clk', direction: :in, width: 1),
-            ir::Port.new(name: 'out', direction: :out, width: 1)
-          ],
-          nets: [ir::Net.new(name: 'store_buffer', width: 1_440)],
-          regs: [],
-          assigns: [
-            ir::Assign.new(
-              target: 'out',
-              expr: ir::Literal.new(
-                value: -12_544_169_174_173_475_517_113_841_528_364_703_347_048_447,
-                width: 145
-              )
+    wide_component_class = wide_component do
+      ir::ModuleOp.new(
+        name: 'wide_top',
+        ports: [
+          ir::Port.new(name: 'clk', direction: :in, width: 1),
+          ir::Port.new(name: 'out', direction: :out, width: 1)
+        ],
+        nets: [ir::Net.new(name: 'store_buffer', width: 1_440)],
+        regs: [],
+        assigns: [
+          ir::Assign.new(
+            target: 'out',
+            expr: ir::Literal.new(
+              value: -12_544_169_174_173_475_517_113_841_528_364_703_347_048_447,
+              width: 145
             )
-          ],
-          processes: []
-        )
-      end
+          )
+        ],
+        processes: []
+      )
     end
 
     simulator = instance_double(
@@ -410,10 +420,9 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
       simulator_type: :ir_compile,
       runner_kind: :sparc64
     )
-    expect(RHDL::Sim::Native::IR).to receive(:sim_json).with(instance_of(ir::ModuleOp), backend: :compile)
-                                                      .and_return('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}')
+    expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
     expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-      .with('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}', backend: :compile)
+      .with(instance_of(RHDL::Sim::Native::IR::Plan), backend: :compile)
       .and_return(simulator)
 
     runner = described_class.new(component_class: wide_component_class, backend: :compile, strict_runner_kind: false)
@@ -426,41 +435,39 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
 
     ir = RHDL::Codegen::CIRCT::IR
     wide_literal = -12_544_169_174_173_475_517_113_841_528_364_703_347_048_447
-    wide_component_class = Class.new do
-      define_singleton_method(:to_flat_circt_nodes) do
-        bus = ir::Signal.new(name: 'bus', width: 145)
-        ir::ModuleOp.new(
-          name: 'runtime_safe_wide_top',
-          ports: [
-            ir::Port.new(name: 'clk', direction: :in, width: 1),
-            ir::Port.new(name: 'choose', direction: :in, width: 1),
-            ir::Port.new(name: 'out', direction: :out, width: 1)
-          ],
-          nets: [ir::Net.new(name: 'bus', width: 145)],
-          regs: [],
-          assigns: [
-            ir::Assign.new(
-              target: 'bus',
-              expr: ir::Mux.new(
-                condition: ir::Signal.new(name: 'choose', width: 1),
-                when_true: ir::Literal.new(value: wide_literal, width: 145),
-                when_false: ir::Literal.new(value: 0, width: 145),
-                width: 145
-              )
-            ),
-            ir::Assign.new(
-              target: 'out',
-              expr: ir::Slice.new(base: bus, range: 0..0, width: 1)
+    wide_component_class = wide_component do
+      bus = ir::Signal.new(name: 'bus', width: 145)
+      ir::ModuleOp.new(
+        name: 'runtime_safe_wide_top',
+        ports: [
+          ir::Port.new(name: 'clk', direction: :in, width: 1),
+          ir::Port.new(name: 'choose', direction: :in, width: 1),
+          ir::Port.new(name: 'out', direction: :out, width: 1)
+        ],
+        nets: [ir::Net.new(name: 'bus', width: 145)],
+        regs: [],
+        assigns: [
+          ir::Assign.new(
+            target: 'bus',
+            expr: ir::Mux.new(
+              condition: ir::Signal.new(name: 'choose', width: 1),
+              when_true: ir::Literal.new(value: wide_literal, width: 145),
+              when_false: ir::Literal.new(value: 0, width: 145),
+              width: 145
             )
-          ],
-          processes: [],
-          instances: [],
-          memories: [],
-          write_ports: [],
-          sync_read_ports: [],
-          parameters: {}
-        )
-      end
+          ),
+          ir::Assign.new(
+            target: 'out',
+            expr: ir::Slice.new(base: bus, range: 0..0, width: 1)
+          )
+        ],
+        processes: [],
+        instances: [],
+        memories: [],
+        write_ports: [],
+        sync_read_ports: [],
+        parameters: {}
+      )
     end
 
     runner = described_class.new(component_class: wide_component_class, backend: :compile, strict_runner_kind: false)
@@ -473,30 +480,28 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
 
   it 'does not pre-reject overwide internal state when no non-zero literal exceeds 128 bits' do
     ir = RHDL::Codegen::CIRCT::IR
-    wide_component_class = Class.new do
-      define_singleton_method(:to_flat_circt_nodes) do
-        ir::ModuleOp.new(
-          name: 'wide_top',
-          ports: [
-            ir::Port.new(name: 'clk', direction: :in, width: 1),
-            ir::Port.new(name: 'out', direction: :out, width: 1)
-          ],
-          nets: [ir::Net.new(name: 'store_buffer', width: 1_440)],
-          regs: [],
-          assigns: [
-            ir::Assign.new(
-              target: 'out',
-              expr: ir::Literal.new(value: 1, width: 1)
-            )
-          ],
-          processes: [],
-          instances: [],
-          memories: [],
-          write_ports: [],
-          sync_read_ports: [],
-          parameters: {}
-        )
-      end
+    wide_component_class = wide_component do
+      ir::ModuleOp.new(
+        name: 'wide_top',
+        ports: [
+          ir::Port.new(name: 'clk', direction: :in, width: 1),
+          ir::Port.new(name: 'out', direction: :out, width: 1)
+        ],
+        nets: [ir::Net.new(name: 'store_buffer', width: 1_440)],
+        regs: [],
+        assigns: [
+          ir::Assign.new(
+            target: 'out',
+            expr: ir::Literal.new(value: 1, width: 1)
+          )
+        ],
+        processes: [],
+        instances: [],
+        memories: [],
+        write_ports: [],
+        sync_read_ports: [],
+        parameters: {}
+      )
     end
 
     simulator = instance_double(
@@ -505,10 +510,9 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
       simulator_type: :ir_compile,
       runner_kind: :sparc64
     )
-    expect(RHDL::Sim::Native::IR).to receive(:sim_json).with(instance_of(RHDL::Codegen::CIRCT::IR::ModuleOp), backend: :compile)
-                                                      .and_return('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}')
+    expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
     expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-      .with('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}', backend: :compile)
+      .with(instance_of(RHDL::Sim::Native::IR::Plan), backend: :compile)
       .and_return(simulator)
 
     runner = described_class.new(component_class: wide_component_class, backend: :compile, strict_runner_kind: false)
@@ -518,63 +522,61 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
 
   it 'allows full rustc compiler mode to flow through for overwide plain-core runtime state' do
     ir = RHDL::Codegen::CIRCT::IR
-    wide_component_class = Class.new do
-      define_singleton_method(:to_flat_circt_nodes) do
-        packet_reg = ir::Signal.new(name: 'packet_reg', width: 145)
-        ir::ModuleOp.new(
-          name: 'wide_top',
-          ports: [
-            ir::Port.new(name: 'clk', direction: :in, width: 1),
-            ir::Port.new(name: 'load', direction: :in, width: 1),
-            ir::Port.new(name: 'flag', direction: :in, width: 1),
-            ir::Port.new(name: 'opcode', direction: :in, width: 4),
-            ir::Port.new(name: 'tag', direction: :in, width: 12),
-            ir::Port.new(name: 'payload_hi', direction: :in, width: 64),
-            ir::Port.new(name: 'payload_lo', direction: :in, width: 64),
-            ir::Port.new(name: 'out', direction: :out, width: 1)
-          ],
-          nets: [],
-          regs: [ir::Reg.new(name: 'packet_reg', width: 145, reset_value: 0)],
-          assigns: [
-            ir::Assign.new(
-              target: 'out',
-              expr: ir::Slice.new(base: packet_reg, range: 144..144, width: 1)
-            )
-          ],
-          processes: [
-            ir::Process.new(
-              name: 'capture_packet',
-              clocked: true,
-              clock: 'clk',
-              statements: [
-                ir::SeqAssign.new(
-                  target: :packet_reg,
-                  expr: ir::Mux.new(
-                    condition: ir::Signal.new(name: 'load', width: 1),
-                    when_true: ir::Concat.new(
-                      parts: [
-                        ir::Signal.new(name: 'flag', width: 1),
-                        ir::Signal.new(name: 'opcode', width: 4),
-                        ir::Signal.new(name: 'tag', width: 12),
-                        ir::Signal.new(name: 'payload_hi', width: 64),
-                        ir::Signal.new(name: 'payload_lo', width: 64)
-                      ],
-                      width: 145
-                    ),
-                    when_false: packet_reg,
+    wide_component_class = wide_component do
+      packet_reg = ir::Signal.new(name: 'packet_reg', width: 145)
+      ir::ModuleOp.new(
+        name: 'wide_top',
+        ports: [
+          ir::Port.new(name: 'clk', direction: :in, width: 1),
+          ir::Port.new(name: 'load', direction: :in, width: 1),
+          ir::Port.new(name: 'flag', direction: :in, width: 1),
+          ir::Port.new(name: 'opcode', direction: :in, width: 4),
+          ir::Port.new(name: 'tag', direction: :in, width: 12),
+          ir::Port.new(name: 'payload_hi', direction: :in, width: 64),
+          ir::Port.new(name: 'payload_lo', direction: :in, width: 64),
+          ir::Port.new(name: 'out', direction: :out, width: 1)
+        ],
+        nets: [],
+        regs: [ir::Reg.new(name: 'packet_reg', width: 145, reset_value: 0)],
+        assigns: [
+          ir::Assign.new(
+            target: 'out',
+            expr: ir::Slice.new(base: packet_reg, range: 144..144, width: 1)
+          )
+        ],
+        processes: [
+          ir::Process.new(
+            name: 'capture_packet',
+            clocked: true,
+            clock: 'clk',
+            statements: [
+              ir::SeqAssign.new(
+                target: :packet_reg,
+                expr: ir::Mux.new(
+                  condition: ir::Signal.new(name: 'load', width: 1),
+                  when_true: ir::Concat.new(
+                    parts: [
+                      ir::Signal.new(name: 'flag', width: 1),
+                      ir::Signal.new(name: 'opcode', width: 4),
+                      ir::Signal.new(name: 'tag', width: 12),
+                      ir::Signal.new(name: 'payload_hi', width: 64),
+                      ir::Signal.new(name: 'payload_lo', width: 64)
+                    ],
                     width: 145
-                  )
+                  ),
+                  when_false: packet_reg,
+                  width: 145
                 )
-              ]
-            )
-          ],
-          instances: [],
-          memories: [],
-          write_ports: [],
-          sync_read_ports: [],
-          parameters: {}
-        )
-      end
+              )
+            ]
+          )
+        ],
+        instances: [],
+        memories: [],
+        write_ports: [],
+        sync_read_ports: [],
+        parameters: {}
+      )
     end
 
     simulator = instance_double(
@@ -585,11 +587,9 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     )
     previous = ENV['RHDL_IR_COMPILER_FORCE_RUSTC']
 
-    expect(RHDL::Sim::Native::IR).to receive(:sim_json)
-      .with(instance_of(RHDL::Codegen::CIRCT::IR::ModuleOp), backend: :compile)
-      .and_return('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}')
-    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new) do |json, backend:|
-      expect(json).to eq('{"circt_json_version":1,"modules":[{"name":"wide_top"}]}')
+    expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+    expect(RHDL::Sim::Native::IR::Simulator).to receive(:new) do |plan, backend:|
+      expect(plan).to be_a(RHDL::Sim::Native::IR::Plan)
       expect(backend).to eq(:compile)
       expect(ENV['RHDL_IR_COMPILER_FORCE_RUSTC']).to eq(previous)
       simulator
@@ -688,163 +688,73 @@ RSpec.describe RHDL::Examples::SPARC64::IrRunner do
     ENV[key] = previous
   end
 
-  it 'uses a cached runtime JSON artifact from the import report when available' do
-    simulator = instance_double(
-      RHDL::Sim::Native::IR::Simulator,
-      native?: true,
-      simulator_type: :ir_compile,
-      runner_kind: :sparc64
-    )
-    component_class = Class.new do
-      define_singleton_method(:verilog_module_name) { 's1_top' }
-    end
-    signature = Digest::SHA256.hexdigest([
-      Digest::SHA256.file(File.expand_path('../../../../lib/rhdl/codegen/circt/runtime_json.rb', __dir__)).hexdigest,
-      'compact_exprs=true'
-    ].join("\n"))
-
-    Dir.mktmpdir('sparc64_ir_runner_cache') do |dir|
-      runtime_json_path = File.join(dir, '.mixed_import', 's1_top.runtime.json')
-      FileUtils.mkdir_p(File.dirname(runtime_json_path))
-      File.write(runtime_json_path, '{"circt_json_version":1,"modules":[{"name":"s1_top"}]}')
-      File.write(
-        File.join(dir, 'import_report.json'),
-        JSON.pretty_generate(
-          'artifacts' => {
-            'runtime_json_path' => runtime_json_path,
-            'runtime_json_export_signature' => signature
-          }
-        )
-      )
-
-      expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
-      expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-        .with('{"circt_json_version":1,"modules":[{"name":"s1_top"}]}', backend: :compile)
-        .and_return(simulator)
-
-      runner = described_class.new(
-        component_class: component_class,
-        import_dir: dir,
-        backend: :compile,
-        strict_runner_kind: false
-      )
-
-      expect(runner.sim).to eq(simulator)
-      expect(runner.import_dir).to eq(File.expand_path(dir))
-    end
-  end
-
-  it 'uses importer-produced runtime JSON artifacts even when the report has no serializer signature' do
-    simulator = instance_double(
-      RHDL::Sim::Native::IR::Simulator,
-      native?: true,
-      simulator_type: :ir_compile,
-      runner_kind: :sparc64
-    )
-    component_class = Class.new do
-      define_singleton_method(:verilog_module_name) { 's1_top' }
-    end
-
-    Dir.mktmpdir('sparc64_ir_runner_import_runtime') do |dir|
-      runtime_json_path = File.join(dir, 's1_top.runtime.json')
-      File.write(runtime_json_path, '{"circt_json_version":1,"modules":[{"name":"imported"}]}')
-      File.write(
-        File.join(dir, 'import_report.json'),
-        JSON.pretty_generate(
-          'artifacts' => {
-            'runtime_json_path' => runtime_json_path
-          }
-        )
-      )
-
-      expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump_to_io)
-      expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-        .with('{"circt_json_version":1,"modules":[{"name":"imported"}]}', backend: :compile)
-        .and_return(simulator)
-
-      runner = described_class.new(
-        component_class: component_class,
-        import_dir: dir,
-        backend: :compile,
-        strict_runner_kind: false
-      )
-
-      expect(runner.sim).to eq(simulator)
-    end
-  end
-
-  it 'preserves the previous artifact and report if a runtime export is interrupted' do
-    component = Class.new do
-      def self.verilog_module_name = 's1_top'
-      def self.to_flat_circt_nodes = :nodes
-    end
-
-    Dir.mktmpdir('sparc64_runtime_retry') do |dir|
-      path = File.join(dir, '.mixed_import', 's1_top.runtime.json')
-      FileUtils.mkdir_p(File.dirname(path))
-      File.write(path, 'previous')
-      report = File.join(dir, 'import_report.json')
-      File.write(report, '{}')
-      allow(RHDL::Codegen::CIRCT::RuntimeJSON).to receive(:dump_to_io) do |_nodes, io, **|
-        io.write('partial')
-        raise 'interrupted'
+  describe 'compiled models' do
+    around do |example|
+      Dir.mktmpdir('sparc64-models-') do |dir|
+        @import_dir = File.join(dir, 'import')
+        @cache = File.join(dir, 'models')
+        FileUtils.mkdir_p(@import_dir)
+        @report = File.join(@import_dir, 'import_report.json')
+        File.write(@report, '{"artifacts":{"runtime_json_path":"old.runtime.json"}}')
+        File.write(File.join(@import_dir, 'old.runtime.json'), 'obsolete')
+        example.run
       end
-
-      expect { described_class.new(component_class: component, import_dir: dir) }.to raise_error('interrupted')
-      expect(File.read(path)).to eq('previous')
-      expect(File.read(report)).to eq('{}')
     end
-  end
 
-  it 'regenerates cached runtime JSON when the import report lacks the current export signature' do
-    simulator = instance_double(
-      RHDL::Sim::Native::IR::Simulator,
-      native?: true,
-      simulator_type: :ir_compile,
-      runner_kind: :sparc64
-    )
-    runtime_nodes = instance_double(RHDL::Codegen::CIRCT::IR::ModuleOp)
-    component_class = Class.new do
-      define_singleton_method(:verilog_module_name) { 's1_top' }
+    def build(component = RHDL::HDL::BitwiseNot)
+      described_class.new(component_class: component, backend: :interpreter,
+                          import_dir: @import_dir, model_cache: @cache, strict_runner_kind: false)
     end
-    component_class.define_singleton_method(:to_flat_circt_nodes) { runtime_nodes }
 
-    Dir.mktmpdir('sparc64_ir_runner_cache_stale') do |dir|
-      runtime_json_path = File.join(dir, '.mixed_import', 's1_top.runtime.json')
-      FileUtils.mkdir_p(File.dirname(runtime_json_path))
-      File.write(runtime_json_path, '{"circt_json_version":1,"modules":[{"name":"stale"}]}')
-      report_path = File.join(dir, 'import_report.json')
-      File.write(
-        report_path,
-        JSON.pretty_generate(
-          'artifacts' => {
-            'runtime_json_path' => runtime_json_path,
-            'runtime_json_export_signature' => 'stale-signature'
-          }
-        )
-      )
+    it 'ignores stale and unsigned runtime JSON reports and leaves imported sources alone' do
+      expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+      before = File.read(@report)
+      runner = build
+      runner.sim.poke('a', 42)
+      runner.sim.evaluate
+      expect(runner.sim.peek('y')).to eq(213)
+      expect(File.read(@report)).to eq(before)
+      expect(File.read(File.join(@import_dir, 'old.runtime.json'))).to eq('obsolete')
+    ensure
+      runner&.sim&.close
+    end
 
-      expect(RHDL::Codegen::CIRCT::RuntimeJSON).to receive(:dump_to_io)
-        .with(runtime_nodes, instance_of(File), compact_exprs: true) do |_nodes, io, compact_exprs:|
-          expect(compact_exprs).to eq(true)
-          io.write('{"circt_json_version":1,"modules":[{"name":"fresh"}]}')
+    it 'compiles once on a cold cache and isolates the state of simultaneous runners' do
+      expect(RHDL::Sim::Native::IR::Plan).to receive(:compile).once.and_call_original
+      first = build
+      second = build
+      [first, second].each_with_index { |runner, i| runner.sim.poke('a', i) }
+      [first, second].each { |runner| runner.sim.evaluate }
+      expect([first.sim.peek('y'), second.sim.peek('y')]).to eq([255, 254])
+      expect(Dir.glob(File.join(@cache, '*', 'manifest.json')).size).to eq(1)
+    ensure
+      first&.sim&.close
+      second&.sim&.close
+    end
+
+    it 'selects a different model after edits in the same import directory' do
+      [0, 1].each do |value|
+        component = wide_component do
+          ir = RHDL::Codegen::CIRCT::IR
+          ir::ModuleOp.new(name: 'edit', ports: [ir::Port.new(name: 'y', direction: :out, width: 1)],
+                           assigns: [ir::Assign.new(target: 'y', expr: ir::Literal.new(value: value, width: 1))],
+                           nets: [], regs: [], processes: [])
         end
-      expect(RHDL::Sim::Native::IR::Simulator).to receive(:new)
-        .with('{"circt_json_version":1,"modules":[{"name":"fresh"}]}', backend: :compile)
-        .and_return(simulator)
+        runner = build(component)
+        runner.sim.evaluate
+        expect(runner.sim.peek('y')).to eq(value)
+      ensure
+        runner&.sim&.close
+      end
+      expect(Dir.glob(File.join(@cache, '*', 'manifest.json')).size).to eq(2)
+    end
 
-      runner = described_class.new(
-        component_class: component_class,
-        import_dir: dir,
-        backend: :compile,
-        strict_runner_kind: false
-      )
-
-      expect(runner.sim).to eq(simulator)
-      report = JSON.parse(File.read(report_path))
-      expect(report.dig('artifacts', 'runtime_json_path')).to eq(runtime_json_path)
-      expect(report.dig('artifacts', 'runtime_json_export_signature')).to be_a(String)
-      expect(File.read(runtime_json_path)).to eq('{"circt_json_version":1,"modules":[{"name":"fresh"}]}')
+    it 'publishes no partial model or report change when compilation fails' do
+      before = File.read(@report)
+      allow(RHDL::Sim::Native::IR::Plan).to receive(:compile).and_raise('interrupted')
+      expect { build }.to raise_error('interrupted')
+      expect(File.read(@report)).to eq(before)
+      expect(Dir.children(@cache).reject { |name| name.end_with?('.lock') }).to be_empty
     end
   end
 end

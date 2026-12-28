@@ -611,6 +611,27 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
+  it 'compares every selected cell and excludes unused roots from LLHD normalization' do
+    require_semantic_tool!
+
+    Dir.mktmpdir('sparc64_cells') do |dir|
+      cells = <<~VERILOG
+        module keep(input a, output y); assign y = a; endmodule
+        module flip(input a, output y); assign y = ~a; endmodule
+        module ignored(input a, output y); assign y = a; endmodule
+      VERILOG
+      original = write(File.join(dir, 'original', 'cells.v'), cells)
+      staged = write(File.join(dir, 'staged', 'cells.v'), cells.sub('~a', 'a'))
+      report = described_class.staged_verilog_semantic_report(
+        original_path: original, staged_path: staged,
+        base_dir: dir, module_names: %w[keep flip]
+      )
+      expect(report[:match]).to be(false)
+      expect(report.fetch(:original_signature).map(&:first)).to contain_exactly('keep', 'flip')
+      expect(File.read(File.join(dir, 'original', 'cells.core.mlir'))).not_to include('@ignored')
+    end
+  end
+
   it 'imports identical CIRCT output only once per staged comparison' do
     require_semantic_tool!
 
@@ -1272,10 +1293,8 @@ RSpec.describe Sparc64ParityHelper do
       expect(described_class.compiler_parity_skip_reason(component_class: component)).to be_nil
       probe = described_class.send(:compiler_runtime_probe, component)
       expect(probe.fetch(:success)).to be(true)
-      backend = described_class.ir_runtime_backend(
-        component_class: component, runtime_json: probe.fetch(:runtime_json)
-      )
-      expect(backend).to eq(RHDL::Sim::Native::IR::COMPILER_AVAILABLE ? :compiler : :jit)
+      expect(probe.fetch(:plan)).to be_a(RHDL::Sim::Native::IR::Plan)
+      expect(probe.fetch(:backend)).to eq(RHDL::Sim::Native::IR::COMPILER_AVAILABLE ? :compiler : :jit)
     end
   end
 
@@ -1293,10 +1312,7 @@ RSpec.describe Sparc64ParityHelper do
   it 'keeps full-system vector checks on a native backend without a large dynamic compilation' do
     skip 'IR interpreter unavailable' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
-    expect(described_class.ir_runtime_backend(
-      component_class: narrow_port_too_wide_internal_component_class,
-      runtime_json: ' ' * (8 * 1024 * 1024)
-    )).to eq(:interpreter)
+    expect(described_class.ir_runtime_backend(mlir_bytes: 8 * 1024 * 1024)).to eq(:interpreter)
   end
 
   it 'returns a principled compiler parity skip when runtime export itself fails' do
@@ -1313,7 +1329,7 @@ RSpec.describe Sparc64ParityHelper do
       end
     end)
 
-    allow(broken_component_class).to receive(:to_flat_circt_nodes).and_raise(
+    allow(broken_component_class).to receive(:to_circt_design).with(fresh: true).and_raise(
       NoMethodError,
       "undefined method `<=' for #<RHDL::Synth::Context>"
     )
@@ -1342,7 +1358,7 @@ RSpec.describe Sparc64ParityHelper do
     end)
 
     stub_const('Sparc64ParityHelper::COMPILER_RUNTIME_EXPORT_TIMEOUT', 0.01)
-    allow(slow_component_class).to receive(:to_flat_circt_nodes) do
+    allow(slow_component_class).to receive(:to_circt_design).with(fresh: true) do
       sleep 0.05
       :never_reached
     end
@@ -1467,34 +1483,25 @@ RSpec.describe Sparc64ParityHelper do
     end
   end
 
-  it 'parses deep runtime JSON payloads without tripping Ruby JSON nesting limits' do
-    deep_expr = { 'kind' => 'literal', 'value' => 0, 'width' => 1 }
-    101.times do
-      deep_expr = {
-        'kind' => 'slice',
-        'base' => deep_expr,
-        'range_begin' => 0,
-        'range_end' => 0,
-        'width' => 1
-      }
-    end
+  it 'executes freshly generated MLIR without allowing a saved source or JSON shortcut' do
+    require_native_ir_parity_backends!
+    component = stub_const('Sparc64FreshProbe', Class.new(RHDL::Sim::Component) do
+      def self.verilog_module_name
+        'fresh_probe'
+      end
 
-    runtime_json = JSON.generate(
-      {
-        'modules' => [
-          {
-            'nets' => [],
-            'regs' => [],
-            'memories' => [],
-            'assigns' => [{ 'target' => 'y', 'expr' => deep_expr }]
-          }
-        ]
-      },
-      max_nesting: false
+      input :a
+      output :q
+      behavior { q <= a }
+    end)
+    expect(component).to receive(:to_circt_design).with(fresh: true).once.and_call_original
+    expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+    expect(RHDL::Codegen::CIRCT::RuntimeJSON).not_to receive(:dump_to_io)
+    report = described_class.ir_runtime_report(
+      component_class: component,
+      vector_plan: { steps: [{ inputs: { a: 1 } }, { inputs: { a: 0 } }], sequential: false }
     )
-
-    module_payload = described_class.send(:first_runtime_module, runtime_json)
-
-    expect(module_payload.fetch('assigns').first.fetch('expr')).to be_a(Hash)
+    expect(report[:success]).to be(true), report[:error]
+    expect(report[:results]).to eq([{ q: 1 }, { q: 0 }])
   end
 end

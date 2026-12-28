@@ -42,6 +42,9 @@ RSpec.describe 'Game Boy Prince of Persia gameplay', slow: true, timeout: 8 * 36
     qip = RHDL::Examples::GameBoy::Import::SystemImporter::DEFAULT_QIP_PATH
     raise "Missing Game Boy reference submodule: #{qip}" unless File.file?(qip)
 
+    return build_direct_board if source == :direct
+
+    expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir) if source == :raised
     out_dir = import_runtime_sources!("gameboy_gameplay_#{source}", emit_runtime_json: false).fetch(source)
     return build_raised_board(out_dir) if source == :raised
 
@@ -49,6 +52,29 @@ RSpec.describe 'Game Boy Prince of Persia gameplay', slow: true, timeout: 8 * 36
     expect(@board.runner.send(:selected_verilog_source_path)).to eq(
       File.expand_path('.mixed_import/pure_verilog_entry.v', out_dir)
     )
+  end
+
+  def build_direct_board
+    out, workspace = stable_import_dirs('gameboy_gameplay_direct')
+    importer = RHDL::Examples::GameBoy::Import::SystemImporter.new(
+      output_dir: out, workspace_dir: workspace, keep_workspace: true
+    )
+    # This leg uses the staged VHDL support modules and the exported core.
+    # It never loads a raised class or copies the staged core into the build.
+    RSpec::Mocks.with_temporary_scope do
+      expect(RHDL::Codegen::CIRCT::Raise).not_to receive(:to_dsl)
+      expect(RHDL::Codegen::CIRCT::Raise).not_to receive(:to_components)
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      design = importer.compile
+      report = JSON.parse(File.read(File.join(out, 'import_report.json')))
+      artifacts = report.fetch('artifacts')
+      expect(Dir.glob('**/*.rb', base: out)).to be_empty
+      expect(artifacts.fetch('mlir_sha256')).to eq(Digest::SHA256.hexdigest(design.mlir))
+      expect(File.binread(artifacts.fetch('core_mlir_path'))).to eq(design.mlir.b)
+      warn("Direct mixed HDL MLIR SHA256=#{artifacts.fetch('mlir_sha256')}") if ENV['RHDL_IMPORT_PARITY_PROGRESS'] == '1'
+      @board = build_headless_runner_for_leg(leg: :normalized, out_dir: out)
+      expect(@board.runner.send(:selected_verilog_source_path)).to eq(artifacts.fetch('normalized_verilog_path'))
+    end
   end
 
   def build_raised_board(root)
@@ -107,10 +133,11 @@ RSpec.describe 'Game Boy Prince of Persia gameplay', slow: true, timeout: 8 * 36
     @previous_frame = @board.frame_count
   end
 
-  %i[raised staged handwritten native].each do |source|
+  %i[raised staged direct handwritten native].each do |source|
     it "boots the #{source} design, starts Level 1, crouches, runs, pauses and enters the lower chamber" do
       boot = checked_rom('dmg_boot.bin', '6f07f7c177f1ec528aa6f0965a4b363cf87dd9f70ac61f15acd87164009c9061')
       cart = checked_rom('pop.gb', 'f0e857de436c5d2abaf56be408b9fe9c2845652227e413e00d5995d19c6be39b')
+      warn("Game Boy gameplay source=#{source}") if ENV['RHDL_IMPORT_PARITY_PROGRESS'] == '1'
       build_board(source)
       @board.load_boot_rom(boot)
       @board.load_rom(cart)

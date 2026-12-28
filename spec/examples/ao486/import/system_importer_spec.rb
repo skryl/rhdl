@@ -193,6 +193,8 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
 
     Dir.mktmpdir('ao486_import_out') do |out_dir|
       Dir.mktmpdir('ao486_import_ws') do |workspace|
+        expect(RHDL::Codegen::CIRCT::ImportCleanup).not_to receive(:cleanup_imported_core_mlir)
+        expect(RHDL::Codegen::CIRCT::Compiler).to receive(:normalize).and_call_original
         result = run_importer(out_dir: out_dir, workspace: workspace)
 
         expect(result.success?).to be(true), diagnostic_summary(result)
@@ -283,12 +285,14 @@ RSpec.describe RHDL::Examples::AO486::Import::SystemImporter do
         expect(components.success?).to be(true), diagnostic_summary(components)
         expect(components.components).to include('system')
 
-        system_mlir = components.components.fetch('system').to_ir(top_name: 'system')
+        system_mlir = components.components.fetch('system').to_mlir_hierarchy(top_name: 'system', fresh: true)
         expect(system_mlir).to include('hw.module @system')
 
-        import_result = RHDL::Codegen.import_circt_mlir(system_mlir)
+        import_result = RHDL::Codegen.import_circt_mlir(system_mlir, strict: true, top: 'system')
         expect(import_result.success?).to be(true), diagnostic_summary(import_result)
-        expect(import_result.modules.map(&:name)).to include('system')
+        names = import_result.modules.map(&:name)
+        expect(names).to include('system', 'l2_cache')
+        expect(import_result.modules.flat_map(&:instances).map(&:module_name).map(&:to_s) - names).to be_empty
       end
     end
   end

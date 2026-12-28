@@ -122,7 +122,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           }
         end
 
-        states << { 'name' => 'gb_core/cpu/u0/n1787_q', 'type' => 'register', 'offset' => 256, 'numBits' => 16 }
+        states << { 'name' => 'gb_core/cpu/u0/ireg_savestate_t80_1/din', 'type' => 'wire', 'offset' => 256, 'numBits' => 16 }
         states << { 'name' => 'gb_core/video/scy', 'type' => 'register', 'offset' => 258, 'numBits' => 8 }
 
         File.write(
@@ -219,24 +219,27 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
   end
 
   describe 'imported CPU bus observation' do
-    it 'taps the live GBse data input in the simulation copy and leaves other modules untouched' do
+    it 'taps the live GBse data port in the simulation copy and leaves the source intact' do
       Dir.mktmpdir('rhdl_gameboy_observed') do |dir|
         source = <<~MLIR
-          hw.module private @GBse(in %CLK_n : i1, in %DI : i8, out y : i8) {
+          hw.module private @GBse(in %DI : i8, out y : i8) {
             hw.output %DI : i8
+          }
+          hw.module @Board(in %data : i8, out byte : i8) {
+            %b = hw.instance "cpu" @GBse(DI: %data: i8) -> (y: i8)
+            hw.output %b : i8
           }
         MLIR
         original = File.join(dir, 'original.mlir')
         File.write(original, source)
         runner = described_class.allocate
         allow(runner).to receive(:build_dir).and_return(dir)
-        observed = File.read(runner.send(:tap_cpu_input, original))
+        allow(runner).to receive(:state_top_name).and_return('Board')
+        stub_const('RHDL::Examples::GameBoy::Import::CpuProbes::PORTS', { 'cpu/DI' => 8 })
+        observed = File.read(runner.send(:tap_cpu_ports, original))
         expect(observed).to include('arc.tap %DI {names = ["DI"]} : i8')
         expect(File.read(original)).to eq(source)
-
-        other = source.sub('@GBse', '@Other')
-        File.write(original, other)
-        expect(File.read(runner.send(:tap_cpu_input, original))).to eq(other)
+        expect(observed.scan('arc.tap').size).to eq(1)
       end
     end
   end
@@ -307,6 +310,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           hw.module @gb(in %ce: i1, out active: i1) {
             hw.output %ce : i1
           }
+          hw.module @unrelated() { hw.output }
           hw.module @speedcontrol(in %clk: i1, out ce: i1) {
             hw.output %clk : i1
           }
@@ -341,7 +345,10 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         ).and_call_original
 
         path = runner.send(:build_wrapped_core_mlir!, mlir_path: File.join(dir, 'wrapped.mlir'))
-        expect(File.read(path)).to include('hw.instance "speed_ctrl" @speedcontrol', 'hw.instance "gb_core" @gb')
+        linked = RHDL::Codegen::CIRCT::Design.from_mlir(File.read(path), top: 'gameboy')
+        expect(linked.mlir).to include('hw.instance "speed_ctrl" @speedcontrol', 'hw.instance "gb_core" @gb')
+        expect(linked.hierarchy.keys).to contain_exactly('gb', 'speedcontrol', 'gameboy')
+        expect(linked.runtime_mlir).not_to include('@unrelated')
       end
     end
   end
@@ -718,10 +725,12 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         allow(runner).to receive(:llvm_object_path).and_return(File.join(build_dir, 'gameboy_arc.o'))
         allow(runner).to receive(:linked_bitcode_path).and_return(File.join(build_dir, 'gameboy_arc_jit.bc'))
         allow(runner).to receive(:jit_mode?).and_return(false)
-        expect(runner).to receive(:run_arcilator!).with(hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')))
+        expect(runner).to receive(:run_arcilator!).with(hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir'))) do |**args|
+          File.write(args.fetch(:state_path), '[]')
+        end
         allow(runner).to receive(:parse_state_file!).and_return(module_name: 'gb', state_size: 1, signals: {})
         allow(runner).to receive(:write_arcilator_wrapper)
-        allow(runner).to receive(:build_runtime_library!)
+        allow(runner).to receive(:build_runtime_library!) { |**args| File.write(args.fetch(:lib_path), 'compiled') }
 
         expect(RHDL::Codegen::CIRCT::Tooling).to receive(:prepare_arcilator_input_from_circt_mlir).with(
           hash_including(
@@ -733,7 +742,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           arcilator_input_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')
         )
 
-        runner.send(:build_simulation)
+        2.times { runner.send(:build_simulation) }
       end
     end
   end

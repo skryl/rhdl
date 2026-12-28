@@ -128,6 +128,7 @@ module RHDL
             path: harness_path,
             module_name: state_info.fetch(:module_name),
             state_size: state_info.fetch(:state_size),
+            initial_fn: state_info[:initial_fn],
             offsets: state_info.fetch(:offsets)
           )
           prepare_harness_executable!(
@@ -194,6 +195,7 @@ module RHDL
           {
             module_name: mod.fetch('name'),
             state_size: mod.fetch('numStateBytes').to_i,
+            initial_fn: mod['initialFnSym'],
             offsets: offsets
           }
         end
@@ -367,7 +369,7 @@ module RHDL
           end
         end
 
-        def write_arcilator_trace_harness(path:, module_name:, state_size:, offsets:)
+        def write_arcilator_trace_harness(path:, module_name:, state_size:, offsets:, initial_fn: nil)
           eval_symbol = "#{module_name}_eval"
           source = <<~CPP
             #include <cstdint>
@@ -381,6 +383,7 @@ module RHDL
             #include <vector>
 
             extern "C" void #{eval_symbol}(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(initial_fn)}
 
             static constexpr int STATE_SIZE = #{state_size};
             static constexpr int OFF_CLK = #{offsets[:clk] || -1};
@@ -508,6 +511,7 @@ module RHDL
               int max_cycles = std::atoi(argv[2]);
 
               std::vector<uint8_t> state(STATE_SIZE, 0);
+              rhdl_arc_initialize(state.data());
 
               write_u8(state, OFF_A20_ENABLE, 1);
               write_u8(state, OFF_CACHE_DISABLE, 1);

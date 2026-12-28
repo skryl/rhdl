@@ -13,7 +13,8 @@ module RHDL
         module_function
 
         def load(directory, namespace: Module.new)
-          files = Dir.glob(File.join(directory, '**', '*.rb')).sort
+          root = File.expand_path(directory).freeze
+          files = Dir.glob(File.join(root, '**', '*.rb')).sort
           raise ArgumentError, "No Ruby HDL files found in #{directory}" if files.empty?
 
           sources = {}
@@ -39,6 +40,7 @@ module RHDL
           TSort.tsort(sources.method(:each_key), children).each do |name|
             source, path = sources.fetch(name)
             namespace.module_eval(source, path, 1)
+            namespace.const_get(name, false).instance_variable_set(:@_rhdl_source_root, root)
           end
           namespace
         end

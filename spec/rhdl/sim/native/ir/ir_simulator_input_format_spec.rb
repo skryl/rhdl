@@ -351,7 +351,22 @@ RSpec.describe 'IR simulator input formats' do
     end
   end
 
-  describe 'circt runtime json generation and backend parity' do
+  describe 'CIRCT JSON compatibility and backend parity' do
+    it 'replays a legacy v1 JSON expression deeper than the default Ruby nesting limit' do
+      skip 'IR interpreter unavailable' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
+
+      expr = { kind: 'literal', width: 1, value: 1 }
+      101.times { expr = { kind: 'slice', width: 1, base: expr, range_begin: 0, range_end: 0 } }
+      unit = { name: 'historical', ports: [{ name: 'y', direction: 'out', width: 1 }],
+               assigns: [{ target: 'y', expr: expr }] }
+      payload = JSON.generate({ circt_json_version: 1, modules: [unit] }, max_nesting: false)
+      sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter, input_format: :circt)
+      sim.evaluate
+      expect(sim.peek('y')).to eq(1)
+    ensure
+      sim&.close
+    end
+
     it 'produces CIRCT runtime JSON with expected module payload shape' do
       ir = counter_ir
 
@@ -398,6 +413,18 @@ RSpec.describe 'IR simulator input formats' do
           step(sim, **inputs)
           expect(sim.peek('q')).to eq(expected_q[idx])
         end
+      end
+    end
+
+    it 'keeps an unlocated private register addressable after verified package projection' do
+      circt = RHDL::Codegen::CIRCT
+      package = nested_clocked_if_ir
+      design = circt::Design.from_mlir(circt::MLIR.generate(package))
+      expect(design.flat.regs.map(&:name)).to include('q')
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:en, 1).poke(:rst, 1).step(:clk).expect(:q, 0)
+        sim.poke(:rst, 0).step(:clk).expect(:q, 1).expect(:y, 1)
+        sim.poke(:en, 0).step(:clk).expect(:q, 1)
       end
     end
 
@@ -491,7 +518,7 @@ RSpec.describe 'IR simulator input formats' do
       end
     end
 
-    it 'uses JSON export plus circt autodetection by default for available native backends' do
+    it 'autodetects an explicitly exported v1 JSON payload on every available native backend' do
       ir = counter_ir
 
       [
@@ -886,24 +913,28 @@ RSpec.describe 'IR simulator input formats' do
              .gsub('<4 x 8>', '<4 x 8, mask 2>')
              .sub('enable %we : <4 x 8, mask 2>', 'enable %we mask %mask : <4 x 8, mask 2>, i2')
       RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
-      expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+      expect(unit.operations.map(&:name)).to include('seq.firmem.write_port')
+      expect { unit.typed_modules }.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
       next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
       expect do
         RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
-      end.to raise_error(RuntimeError, /seq\.firmem\.write_port/)
+      end.to raise_error(ArgumentError, /seq\.firmem\.write_port/)
     end
 
     ['2, 1, undefined, port_order', '1, 2, undefined, port_order', '1, 1, new, port_order'].each do |settings|
       it "rejects unrepresentable seq.firmem settings #{settings}" do
         mlir = firmem_mlir(settings, enable: false)
         RHDL::Codegen::CIRCT::Verifier.verify!(mlir)
-        expect { RHDL::Codegen::CIRCT::Design.from_mlir(mlir) }.to raise_error(ArgumentError, /seq\.firmem/)
+        unit = RHDL::Codegen::CIRCT::Design.from_mlir(mlir)
+        expect(unit.operations.map(&:name)).to include('seq.firmem')
+        expect { unit.typed_modules }.to raise_error(ArgumentError, /seq\.firmem/)
         next unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
         expect do
           RHDL::Sim::Native::IR::Simulator.new(mlir, backend: :interpreter)
-        end.to raise_error(RuntimeError, /seq\.firmem/)
+        end.to raise_error(ArgumentError, /seq\.firmem/)
       end
     end
 
@@ -1115,7 +1146,7 @@ RSpec.describe 'IR simulator input formats' do
   describe 'simulator lifecycle' do
     it 'destroys the native context at most once when closed repeatedly' do
       sim = RHDL::Sim::Native::IR::Simulator.allocate
-      ctx = Fiddle::Pointer.malloc(1)
+      ctx = Fiddle::Pointer.malloc(1, Fiddle::RUBY_FREE)
       destroy_calls = []
 
       sim.instance_variable_set(:@ctx, ctx)

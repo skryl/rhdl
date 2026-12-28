@@ -122,8 +122,8 @@ RSpec.describe 'CIRCT register reset timing' do
     sim&.close
   end
 
-  it 'rejects a conditional LLHD initializer unrelated to the asynchronous reset' do
-    source = <<~MLIR
+  def conditional_initializer_mlir
+    <<~MLIR
       hw.module @capture(in %clk: i1, in %rst: i1, in %other: i1, in %data: i8, out q: i8) {
         %time = llhd.constant_time <0ns, 0d, 1e>
         %clear = hw.constant 3 : i8
@@ -140,14 +140,29 @@ RSpec.describe 'CIRCT register reset timing' do
         hw.output %value : i8
       }
     MLIR
+  end
+
+  it 'recognizes a conditional LLHD drive that repeats the asynchronous reset' do
+    source = conditional_initializer_mlir
     register = RHDL::Codegen.import_circt_mlir(source, strict: true).modules.first.regs.fetch(0)
     expect(register.initial_value).to be_nil
     expect(ruby_trace(raise_register(source))).to eq([17, 17, 3, 3])
-    [source.sub('%clear after', '%different after'), source.sub('%clear after', '%data after'),
-     source.sub('halt %rst', 'halt %other'), source.sub('reset async', 'reset sync')].each do |conflict|
+  end
+
+  {
+    'a conflicting constant' => ['%clear after', '%different after'],
+    'variable data' => ['%clear after', '%data after'],
+    'an unrelated enable' => ['halt %rst', 'halt %other'],
+    'a synchronous reset' => ['reset async', 'reset sync']
+  }.each do |cause, (from, to)|
+    it "rejects a conditional LLHD initializer with #{cause}" do
+      conflict = conditional_initializer_mlir.sub(from, to)
       result = RHDL::Codegen.import_circt_mlir(conflict, strict: true)
       expect(result.success?).to be(false)
       expect(result.diagnostics.map(&:message)).to include(/Nonconstant LLHD initial drive enable/)
+      typed = RHDL::Codegen.raise_circt_components(conflict, top: 'capture', strict: true)
+      expect(typed).not_to be_success
+      expect(typed.diagnostics.map(&:message).join).to include('conditional LLHD driver')
     end
   end
 

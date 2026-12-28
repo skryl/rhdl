@@ -110,6 +110,12 @@ module RHDL
           memory_inst__icache_inst__l1_icache_inst__CPU_DONE
           memory_inst__icache_inst__l1_icache_inst__MEM_REQ
           memory_inst__icache_inst__l1_icache_inst__MEM_ADDR
+          memory_inst__icache_inst__l1_icache_inst__state
+          memory_inst__icache_inst__l1_icache_inst__fillcount
+          memory_inst__icache_inst__l1_icache_inst__cache_mux
+          memory_inst__icache_inst__l1_icache_inst__memory_addr_a
+          memory_inst__icache_inst__l1_icache_inst__read_addr
+          memory_inst__icache_inst__l1_icache_inst__LRU_addr
           memory_inst__avalon_mem_inst__readcode_do
           memory_inst__avalon_mem_inst__readcode_address
           memory_inst__avalon_mem_inst__readcode_done
@@ -164,16 +170,12 @@ module RHDL
 
         def self.cache_aliases
           cache = 'memory_inst__icache_inst__l1_icache_inst__'
-          aliases = %w[state fillcount cache_mux memory_addr_a read_addr].to_h do |name|
-            [cache + name, "#{cache}#{name}_q"]
-          end
-          aliases[cache + 'tags_dirty_out'] = "#{cache}_dirtyram_q"
-          aliases[cache + 'LRU_addr'] = "#{cache}LRU_addr_q"
+          aliases = { cache + 'tags_dirty_out' => "#{cache}_dirtyram_q" }
           { LRU_out: 'LRUram_q', tags_read: 'tagram_q', readdata_cache: 'ram_q_b' }.each do |name, suffix|
             4.times { |i| aliases["#{cache}#{name}_#{i}"] = "#{cache}_gcache_#{i}_#{suffix}" }
           end
           4.times { |i| aliases["#{cache}ram#{i}_q_b"] = "#{cache}gcache_#{i}_ram__q_b" }
-          aliases[cache + 'ram0_address_b_reg_clock0'] = "#{cache}gcache_0_ram__address_b_reg_clock0_q"
+          aliases[cache + 'ram0_address_b_reg_clock0'] = "#{cache}gcache_0_ram__address_b_reg_clock0"
           aliases
         end
 

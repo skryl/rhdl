@@ -22,7 +22,7 @@ module RHDL
     module Apple2
       # High-performance IR-level runner using batched Rust execution
     class IrRunner
-      attr_reader :sim, :ir_json
+      attr_reader :sim, :plan
 
       # Text page constants
       TEXT_PAGE1_START = 0x0400
@@ -73,14 +73,13 @@ module RHDL
         log "Initializing Apple2 IR simulation [#{backend_names[backend]}]..."
         start_time = Time.now
 
-        # Generate IR JSON from Apple2 component
-        ir = Apple2.to_flat_circt_nodes
-        @ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
+        design = Apple2.to_circt_design
+        @plan = RHDL::Sim::Native::IR.compiled_plan(design, backend: backend)
         @backend = backend
         @sub_cycles = sub_cycles.clamp(1, 14)
 
         @sim = RHDL::Sim::Native::IR::Simulator.new(
-          @ir_json,
+          @plan,
           backend: backend,
           sub_cycles: @sub_cycles
         )

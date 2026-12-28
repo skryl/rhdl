@@ -181,11 +181,12 @@ RSpec.describe 'Verified CIRCT designs' do
     end
 
     it 'keeps the exact child hierarchy when the selected module is itself instantiated' do
-      expect(circt::Verifier).to receive(:verify!).with(hierarchy).and_call_original
-      selected = hierarchy.partition('  hw.module @Parent').first + "}\n"
-      expect(circt::Verifier).to receive(:verify!).with(selected).and_call_original
+      expect(circt::Verifier).to receive(:compile).with(hierarchy).and_call_original
       design = circt::Design.from_mlir(hierarchy, top: 'Selected')
-      simulate(design, 99) { |text| expect(text).to eq(selected) }
+      simulate(design, 99) do |text|
+        expect(text).to include('@Leaf', '@Selected', 'test.source')
+        expect(text).not_to include('@Parent')
+      end
       expect(design.mlir).to eq(hierarchy)
     end
 
@@ -212,7 +213,7 @@ RSpec.describe 'Verified CIRCT designs' do
       MLIR
       fingerprint = circt::Verifier.verify!(source)
       design = circt::Design.from_mlir(source)
-      simulate(design, 99) { |text| expect(text).not_to include('loc(#device)') }
+      simulate(design, 99) { |text| expect(text).to include('core.sv', 'loc(#device)') }
       expect(design.mlir).to eq(source)
       expect(design.fingerprint).to eq(fingerprint)
     end
@@ -266,6 +267,7 @@ RSpec.describe 'Verified CIRCT designs' do
     wrapper.port :data => [:u, :d]
     wrapper.port [:u, :y] => :result
 
+    expect(circt::Import).not_to receive(:from_mlir)
     design = circt::Design.from_mlir(source, top: 'saved_core') do |imported|
       expect(imported).to be_a(circt::Design).and be_frozen
       expect(imported.modules).to eq([imported.top])
@@ -273,9 +275,10 @@ RSpec.describe 'Verified CIRCT designs' do
       wrapper.build_circt_module(children: { u: imported.top })
     end
     expect(design.source_map).to eq('saved_core' => :source, 'wrapped_core' => :generated)
-    # Keep the file-level alias and attributes in scope for both modules.
-    expect(design.mlir).to start_with(source.delete_suffix("}\n"))
-    expect(design.mlir).to include(design.top_mlir)
+    # CIRCT can rename file aliases and SSA values when printing a linked
+    # module. Verify the source range and the symbol table that survive.
+    expect(design.mlir).to include('test.source = "core"', '"core.sv":47:2', '@wrapped_core')
+    expect(design.hierarchy.keys).to eq(%w[saved_core wrapped_core])
     expect(design.top_mlir).to include('hw.instance "u" @saved_core')
     sim = simulator.new(design)
     sim.poke('data', 0x55)
@@ -317,10 +320,15 @@ RSpec.describe 'Verified CIRCT designs' do
 
   it 'applies width overrides to sequential proxies, registers and reset values' do
     top = RHDL::HDL::Register.to_circt_design(parameters: { width: 12 }).top
-    expect(top.regs.find { |reg| reg.name == :q }.width).to eq(12)
-    reset_if = top.processes.first.statements.first
-    expect(reset_if.then_statements.first.expr.width).to eq(12)
-    expect(reset_if.else_statements.first.expr.width).to eq(12)
+    # The HW output and its backing seq.firreg are distinct SSA values.
+    driver = top.assigns.find { |a| a.target.to_s == 'q' }.expr
+    state = top.regs.find { |reg| reg.name == driver.name }
+    expect([driver.width, state.width]).to eq([12, 12])
+    statement = top.processes.first.statements.first
+    expect(statement.target).to eq(state.name)
+    expect(statement.expr).to be_a(circt::IR::Mux)
+    expect(statement.expr.when_true.width).to eq(12)
+    expect(statement.expr.when_false.width).to eq(12)
   end
 
   it 'rejects unresolved SSA operands in strict import while allowing forward references' do
@@ -350,6 +358,54 @@ RSpec.describe 'Verified CIRCT designs' do
     updated = parent.to_circt_design
     expect(old.fingerprint).not_to eq(updated.fingerprint)
     expect(updated.modules.first.assigns.first.expr.value).to eq(1)
+  end
+
+  it 'reuses a complete verified scope with locations from text and bytecode' do
+    source = <<~MLIR
+      #pin = loc("chip.sv":12:4)
+      module attributes {test.part = "cell"} {
+        hw.module @leaf(in %a: i8, out y: i8) {
+          %one = hw.constant 1 : i8
+          %next = comb.add %a, %one : i8 loc(#pin)
+          hw.output %next : i8
+        }
+        hw.module @chip(in %a: i8, out y: i8) {
+          %out = hw.instance "u" @leaf(a: %a: i8) -> (y: i8)
+          hw.output %out : i8
+        }
+        hw.module @sibling() { hw.output }
+      }
+    MLIR
+    bytecode = circt::Design.from_mlir(source, top: 'chip').bytecode
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'chip.mlir')
+      [source, bytecode].each do |unit|
+        File.binwrite(file, unit)
+        result = RHDL::Codegen.raise_circt_components(unit, top: 'chip', strict: true)
+        expect(result).to be_success
+        component = result.components.fetch('chip')
+        cached = component.to_circt_design(core_mlir_path: file)
+        expect(cached.source_map).to eq('leaf' => :source, 'chip' => :source)
+        expect(cached.definitions.keys).to contain_exactly('leaf', 'chip')
+        expect(cached.mlir).to include('test.part = "cell"', '"chip.sv":12:4')
+        expect(cached.debug_map.resolve(:y).map(&:file)).to include('chip.sv')
+        expect(cached.component_names.keys).to contain_exactly('leaf', 'chip')
+
+        # Even when the parent was untouched, the imported body must not
+        # hide a change made to a child after raising.
+        result.components.fetch('leaf').behavior { y <= a ^ 2 }
+        changed = component.to_circt_design(core_mlir_path: file)
+        expect(changed.source_map.fetch('leaf')).to eq(:generated)
+        expect(changed.mlir).to include('comb.xor')
+        expect(changed.mlir).not_to include('comb.add')
+
+        other = RHDL::Codegen.raise_circt_components(unit, top: 'chip', strict: true).components.fetch('chip')
+        other.input :extra
+        changed_top = other.to_circt_design(core_mlir_path: file)
+        expect(changed_top.interface.map(&:name)).to include('extra')
+        expect(changed_top.source_map.fetch('chip')).to eq(:generated)
+      end
+    end
   end
 
   it 'keeps imported, source-backed and independently regenerated traces equivalent' do

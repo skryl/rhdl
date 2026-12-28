@@ -121,7 +121,7 @@ module RHDL
           actual_size = Integer(mod.fetch('numStateBytes'))
           puts "  State buffer: #{offsets.size} signals, #{actual_size} bytes used"
 
-          { offsets: offsets, actual_size: actual_size }
+          { offsets: offsets, actual_size: actual_size, initial_fn: mod['initialFnSym'] }
         end
 
         # Generate the C wrapper source that implements the WasmIrSimulator API.
@@ -131,7 +131,7 @@ module RHDL
           actual_size = state[:actual_size]
           buf_size = [STATE_SIZE, actual_size + 256].max
 
-          source = build_wrapper_source(offsets, buf_size)
+          source = build_wrapper_source(offsets, buf_size, initial_fn: state[:initial_fn])
           File.write(WRAPPER_SOURCE, source)
         end
 
@@ -187,7 +187,7 @@ module RHDL
         # ---- C Wrapper Source Generator ----
 
         # Build the complete C wrapper source implementing the WasmIrSimulator API.
-        def build_wrapper_source(offsets, state_size)
+        def build_wrapper_source(offsets, state_size, initial_fn: nil)
           signal_table = build_signal_table(offsets)
           <<~C
             /* Auto-generated arcilator WASM wrapper for Apple II web simulator.
@@ -271,6 +271,7 @@ module RHDL
             /* ---- Arcilator eval function (linked from arcilator LLVM IR) ---- */
 
             extern void apple2_apple2_eval(void *state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(initial_fn)}
 
             /* ---- Signal offset definitions ---- */
 
@@ -452,6 +453,7 @@ module RHDL
 
                 SimContext *ctx = &g_ctx;
                 arc_memset(ctx->state, 0, STATE_SIZE);
+                rhdl_arc_initialize(ctx->state);
                 arc_memset(ctx->ram, 0, RAM_SIZE);
                 arc_memset(ctx->rom, 0, ROM_SIZE);
                 ctx->prev_speaker = 0;

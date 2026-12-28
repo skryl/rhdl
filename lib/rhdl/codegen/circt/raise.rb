@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'fileutils'
 require 'set'
 
@@ -67,8 +68,19 @@ module RHDL
         # Raise CIRCT nodes/MLIR into in-memory Ruby DSL source strings.
         # Returns {module_name => ruby_source}.
         def to_sources(nodes_or_mlir, top: nil, strict: false)
-          modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, strict: strict)
+          modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, top: top, strict: strict)
           sources = {}
+
+          # Class and identifier conversion is lossy. Detect ambiguity before
+          # writing files or loading classes into a caller's namespace.
+          conflicts = name_conflicts(modules, 'module', diagnostics) { |name| camelize(name) }
+          modules.each do |mod|
+            conflicts |= name_conflicts(mod.instances, "#{mod.name} instance", diagnostics) { |name| sanitize_name(name) }
+            conflicts |= name_conflicts(mod.ports, "#{mod.name} port", diagnostics) { |name| sanitize_name(name) }
+          end
+          if conflicts
+            return SourceResult.new(sources: {}, diagnostics: diagnostics, modules: modules)
+          end
 
           modules.each do |mod|
             class_name = camelize(mod.name)
@@ -78,6 +90,17 @@ module RHDL
           append_missing_top_error(modules, diagnostics, top)
           SourceResult.new(sources: sources, diagnostics: diagnostics, modules: modules)
         end
+
+        def name_conflicts(definitions, scope, diagnostics)
+          collisions = definitions.group_by { |item| yield(item.name) }.select { |_name, group| group.length > 1 }
+          collisions.each do |target, group|
+            names = group.map(&:name).join(', ')
+            diagnostics << Diagnostic.new(severity: :error, op: 'raise.name',
+                                          message: "#{scope} names #{names} map to the same Ruby name #{target}")
+          end
+          !collisions.empty?
+        end
+        private_class_method :name_conflicts
 
         def to_dsl(nodes_or_mlir, out_dir:, top: nil, strict: false, format: false)
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)
@@ -108,7 +131,6 @@ module RHDL
         # Raise CIRCT nodes/MLIR into loaded Ruby DSL component classes.
         # Returns {module_name => component_class}.
         def to_components(nodes_or_mlir, namespace: Module.new, top: nil, strict: false)
-          source_module_texts = nodes_or_mlir.is_a?(String) ? module_texts_by_name(nodes_or_mlir) : {}
           source_result = to_sources(nodes_or_mlir, top: top, strict: strict)
           diagnostics = source_result.diagnostics.dup
           # Diagnostics can describe a partial source projection. Never load
@@ -117,6 +139,17 @@ module RHDL
             return ComponentResult.new(components: {}, namespace: namespace, diagnostics: diagnostics)
           end
 
+          # Keep one identity for the entire translation unit. Snippets of
+          # assembly can depend on file-scoped aliases and attributes.
+          source = nodes_or_mlir.is_a?(Design) ? nodes_or_mlir.mlir : nodes_or_mlir
+          if source_result.success? && source.is_a?(String) && !ImportResult.historical?(source)
+            source_digest = Digest::SHA256.hexdigest(source).freeze
+          end
+
+          # Only publish completed components to the caller. A failed strict
+          # conversion must not delete or replace existing constants.
+          destination = namespace
+          namespace = Module.new if strict
           components = {}
           module_by_name = source_result.modules.each_with_object({}) { |mod, memo| memo[mod.name.to_s] = mod }
 
@@ -151,18 +184,7 @@ module RHDL
                 end
 
                 component = namespace.const_get(class_name, false)
-                # Cache the original MLIR text only when it does not contain
-                # LLHD signal/drive patterns.  When LLHD ops are present the
-                # MLIR generator must re-emit the module to normalize relay
-                # assigns into inlined hw.output expressions; caching the raw
-                # text would bypass that normalization.
-                mod_text = source_module_texts[module_name]
-                cache_text = mod_text && !mod_text.match?(/\bllhd\./)
-                attach_imported_circt_module!(
-                  component,
-                  module_by_name[module_name],
-                  module_text: cache_text ? mod_text : nil
-                )
+                attach_imported_circt_module!(component, module_by_name[module_name], source_digest: source_digest)
                 components[module_name] = component
                 loaded_this_pass = true
               rescue NameError => e
@@ -211,14 +233,25 @@ module RHDL
             component.instance_variable_set(:@_circt_import_signature, component.circt_declaration_signature)
           end
 
-          ComponentResult.new(components: components, namespace: namespace, diagnostics: diagnostics)
+          if strict
+            if diagnostics.any? { |d| d.severity.to_s == 'error' }
+              components.clear
+            else
+              components.each do |name, klass|
+                constant = camelize(name)
+                destination.send(:remove_const, constant) if destination.const_defined?(constant, false)
+                destination.const_set(constant, klass)
+              end
+            end
+          end
+          ComponentResult.new(components: components, namespace: destination, diagnostics: diagnostics)
         end
 
-        def attach_imported_circt_module!(component_class, mod, module_text: nil)
+        def attach_imported_circt_module!(component_class, mod, source_digest: nil)
           return unless component_class && mod
 
           component_class.instance_variable_set(:@_imported_circt_module, mod)
-          component_class.instance_variable_set(:@_imported_circt_module_text, module_text&.strip)
+          component_class.instance_variable_set(:@_imported_circt_digest, source_digest)
           component_class.instance_variable_set(:@_raised_from_imported_circt, true)
         end
 
@@ -238,12 +271,35 @@ module RHDL
           end
         end
 
-        def resolve_modules_and_diagnostics(input, strict: false)
-          input = Import.from_mlir(input, strict: strict) if input.is_a?(String)
+        # Historical arrow signatures predate the pinned HW dialect. Only a
+        # source-generation request for that syntax can use the compatibility
+        # reader. A verified module or bytecode is always projected by the host.
+        def import_for_raising(input, top:, strict:)
+          ImportResult.from_design(Design.from_mlir(input, top: top))
+        rescue Design::TopSelectionError => library
+          library.report
+        rescue ArgumentError => error
+          if error.is_a?(InvalidModule) && ImportResult.historical?(input)
+            return Import.from_mlir(input, top: top, strict: strict)
+          end
+
+          diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.verify')
+          ImportResult.new(modules: [], diagnostics: [diagnostic])
+        end
+
+        def resolve_modules_and_diagnostics(input, top: nil, strict: false)
+          input = import_for_raising(input, top: top, strict: strict) if input.is_a?(String)
           case input
           when ImportResult
             [input.modules, input.diagnostics.dup]
-          when Design, IR::Package
+          when Design
+            begin
+              [input.typed_modules, []]
+            rescue TypedView::Unsupported => e
+              [[], [Diagnostic.new(severity: :error, message: e.message, line: nil,
+                                   column: nil, op: e.operation || 'raise.typed_view')]]
+            end
+          when IR::Package
             [input.modules, []]
           when IR::ModuleOp
             [[input], []]
@@ -258,9 +314,12 @@ module RHDL
           return unless top
           return if modules.any? { |m| m.name.to_s == top.to_s }
 
+          message = "Top module '#{top}' not found in CIRCT package"
+          return if diagnostics.any? { |diagnostic| diagnostic.message == message }
+
           diagnostics << Diagnostic.new(
             severity: :error,
-            message: "Top module '#{top}' not found in CIRCT package",
+            message: message,
             line: nil,
             column: nil,
             op: 'raise'
@@ -1671,7 +1730,11 @@ module RHDL
             operand = expr_to_ruby_cached(expr.operand, diagnostics, strict: strict, cache: cache)
             return nil if operand.nil?
 
-            "(#{expr.op}#{operand})"
+            case expr.op.to_s
+            when 'reduce_and', 'reduce_or', 'reduce_xor' then "#{expr.op}(#{operand})"
+            when '^' then "reduce_xor(#{operand})"
+            else "(#{expr.op}#{operand})"
+            end
           when IR::Mux
             expr_to_ruby_mux(expr, diagnostics, strict: strict, cache: cache)
           when IR::Slice
@@ -1908,16 +1971,6 @@ module RHDL
 
         def numbered_parameter_identifier?(value)
           value.to_s.match?(/\A_[1-9]\d*\z/)
-        end
-
-        def module_texts_by_name(mlir_text)
-          package = RHDL::Codegen::CIRCT::ImportCleanup.split_top_level_package(mlir_text)
-          return {} unless package
-
-          package.fetch(:entries).each_with_object({}) do |entry, acc|
-            name = RHDL::Codegen::CIRCT::ImportCleanup.module_name_for_entry(entry)
-            acc[name] = entry.strip if name
-          end
         end
       end
     end

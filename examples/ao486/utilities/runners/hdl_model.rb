@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'rbconfig'
 require 'rhdl/codegen/circt/tooling'
+require 'rhdl/codegen/build_manifest'
 require_relative 'verilator_probes'
 
 module RHDL
@@ -14,7 +15,8 @@ module RHDL
       # generated code only differs in how a pin reaches the underlying model.
       module HdlModel
         # The host holds reset stable across both phases of the clock.
-        ARC_FLAGS = %w[--async-resets-as-sync --observe-ports --observe-wires --observe-registers].freeze
+        # The ABI reads only the ports and integer registers in the state layout.
+        ARC_FLAGS = %w[--async-resets-as-sync --observe-ports --observe-registers].freeze
         BUILD_ROOT = File.expand_path('../../../../tmp/ao486_arcilator', __dir__)
         HEADER = File.join(__dir__, 'hdl_abi.hpp')
 
@@ -50,33 +52,48 @@ module RHDL
 
         module_function
 
+        # Keep locations in the import for raising and diagnostics. Hash and
+        # compile a private copy without the temporary workspace paths.
+        def arcilator_input(source)
+          mlir = "#{source}.arc.mlir"
+          run!(RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt'), '--mlir-disable-threading',
+               '--mlir-print-debuginfo=false', source, '-o', mlir)
+          mlir
+        end
+
         def build_arcilator(import_result)
-          mlir = import_result.normalized_core_mlir_path
+          mlir = arcilator_input(import_result.normalized_core_mlir_path)
           tooling = RHDL::Codegen::CIRCT::Tooling
-          inputs = [mlir, __FILE__, HEADER, File.join(__dir__, '../../../../lib/rhdl/codegen/circt/tooling.rb')]
+          inputs = [mlir, __FILE__, HEADER, *tooling::ARC_SOURCES]
           digest = Digest::SHA256.hexdigest(inputs.map { |path| Digest::SHA256.file(path).hexdigest }.join)
           dir = File.join(BUILD_ROOT, digest)
           FileUtils.mkdir_p(dir)
           library = File.join(dir, "ao486.#{RbConfig::CONFIG.fetch('DLEXT')}")
-          File.open(File.join(dir, 'build.lock'), 'w') do |lock|
-            lock.flock(File::LOCK_EX)
-            unless File.file?(library)
-              prepared = tooling.prepare_arcilator_input_from_circt_mlir(
-                mlir_path: mlir, work_dir: dir, base_name: 'cpu', top: 'ao486'
-              )
-              state_path = File.join(dir, 'cpu.state.json')
-              llvm = File.join(dir, 'cpu.ll')
-              run!(*tooling.arcilator_command!(
-                mlir_path: tooling.arcilator_input_path!(prepared), state_file: state_path,
-                out_path: llvm, extra_args: ARC_FLAGS
-              ))
-              wrapper = File.join(dir, 'model.cpp')
-              File.write(wrapper, arcilator_source(JSON.parse(File.read(state_path))))
-              obj = File.join(dir, 'cpu.o')
-              run!('clang', '-O2', '-fPIC', '-c', llvm, '-o', obj)
-              run!('clang++', '-std=c++17', '-O2', '-shared', '-fPIC', wrapper, obj, '-o', "#{library}.tmp")
-              File.rename("#{library}.tmp", library)
-            end
+          state_path = File.join(dir, 'cpu.state.json')
+          RHDL::Codegen::BuildManifest.build(
+            inputs: inputs, input_names: { mlir => 'ao486.mlir' }, outputs: [library, state_path],
+            tools: %w[circt-opt arcilator clang llc clang++],
+            options: { top: 'ao486', flags: ARC_FLAGS }
+          ) do
+            prepared = tooling.prepare_arcilator_input_from_circt_mlir(
+              mlir_path: mlir, work_dir: dir, base_name: 'cpu', top: 'ao486'
+            )
+            llvm = File.join(dir, 'cpu.ll')
+            run!(*tooling.arcilator_command!(
+              mlir_path: tooling.arcilator_input_path!(prepared), state_file: state_path,
+              out_path: llvm, extra_args: ARC_FLAGS
+            ))
+            wrapper = File.join(dir, 'model.cpp')
+            File.write(wrapper, arcilator_source(JSON.parse(File.read(state_path))))
+            obj = File.join(dir, 'cpu.o')
+            # Keep Clang's IR optimizations for long guest runs. The llc
+            # shipped with CIRCT selects instructions much faster on this CPU.
+            optimized = File.join(dir, 'cpu.opt.ll')
+            run!('clang', '-fPIC', '-O2', '-S', '-emit-llvm', llvm, '-o', optimized)
+            run!('llc', '-O2', '-filetype=obj', '-relocation-model=pic', optimized, '-o', obj)
+            File.unlink(optimized)
+            run!('clang++', '-std=c++17', '-O2', '-shared', '-fPIC', wrapper, obj, '-o', "#{library}.tmp")
+            File.rename("#{library}.tmp", library)
           end
           { import_result: import_result, build_dir: dir, library_path: library }
         end
@@ -122,10 +139,18 @@ module RHDL
 
             writes[name] = "value &= #{mask}; std::memcpy(state + #{offset}, &value, #{length});"
           end
-          source(reads, writes, declarations: 'extern "C" void ao486_eval(uint8_t*);', model: <<~CPP)
+          declarations = <<~CPP
+            extern "C" void ao486_eval(uint8_t*);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(mod['initialFnSym'])}
+          CPP
+          source(reads, writes, declarations: declarations, model: <<~CPP)
             alignas(64) uint8_t state[#{size}];
             void eval() { ao486_eval(state); }
-            void reset() { std::memset(state, 0, sizeof(state)); eval(); }
+            void reset() {
+              std::memset(state, 0, sizeof(state));
+              rhdl_arc_initialize(state);
+              eval();
+            }
           CPP
         end
 

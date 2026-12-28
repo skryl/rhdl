@@ -128,12 +128,12 @@ module RHDL
           state_size = [mod['numStateBytes'].to_i, actual_size].max
           puts "  State buffer: #{offsets.size} signals, #{state_size} bytes used"
 
-          { offsets: offsets, state_size: state_size }
+          { offsets: offsets, state_size: state_size, initial_fn: mod['initialFnSym'] }
         end
 
         def generate_c_wrapper(state)
           puts '  Generating WASM C wrapper...'
-          source = build_wrapper_source(offsets: state[:offsets], state_size: state[:state_size])
+          source = build_wrapper_source(offsets: state[:offsets], state_size: state[:state_size], initial_fn: state[:initial_fn])
           File.write(WRAPPER_SOURCE, source)
         end
 
@@ -198,7 +198,7 @@ module RHDL
           %w[hdl_memory.h hdl_cycles.h].map { |name| File.read(File.join(dir, name)) }
         end
 
-        def build_wrapper_source(offsets:, state_size:)
+        def build_wrapper_source(offsets:, state_size:, initial_fn: nil)
           common_types, run_cycles_impl = load_runner_cycle_sources
           offset_defines = required_offset_defines(offsets)
 
@@ -359,6 +359,7 @@ module RHDL
             }
 
             extern "C" void riscv_cpu_eval(void *state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(initial_fn)}
 
             #{offset_defines}
 
@@ -579,6 +580,7 @@ module RHDL
                 write_out_u32(err_out, 0);
                 SimContext *ctx = (SimContext *)calloc(1, sizeof(SimContext));
                 if (!ctx) return NULL;
+                rhdl_arc_initialize(ctx->state);
 
                 mem_init(&ctx->mem, DEFAULT_MEM_SIZE);
                 set_bit(ctx->state, OFF_CLK, 0);

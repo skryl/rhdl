@@ -96,57 +96,6 @@ module RHDL
           to_circt_design(top_name: top_name, parameters: parameters, core_mlir_path: core_mlir_path, fresh: fresh).mlir
         end
 
-        # Returns true if this module's raw MLIR text has the broken
-        # clock-as-data-selector pattern where circt-verilog lowered clocked
-        # logic to `seq.compreg`/`seq.firreg` with `comb.mux %clk` or
-        # `comb.mux %CLK` feeding the next-state path. These modules need to be
-        # regenerated from their operations before compilation.
-        def module_text_needs_regeneration?(text)
-          text.match?(/\bseq\.(?:compreg|firreg)\b/) && text.match?(/comb\.mux\s+%clk\b/i)
-        end
-
-        # Extract individual hw.module blocks from a raw MLIR file.
-        def extract_module_texts_from_mlir(path)
-          return {} unless path && File.file?(path)
-
-          texts = {}
-          current_name = nil
-          current_lines = []
-          depth = 0
-
-          File.foreach(path) do |line|
-            if current_name.nil?
-              if (m = line.match(/\A\s*hw\.module(?:\s+\w+)*\s+@(\w+)\s*\(/))
-                current_name = m[1]
-                current_lines = [line]
-                depth = line.count('{') - line.count('}')
-              end
-            else
-              current_lines << line
-              depth += line.count('{') - line.count('}')
-              if depth <= 0
-                texts[current_name] = sanitize_hw_constant_literals_for_mlir(current_lines.join)
-                current_name = nil
-                current_lines = []
-              end
-            end
-          end
-
-          texts
-        end
-
-        def sanitize_hw_constant_literals_for_mlir(text)
-          text.gsub(/hw\.constant\s+(-?\d+)(\s*:\s*i(\d+))/) do
-            literal = Regexp.last_match(1).to_i
-            width = Regexp.last_match(3).to_i
-            modulus = 1 << width
-            wrapped = literal % modulus
-            sign_bit = 1 << (width - 1)
-            canonical = wrapped < sign_bit ? wrapped : wrapped - modulus
-            "hw.constant #{canonical}#{Regexp.last_match(2)}"
-          end
-        end
-
         # Returns the Verilog module name for this component
         # Derived from the class's full module path, filtering out RHDL/HDL/Examples namespaces
         # Examples:
@@ -372,7 +321,8 @@ module RHDL
           normal_statements = seq_ir.assignments.map do |assign|
             RHDL::Codegen::CIRCT::IR::SeqAssign.new(
               target: assign.target,
-              expr: assign.expr
+              expr: assign.expr,
+              origin: assign.origin
             )
           end
 
@@ -507,8 +457,6 @@ module RHDL
 
           base = instance_variable_get(:@_imported_circt_module)
           return nil unless base
-          base_text = instance_variable_get(:@_imported_circt_module_text)
-          return nil if base_text && module_text_needs_regeneration?(base_text)
 
           imported_module_with_name(base, top_name)
         end
@@ -520,43 +468,11 @@ module RHDL
           base.with(name: desired_name)
         end
 
-        def mlir_hierarchy_entry(source_module_texts:, top_name: nil, parameters: {}, children: {}, memory_data: {})
-          source_text = source_backed_mlir_text_for_hierarchy_export(
-            source_module_texts: source_module_texts,
-            top_name: top_name,
-            parameters: parameters
-          )
-          mod = cached_imported_circt_module(top_name: top_name, parameters: parameters)
-          mod ||= build_circt_module(top_name: top_name, parameters: parameters, children: children, memory_data: memory_data)
-          [mod, source_text]
-        end
+        def imported_circt_source_digest(top_name:, parameters:)
+          return unless @_imported_circt_digest
 
-        def source_backed_mlir_text_for_hierarchy_export(source_module_texts:, top_name: nil, parameters: {})
-          return nil if source_module_texts.nil? || source_module_texts.empty?
-          return nil unless parameters.nil? || parameters.empty?
-
-          imported_module = cached_imported_circt_module(top_name: nil, parameters: parameters)
-          return nil unless imported_module
-
-          source_name = imported_module.name.to_s
-          source_text = source_module_texts[source_name]
-          return nil unless source_text && @_imported_circt_module_text
-          original = sanitize_hw_constant_literals_for_mlir(@_imported_circt_module_text)
-          return nil unless source_text.strip == original.strip
-
-          normalized_text = source_text.gsub(/\bhw\.module\s+private\s+@/, 'hw.module @').strip
-          return nil if module_text_needs_regeneration?(normalized_text)
-
-          desired_name = top_name ? top_name.to_s : source_name
-          return normalized_text if desired_name == source_name
-
-          header = /
-            ^
-            (?<prefix>\s*(?:hw|sv)\.module(?:\s+\w+)*\s+)
-            @#{Regexp.escape(source_name)}
-            (?=[(<\s])
-          /x
-          normalized_text.sub(header, "\\k<prefix>@#{desired_name}")
+          original = cached_imported_circt_module(top_name: nil, parameters: parameters)
+          @_imported_circt_digest if original && original.name.to_s == top_name
         end
 
         # Generate CIRCT IR from Memory DSL definitions

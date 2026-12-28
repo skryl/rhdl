@@ -12,6 +12,7 @@ module RHDL
       def initialize(component_class, parameters: {})
         @component_class = component_class
         @assignments = []
+        @origins = {}
         @locals = []
         @port_widths = {}
         @vec_defs = {}
@@ -61,11 +62,14 @@ module RHDL
 
       def evaluate(&block)
         @assignments.clear
+        @origins.clear
         @locals.clear
         instance_eval(&block)
       end
 
       def record_assignment(target_name, target_width, expr)
+        site = caller_locations(2, 1)&.first if respond_to?(:caller_locations, true)
+        @origins[target_name] = [site.absolute_path || site.path, site.lineno] if site
         @assignments << { target: target_name, width: target_width, expr: expr }
       end
 
@@ -74,6 +78,8 @@ module RHDL
         wrapped = wrap_expr(expr)
         w = width || wrapped.width
         local_var = Local.new(name, wrapped, w)
+        site = caller_locations(1, 1)&.first if respond_to?(:caller_locations, true)
+        @origins[name] = [site.absolute_path || site.path, site.lineno] if site
         @locals << local_var
 
         # Define accessor method for this local
@@ -90,7 +96,7 @@ module RHDL
         wire_assigns = @locals.map do |local_var|
           ir_expr = local_var.expr.to_ir(ir_cache)
           ir_expr = resize_ir(ir_expr, local_var.width) if ir_expr.width != local_var.width
-          RHDL::Codegen::CIRCT::IR::Assign.new(target: local_var.name, expr: ir_expr)
+          RHDL::Codegen::CIRCT::IR::Assign.new(target: local_var.name, expr: ir_expr, origin: @origins[local_var.name])
         end
 
         # A combinational block can assign a default and then override it.
@@ -108,7 +114,7 @@ module RHDL
           if remaining[target].positive?
             intermediate[target] = expr
           else
-            outputs[target] = RHDL::Codegen::CIRCT::IR::Assign.new(target: target, expr: expr)
+            outputs[target] = RHDL::Codegen::CIRCT::IR::Assign.new(target: target, expr: expr, origin: @origins[target])
             next unless intermediate.delete(target)
           end
 

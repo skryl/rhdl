@@ -7,12 +7,12 @@ RSpec.describe 'SPARC64 IFU ifqctl primitive wiring', timeout: 480 do
 
   let(:component) { imported_component('sparc_ifu_ifqctl') }
   let(:instances) { component._instance_defs.to_h { |inst| [inst[:name], inst] } }
-  let(:drivers) { component.to_circt_nodes.assigns.to_h { |assign| [assign.target.to_sym, assign.expr] } }
+  let(:bindings) { typed_instance_ports(component.to_circt_nodes) }
 
   it 'inverts the fetched thread ID and drives queue advance through a NAND gate' do
     %i[UZsize_ftid_bf0 UZsize_ftid_bf1].each_with_index do |name, bit|
       gate = instances.fetch(name)
-      input = drivers.fetch(gate[:connections].fetch(:a))
+      input = bindings.fetch(name).fetch(:a)
       expect(input.range).to eq(bit..bit)
       expect(input.base).to be_a(RHDL::Codegen::CIRCT::IR::Mux)
       expect(gate[:connections].fetch(:z)).to be_a(Symbol)
@@ -27,7 +27,7 @@ RSpec.describe 'SPARC64 IFU ifqctl primitive wiring', timeout: 480 do
     gate = instances.fetch(:UZsize_acc_n2)
     expect(instances.fetch(:qadv_ff)[:connections].fetch(:din)).to eq(gate[:connections].fetch(:z))
     %i[a b].each do |pin|
-      expect(drivers.fetch(gate[:connections].fetch(pin))).to be_a(RHDL::Codegen::CIRCT::IR::BinaryOp)
+      expect(bindings.fetch(:UZsize_acc_n2).fetch(pin)).to be_a(RHDL::Codegen::CIRCT::IR::BinaryOp)
     end
     nand = gate.fetch(:component_class).new
     [0, 1].repeated_permutation(2) do |a, b|

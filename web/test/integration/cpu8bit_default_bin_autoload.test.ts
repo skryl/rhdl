@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
 
-import { startBrowserTest } from './browser_test_harness';
+import { startBrowserTest, waitForDefaultBin } from './browser_test_harness';
 
 async function loadCpuRunner(page: Page) {
   await page.waitForFunction(() => {
@@ -74,16 +74,7 @@ test('8bit cpu runner auto-loads default bin and logs it', { timeout: 180000 }, 
   assert.equal(perfDefaults.runBatch, '2000');
   assert.equal(perfDefaults.uiUpdateCycles, '2000');
 
-  await page.waitForFunction(() => {
-    const logText = document.querySelector('#eventLog')?.textContent || '';
-    return (
-      (logText.includes('Loaded default bin (main)') && logText.includes('conway_glider_80x24.bin'))
-      || logText.includes('Default bin load skipped (404): ./assets/fixtures/cpu/software/conway_glider_80x24.bin')
-    );
-  }, null, { timeout: 30000 });
-
-  const eventLog = await page.$eval('#eventLog', (el) => el.textContent || '');
-  const defaultBinLoaded = /Loaded default bin \(main\).*conway_glider_80x24\.bin/.test(eventLog);
+  const defaultBinLoaded = await waitForDefaultBin(page, './assets/fixtures/cpu/software/conway_glider_80x24.bin', 0);
 
   await page.fill('#stepTicks', '12000');
   if (defaultBinLoaded) {

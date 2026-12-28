@@ -60,6 +60,12 @@ RSpec.describe RHDL::Codegen::CIRCT::Flatten do
       parameters: {}
     )
 
+    # Compatibility entry points must reject conflicting definitions
+    # instead of silently selecting the last definition by name.
+    expect do
+      described_class.to_flat_module([top, child, child], top: 'top')
+    end.to raise_error(RHDL::Codegen::CIRCT::InvalidModule, /redefinition|already defined|duplicate/i)
+
     flat = described_class.to_flat_module([top, child], top: 'top')
 
     expect(flat.name).to eq('top')
@@ -84,5 +90,15 @@ RSpec.describe RHDL::Codegen::CIRCT::Flatten do
     expect(output_bridge).not_to be_nil
     expect(output_bridge.expr).to be_a(ir::Signal)
     expect(output_bridge.expr.name.to_s).to eq('u__y')
+
+    package = ir::Package.new(modules: [child, top])
+    nested = described_class.to_flat_module(package, top: :top, prefix: 'inner__')
+    expect(nested.ports).to be_empty
+    expect(nested.nets.map(&:name)).to include('inner__a', 'inner__y', 'inner__u__y')
+    bare = described_class.to_flat_module(package, top: :top, prefix: 'inner')
+    expect(bare.nets.map(&:name)).to eq(nested.nets.map(&:name))
+    expect(described_class).not_to receive(:to_flat_module)
+    export = RHDL::Codegen::CIRCT::Design.runtime_module(package)
+    expect(export.assigns.map(&:target)).to eq(flat.assigns.map(&:target))
   end
 end

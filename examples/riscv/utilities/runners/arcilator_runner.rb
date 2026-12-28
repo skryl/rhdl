@@ -5,6 +5,7 @@
 require 'fileutils'
 require 'fiddle'
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/codegen/circt/tooling'
 require 'json'
 require 'open3'
@@ -581,13 +582,13 @@ module RHDL
           arc_dir = File.join(build_dir, 'arc')
 
           write_file_if_changed(mlir_file, CPU.to_mlir_hierarchy(top_name: 'riscv_cpu'))
-          tooling_file = File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__)
-          export_deps = [__FILE__, mlir_file, tooling_file, *Dir.glob(File.join(__dir__, 'hdl_*.h'))]
+          export_deps = [__FILE__, mlir_file, *RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES, *Dir.glob(File.join(__dir__, 'hdl_*.h'))]
           primary_output = jit? ? jit_bc_file : lib_file
-          needs_rebuild = !File.exist?(primary_output) ||
-                          export_deps.any? { |path| File.mtime(path) > File.mtime(primary_output) }
-
-          if needs_rebuild
+          RHDL::Codegen::BuildManifest.build(
+            inputs: export_deps, outputs: [primary_output, state_file],
+            tools: %w[circt-opt arcilator llc clang clang++ g++ llvm-link],
+            options: { top: 'riscv_cpu', jit: jit? }
+          ) do
             puts '  Preparing ARC MLIR...'
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
               mlir_path: mlir_file,
@@ -597,7 +598,9 @@ module RHDL
               include: %i[flatten canonicalize]
             )
             raise LoadError, "ARC preparation failed for RISC-V CPU: #{prepared.dig(:canonicalize, :stderr)}" unless prepared[:success]
-            arcilator_mlir_path = prepared.fetch(:flattened_cleaned_hwseq_mlir_path)
+            arcilator_mlir_path = RHDL::Codegen::CIRCT::ArcilatorPresets.prepare(
+              prepared.fetch(:flattened_cleaned_hwseq_mlir_path), File.join(arc_dir, 'riscv_cpu_packed.mlir')
+            )
 
             puts '  Compiling with arcilator...'
             compile_arcilator(arcilator_mlir_path, ll_file, state_file)
@@ -733,6 +736,7 @@ module RHDL
             #include <stdio.h>
 
             extern "C" void riscv_cpu_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(mod['initialFnSym'])}
 
             #{signal_defines.join("\n")}
 
@@ -1019,6 +1023,7 @@ module RHDL
                 if (err_out) *err_out = nullptr;
                 SimContext* ctx = new SimContext();
                 memset(ctx->state, 0, sizeof(ctx->state));
+                rhdl_arc_initialize(ctx->state);
                 mem_init(&ctx->mem, parse_mem_size_config(json, json_len, #{@mem_size}));
                 set_bit(ctx->state, OFF_CLK, 0);
                 set_bit(ctx->state, OFF_RST, 1);

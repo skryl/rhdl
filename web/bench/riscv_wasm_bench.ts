@@ -1,18 +1,15 @@
 #!/usr/bin/env bun
 // Headless RISC-V WASM benchmark harness.
 //
-// Supports:
-// 1) Rust AOT compiler backend (WasmIrSimulator ABI, requires IR JSON arg)
-// 2) Arcilator backend (lightweight sim_* ABI, no IR JSON)
-//
+// All packaged backends use the runner ABI with a measured cycle count.
 // Usage:
-//   bun run web/bench/riscv_wasm_bench.ts <wasm_path> <kernel_path> <fs_path> <cycles> [ir_json_path]
+//   bun run web/bench/riscv_wasm_bench.ts <wasm_path> <kernel_path> <fs_path> <cycles> [plan_path]
 
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { runChecked, verifyLoad } from './runner_checks';
 
 const RUNNER_MEM_OP_LOAD = 0;
-const RUNNER_MEM_SPACE_MAIN = 0;
 const RUNNER_MEM_SPACE_ROM = 1;
 const RUNNER_MEM_SPACE_DISK = 7;
 
@@ -22,10 +19,7 @@ const RUNNER_PROBE_KIND = 0;
 const SIM_EXEC_RESET = 5;
 const SIM_EXEC_SIGNAL_COUNT = 7;
 
-const MEM_TYPE_INST = 0;
-const MEM_TYPE_DATA = 1;
 const RISCV_RESET_PC = 0x80000000 >>> 0;
-const DEFAULT_MEM_SIZE = 16 * 1024 * 1024;
 
 function n(v) {
   return typeof v === 'bigint' ? Number(v) : (v ?? 0);
@@ -136,7 +130,7 @@ function patchPhystopForFastBoot(bytes) {
   }
 }
 
-function readPcByNameCompiler(e, ctx, name) {
+function readPc(e, ctx, name) {
   const enc = new TextEncoder();
   const nameBytes = enc.encode(name);
   const namePtr = alloc(e, nameBytes.length + 1);
@@ -154,31 +148,15 @@ function readPcByNameCompiler(e, ctx, name) {
   }
 }
 
-function readPcByNameArcilator(e, ctx, name) {
-  const enc = new TextEncoder();
-  const nameBytes = enc.encode(name);
-  const namePtr = alloc(e, nameBytes.length + 1);
-  try {
-    const mem = new Uint8Array(e.memory.buffer);
-    mem.set(nameBytes, namePtr);
-    mem[namePtr + nameBytes.length] = 0;
-    return (n(e.sim_peek(ctx, namePtr)) >>> 0);
-  } finally {
-    dealloc(e, namePtr, nameBytes.length + 1);
-  }
-}
-
-async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
-  const enc = new TextEncoder();
-  const jsonBytes = enc.encode(irJson || '');
-  const jsonPtr = alloc(e, jsonBytes.length || 1);
-  if (jsonBytes.length > 0) writeBytes(e, jsonBytes, jsonPtr);
+async function runBackend(e, kernelData, fsData, cycles, model) {
+  const modelPtr = alloc(e, model.length || 1);
+  if (model.length > 0) writeBytes(e, model, modelPtr);
 
   const errPtr = alloc(e, 4);
   new Uint32Array(e.memory.buffer, errPtr, 1)[0] = 0;
 
   const tInit = performance.now();
-  const ctx = n(e.sim_create(jsonPtr, jsonBytes.length, 1, errPtr));
+  const ctx = n(e.sim_create(modelPtr, model.length, 1, errPtr));
   if (!ctx) {
     const errWord = new Uint32Array(e.memory.buffer, errPtr, 1)[0];
     let msg = 'sim_create failed';
@@ -188,20 +166,25 @@ async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
     }
     throw new Error(msg);
   }
-  dealloc(e, jsonPtr, jsonBytes.length || 1);
+  dealloc(e, modelPtr, model.length || 1);
   dealloc(e, errPtr, 4);
+
+  const runnerKind = n(e.runner_probe?.(ctx, RUNNER_PROBE_KIND, 0));
+  if (runnerKind !== 5) throw new Error('Expected a RISC-V WASM runner');
 
   const patchedKernel = new Uint8Array(kernelData);
   patchPhystopForFastBoot(patchedKernel);
 
   const kernelPtr = alloc(e, patchedKernel.length);
   writeBytes(e, patchedKernel, kernelPtr);
-  e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ROM, RISCV_RESET_PC, kernelPtr, patchedKernel.length, 0);
+  verifyLoad('RISC-V kernel',
+    e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_ROM, RISCV_RESET_PC, kernelPtr, patchedKernel.length, 0), patchedKernel.length);
   dealloc(e, kernelPtr, patchedKernel.length);
 
   const fsPtr = alloc(e, fsData.length);
   writeBytes(e, fsData, fsPtr);
-  e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_DISK, 0, fsPtr, fsData.length, 0);
+  verifyLoad('RISC-V disk',
+    e.runner_mem(ctx, RUNNER_MEM_OP_LOAD, RUNNER_MEM_SPACE_DISK, 0, fsPtr, fsData.length, 0), fsData.length);
   dealloc(e, fsPtr, fsData.length);
 
   if (e.runner_control) {
@@ -213,20 +196,14 @@ async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
 
   const resultSize = 20;
   const resultPtr = alloc(e, resultSize);
-  e.runner_run(ctx, 100, 0, 0, 0, resultPtr);
+  runChecked(e, ctx, 100, resultPtr);
   const initMs = performance.now() - tInit;
 
   e.sim_exec(ctx, SIM_EXEC_SIGNAL_COUNT, 0, 0, outPtr, 0);
   const signalCount = new Uint32Array(e.memory.buffer, outPtr, 1)[0] >>> 0;
 
-  const tRun = performance.now();
-  e.runner_run(ctx, cycles, 0, 0, 0, resultPtr);
-  const runMs = performance.now() - tRun;
-
-  const runResult = new Int32Array(e.memory.buffer, resultPtr, 5);
-  const cyclesRun = runResult[2] >>> 0;
-  const finalPc = readPcByNameCompiler(e, ctx, 'debug_pc');
-  const runnerKind = e.runner_probe ? (n(e.runner_probe(ctx, RUNNER_PROBE_KIND, 0)) >>> 0) : 0;
+  const { cyclesRun, runMs } = runChecked(e, ctx, cycles, resultPtr);
+  const finalPc = readPc(e, ctx, 'debug_pc');
 
   dealloc(e, outPtr, 8);
   dealloc(e, resultPtr, resultSize);
@@ -234,7 +211,7 @@ async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
 
   return {
     ok: true,
-    cycles: cyclesRun || cycles,
+    cycles: cyclesRun,
     run_ms: runMs,
     init_ms: initMs,
     final_pc: finalPc,
@@ -243,58 +220,15 @@ async function runCompilerBackend(e, kernelData, fsData, cycles, irJson) {
   };
 }
 
-async function runArcilatorBackend(e, kernelData, fsData, cycles) {
-  const tInit = performance.now();
-  const ctx = n(e.sim_create(DEFAULT_MEM_SIZE));
-  if (!ctx) throw new Error('sim_create failed');
-
-  const patchedKernel = new Uint8Array(kernelData);
-  patchPhystopForFastBoot(patchedKernel);
-
-  const kernelPtr = alloc(e, patchedKernel.length);
-  writeBytes(e, patchedKernel, kernelPtr);
-  e.sim_load_mem(ctx, MEM_TYPE_INST, kernelPtr, patchedKernel.length, RISCV_RESET_PC);
-  e.sim_load_mem(ctx, MEM_TYPE_DATA, kernelPtr, patchedKernel.length, RISCV_RESET_PC);
-  dealloc(e, kernelPtr, patchedKernel.length);
-
-  const fsPtr = alloc(e, fsData.length);
-  writeBytes(e, fsData, fsPtr);
-  e.sim_disk_load(ctx, fsPtr, fsData.length, 0);
-  dealloc(e, fsPtr, fsData.length);
-
-  if (e.sim_write_pc) e.sim_write_pc(ctx, RISCV_RESET_PC);
-  if (e.sim_reset) e.sim_reset(ctx);
-  if (e.sim_run_cycles) e.sim_run_cycles(ctx, 100);
-
-  const initMs = performance.now() - tInit;
-
-  const tRun = performance.now();
-  e.sim_run_cycles(ctx, cycles);
-  const runMs = performance.now() - tRun;
-
-  const finalPc = readPcByNameArcilator(e, ctx, 'debug_pc');
-  e.sim_destroy(ctx);
-
-  return {
-    ok: true,
-    cycles,
-    run_ms: runMs,
-    init_ms: initMs,
-    final_pc: finalPc,
-    signal_count: 0,
-    runner_kind: 5
-  };
-}
-
-const [wasmPath, kernelPath, fsPath, cyclesStr, irJsonPath] = process.argv.slice(2);
+const [wasmPath, kernelPath, fsPath, cyclesStr, planPath] = process.argv.slice(2);
 if (!wasmPath || !kernelPath || !fsPath || !cyclesStr) {
   process.stderr.write(
-    'Usage: bun run riscv_wasm_bench.ts <wasm> <kernel> <fs> <cycles> [ir_json]\n'
+    'Usage: bun run riscv_wasm_bench.ts <wasm> <kernel> <fs> <cycles> [plan_path]\n'
   );
   process.exit(1);
 }
 
-const cycles = parseInt(cyclesStr, 10);
+const cycles = Number(cyclesStr);
 if (!Number.isFinite(cycles) || cycles <= 0) {
   process.stderr.write('ERROR: cycles must be a positive integer\n');
   process.exit(1);
@@ -303,16 +237,15 @@ if (!Number.isFinite(cycles) || cycles <= 0) {
 const wasmBytes = readFileSync(wasmPath);
 const kernelData = new Uint8Array(readFileSync(kernelPath));
 const fsData = new Uint8Array(readFileSync(fsPath));
-const irJson = irJsonPath ? readFileSync(irJsonPath, 'utf-8') : '';
+const model = planPath ? readFileSync(planPath) : new Uint8Array();
 
 const tLoad = performance.now();
 const instance = await instantiateWasm(wasmBytes);
 const loadMs = performance.now() - tLoad;
 const e = instance.exports;
 
-const result = (irJsonPath && typeof e.sim_get_caps === 'function')
-  ? await runCompilerBackend(e, kernelData, fsData, cycles, irJson)
-  : await runArcilatorBackend(e, kernelData, fsData, cycles);
+if (!e.runner_run) throw new Error('Unsupported WASM benchmark: runner_run with cycle counts is required');
+const result = await runBackend(e, kernelData, fsData, cycles, model);
 
 result.wasm_path = wasmPath;
 result.wasm_size = wasmBytes.length;

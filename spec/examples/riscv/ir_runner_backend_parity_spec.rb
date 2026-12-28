@@ -18,6 +18,16 @@ RSpec.describe 'RISC-V IR runner backend parity', timeout: 30 do
 
       before do
         skip "#{backend} backend not available" unless available
+        expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+      end
+
+      it 'boots at a nonzero reset vector and lets the harness redirect the PC' do
+        expect(cpu.sim.runner_set_reset_vector(0x8000_0000)).to be(true)
+        cpu.reset!
+        expect(cpu.read_pc).to eq(0x8000_0000)
+        cpu.write_pc(0x8000_0020)
+        cpu.sim.evaluate
+        expect(cpu.read_pc).to eq(0x8000_0020)
       end
 
       it 'uses the native RISC-V runner and executes ADDI' do
@@ -88,6 +98,16 @@ RSpec.describe 'RISC-V IR runner backend parity', timeout: 30 do
 
       before do
         skip "#{backend} backend not available" unless available
+        expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
+      end
+
+      it 'boots at a nonzero reset vector and lets the harness redirect the PC' do
+        expect(cpu.sim.runner_set_reset_vector(0x8000_0000)).to be(true)
+        cpu.reset!
+        expect(cpu.read_pc).to eq(0x8000_0000)
+        cpu.write_pc(0x8000_0020)
+        cpu.sim.evaluate
+        expect(cpu.read_pc).to eq(0x8000_0020)
       end
 
       it 'uses the native RISC-V runner and executes ADDI' do

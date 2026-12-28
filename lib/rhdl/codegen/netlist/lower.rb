@@ -6,12 +6,12 @@ require_relative 'primitives'
 require_relative 'toposort'
 require_relative '../circt/design'
 require_relative 'bit_vectors'
+require_relative 'synthesis'
 
 module RHDL
   module Codegen
     module Netlist
-      # Bit-blast the verified, flattened CIRCT operations. Instance classes
-      # are only needed to elaborate the actual parameter and memory bindings.
+      # Connect CIRCT Synth gates and state cells to the test bench's nets.
       class Lower
         include BitVectors
         Ops = CIRCT::IR
@@ -130,8 +130,8 @@ module RHDL
         # A standalone design has no Ruby wires. Expose its bound top ports
         # and allocate each bus directly from the CIRCT types.
         def standalone_ports(design)
-          design.top.ports.to_h do |port|
-            name = "#{design.top.name}.#{port.name}"
+          design.interface.to_h do |port|
+            name = "#{design.top_name}.#{port.name}"
             bits = Array.new(port.width) { @ir.new_net }
             case port.direction.to_s
             when 'in' then @ir.add_input(name, bits)
@@ -148,10 +148,9 @@ module RHDL
             raise ArgumentError, "Unsupported component with state updated outside CIRCT: #{names}"
           end
 
-          mod = design.flat
+          mod = Synthesis.lower(design)
           @signals = signals
           @expressions = {}.compare_by_identity
-          @divisions = {}
           (mod.nets + mod.regs).each do |wire|
             @signals[wire.name.to_s] ||= Array.new(wire.width) { @ir.new_net }
           end
@@ -333,6 +332,20 @@ module RHDL
           @expressions[expr] ||= begin
             width = expr.width
             bits = case expr
+                   when Synthesis::AndInverter
+                     inputs = expr.inputs.zip(expr.inverted).map do |input, invert|
+                       bits = expression(input)
+                       if invert.zero?
+                         bits
+                       else
+                         pins = outputs if expr.inputs.one?
+                         bits.each_with_index.map { |net, i| gate(:not, net, output: pins&.[](i)) }
+                       end
+                     end
+                     output_bits = outputs if inputs.size == 2
+                     inputs.reduce do |a, b|
+                       a.each_index.map { |i| gate(:and, a[i], b.fetch(i), output: output_bits&.[](i)) }
+                     end
                    when Ops::Signal then signal(expr.name)
                    when Ops::Literal then literal(expr.value, width)
                    when Ops::UnaryOp then unary(expr, outputs)
@@ -346,7 +359,6 @@ module RHDL
                      expression(expr.base).slice([expr.range.begin, last].min, width) || []
                    when Ops::Concat then expr.parts.reverse.flat_map { |part| expression(part) }
                    when Ops::Resize then expression(expr.expr)
-                   when Ops::Case then case_expression(expr)
                    when Ops::MemoryRead then read_memory(expr.memory, expression(expr.addr))
                    else
                      raise ArgumentError, "Unsupported CIRCT expression #{expr.class}"
@@ -355,56 +367,25 @@ module RHDL
           end
         end
 
-        def case_expression(expr)
-          selector = expression(expr.selector)
-          result = expr.default ? resize(expression(expr.default), expr.width) : literal(0, expr.width)
-          expr.cases.to_a.reverse_each do |values, body|
-            matches = Array(values).map { |key| match_integer(selector, key.to_i) }
-            result = select_bits(reduce(:or, matches), resize(expression(body), expr.width), result)
-          end
-          result
-        end
-
+        # Only cell controls introduced while unpacking a memory survive
+        # here. The Synth view rejects any other residual combinational op.
         def unary(expr, outputs)
-          operand = expression(expr.operand)
-          case expr.op.to_sym
-          when :~, :not
-            resize(operand, expr.width).each_with_index.map { |bit, i| gate(:not, bit, output: outputs&.[](i)) }
-          when :&, :reduce_and then [reduce(:and, operand)]
-          when :|, :reduce_or then [reduce(:or, operand)]
-          when :^, :reduce_xor then [reduce(:xor, operand)]
-          when :! then [gate(:not, reduce(:or, operand))]
-          when :- then subtract(literal(0, expr.width), resize(operand, expr.width)).first
-          else raise ArgumentError, "Unsupported CIRCT unary op #{expr.op}"
-          end
+          raise ArgumentError, "Unexpected cell control #{expr.op}" unless expr.op.to_sym == :~
+
+          expression(expr.operand).each_with_index.map { |bit, i| gate(:not, bit, output: outputs&.[](i)) }
         end
 
         def binary(expr, outputs)
-          return expression(expr.lower_signed, outputs: outputs) if expr.signed?
-
-          op = expr.op.to_sym
-          left = expression(expr.left)
-          right = expression(expr.right)
-          width = expr.width
-          if %i[== != < > <= >=].include?(op)
-            common = [left.size, right.size].max
-            return [compare(op, resize(left, common), resize(right, common))]
-          end
-
-          a = resize(left, width)
-          b = resize(right, width)
-          case op
+          a = expression(expr.left)
+          b = expression(expr.right)
+          case expr.op.to_sym
           when :&, :|, :^
-            primitive = { :& => :and, :| => :or, :^ => :xor }.fetch(op)
-            a.each_index.map { |i| gate(primitive, a[i], b[i], output: outputs&.[](i)) }
-          when :+ then add(a, b)
-          when :- then subtract(a, b).first
-          when :* then multiply(a, b)
-          when :/, :%
-            quotient, remainder = @divisions[[a, b]] ||= divide(a, b)
-            op == :/ ? quotient : remainder
-          when :<<, :>> then shift(a, right, op)
-          else raise ArgumentError, "Unsupported CIRCT binary op #{expr.op}"
+            cell = { :& => :and, :| => :or, :^ => :xor }.fetch(expr.op.to_sym)
+            a.each_index.map { |i| gate(cell, a[i], b.fetch(i), output: outputs&.[](i)) }
+          when :==
+            [reduce(:and, a.each_index.map { |i| gate(:not, gate(:xor, a[i], b.fetch(i))) })]
+          else
+            raise ArgumentError, "Unexpected cell control #{expr.op}"
           end
         end
       end

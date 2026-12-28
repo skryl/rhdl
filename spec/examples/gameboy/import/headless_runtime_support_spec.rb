@@ -47,7 +47,7 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
         File.write(File.join(out, name), name)
       end
       allow(helper).to receive(:stable_import_dirs).with('fixture').and_return([out, dir])
-      expect(helper).to receive(:import_gameboy!).with(out_dir: out, workspace: dir, emit_runtime_json: true)
+      expect(helper).to receive(:import_gameboy!).with(out_dir: out, workspace: dir, emit_runtime_json: false)
       sources = helper.import_runtime_sources!('fixture')
       root = sources.fetch(:raised)
 
@@ -123,6 +123,14 @@ RSpec.describe GameboyImportHeadlessRuntimeSupport do
       expect { helper.sampled_state(headless) }.to raise_error(
         /PC mismatch.*128.*FF0F.*0000/
       )
+    end
+
+    it 'rejects a missing timing probe instead of counting it as a sampled zero' do
+      headless = instance_double(
+        'RHDL::Examples::GameBoy::HeadlessRunner', cpu_state: { pc: 0 },
+        debug_state: { gb_core_cpu_pc: 0, gb_core_cpu_ir: 0 }, frame_count: 0, cycle_count: 128
+      )
+      expect { helper.sampled_state(headless) }.to raise_error(KeyError, /gb_core_cpu_tstate/)
     end
 
     it 'uses cpu_state pc when the layout lacks a debug register' do

@@ -18,6 +18,147 @@ payload. Pure Ruby simulation requires no external compiler.
 | Verilator | External (C++) | ~5-6M cycles/s | 10-30s | Maximum performance |
 | CIRCT/MLIR (Arcilator) | External (LLVM/CIRCT) | Workload-dependent | Toolchain-dependent | Native RTL parity and benchmarking |
 
+## Comparing a saved execution plan with the previous release
+
+[The benchmark](../script/benchmark_circt.rb) measures host export,
+native model loading, 100,000 ticks and peak resident memory separately.
+After installing the pinned tools and building the Rust compiler, run it
+from the root of each checkout. Use the same version of the script for
+both and set `bench` to its absolute path.
+
+```sh
+bench="$PWD/script/benchmark_circt.rb"
+for design in counter cpu8 mos6502; do
+  temp=$(mktemp -d)
+  TMPDIR="$temp" bundle exec ruby "$bench" "$design"
+  rm -rf "$temp"
+done
+```
+
+[The paired comparison](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906279)
+ran `0fc3d6f8` and `ff604f1a` on an AMD EPYC 7763 with Ubuntu 24.04,
+Ruby 3.3.14, Rust 1.101.0 and CIRCT `firtool-1.143.0`. It alternated the
+two revisions for 12 pairs, pinned the process to one CPU and used an empty
+temporary directory per invocation. Each cell gives the median for the
+previous JSON path followed by the median for a binary plan. The byte
+count covers the simulator input alone. Loading starts with the input
+already in memory. The tick benchmark resets each design and runs it
+without a program or ROM. Peak memory is the Ruby process’s high-water
+mark. It excludes child processes such as `rustc`.
+
+| Design | Simulator input (bytes) | Cold export (ms) | Repeat export (ms) | First load (ms) | Cached load (ms) | 100k ticks (ms) | Peak MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Counter | 2,561 → 733 | 208 → 244 | 1.31 → 0.69 | 80 → 80 | 0.32 → 0.19 | 1.43 → 1.40 | 48.8 → 47.3 |
+| 8-bit CPU | 82,272 → 22,600 | 270 → 306 | 30.98 → 8.48 | 211 → 187 | 3.96 → 1.64 | 14.40 → 14.44 | 52.0 → 49.6 |
+| MOS 6502 | 513,395 → 86,695 | 581 → 621 | 207.06 → 47.55 | 1,313 → 1,392 | 21.57 → 6.92 | 58.59 → 54.34 | 74.3 → 65.7 |
+
+Cold export took 36–40 ms longer. Both revisions verify the module. The
+new path also reads the verified hierarchy in a host process, writes a
+plan and a manifest and checks their hashes. Repeat exports saved 48–77%
+and cached loads saved 40–68%. First native load took 6% longer on
+the MOS 6502.
+
+[A separate profile](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038862)
+on an AMD EPYC 9V74 measured the host read, including process startup and
+conversion to Ruby objects. Each number is the median of nine fresh
+processes. The host read runs once per cold export. The location column
+counts the bytes added by the Ruby emitter to identify source statements.
+
+| Design | MLIR, previous → current (bytes) | Locations (bytes) | Host read (ms) | Plan with manifest (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Counter | 1,352 → 1,527 | 175 | 32.3 | 2,413 |
+| 8-bit CPU | 57,969 → 65,059 | 3,968 | 48.1 | 24,748 |
+| MOS 6502 | 495,626 → 511,674 | 11,976 | 138.5 | 90,573 |
+
+The plan alone uses 71–83% fewer bytes than the previous JSON input.
+For a small design like the counter, the 1,680-byte manifest accounts for
+most of the saved model. The figures exclude optional debug maps and
+native libraries.
+
+The [host startup check](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
+measured a median of 25 ms to inspect a simple module with 141 libraries
+loaded, compared with 109 ms for the conversion host with 394 libraries.
+Only the import passes that convert control flow or initializers need
+the larger host.
+
+[An eight-pair experiment](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371769)
+traced the earlier first-load regression to compiling generated Rust.
+The new plan reduced parent process CPU time from 33.1 ms on a saved
+JSON input to 6.5 ms. Compiling the generated Rust took 1,193 ms, up
+from 1,011 ms. The native tick function and the instruction loops each
+forced a copy of the register sampling code. The generator now lets
+`rustc` decide when to share it.
+
+[Five trials per board](https://github.com/skryl/rhdl/actions/runs/52216663630)
+compared only the inlining change on the branch using Rust 1.100.1.
+Removing forced inlining cut median Rust compilation time by 27% on
+Apple II, 8% on MOS 6502 and 5% on RISC-V. The Game Boy run served
+as a control because it uses a separate path without this helper.
+Each board matched all 50 register samples across variants. The
+RISC-V and Game Boy samples included only the program counter.
+
+## Compiling large register banks
+
+In the [SPARC64 matrix](../spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb),
+the first variant starts from fresh Verilog, flattens and canonicalizes the
+design, raises it to Ruby and emits new MLIR. The compiler samples 6,914
+register inputs in Rust. The host handles the remaining slots, including
+wide values. Previously a single generated function contained
+[100,609 lines](https://github.com/skryl/rhdl/actions/runs/52238214636/job/161541402284).
+When the full suite ran three workers, one
+[25-second interval](https://github.com/skryl/rhdl/actions/runs/52235527958/job/161532849983)
+saw the compiler grow from 1,196 to 12,538 MiB of resident memory just
+before the runner shut down.
+
+The [new generator](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)
+splits large scheduled samplers into functions of at most 256 inputs.
+Each function reads the same pre-edge signals and fills the original
+positions in the next-state buffer. The simulator commits state after
+sampling finishes. The boundary test checks that two helpers can use a
+shared expression across an edge even when the first slot belongs to the
+host.
+
+[Measurements on one AMD EPYC 7763](https://github.com/skryl/rhdl/actions/runs/52239472926/job/161545408381)
+used the same MLIR and separate empty compiler caches. All four used
+`rustc` at optimization level 2 with 64 code generation units. Compile
+time and peak resident memory cover a single cold `rustc` process per
+configuration. Simulation time is the median of three runs.
+
+| Inputs per function | Functions | Rust source (bytes) | Compile (s) | Peak GiB | 4,096 clocks (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 1 | 6,347,605 | 881.74 | 14.78 | 2.093 |
+| 256 | 28 | 7,891,935 | 219.10 | 1.05 | 2.071 |
+| 512 | 14 | 7,287,677 | 201.22 | 1.17 | 2.076 |
+| 1,024 | 7 | 7,043,559 | 345.47 | 1.68 | 2.075 |
+
+The 256-input limit gave the lowest peak memory. It repeats some shared
+expressions across functions, increasing generated source size by 24%.
+All configurations agreed at eight snapshots of all 7,401 signal slots
+per run, and on all 1,321 bus transactions. These measurements cover
+startup. The [dual-core test](../spec/examples/sparc64/integration/multicore_spec.rb)
+separately checks completion and each acknowledged transfer against the
+staged Verilog. The [full SPARC64 integration run](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195299)
+passed all 37 examples. Its three cold Rust builds each sampled 6,929
+inputs in 28 functions and peaked at 1.23, 1.41 and 1.74 GiB respectively.
+
+## Native trace buffers
+
+The Ruby wrappers copy trace data out of temporary native buffers. Each
+wrapper now releases the buffer as soon as it has copied the result. This
+also covers exceptions and early returns. The small reusable signal buffers
+stay with the simulator until Ruby collects it.
+
+The [Ruby 3.3 check](https://github.com/skryl/rhdl/actions/runs/52236462600/job/161535793840)
+ran each wrapper in a fresh process. A callback supplied one MiB to
+`trace_to_vcd` on every read. After three warmup reads, the check measured
+resident memory across 128 reads, verified every copy and ran garbage
+collection every four reads. Both processes grew by 130 MiB at `333013ac`
+and 2 MiB at `4ce2c05e`. The [Ruby 3.1 check](https://github.com/skryl/rhdl/actions/runs/52236462600/job/161535793769)
+saw 132 MiB of growth before the fix and none afterward. The
+[regression tests](../spec/rhdl/sim/native/abi_spec.rb) check buffer
+ownership directly, so they do not depend on operating system memory
+accounting.
+
 ## Benchmarking Rake Tasks
 
 RHDL includes rake tasks for benchmarking different system configurations:
@@ -96,6 +237,14 @@ bundle exec rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
 bundle exec rake bench:web[riscv,100000]    # RISC-V custom cycle count
 ```
 
+To require all three backends, use
+`RHDL_BENCH_BACKENDS=compiler,arcilator,verilator bundle exec rake 'bench:web[apple2,10000]'`.
+Without the variable the task discovers available backends. It checks the
+runner kind, loaded byte counts, warmup and measured cycle counts. A failed
+run or a missing explicitly selected backend returns an error after the
+summary. A legacy module that cannot report completed cycles cannot be
+timed by these tasks.
+
 ### Game Boy in Chromium
 
 The Game Boy benchmark uses the production web application in headless
@@ -118,7 +267,9 @@ at a comparison point.
   The debugger and rendering are paused.
 * `uiFps` is the median rate of completed hardware frames with the normal
   Run loop, display and debugger active. Each sample counts all hardware
-  frames completed by the first repaint after at least six frames.
+  frames completed by the first repaint after at least six frames. The
+  benchmark verifies that the worker is active at every sample and fails
+  if the simulation falls back to the main thread.
 
 Use the same browser build and an idle machine when comparing changes.
 The output includes individual samples so scheduling delays are visible.
@@ -211,6 +362,47 @@ other two finished 37 and 153 ms late. All 1,800 new frames appeared
 once each. The three replays per trial matched every LCD image, frame
 ID, program counter and button sample. The results show that this host
 can reach native speed, with variation between runs.
+
+### Game Boy performance after the CIRCT migration
+
+The [verified browser build](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161480655174)
+presented all 600 frames once each in 10.033 seconds, or **59.80 FPS**.
+The 95th percentile display interval was 16.725 ms. Chromium 145 used the
+default scheduled Verilator worker on an AMD EPYC 9V45. Replaying the
+same inputs without pacing gave matching frame numbers, program counters,
+guest input bytes (`$FF8B`) and LCD hashes at all 601 observations,
+including the start. Scheduled Verilator ran at 180.55 FPS, plain Verilator
+at 14.59 and Arcilator at 6.67. These rates measure simulation capacity.
+The live worker paces the display to the Game Boy clock.
+
+The shorter Level 1 comparison included the Rust compiler. During one
+six-frame sample per backend, the UI ran at 60.02 FPS on scheduled
+Verilator, 6.32 on Arcilator and 1.61 on Rust. All three matched the
+program counter, frame number and LCD at four checkpoints. Use the
+600-frame run to evaluate sustained display timing.
+
+In separate 600-frame trials, all six tabs sustained 59.80–59.81 FPS.
+Tracing cost the most on the schematic. It increased main-thread task
+time from 2.41 to 5.27 ms per frame and worker clock time from 6.59
+to 9.20 ms. The threads run concurrently, so their times can overlap.
+
+| Active tab | Main, tracing off (ms) | Main, tracing on (ms) | Worker, tracing off (ms) | Worker, tracing on (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| I/O | 1.28 | 1.78 | 6.37 | 6.49 |
+| Components | 2.02 | 2.29 | 6.32 | 6.55 |
+| Waveform | 1.61 | 2.54 | 6.72 | 6.75 |
+| Schematic | 2.41 | 5.27 | 6.59 | 9.20 |
+| Memory | 1.42 | 1.71 | 6.31 | 6.42 |
+| Editor | 1.29 | 1.54 | 6.62 | 6.55 |
+
+These are averages per displayed frame from one run per setting. An
+[earlier run](https://github.com/skryl/rhdl/actions/runs/52187684281/job/161385183756)
+on a different host measured 56.61 FPS with schematic tracing. To compare
+changes, repeat both settings on the same machine.
+
+```bash
+(cd web && bun run bench:gameboy:tabs 600 24 01)
+```
 
 The [panel activity test](../web/test/integration/renderer_visibility.test.ts)
 checks the cost of live signal and wire updates separately. It counts

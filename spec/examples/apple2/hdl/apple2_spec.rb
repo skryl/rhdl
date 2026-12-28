@@ -666,9 +666,8 @@ RSpec.describe 'Apple II Simulator Modes' do
   ROM_PATH2 = File.expand_path('../../../../../examples/apple2/software/roms/appleiigo.rom', __FILE__)
 
   # IR-only simulator mode configurations (Ruby is too slow)
-  # Note: Interpreter disabled for now
   IR_SIMULATOR_MODES = [
-    # { name: 'interpret', backend: :interpreter },
+    { name: 'interpret', backend: :interpreter },
     { name: 'jit', backend: :jit },
     { name: 'compile', backend: :compiler }
   ]
@@ -676,20 +675,19 @@ RSpec.describe 'Apple II Simulator Modes' do
   def create_ir_simulator(mode)
     require 'rhdl/codegen'
 
-    # Use adapter-path flattened CIRCT nodes (includes all subcomponents)
-    ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
-    ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: mode[:backend])
+    ir = RHDL::Examples::Apple2::Apple2.to_circt_design
+    plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: mode[:backend])
 
     case mode[:backend]
     when :interpreter
       skip 'IR Interpreter not available' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :interpreter)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :interpreter)
     when :jit
       skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :jit)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :jit)
     when :compiler
       skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :compiler)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :compiler)
     end
   end
 
@@ -835,19 +833,19 @@ RSpec.describe 'Sub-cycles PC Progression' do
   def create_ir_simulator(backend, sub_cycles:)
     require 'rhdl/codegen'
 
-    ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
-    ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
+    ir = RHDL::Examples::Apple2::Apple2.to_circt_design
+    plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: backend)
 
     case backend
     when :interpreter
       skip 'IR Interpreter not available' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: sub_cycles, backend: :interpreter)
+      RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: sub_cycles, backend: :interpreter)
     when :jit
       skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: sub_cycles, backend: :jit)
+      RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: sub_cycles, backend: :jit)
     when :compiler
       skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: sub_cycles, backend: :compiler)
+      RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: sub_cycles, backend: :compiler)
     end
   end
 
@@ -1043,35 +1041,35 @@ RSpec.describe 'Sub-cycles PC Progression' do
     it 'clamps sub_cycles to valid range (1-14)', timeout: 60 do
       require 'rhdl/codegen'
 
-      ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
+      ir = RHDL::Examples::Apple2::Apple2.to_circt_design
 
       # Test interpreter wrapper clamps values
       if RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
-        ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: :interpreter)
-        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 0, backend: :interpreter)
+        plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: :interpreter)
+        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 0, backend: :interpreter)
         expect(wrapper_low.sub_cycles).to eq(1)
 
-        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 100, backend: :interpreter)
+        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 100, backend: :interpreter)
         expect(wrapper_high.sub_cycles).to eq(14)
       end
 
       # Test JIT wrapper clamps values
       if RHDL::Sim::Native::IR::JIT_AVAILABLE
-        ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: :jit)
-        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 0, backend: :jit)
+        plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: :jit)
+        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 0, backend: :jit)
         expect(wrapper_low.sub_cycles).to eq(1)
 
-        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 100, backend: :jit)
+        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 100, backend: :jit)
         expect(wrapper_high.sub_cycles).to eq(14)
       end
 
       # Test compiler wrapper clamps values
       if RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-        ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: :compiler)
-        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 0, backend: :compiler)
+        plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: :compiler)
+        wrapper_low = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 0, backend: :compiler)
         expect(wrapper_low.sub_cycles).to eq(1)
 
-        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(ir_json, sub_cycles: 100, backend: :compiler)
+        wrapper_high = RHDL::Sim::Native::IR::Simulator.new(plan, sub_cycles: 100, backend: :compiler)
         expect(wrapper_high.sub_cycles).to eq(14)
       end
     end
@@ -1451,19 +1449,19 @@ RSpec.describe 'MOS6502 ISA vs Apple2 Comparison', :slow do
   def create_apple2_ir_simulator(backend)
     require 'rhdl/codegen'
 
-    ir = RHDL::Examples::Apple2::Apple2.to_flat_circt_nodes
-    ir_json = RHDL::Sim::Native::IR.sim_json(ir, backend: backend)
+    ir = RHDL::Examples::Apple2::Apple2.to_circt_design
+    plan = RHDL::Sim::Native::IR.compiled_plan(ir, backend: backend)
 
     case backend
     when :interpreter
       skip 'IR Interpreter not available' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :interpreter)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :interpreter)
     when :jit
       skip 'IR JIT not available' unless RHDL::Sim::Native::IR::JIT_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :jit)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :jit)
     when :compiler
       skip 'IR Compiler not available' unless RHDL::Sim::Native::IR::COMPILER_AVAILABLE
-      RHDL::Sim::Native::IR::Simulator.new(ir_json, backend: :compiler)
+      RHDL::Sim::Native::IR::Simulator.new(plan, backend: :compiler)
     end
   end
 

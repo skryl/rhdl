@@ -18,8 +18,8 @@ export function installSimulationWorker<Init, Command, Result>(
   let handle: Handler<Command, Result> | undefined;
   globalThis.onmessage = ({ data }: MessageEvent) => {
     if (!handle) {
-      const { module, ir, backend, init } = data as WorkerInit<Init>;
-      const sim = new WasmIrSimulator(new WebAssembly.Instance(module, createWasmImportObject()), ir, backend);
+      const { module, ir, backend, init, plan } = data as WorkerInit<Init>;
+      const sim = new WasmIrSimulator(new WebAssembly.Instance(module, createWasmImportObject()), ir, backend, 14, plan);
       handle = initialize(sim, init);
       return;
     }

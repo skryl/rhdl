@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
-- Design compilation now requires CIRCT `firtool-1.143.0`, including native simulator payloads and netlists. Pure Ruby simulation and execution of compatible runtime JSON with its native backend remain independent of the CIRCT toolchain.
+- Design compilation now requires CIRCT `firtool-1.143.0`, including native simulator payloads and netlists. Pure Ruby simulation, compatible saved models and legacy runtime JSON can run without the CIRCT toolchain.
 - `to_ir` and `to_circt` now return HW/Comb/Seq MLIR. Use `to_circt_nodes` for the typed module, `to_flat_circt_nodes` for a flattened module and `to_firrtl` for FIRRTL. The native simulator is `RHDL::Sim::Native::IR::Simulator`. See the [migration guide](docs/circt.md) before upgrading.
 - Verilog import uses `circt-verilog`. Export uses `firtool` by default. A failed batch export now exits with an error.
 - The checked-in web simulator binaries are paired with regenerated designs. CI verifies the pairings and runs the binaries before deployment.
@@ -25,15 +25,18 @@ These changes target the next major release. The current gem version remains unc
 | `component.collect_submodule_specs` | `component.to_circt_design.modules` and `design.component_names` preserve every parameter specialization. |
 | `component.to_flat_ir` | `component.to_flat_circt_nodes` returns the flattened typed module. |
 | `component.to_circt` as FIRRTL | `component.to_firrtl` or `to_firrtl_hierarchy`. `to_circt` now returns MLIR. |
-| Ruby IR package or hand-encoded simulation hashes | `component.to_circt_runtime_json` returns versioned JSON with `circt_json_version`, `dialects` and `modules`. |
+| Ruby IR package or hand-encoded simulation hashes | Pass a verified `Design` to `RHDL::Sim::Session.open` with an explicit backend. Save a `Model` directory to run again without CIRCT. |
+| Previously exported runtime JSON | Use `input_format: :circt` on the native simulator. `component.to_circt_runtime_json` remains an explicit compatibility export. |
+| Direct Rust text reader | Compile MLIR on the host. Load the resulting binary plan with `input_format: :plan`. |
 | `RHDL::Codegen::IR::IrSimulator` | `RHDL::Sim::Native::IR::Simulator` with `backend: :interpreter`, `:jit` or `:compiler`. |
 | Direct Verilog emission | `component.to_verilog` exports the hierarchy with `firtool`. |
 
 ### Added
 
-- A verified `to_circt_design` result can supply MLIR, a native runtime payload, Verilog and a gate netlist from the same hierarchy. See the [compilation guide](docs/circt.md).
+- A verified `to_circt_design` result can supply MLIR, a binary simulation plan, Verilog and a gate netlist from the same hierarchy. See the [compilation guide](docs/circt.md).
 - The [Game Boy web simulator](docs/web_simulator.md#game-boy-runner) runs the handwritten design with a live LCD, keyboard input and touch controls. It starts Prince of Persia on Verilator. Arcilator and the Rust compiler can resume the same scenes. The [Chromium benchmark](docs/performance.md#game-boy-in-chromium) compares simulation and display performance.
-- The [Game Boy replay](docs/gameboy.md#prince-of-persia-gameplay) exercises the staged reference, freshly raised RHDL and handwritten hardware with scripted inputs.
+- The [extension guide](docs/circt.md#extending-the-toolchain) connects a JavaScript emitter and a standalone lookup-table backend. Saved models can include source locations for diagnostics.
+- The [Game Boy replay](docs/gameboy.md#prince-of-persia-gameplay) exercises the staged reference, direct import, freshly raised RHDL and handwritten hardware with scripted inputs.
 - The [SPARC64 dual-core check](examples/sparc64/README.md) verifies guest results and communication through shared memory.
 - The [AO486 CLI](docs/cli.md#examples-ao486-command) runs the CPU-top import, bounded parity and DOS workflows.
 - Added a dedicated xv6 workflow section to `docs/riscv.md` for RISC-V:
@@ -45,6 +48,8 @@ These changes target the next major release. The current gem version remains unc
 
 ### Changed
 
+- Arcilator sessions and board runners call the initializer recorded in the state layout. Packed register presets and logical resets keep their separate values.
+- Game Boy traces read the T80 program counter, instruction and bus signals through named ports across direct and regenerated models.
 - The [Apple II CLI](docs/cli.md#examples-apple-ii-command) now accepts the runner's Ruby, IR and CIRCT mode names. Existing `--mode hdl` commands select Ruby or the requested native IR backend.
 - Updated RISC-V docs to include xv6 compatibility coverage and direct commands for `xv6_readiness_spec` and `xv6_shell_io_spec`.
 - All [web simulator presets](docs/web_simulator.md#simulation-workers) now run the hardware clock in a worker on supported browsers. The schematic uses separate workers for layout and drawing. Hidden panels stop rendering while requested traces continue to record.

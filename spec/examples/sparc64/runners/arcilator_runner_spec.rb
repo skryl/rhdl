@@ -41,7 +41,7 @@ RSpec.describe RHDL::Examples::SPARC64::ArcilatorRunner do
     runner = described_class.new(import_dir: import_dir, build_dir: @tmp_dir, compile_now: false)
     allow(runner).to receive(:check_tools_available!)
     File.open(File.join(@tmp_dir, '.build.lock'), 'a') do |other|
-      expect(runner).to receive(:rebuild_required?) do
+      expect(RHDL::Codegen::BuildManifest).to receive(:build) do
         expect(other.flock(File::LOCK_EX | File::LOCK_NB)).to be(false)
         false
       end

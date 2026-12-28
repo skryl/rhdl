@@ -193,7 +193,7 @@ test('Apple II initializes and clocks its WASM only in a simulation worker', { t
   assert.deepEqual(errors, []);
 });
 
-test('a blocked worker at startup reports the fallback and still supports stepping', { timeout: 120000 }, async t => {
+test('a packaged simulator rejects a blocked worker before clocking the page', { timeout: 120000 }, async t => {
   const session = await startBrowserTest(t);
   if (!session) return;
   const page = await session.browser.newPage();
@@ -207,12 +207,11 @@ test('a blocked worker at startup reports the fallback and still supports steppi
     };
   });
   await page.goto(session.baseUrl + '/index.html', { waitUntil: 'domcontentloaded' });
-  await waitForApple2Startup(page);
-  await step(page, 37);
-  assert.match(await page.innerText('#backendStatus'), /main thread fallback/);
+  await page.waitForFunction(() => document.querySelector('#eventLog')?.textContent?.includes('blocked by test'));
+  assert.doesNotMatch(await page.innerText('#backendStatus'), /main thread fallback/);
   const probe = await page.evaluate(() => window.clockProbe);
-  assert.equal(probe.pageMachines, 1);
-  assert.ok(probe.pageClocks > 0);
+  assert.equal(probe.pageMachines, 0);
+  assert.equal(probe.pageClocks, 0);
 });
 
 test('manual IR breaks on the first matching edge and exports that trace from the worker', { timeout: 120000 }, async t => {

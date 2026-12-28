@@ -9,7 +9,7 @@ require_relative "codegen/schematic/schematic"
 # CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
 require_relative "codegen/circt/ir"
 require_relative "codegen/circt/mlir"
-require_relative "codegen/circt/import"
+require_relative "codegen/circt/import_result"
 require_relative "codegen/circt/import_cleanup"
 require_relative "codegen/circt/flatten"
 require_relative "codegen/circt/raise"
@@ -17,6 +17,7 @@ require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
 require_relative "codegen/circt/design"
+require_relative "codegen/circt/compiler"
 
 # Netlist codegen (gate-level synthesis)
 require_relative "codegen/netlist/ir"
@@ -179,10 +180,10 @@ module RHDL
         trailing_newline ? "#{normalized}\n" : normalized
       end
 
-      # Parse CIRCT MLIR into CIRCT node IR.
+      # Return a typed operation report from verified MLIR text or bytecode.
       def import_circt_mlir(text, strict: false, top: nil, extern_modules: [], resolve_forward_refs: true,
                             llhd_only: false)
-        CIRCT::Import.from_mlir(
+        CIRCT::ImportResult.read(
           text,
           strict: strict,
           top: top,

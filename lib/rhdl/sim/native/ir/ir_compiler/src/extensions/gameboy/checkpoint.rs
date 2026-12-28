@@ -1,5 +1,5 @@
 // The compiler stores byte memories after the last named signal.
-const MAGIC: &[u8; 4] = b"GBS\x01";
+const MAGIC: &[u8; 4] = b"GBS\x02";
 include!("../../../../common/gameboy_core_checkpoint.rs");
 
 fn checked_ram_len(core: &CoreSimulator) -> Option<usize> {

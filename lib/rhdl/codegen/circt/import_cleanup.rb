@@ -15,13 +15,12 @@ module RHDL
           end
         end
 
-        # Normalize imported CIRCT MLIR into pure core dialects by parsing it
-        # through the existing CIRCT importer and re-emitting structural MLIR.
-        # This strips surviving LLHD signal/time overlays from circt-verilog
-        # imports before downstream tools such as firtool consume the artifact.
+        # Compatibility preprocessor for incomplete translation units and
+        # legacy LLHD process fragments. These snippets have not yet been
+        # linked or verified. Verify the completed unit before compiling it.
         def parse_imported_core_mlir(text, strict: true, top: nil, extern_modules: [], resolve_forward_refs: false,
                                      llhd_only: false)
-          RHDL::Codegen.import_circt_mlir(
+          Import.from_mlir(
             text,
             strict: strict,
             top: top,

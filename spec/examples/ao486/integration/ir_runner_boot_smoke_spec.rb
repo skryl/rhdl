@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'rhdl/sim/session'
 require_relative '../../../support/ao486/parity_package'
 require_relative '../../../../examples/ao486/utilities/runners/ir_runner'
 
@@ -48,18 +49,21 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
       expected = component.to_mlir_hierarchy(top_name: 'ao486', fresh: true)
       expect(expected).not_to include('source_only_name')
       expect(expected).to include('hw.constant')
-      expect(described_class).to receive(:optimize_runtime_mlir).with(expected).and_call_original
+      expect(RHDL::Sim::Native::IR).not_to receive(:sim_json)
       bundle = described_class.runtime_bundle(backend: :compile)
-      expect(bundle.fetch(:input_format)).to eq(:mlir)
-      payload = bundle.fetch(:ir_payload)
-      expect(payload).to include('hw.module @ao486', 'comb.icmp')
-      expect(payload).not_to include('hw.constant')
+      model = bundle.fetch(:model)
+      expect(model.manifest.fetch('mlir_sha256')).to eq(Digest::SHA256.hexdigest(expected))
+      expect(model.manifest.fetch('options')).to include('optimize' => true)
+      expect(RHDL::Sim::Native::IR::Plan.load(File.binread(model.path)).model_id).to eq(model.model_id)
+      optimized = RHDL::Sim::Backends::Rust.optimize(expected)
+      expect(optimized).to include('hw.module @ao486', 'comb.icmp')
+      expect(optimized).not_to include('hw.constant')
     end
   end
 
   it 'reports a failed CPU optimization instead of using a different artifact' do
-    expect { described_class.send(:optimize_runtime_mlir, 'invalid operation') }
-      .to raise_error(ArgumentError, /AO486.*circt-opt.*error/m)
+    expect { RHDL::Sim::Backends::Rust.optimize('invalid operation') }
+      .to raise_error(ArgumentError, /circt-opt.*error/m)
   end
 
   it 'rejects unsupported operations before running a raised AO486 design' do
@@ -88,8 +92,8 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
     )
     sim = runner.send(:build_imported_parity_simulator!)
 
-    expect(sim.input_format).to eq(:mlir)
-    expect(sim.effective_input_format).to eq(:mlir)
+    expect(sim.input_format).to eq(:plan)
+    expect(sim.effective_input_format).to eq(:plan)
   ensure
     sim&.close
   end
@@ -103,8 +107,8 @@ RSpec.describe RHDL::Examples::AO486::IrRunner, timeout: 240 do
 
     expect(state[:bios_loaded]).to be(true)
     expect(state[:simulator_type]).to eq(:ao486_ir_compile)
-    expect(runner.sim.input_format).to eq(:mlir)
-    expect(runner.sim.effective_input_format).to eq(:mlir)
+    expect(runner.sim.input_format).to eq(:plan)
+    expect(runner.sim.effective_input_format).to eq(:plan)
     expect(runner.peek('rst_n')).to eq(1)
     expect(runner.peek('pipeline_inst__decode_inst__eip')).to eq(0xFFF0)
     expect(runner.peek('memory_inst__prefetch_inst__prefetch_address')).to eq(0xFFFF0)

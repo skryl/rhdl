@@ -1,3 +1,4 @@
+import { validatePlan } from '../app/components/sim/runtime/execution_plan';
 // Run with "bundle exec rake web:verify". Exercise the same ABI and metadata
 // reader as the browser, using the exact binaries served by the web bundle.
 import assert from 'node:assert/strict';
@@ -24,10 +25,10 @@ function loadSimulator(path: string) {
   return new WebAssembly.Module(bytes);
 }
 
-function trace(path: string, json: string, backend: 'compiler' | 'interpreter') {
+function trace(path: string, json: string, backend: 'compiler' | 'interpreter', plan: Uint8Array) {
   const meta = parseIrMeta(json);
   const instance = new WebAssembly.Instance(loadSimulator(path));
-  const sim = new WasmIrSimulator(instance, json, backend);
+  const sim = new WasmIrSimulator(instance, json, backend, 14, plan);
   try {
     const inputs = sim.input_names() as string[];
     const outputs = sim.output_names() as string[];
@@ -282,7 +283,8 @@ function exerciseGameBoy(sim: WasmIrSimulator, backend: string, json: string) {
   assert.deepEqual(buffer, continued);
   // Reject bad magic, LCD coordinates, bank, reset width or pixel shades
   // before mutating the board. The first pin follows the 20-byte header.
-  for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [23, 0x80], [before.length - 1, 4]]) {
+  const pinByte = backend === 'compiler' || backend === 'interpreter' ? 20 : 23;
+  for (const [offset, value] of [[0, 0], [4, 160], [8, 32], [pinByte, 0x80], [before.length - 1, 4]]) {
     const invalid = before.slice();
     invalid[offset] = value;
     assert.throws(() => restoreState(sim, invalid), /checkpoint/);
@@ -336,9 +338,9 @@ function verifySignalSnapshot(sim: WasmIrSimulator, json: string, path: string) 
   }
 }
 
-function exerciseRunner(json: string, path: string, backend: string, runner: string) {
+function exerciseRunner(json: string, path: string, backend: string, runner: string, plan: Uint8Array) {
   const instance = new WebAssembly.Instance(loadSimulator(path), createWasmImportObject());
-  const sim = new WasmIrSimulator(instance, json, backend);
+  const sim = new WasmIrSimulator(instance, json, backend, 14, plan);
   try {
     assert.equal(sim.runner_kind(), runner, basename(path));
     if (runner === 'cpu8bit') {
@@ -462,13 +464,18 @@ verifyAsyncReset();
 verifyWideMemory();
 
 const args = process.argv.slice(2);
-assert(args.length > 0 && args.length % 2 === 0, 'Expected pairs of runtime JSON and AOT WASM files');
+assert(args.length > 0 && args.length % 2 === 0, 'Expected pairs of RHDP and AOT WASM files');
 for (let i = 0; i < args.length; i += 2) {
   const [input, compiler] = args.slice(i, i + 2);
-  const json = readFileSync(input, 'utf8');
-  const reference = trace(interpreter, json, 'interpreter');
-  assert.deepEqual(trace(compiler, json, 'compiler'), reference, basename(compiler));
-  const runner = basename(input, '.json').replace(/^cpu_lib_hdl$/, 'cpu8bit');
+  assert(input.endsWith('.rhdp'), 'Expected a host-built plan');
+  const plan = readFileSync(input);
+  const json = readFileSync(input.slice(0, -5) + '.json', 'utf8');
+  const descriptor = JSON.parse(json).rhdl_model;
+  assert(descriptor, 'Missing model metadata');
+  validatePlan(plan, descriptor);
+  const reference = trace(interpreter, json, 'interpreter', plan);
+  assert.deepEqual(trace(compiler, json, 'compiler', plan), reference, basename(compiler));
+  const runner = basename(input, '.rhdp').replace(/^cpu_lib_hdl$/, 'cpu8bit');
   const backends = { interpreter, compiler } as Record<string, string>;
   if (runner === 'apple2' || runner === 'riscv' || runner === 'gameboy') {
     for (const backend of ['arcilator', 'verilator']) {
@@ -476,7 +483,7 @@ for (let i = 0; i < args.length; i += 2) {
     }
   }
   for (const [backend, binary] of Object.entries(backends)) {
-    exerciseRunner(json, binary, backend, runner);
+    exerciseRunner(json, binary, backend, runner, plan);
   }
   console.log('Verified', basename(input), 'with', Object.values(backends).map(p => basename(p)).join(', '));
 }

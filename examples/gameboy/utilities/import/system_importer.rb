@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'fileutils'
 require 'tmpdir'
 require 'yaml'
@@ -20,6 +21,10 @@ module RHDL
           DEFAULT_REFERENCE_ROOT = File.expand_path('../../reference', __dir__)
           DEFAULT_QIP_PATH = File.join(DEFAULT_REFERENCE_ROOT, 'files.qip')
           DEFAULT_TOP = 'gb'
+          # The six stores drive mutually exclusive sprite data. The two-state
+          # frontend represents each inactive high-impedance arm as zero.
+          WIRED_OR = %w[spr_tile0 spr_tile1 spr_pal spr_prio spr_index spr_cgb_pal]
+                     .map { |pin| "sprites_extra.#{pin}".freeze }.freeze
           DEFAULT_TOP_FILE = File.join(DEFAULT_REFERENCE_ROOT, 'rtl', 'gb.v')
           DEFAULT_OUTPUT_DIR = File.expand_path('../../import', __dir__)
           DEFAULT_IMPORT_STRATEGY = :mixed
@@ -110,7 +115,7 @@ module RHDL
                          keep_workspace: false,
                          clean_output: true,
                          maintain_directory_structure: true,
-                         emit_runtime_json: true,
+                         emit_runtime_json: false,
                          auto_stub_modules: DEFAULT_AUTO_STUB_MODULES,
                          stub_modules: [],
                          patches_dir: nil,
@@ -140,6 +145,34 @@ module RHDL
             @prepared_reference_root = nil
             @prepared_qip_path = nil
             @prepared_top_file = nil
+          end
+
+          # Build the mixed design and its board support files without loading
+          # the Ruby raiser. Preserve the compiler provenance used by the
+          # Verilator harness to locate the synthesized speed controller.
+          def compile
+            require 'rhdl/codegen'
+            workspace = workspace_dir || Dir.mktmpdir('rhdl_gameboy_direct')
+            resolved = resolve_sources(workspace: workspace)
+            prepare_output_dir!
+            manifest = write_manifest(workspace: workspace, resolved: resolved)
+            design = RHDL::Codegen::CIRCT::Compiler.new.compile(
+              manifest, frontend: :mixed, top: top, out_dir: output_dir,
+              wired_or: WIRED_OR
+            )
+            core = File.join(output_dir, '.mixed_import', "#{top}.core.mlir")
+            verilog = File.join(output_dir, '.mixed_import', "#{top}.normalized.v")
+            File.binwrite(core, design.mlir)
+            File.binwrite(verilog, RHDL::Codegen.verilog_from_mlir(design.mlir))
+            artifacts = {
+              core_mlir_path: core, normalized_verilog_path: verilog,
+              mlir_sha256: Digest::SHA256.hexdigest(design.mlir)
+            }
+            report = { top: top, artifacts: artifacts, mixed_import: design.provenance.merge(artifacts) }
+            File.write(File.join(output_dir, 'import_report.json'), JSON.pretty_generate(report))
+            design
+          ensure
+            FileUtils.rm_rf(workspace) if workspace && !workspace_dir && !keep_workspace
           end
 
           def run
@@ -763,7 +796,8 @@ module RHDL
               raise_to_dsl: true,
               format_output: false,
               emit_runtime_json: emit_runtime_json,
-              stub_modules: effective_stub_modules
+              stub_modules: effective_stub_modules,
+              wired_or: WIRED_OR
             }
             options[:manifest] = manifest_path if manifest_path
             options[:input] = input_path if input_path

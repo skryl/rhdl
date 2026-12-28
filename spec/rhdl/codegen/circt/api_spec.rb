@@ -65,6 +65,72 @@ RSpec.describe 'RHDL::Codegen CIRCT APIs' do
   end
 
   describe '.import_circt_mlir' do
+    it 'projects verified assembly and bytecode through the same typed report' do
+      source = <<~MLIR
+        hw.module @capture(in %clock: !seq.clock, in %d: i8, out q: i8) {
+          %reg = seq.compreg %d, %clock : i8 loc("test.sv":4:5)
+          hw.output %reg : i8
+        }
+      MLIR
+      unit = RHDL::Codegen::CIRCT::Design.from_mlir(source)
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      [source, unit.bytecode].each do |input|
+        report = RHDL::Codegen.import_circt_mlir(input, strict: true)
+        expect(report).to be_success
+        expect(report.modules.first.name).to eq('capture')
+        expect(report.modules.first.processes.map(&:clock)).to eq(['clock'])
+        expect(report.op_census.fetch('seq.compreg')).to eq(1)
+      end
+    end
+
+    it 'inspects and raises independent library roots without selecting an executable top' do
+      source = <<~MLIR
+        hw.module @first(in %a: i1, out y: i1) { hw.output %a : i1 }
+        hw.module @second(in %b: i4, out y: i4) { hw.output %b : i4 }
+      MLIR
+      circt = RHDL::Codegen::CIRCT
+      expect(circt::Import).not_to receive(:from_mlir)
+      [source, circt::Verifier.compile(source).bytecode].each do |input|
+        report = RHDL::Codegen.import_circt_mlir(input, strict: true)
+        expect(report).to be_success
+        expect(report.modules.map(&:name)).to eq(%w[first second])
+        expect(report.op_census.fetch('hw.output')).to eq(2)
+        inspection, design = circt::Design.import_mlir(input)
+        expect(inspection).to be_success
+        expect(design).to be_nil
+        expect(RHDL::Codegen.raise_circt_sources(input).sources.keys).to match_array(%w[first second])
+        expect { circt::Design.from_mlir(input) }.to raise_error(ArgumentError, /Expected a single top/)
+      end
+    end
+
+    it 'retains verified modules for missing-top diagnostics without retrying an assembly reader' do
+      source = "hw.module @found(in %a: i4, out y: i4) { hw.output %a : i4 }"
+      circt = RHDL::Codegen::CIRCT
+      expect(circt::Import).not_to receive(:from_mlir)
+      [source, circt::Verifier.compile(source).bytecode].each do |input|
+        report, design = circt::Design.import_mlir(input, top: 'absent')
+        expect(design).to be_nil
+        [report, RHDL::Codegen.import_circt_mlir(input, top: 'absent')].each do |result|
+          expect(result).not_to be_success
+          expect(result.modules.map(&:name)).to eq(['found'])
+          expect(result.diagnostics.map(&:op)).to eq(['import.closure'])
+        end
+        raised = RHDL::Codegen.raise_circt_sources(input, top: 'absent')
+        expect(raised.sources.keys).to eq(['found'])
+        expect(raised.diagnostics.map(&:message)).to eq(["Top module 'absent' not found in CIRCT package"])
+        expect { circt::Design.from_mlir(input, top: 'absent') }.to raise_error(ArgumentError, /Unknown CIRCT top/)
+      end
+    end
+
+    it 'keeps a verifier error fatal when the caller allowlists an unrelated external' do
+      invalid = "hw.module @broken(in %a: i8, out y: i4) { hw.output %a : i8 }"
+      expect(RHDL::Codegen::CIRCT::Import).not_to receive(:from_mlir)
+      report = RHDL::Codegen.import_circt_mlir(invalid, strict: true, extern_modules: ['unrelated'])
+      expect(report).not_to be_success
+      expect(report.modules).to be_empty
+      expect(report.diagnostics.map(&:op)).to eq(['import.verify'])
+    end
+
     it 'imports MLIR into CIRCT modules with diagnostics' do
       result = RHDL::Codegen.import_circt_mlir(mlir)
       expect(result).to be_a(RHDL::Codegen::CIRCT::ImportResult)

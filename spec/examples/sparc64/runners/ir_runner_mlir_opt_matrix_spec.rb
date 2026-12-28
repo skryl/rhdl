@@ -23,8 +23,8 @@ end
 RSpec.describe 'SPARC64 IR compiler MLIR optimization matrix', slow: true do
   let(:report_path) { File.expand_path('../../../../tmp/sparc64_ir_compiler_mlir_opt_matrix/report.json', __dir__) }
 
-  # Each variant builds both Arcilator and an independent 9–13 MB Rust
-  # translation unit. Allow a cold build for each on a shared runner.
+  # Each variant builds both Arcilator and a fresh Rust simulator.
+  # Allow a cold build of each backend on a shared runner.
   matrix_timeout = Sparc64MlirOptMatrixSupport::VARIANTS.size * 40 * 60
   it 'runs circt-opt variants before measuring downstream RHDL import and hierarchy export sizes', timeout: matrix_timeout do
     skip 'circt-opt not available' unless HdlToolchain.which('circt-opt')

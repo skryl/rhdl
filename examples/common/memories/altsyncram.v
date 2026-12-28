@@ -65,7 +65,9 @@ module altsyncram #(
     reg [width_b-1:0] q_b_word;
     reg [widthad_b-1:0] address_b_reg_clock0;
     reg [widthad_b-1:0] address_b_reg_clock1;
-    integer idx;
+    // Preserve preloaded contents until a clear. A cleared word is also
+    // zero for the first masked read-modify-write following reset.
+    reg [MEM_DEPTH-1:0] cleared;
 
     function [MEM_WIDTH-1:0] apply_byteena_a;
         input [MEM_WIDTH-1:0] prior_word;
@@ -107,18 +109,25 @@ module altsyncram #(
         end
     endfunction
 
+    wire write_a = clocken0 && !addressstall_a && wren_a;
+    wire [MEM_WIDTH-1:0] prior_word_a = (cleared[address_a] === 1'b1)
+        ? {MEM_WIDTH{1'b0}} : mem[address_a];
+    wire [MEM_WIDTH-1:0] next_word_a = apply_byteena_a(prior_word_a, data_a, byteena_a);
+
+    always @(posedge clock0) begin
+        if ((aclr0 !== 1'b1) && write_a)
+            mem[address_a] <= next_word_a;
+    end
+
     always @(posedge clock0 or posedge aclr0) begin
         if (aclr0) begin
-            for (idx = 0; idx < MEM_DEPTH; idx = idx + 1) begin
-                mem[idx] <= {MEM_WIDTH{1'b0}};
-            end
+            cleared <= {MEM_DEPTH{1'b1}};
             if (widthad_b > 0) begin
                 address_b_reg_clock0 <= {widthad_b{1'b0}};
             end
         end else begin
-            if (clocken0 && !addressstall_a && wren_a) begin
-                mem[address_a] <= apply_byteena_a(mem[address_a], data_a, byteena_a);
-            end
+            if (write_a)
+                cleared[address_a] <= 1'b0;
             if (address_reg_b == "CLOCK0" && clocken0 && !addressstall_b) begin
                 address_b_reg_clock0 <= address_b;
             end
@@ -138,10 +147,9 @@ module altsyncram #(
     always @* begin
         q_a_word = {MEM_WIDTH{1'b0}};
         if (clocken2 && !addressstall_a && rden_a) begin
-            q_a_word = mem[address_a];
-            if (clocken0 && !addressstall_a && wren_a) begin
-                q_a_word = apply_byteena_a(mem[address_a], data_a, byteena_a);
-            end
+            q_a_word = prior_word_a;
+            if (write_a)
+                q_a_word = next_word_a;
         end
     end
 
@@ -157,7 +165,8 @@ module altsyncram #(
             effective_address_b = address_b;
         end
         if (clocken3 && !addressstall_b && rden_b) begin
-            q_b_word = mem[effective_address_b][width_b-1:0];
+            q_b_word = (cleared[effective_address_b] === 1'b1)
+                ? {width_b{1'b0}} : mem[effective_address_b][width_b-1:0];
         end
     end
 

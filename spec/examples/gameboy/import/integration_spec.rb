@@ -50,6 +50,7 @@ RSpec.describe 'GameBoy mixed import integration', slow: true do
           output_dir: out_dir,
           workspace_dir: workspace,
           keep_workspace: true,
+          emit_runtime_json: true,
           clean_output: true,
           strict: true,
           progress: ->(_msg) {}

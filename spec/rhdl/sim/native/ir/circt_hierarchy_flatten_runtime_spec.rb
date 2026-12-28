@@ -126,10 +126,14 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     MLIR
     raised = RHDL::Codegen.raise_circt_components(mlir, top: 'top', strict: true)
     expect(raised.success?).to be(true), Array(raised.diagnostics).join("\n")
-    flat = raised.components.fetch('top').to_flat_circt_nodes(top_name: 'top')
+    design = raised.components.fetch('top').to_circt_design(top_name: 'top')
+    expect(design.mlir).not_to include('#<RHDL')
+    flat = design.flat
 
     assignments = flat.assigns.to_h { |assign| [assign.target.to_s, assign.expr] }
     expect(assignments.fetch('first__a')).to be_a(ir::BinaryOp)
+    expect(assignments.fetch('left').name).to eq('first.y')
+    expect(assignments.fetch('right').name).to eq('second.y')
     %w[first second].each do |instance|
       expect(assignments.fetch("#{instance}.y").name.to_s).to eq("#{instance}__y")
       expr = assignments.fetch("#{instance}__y")
@@ -163,7 +167,10 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     expect(imported.success?).to be(true), Array(imported.diagnostics).join("\n")
 
     imported_top = imported.modules.find { |mod| mod.name.to_s == 'top' }
-    expect(imported_top.nets.map { |net| net.name.to_s }).to include('y_1')
+    bridge = imported_top.instances.fetch(0).connections.find { |port| port.direction == :out }
+    expect(bridge.port_name).to eq('y')
+    expect(imported_top.nets.map(&:name)).to include(bridge.signal)
+    expect(imported_top.assigns.find { |a| a.target == 'y' }.expr.name).to eq(bridge.signal)
 
     sim = build_flat_jit_sim(imported.modules, top: 'top')
 
@@ -186,14 +193,16 @@ RSpec.describe 'CIRCT hierarchical runtime flattening' do
     it "does not duplicate hierarchical sequential output bridges for #{label}" do
       skip "#{label} unavailable" unless RHDL::Sim::Native::IR.const_get(availability_const)
 
-      flat = HierarchicalSequentialTop.to_flat_circt_nodes(top_name: "hierarchical_seq_top_#{backend}")
+      design = HierarchicalSequentialTop.to_circt_design(top_name: "hierarchical_seq_top_#{backend}")
+      expect(design.top_mlir).to match(/hw\.wire .* name "child_y" : i30/)
+      flat = design.flat
       bridge_targets = flat.assigns.map { |assign| assign.target.to_s }
 
       expect(bridge_targets.count('child_y')).to eq(1)
       expect(bridge_targets.count('u__y')).to eq(1)
 
       sim = RHDL::Sim::Native::IR::Simulator.new(
-        RHDL::Sim::Native::IR.sim_json(flat, backend: backend),
+        RHDL::Sim::Native::IR.compiled_plan(design, backend: backend),
         backend: backend
       )
 

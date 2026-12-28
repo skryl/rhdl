@@ -102,7 +102,7 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
       expect(fake_importer_class.last_kwargs.fetch(:patches_dir)).to eq(
         RHDL::Examples::SPARC64::Integration::ImportPatchSet::MINIMAL_PATCH_DIR
       )
-      expect(fake_importer_class.last_kwargs.fetch(:emit_runtime_json)).to eq(true)
+      expect(fake_importer_class.last_kwargs.fetch(:emit_runtime_json)).to eq(false)
       expect(fake_importer_class.last_kwargs.fetch(:strict)).to be(true)
     ensure
       FileUtils.rm_rf(build_root)

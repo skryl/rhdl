@@ -1,3 +1,4 @@
+import { boundPlan } from './execution_plan';
 import { getBackendDef } from './backend_defs';
 import { SampledPinTrace } from './sampled_pin_trace';
 
@@ -116,7 +117,7 @@ export class WasmIrSimulator {
 
   [key: string]: Unsafe;
 
-  constructor(instance: Unsafe, irJson: Unsafe, backend = 'interpreter', subCycles = 14) {
+  constructor(instance: Unsafe, irJson: Unsafe, backend = 'interpreter', subCycles = 14, plan = boundPlan(instance)) {
     this.instance = instance;
     this.backend = getBackendDef(backend);
     this.e = WasmIrSimulator.normalizeExports(instance.exports, this.backend);
@@ -139,16 +140,16 @@ export class WasmIrSimulator {
     this.requireExport('sim_trace');
     this.requireExport('sim_blob');
 
-    const jsonBytes = this.encoder.encode(irJson);
-    const jsonPtr = this.alloc(jsonBytes.length);
+    const modelBytes = plan ?? this.encoder.encode(irJson);
+    const modelPtr = this.alloc(modelBytes.length);
     let errOutPtr = 0;
 
     try {
       errOutPtr = this.alloc(4);
-      this.u8().set(jsonBytes, jsonPtr);
+      this.u8().set(modelBytes, modelPtr);
       this.u32().set([0], errOutPtr >>> 2);
 
-      this.ctx = this.e.sim_create(jsonPtr, jsonBytes.length, subCycles, errOutPtr);
+      this.ctx = this.e.sim_create(modelPtr, modelBytes.length, subCycles, errOutPtr);
       if (this.ctx === 0) {
         const errPtr = this.u32()[errOutPtr >>> 2];
         if (errPtr) {
@@ -186,7 +187,7 @@ export class WasmIrSimulator {
       }
     } finally {
       this.dealloc(errOutPtr, 4);
-      this.dealloc(jsonPtr, jsonBytes.length);
+      this.dealloc(modelPtr, modelBytes.length);
     }
   }
 

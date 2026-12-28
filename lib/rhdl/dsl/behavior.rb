@@ -506,7 +506,8 @@ module RHDL
       class BehaviorLocal < BehaviorExpr
         attr_reader :name, :expr
 
-        def initialize(name, expr, width:)
+        def initialize(name, expr, width:, origin: nil)
+          @origin = origin
           @name = name
           @expr = expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr, width: width)
           super(width: width)
@@ -522,7 +523,7 @@ module RHDL
         def wire_assign_ir(cache = nil)
           RHDL::Codegen::CIRCT::IR::Assign.new(
             target: @name,
-            expr: @expr.to_ir(cache)
+            expr: @expr.to_ir(cache), origin: @origin
           )
         end
 
@@ -645,8 +646,20 @@ module RHDL
         end
       end
 
+      # Keep the input width until after the reduction. Its result is always one bit.
+      module Reductions
+        %i[reduce_and reduce_or reduce_xor].each do |op|
+          define_method(op) do |signal|
+            operand = signal.is_a?(BehaviorExpr) ? signal : BehaviorLiteral.new(signal)
+            BehaviorUnaryOp.new(op, operand, width: 1)
+          end
+        end
+      end
+
       # Context for inside a case branch
       class BehaviorCaseBranchContext
+        include Reductions
+
         def initialize(parent_context, assignments)
           @parent_context = parent_context
           @assignments = assignments
@@ -752,9 +765,10 @@ module RHDL
 
       # Assignment collector for behavior blocks
       class BehaviorAssignment
-        attr_reader :target, :expr
+        attr_reader :target, :expr, :origin
 
-        def initialize(target, expr)
+        def initialize(target, expr, origin = nil)
+          @origin = origin
           @target = target
           @expr = expr
         end
@@ -772,7 +786,8 @@ module RHDL
 
         # The <= operator for assignments
         def <=(expr)
-          assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr))
+          origin = @context.source_origin if @context&.synthesis?
+          assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr), origin)
           @context&.record_assignment(assignment)
           assignment
         end
@@ -816,6 +831,14 @@ module RHDL
 
         def synthesis?
           @mode == SYNTH_MODE
+        end
+
+        # Keep source capture out of simulation and the minimal interpreter.
+        def source_origin
+          return unless respond_to?(:caller_locations, true)
+
+          site = caller_locations(2, 1)&.first
+          [site.absolute_path || site.path, site.lineno] if site
         end
 
         def record_assignment(assignment)
@@ -889,7 +912,8 @@ module RHDL
             output_assigns: @assignments.map do |assignment|
               RHDL::Codegen::CIRCT::IR::Assign.new(
                 target: assignment.target.name,
-                expr: resize_to_target(assignment.expr.to_ir(ir_cache), assignment.target.width)
+                expr: resize_to_target(assignment.expr.to_ir(ir_cache), assignment.target.width),
+                origin: assignment.origin
               )
             end
           }
@@ -919,7 +943,7 @@ module RHDL
           when BehaviorBinaryOp
             compute_binary(expr.op, compute_value(expr.left), compute_value(expr.right), expr.width, expr.left.width)
           when BehaviorUnaryOp
-            compute_unary(expr.op, compute_value(expr.operand), expr.width)
+            compute_unary(expr.op, compute_value(expr.operand), expr.width, expr.operand.width)
           when BehaviorBitSelect
             # Handle dynamic index (expr.index can be an expression or integer)
             idx = expr.index.is_a?(Integer) ? expr.index : compute_value(expr.index)
@@ -1007,7 +1031,7 @@ module RHDL
             compute_binary(ir.op, left, right, ir.width, ir.left.width)
           when RHDL::Codegen::CIRCT::IR::UnaryOp
             operand = compute_value_from_ir(ir.operand)
-            compute_unary(ir.op, operand, ir.width)
+            compute_unary(ir.op, operand, ir.width, ir.operand.width)
           when RHDL::Codegen::CIRCT::IR::Slice
             base = compute_value_from_ir(ir.base)
             low = [ir.range.begin, ir.range.end].min
@@ -1054,11 +1078,14 @@ module RHDL
           result & mask
         end
 
-        def compute_unary(op, operand, width)
+        def compute_unary(op, operand, width, operand_width)
           mask = (1 << width) - 1
           case op
           when :~ then (~operand) & mask
           when :- then (-operand) & mask
+          when :reduce_and then operand == (1 << operand_width) - 1 ? 1 : 0
+          when :reduce_or then operand.zero? ? 0 : 1
+          when :reduce_xor then operand.to_s(2).count('1') & 1
           else
             raise "Unknown unary operator: #{op}"
           end
@@ -1081,6 +1108,8 @@ module RHDL
 
       # Evaluator that provides the DSL context for behavior blocks
       class BehaviorEvaluator
+        include Reductions
+
         def initialize(context, proxies, readers: nil)
           @context = context
           @proxies = proxies
@@ -1127,7 +1156,8 @@ module RHDL
         def local(name, expr, width: nil)
           wrapped = expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr)
           w = width || wrapped.width
-          local_var = BehaviorLocal.new(name, wrapped, width: w)
+          origin = @context.source_origin if @context.synthesis?
+          local_var = BehaviorLocal.new(name, wrapped, width: w, origin: origin)
           @locals[name] = local_var
 
           # Make it available as a method

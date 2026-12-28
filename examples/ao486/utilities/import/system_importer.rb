@@ -191,11 +191,10 @@ module RHDL
             raise "AO486 import strategy loop failed unexpectedly" unless strategy_used
 
             emit_progress("strategy '#{strategy_used}': normalize core MLIR")
-            normalized_core_mlir = normalize_core_mlir_text(
-              File.read(prepared[:core_mlir_path]),
-              diagnostics: diagnostics
-            )
-            RHDL::Codegen::CIRCT::Verifier.verify!(normalized_core_mlir)
+            normalized_core_mlir, = RHDL::Codegen::CIRCT::Compiler.normalize(prepared.fetch(:core_mlir_path))
+            # Export each discovered module as a root for per-file comparison.
+            input = RHDL::Codegen::CIRCT::Verifier.compile(normalized_core_mlir)
+            normalized_core_mlir = RHDL::Codegen::CIRCT::Host.export_modules(input.bytecode)
             File.write(prepared[:normalized_core_mlir_path], normalized_core_mlir)
             emit_artifact_size_progress('normalized core MLIR', prepared[:normalized_core_mlir_path])
             normalized_verilog_path = File.join(workspace, "#{top}.normalized.sv")
@@ -879,30 +878,6 @@ module RHDL
             else
               diagnostics.concat(lines)
             end
-          end
-
-          def normalize_core_mlir_text(text, diagnostics:)
-            normalized = normalize_core_mlir(text)
-            cleanup = RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
-              normalized,
-              strict: strict,
-              top: top
-            )
-            Array(cleanup.import_result&.diagnostics).each do |diag|
-              line = if diag.respond_to?(:severity) && diag.respond_to?(:message)
-                       "[#{diag.severity}]#{diag.respond_to?(:op) && diag.op ? " #{diag.op}:" : ''} #{diag.message}"
-                     else
-                       diag.to_s
-                     end
-              diagnostics << line
-            end
-            raise "AO486 CIRCT core cleanup failed.\n#{diagnostics.last(10).join("\n")}" unless cleanup.success?
-
-            cleanup.cleaned_text
-          end
-
-          def normalize_core_mlir(text)
-            text.gsub(/\bhw\.module\s+private\s+@/, 'hw.module @')
           end
 
           def clean_output_dir!

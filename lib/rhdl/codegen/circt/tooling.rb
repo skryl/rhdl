@@ -3,10 +3,9 @@
 require 'open3'
 require 'shellwords'
 require 'fileutils'
-require 'tmpdir'
 require_relative 'arcilator_presets'
 require_relative 'import_cleanup'
-require_relative 'verilog_initializers'
+require_relative 'host'
 require_relative 'verifier'
 
 module RHDL
@@ -25,6 +24,8 @@ module RHDL
         DEFAULT_ARC_CLEANUP_PASSES = ['--canonicalize', '--cse'].freeze
         DEFAULT_ARC_PREP_INCLUDE_STEPS = %i[strip_dbg normalize_core flatten canonicalize to_arc].freeze
         DEFAULT_ARCILATOR_SPLIT_FUNCS_THRESHOLD = 100
+        ARC_SOURCES = [__FILE__, *Host::SOURCES, File.join(__dir__, 'host.rb'),
+                       File.join(__dir__, 'arcilator_presets.rb')].freeze
         DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES = [
           '--llhd-sig2reg',
           '--canonicalize',
@@ -97,39 +98,48 @@ module RHDL
           result
         end
 
+        # Run the pinned LLHD prefix separately. Register inference exposes
+        # the relationship between a signal and its state for just one pass
+        # boundary, before canonicalization can fold either one away.
         def import_verilog_with_initializers(tool:, cmd:, out_path:)
-          path = cmd.last
-          run = ->(args) { run_external_command(tool: tool, cmd: args, out_path: out_path) }
-          return run.call(cmd) unless VerilogInitializers.candidate?(path)
-
-          # Use CIRCT's preprocessor for macros, comments and nested includes.
-          preprocessed = run.call(cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '-E' : arg })
-          return preprocessed unless preprocessed[:success]
-
-          initializers = VerilogInitializers.new(preprocessed.fetch(:stdout))
-          result = if initializers.changed?
-                     Dir.mktmpdir('rhdl_import_initializers') do |dir|
-                       input = File.join(dir, File.basename(path))
-                       File.write(input, initializers.source)
-                       transformed = run.call(cmd[0...-1] + [input])
-                       transformed[:command] = shell_join(cmd)
-                       transformed[:stderr] = transformed[:stderr].gsub(input, path)
-                       transformed
-                     end
-                   else
-                     run.call(cmd)
-                   end
-
-          if result[:success]
-            result[:stdout] = initializers.restore(result[:stdout])
-          elsif initializers.changed?
-            # Preprocessing flattens include locations. Recover the original
-            # diagnostics for callers that use them to identify failing units.
-            # Never use the uncorrected circuit as a successful fallback.
-            original = run.call(cmd)
-            result[:stderr] = original[:stderr] unless original[:success]
+          commands = []
+          messages = []
+          stage = lambda do |args, input = nil|
+            step = run_external_command(tool: args.first, cmd: args, out_path: out_path, stdin_data: input)
+            commands << step[:command]
+            messages << step[:stderr]
+            step.merge(command: commands.join(' | '), stderr: messages.join)
           end
-          result
+
+          parse = cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '--ir-moore' : arg }
+          input = stage.call(parse)
+          return input unless input[:success]
+
+          data = input.fetch(:stdout)
+          llhd = Host.materialize_initializers(data)
+          if llhd
+            host_command = ->(operation) { shell_join([Host.executable(operation), operation]) }
+            commands << host_command.call('materialize-initializers')
+            wrapped = stage.call(%w[circt-opt --llhd-wrap-procedural-ops --emit-bytecode], llhd)
+            return wrapped unless wrapped[:success]
+
+            commands << host_command.call('lower-scf')
+            flow = Host.lower_scf(wrapped.fetch(:stdout))
+            passes = %w[circt-opt --llhd-inline-calls --symbol-dce]
+            passes << '--sroa' if cmd.include?('--sroa')
+            passes += %w[--llhd-mem2reg --llhd-hoist-signals --llhd-deseq --emit-bytecode]
+            inferred = stage.call(passes, flow)
+            return inferred unless inferred[:success]
+
+            commands << host_command.call('attach-presets')
+            data = Host.attach_presets(inferred.fetch(:stdout))
+          end
+          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }
+          flags.delete('--sroa') if llhd
+          stage.call([tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-'], data)
+        rescue RuntimeError, ArgumentError => error
+          failed_result(tool: tool, cmd: cmd, out_path: out_path, stderr: [*messages, error.message].join)
+            .merge(command: commands.join(' | '))
         end
 
         def prepare_arc_mlir_from_verilog(verilog_path:, work_dir:, tool: DEFAULT_VERILOG_IMPORT_TOOL, stub_modules: [],
@@ -170,7 +180,7 @@ module RHDL
           current_path = source_mlir_path
           current_text = text
 
-          normalize = skipped_stage_result(tool: 'ruby-import-cleanup', out_path: normalized_core_mlir_path)
+          normalize = skipped_stage_result(tool: 'circt-normalize', out_path: normalized_core_mlir_path)
           transform = skipped_transform_result(current_text)
           flatten = skipped_stage_result(tool: 'circt-opt', out_path: flattened_hwseq_mlir_path)
           flatten_cleanup = skipped_stage_result(tool: 'circt-opt', out_path: flattened_cleaned_hwseq_mlir_path)
@@ -189,25 +199,24 @@ module RHDL
             normalize =
               case cleanup_mode
               when :semantic, :llhd_only
-                # Let upstream CIRCT resolve control flow and delta cycles
-                # before projecting the remaining signal overlays into HW.
-                if cleanup_mode == :semantic && current_text.include?('llhd.')
-                  begin
-                    current_text = lower_core_control_flow(current_path)
-                  rescue RuntimeError => e
-                    failure = failed_result(tool: 'circt-opt', cmd: core_control_flow_command(current_path),
-                                            out_path: normalized_core_mlir_path, stderr: e.message)
-                    return prepare_arc_failure(normalize: failure, work_dir: work_dir)
+                compatibility = cleanup_mode == :llhd_only || Array(stub_modules).any? || Array(extern_modules).any?
+                begin
+                  if compatibility
+                    if cleanup_mode == :semantic && current_text.include?('llhd.')
+                      current_text = lower_core_control_flow(current_path)
+                    end
+                    cleaned_text = cleanup_imported_core_mlir_text(
+                      current_text, top: top, strict: strict, extern_modules: extern_modules,
+                      stub_modules: stub_modules, llhd_only: cleanup_mode == :llhd_only
+                    )
+                  else
+                    cleaned_text, passes = Compiler.normalize(current_path)
                   end
+                rescue RuntimeError, ArgumentError => e
+                  failure = failed_result(tool: 'circt-opt', cmd: core_control_flow_command(current_path),
+                                          out_path: normalized_core_mlir_path, stderr: e.message)
+                  return prepare_arc_failure(normalize: failure, work_dir: work_dir)
                 end
-                cleaned_text = cleanup_imported_core_mlir_text(
-                  current_text,
-                  top: top,
-                  strict: strict,
-                  extern_modules: extern_modules,
-                  stub_modules: stub_modules,
-                  llhd_only: cleanup_mode == :llhd_only
-                )
                 File.write(normalized_core_mlir_path, cleaned_text)
                 {
                   success: true,
@@ -215,7 +224,8 @@ module RHDL
                   stdout: '',
                   stderr: '',
                   output_path: normalized_core_mlir_path,
-                  tool: cleanup_mode == :llhd_only ? 'ruby-import-cleanup-llhd-only' : 'ruby-import-cleanup'
+                  passes: passes || [],
+                  tool: compatibility ? "compatibility-#{cleanup_mode}" : 'circt-normalize'
                 }
               when :syntax_only
                 syntax_only_arc_input_cleanup!(
@@ -573,8 +583,8 @@ module RHDL
           )
         end
 
-        def lower_core_control_flow(input_path)
-          cmd = core_control_flow_command(input_path)
+        def lower_core_control_flow(input_path, passes: nil)
+          cmd = passes ? ['circt-opt', *passes, '--mlir-print-debuginfo', input_path.to_s] : core_control_flow_command(input_path)
           result = run_external_command(tool: 'circt-opt', cmd: cmd, out_path: '-')
           raise "CIRCT core normalization failed.\n#{result[:stderr]}" unless result[:success]
 
@@ -663,7 +673,7 @@ module RHDL
           text.to_s.scan(/^\s*(?:hw|sv)\.module\s+@([A-Za-z_$][A-Za-z0-9_$.]*)/).flatten.uniq
         end
 
-        def run_external_command(tool:, cmd:, out_path:)
+        def run_external_command(tool:, cmd:, out_path:, stdin_data: nil)
           if %w[circt-opt circt-verilog firtool arcilator].include?(tool_basename(tool))
             begin
               Verifier.require_tool!(tool.to_s)
@@ -671,7 +681,8 @@ module RHDL
               return failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: e.message)
             end
           end
-          stdout, stderr, status = Open3.capture3(*cmd)
+          options = stdin_data ? { stdin_data: stdin_data } : {}
+          stdout, stderr, status = Open3.capture3(*cmd, **options)
           {
             success: status.success?,
             command: shell_join(cmd),
