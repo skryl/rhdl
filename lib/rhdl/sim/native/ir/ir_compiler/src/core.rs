@@ -1895,7 +1895,7 @@ impl CoreSimulator {
             for (idx, _count) in &stable_cached {
                 let name = format!("c{}", comb_cache_counter);
                 comb_cache_counter += 1;
-                code.push_str(&format!("    let {} = *s.add({});\n", name, idx));
+                code.push_str(&format!("    let {} = {};\n", name, self.scalar_load("s", *idx)));
                 comb_cache_names.insert(*idx, name);
             }
             if !stable_cached.is_empty() {
@@ -2256,6 +2256,13 @@ impl CoreSimulator {
         )
     }
 
+    // The ABI uses u128 slots even for one-bit wires. Tell the optimizer
+    // which bits are live on both direct loads and cached input samples.
+    fn scalar_load(&self, signals_ptr: &str, idx: usize) -> String {
+        let mask = Self::mask_const(self.widths[idx]);
+        format!("(*{signals_ptr}.add({idx}) & {mask})")
+    }
+
     fn expr_to_rust_ptr_cached_emitting(
         &self,
         expr: &ExprDef,
@@ -2274,7 +2281,7 @@ impl CoreSimulator {
                         return temp.clone();
                     }
                 }
-                format!("(*{}.add({}))", signals_ptr, idx)
+                self.scalar_load(signals_ptr, idx)
             }
             ExprDef::SignalIndex { idx, .. } => {
                 if let Some(cache) = cache {
@@ -2282,7 +2289,7 @@ impl CoreSimulator {
                         return temp.clone();
                     }
                 }
-                format!("(*{}.add({}))", signals_ptr, idx)
+                self.scalar_load(signals_ptr, *idx)
             }
             ExprDef::Literal { value, width, parsed } => {
                 let word = parsed.as_ref().map(RuntimeValue::low_u128)
@@ -2898,7 +2905,7 @@ impl CoreSimulator {
         let mut seq_sample_code = String::new();
         for (i, sig_idx) in seq_cached.iter().enumerate() {
             let name = format!("r{}", i);
-            seq_sample_code.push_str(&format!("    let {} = *s.add({});\n", name, sig_idx));
+            seq_sample_code.push_str(&format!("    let {} = {};\n", name, self.scalar_load("s", *sig_idx)));
             seq_cache_names.insert(*sig_idx, name);
         }
 
@@ -3287,6 +3294,34 @@ impl CoreSimulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(feature = "aot"))]
+    fn generated_inputs_read_only_the_declared_bits_of_each_slot() {
+        let model = serde_json::json!({"circt_json_version":1, "modules":[{
+            "name":"lanes",
+            "ports":[
+                {"name":"a", "direction":"in", "width":9},
+                {"name":"b", "direction":"in", "width":73},
+                {"name":"y", "direction":"out", "width":9},
+                {"name":"z", "direction":"out", "width":73}
+            ],
+            "assigns":[
+                {"target":"y", "expr":{"kind":"signal", "name":"a", "width":9}},
+                {"target":"z", "expr":{"kind":"signal", "name":"b", "width":73}}
+            ]
+        }]});
+        let mut core = CoreSimulator::new(&model.to_string()).unwrap();
+        let code = core.generate_core_code(true);
+        core.compile_code(&code).unwrap();
+        // Fill the unused bits too. A full slot read leaks them to the
+        // output or performs needless high-word arithmetic downstream.
+        core.signals[0] = u128::MAX;
+        core.signals[1] = u128::MAX;
+        core.evaluate();
+        assert_eq!(core.signals[2], 511);
+        assert_eq!(core.signals[3], (1u128 << 73) - 1);
+    }
 
     #[test]
     #[cfg(not(feature = "aot"))]
