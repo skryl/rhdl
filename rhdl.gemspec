@@ -60,6 +60,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency "base64"
   spec.add_dependency "fiddle", ">= 1.1.1"
   spec.add_dependency "syntax_tree"
+  spec.add_dependency "tsort", "~> 0.1"
 
   # Development dependencies (for those developing the gem itself)
   spec.add_development_dependency "benchmark"

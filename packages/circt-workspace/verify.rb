@@ -171,8 +171,6 @@ if $PROGRAM_NAME == __FILE__
     repos = Workspace.verify(snapshot: ARGV.any?)
     puts "Verified #{repos.size} components in the CIRCT workspace."
     Workspace.snapshot(repos, *ARGV.drop(1)) if ARGV.any?
-  rescue TSort::Cyclic => e
-    abort "Dependency cycle in projects.json (#{e.message})"
   rescue RuntimeError, SystemCallError, KeyError => e
     abort e.message
   end

@@ -22,14 +22,17 @@ concurrency:
 jobs:
   reference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        ruby: ['3.1', '4.1']
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.1"
+          ruby-version: ${{ matrix.ruby }}
           bundler: none
-      - name: Run the minimum supported Ruby without gems or external tools
+      - name: Run the reference interpreter without gems or external tools
         run: |
           ruby_bin=$(command -v ruby)
           RHDL_MINIMAL_RUNTIME=1 PATH=/nonexistent "$ruby_bin" --disable-gems -Ilib -rcirct/dsl \
@@ -40,6 +43,21 @@ jobs:
         run: |
           ruby --disable-gems packages/circt-workspace/verify.rb
           ruby --disable-gems packages/circt-docs/test/links.rb .
+      - name: Verify the standalone Gemfiles after the Ruby 4.1 library changes
+        if: matrix.ruby == '4.1'
+        env:
+          BUNDLE_VERSION: system
+          BUNDLE_FROZEN: "true"
+        run: |
+          if ! pkg-config --exists libffi; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libffi-dev
+          fi
+          ruby packages/circt-workspace/verify.rb --snapshot circt-rb-examples "$RUNNER_TEMP/ruby-projects"
+          cd "$RUNNER_TEMP/ruby-projects"
+          export BUNDLE_PATH="$RUNNER_TEMP/gems"
+          (cd circt-rb && bundle install && ruby test/packages.rb)
+          (cd circt-rb-examples && bundle install && ruby ../circt-rb/test/packages.rb)
 
   packages:
     runs-on: ubuntu-24.04

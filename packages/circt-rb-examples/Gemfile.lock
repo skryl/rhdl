@@ -29,6 +29,7 @@ PATH
     circt-components (0.1.0.pre.1)
       circt-dsl (= 0.1.0.pre.1)
     circt-core (0.1.0.pre.1)
+      tsort (~> 0.1)
     circt-debug (0.1.0.pre.1)
       circt-dsl (= 0.1.0.pre.1)
     circt-diagram (0.1.0.pre.1)
@@ -97,6 +98,7 @@ GEM
     prettier_print (1.2.1)
     syntax_tree (6.3.0)
       prettier_print (>= 1.2.0)
+    tsort (0.2.0)
 
 PLATFORMS
   ruby

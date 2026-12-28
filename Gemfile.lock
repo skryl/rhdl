@@ -5,6 +5,7 @@ PATH
       base64
       fiddle (>= 1.1.1)
       syntax_tree
+      tsort (~> 0.1)
 
 PATH
   remote: packages/circt-rb-examples/gems/circt-ao486
@@ -82,6 +83,7 @@ PATH
   remote: packages/circt-rb/gems/circt-core
   specs:
     circt-core (0.1.0.pre.1)
+      tsort (~> 0.1)
 
 PATH
   remote: packages/circt-rb/gems/circt-debug

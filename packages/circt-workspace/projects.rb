@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'json'
-require 'tsort'
 
 module Workspace
   ROOT = File.expand_path('..', __dir__)
@@ -12,7 +11,21 @@ module Workspace
 
   # When given a single root, visit only that project and its build dependencies.
   def order(graph, roots = graph.keys)
-    TSort.tsort(roots.method(:each), ->(key, &block) { graph.fetch(key).each(&block) })
+    # The verifier runs before bundle install. Ruby 4.1 moved tsort out of
+    # the default libraries, so keep this small graph walk self-contained.
+    result = []
+    states = {}
+    visit = lambda do |name|
+      next if states[name] == :done
+      raise "Dependency cycle involving #{name}" if states[name] == :visiting
+
+      states[name] = :visiting
+      graph.fetch(name).each(&visit)
+      states[name] = :done
+      result << name
+    end
+    roots.each(&visit)
+    result
   end
 
   def projects

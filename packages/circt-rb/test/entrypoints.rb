@@ -61,6 +61,7 @@ entries.each do |entry, constant|
 
     if entry == 'circt/core'
       require 'circt/verifier'
+      require 'rhdl/codegen/source/component_tree'
       abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
       abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
     elsif entry == 'circt/sim'

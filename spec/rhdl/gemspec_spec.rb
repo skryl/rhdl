@@ -55,6 +55,13 @@ RSpec.describe 'RHDL gem' do
     expect(gemspec.required_ruby_version).to be_satisfied_by(Gem::Version.new(RUBY_VERSION))
   end
 
+  it 'declares tsort for the raised component loader on Ruby 4.1 and newer' do
+    core = Gem::Specification.load(File.join(root, 'packages/circt-rb/gems/circt-core/circt-core.gemspec'))
+    [gemspec, core].each do |spec|
+      expect(spec.runtime_dependencies).to include(have_attributes(name: 'tsort'))
+    end
+  end
+
   it 'requires Fiddle with unsigned integer argument types for the simulator ABI' do
     fiddle = gemspec.runtime_dependencies.find { |dep| dep.name == 'fiddle' }
     expect(fiddle.requirement).not_to be_satisfied_by(Gem::Version.new('1.1.0'))
