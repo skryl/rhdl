@@ -1,10 +1,21 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
 
 RSpec.describe 'RHDL gem' do
   let(:root) { File.expand_path('../..', __dir__) }
   let(:gemspec) { Gem::Specification.load(File.join(root, 'rhdl.gemspec')) }
+
+  it 'resolves every local path gem from within a board checkout with a frozen lockfile' do
+    env = { 'BUNDLE_GEMFILE' => File.join(root, 'Gemfile'), 'BUNDLE_FROZEN' => 'true' }
+    script = 'puts Gem.loaded_specs.keys.grep(/\Acirct(?:-|$)/).sort'
+    output, status = Open3.capture2e(env, RbConfig.ruby, '-rbundler/setup', '-e', script,
+                                   chdir: File.join(root, 'examples/gameboy'))
+    expect(status).to be_success, output
+    names = Dir.glob('packages/circt-rb{,-examples}/gems/*/*.gemspec', base: root)
+    expect(output.lines.map(&:strip).grep(/\Acirct/)).to match_array(names.map { |file| File.basename(file, '.gemspec') })
+  end
 
   it 'links to the packaged changelog on the default branch' do
     expect(gemspec.files).to include('CHANGELOG.md')

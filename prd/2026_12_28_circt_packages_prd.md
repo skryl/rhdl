@@ -91,3 +91,6 @@ checks remain available. No registry or repository migration occurs in CI.
 - The developer guide's external frontend passed all 16 input vectors
   on the interpreter, JIT, compiler, Arcilator and Verilator. No new
   coordinated release or GitHub organization migration is part of this PR.
+- Launching Bundler from a board directory initially dropped the workspace
+  path gems. Resolving the glob from the Gemfile directory preserves all 25
+  gems and passes a frozen-lockfile regression test from `examples/gameboy`.
