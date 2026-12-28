@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  registers:
+  typed:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +22,66 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Verify live grouped and independent Verilog presets
+      - name: Test initializer capture at register inference
         run: |
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
-          bundle exec rspec spec/rhdl/codegen/circt/register_preset_spec.rb --example 'initial' --example 'include locations' --format documentation
+          cat > "$RUNNER_TEMP/test.sv" <<'SV'
+          module presets(input clk, input d, output reg state, output reg [3:0] word, output [7:0] startup, output [7:0] ctl, output passthrough);
+            reg [7:0] decl = 8'ha5;
+            reg [7:0] ctlport = 0;
+            reg copied;
+            always @(posedge clk) begin
+              state <= d;
+              word <= {word[2:0], d};
+              decl <= 8'h42;
+              ctlport <= 8'ha2;
+            end
+            initial begin
+              state = 1;
+              word = 4'ha;
+            end
+            always @* copied = state;
+            initial copied = 1;
+            assign passthrough = copied;
+            assign startup = decl;
+            assign ctl = ctlport;
+          endmodule
+          SV
+          circt-opt --help | grep -iE 'llhd-(sig2reg|mem2reg|wrap|inline|hoist|des|combin|unroll)|reg-of-vec|arith-to-comb|scf-to-cf' || true
+          circt-verilog --ir-llhd --mlir-print-debuginfo "$RUNNER_TEMP/test.sv" > orig.mlir
+          echo ORIG
+          cat orig.mlir
+          circt-opt --llhd-wrap-procedural-ops --convert-scf-to-cf --llhd-inline-calls --symbol-dce --llhd-mem2reg --llhd-hoist-signals --llhd-deseq --mlir-print-debuginfo orig.mlir > regs.mlir
+          echo DESEQ
+          cat regs.mlir
+          echo LOWER
+          circt-opt --llhd-lower-processes --mlir-print-debuginfo regs.mlir
+          echo TAIL
+          circt-verilog --format=mlir --ir-hw --mlir-print-debuginfo regs.mlir
+          echo DIRECT
+          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/test.sv"
+
+  drive:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Install the VHDL frontend
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ghdl
+          ghdl --version
+      - name: Check the generated VHDL signal and the lowered drivers
+        run: |
+          git submodule update --init examples/gameboy/reference
+          sed -i '/def restore_vhdl_locations!(path, inputs)/a\          puts File.readlines(path).grep(/savetypes/i) if path.end_with?("gb_savestates.v")' lib/rhdl/codegen/circt/mixed_sources.rb
+          sed -i '/def normalize_signals(text, wired_or:/a\          puts text.lines.grep(/savetypes/) if text.include?("savetypes")' lib/rhdl/codegen/circt/host.rb
+          sed -i '/bytecode = Host.materialize_initializers(input.fetch(:stdout))/i\          puts input[:stdout].lines.grep(/savetypes/).take(32)' lib/rhdl/codegen/circt/tooling.rb
+          RSPEC_QUIET_OUTPUT=0 bundle exec rspec --format documentation spec/examples/gameboy/import/integration_spec.rb --example 'imports files.qip'
