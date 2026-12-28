@@ -53,28 +53,41 @@ mark. It excludes child processes such as `rustc`.
 | MOS 6502 | 513,395 → 86,695 | 581 → 621 | 207.06 → 47.55 | 1,313 → 1,392 | 21.57 → 6.92 | 58.59 → 54.34 | 74.3 → 65.7 |
 
 Cold export took 36–40 ms longer. Both revisions verify the module. The
-new path starts a host process to read its hierarchy and writes and
-validates the cached plan and manifest. A separate
-[host startup check](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
+new path also reads the verified hierarchy in a host process, writes a
+plan and a manifest and checks their hashes. Repeat exports saved 48–77%
+and cached loads saved 40–68%. First native load took 6% longer on
+the MOS 6502.
+
+[A separate profile](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038862)
+on an AMD EPYC 9V74 measured the host read, including process startup and
+conversion to Ruby objects. Each number is the median of nine fresh
+processes. The host read runs once per cold export. The location column
+counts the bytes added by the Ruby emitter to identify source statements.
+
+| Design | MLIR, previous → current (bytes) | Locations (bytes) | Host read (ms) | Plan with manifest (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Counter | 1,352 → 1,527 | 175 | 32.3 | 2,413 |
+| 8-bit CPU | 57,969 → 65,059 | 3,968 | 48.1 | 24,748 |
+| MOS 6502 | 495,626 → 511,674 | 11,976 | 138.5 | 90,573 |
+
+The plan alone uses 71–83% fewer bytes than the previous JSON input.
+For a small design like the counter, the 1,680-byte manifest accounts for
+most of the saved model. The figures exclude optional debug maps and
+native libraries.
+
+The [host startup check](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
 measured a median of 25 ms to inspect a simple module with 141 libraries
 loaded, compared with 109 ms for the conversion host with 394 libraries.
 Only the import passes that convert control flow or initializers need
 the larger host.
 
-The MLIR now carries source locations. Text size increased from 1,352 to
-1,527 bytes for the counter, from 57,969 to 65,059 for the 8-bit CPU and
-from 495,626 to 511,674 for the MOS 6502. The corresponding execution
-inputs shrank by 71–83%. For the MOS 6502, first native load took 6%
-longer, repeat export took 77% less time and cached load took 68% less
-time.
-
 [An eight-pair experiment](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371769)
 traced the earlier first-load regression to compiling generated Rust.
 The new plan reduced parent process CPU time from 33.1 ms on a saved
 JSON input to 6.5 ms. Compiling the generated Rust took 1,193 ms, up
-from 1,011 ms. Both the native
-tick function and the instruction loops forced a copy of the register
-sampling code. The generator now lets rustc decide when to share it.
+from 1,011 ms. The native tick function and the instruction loops each
+forced a copy of the register sampling code. The generator now lets
+`rustc` decide when to share it.
 
 [Five trials per board](https://github.com/skryl/rhdl/actions/runs/52216663630)
 compared only the inlining change on the branch using Rust 1.100.1.
