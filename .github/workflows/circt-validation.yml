@@ -18,6 +18,16 @@ jobs:
         ruby: ['3.1', '3.3']
     steps:
       - uses: actions/checkout@v4
+      - if: matrix.ruby == '3.1'
+        name: Use runtime dependencies and the test runner on Ruby 3.1
+        run: |
+          cat > Gemfile.compat <<'RUBY'
+          source 'https://rubygems.org'
+          gem 'rhdl', path: '.'
+          gem 'rspec', '~> 3.12'
+          gem 'rake', '~> 13.0'
+          RUBY
+          echo "BUNDLE_GEMFILE=$PWD/Gemfile.compat" >> "$GITHUB_ENV"
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
@@ -69,3 +79,121 @@ jobs:
             fi
           done
           git diff --check
+          git grep -n 'Fiddle::Pointer.malloc' -- lib examples spec ':!*.lock' | cut -c1-148
+          bundle exec ruby -Ilib - <<'RUBY'
+          require 'rhdl'
+          require_relative 'examples/mos6502/utilities/runners/verilator_runner'
+          require_relative 'examples/8bit/utilities/runners/arcilator_gpu_runner'
+          cpu = RHDL::Examples::MOS6502::VerilogRunner.allocate
+          cpu.instance_variable_set(:@sim, Struct.new(:raw_context).new(17))
+          pointers = []
+          cpu.instance_variable_set(:@sim_run_instructions_fn, lambda do |ctx, n, buffer, capacity, status|
+            raise unless ctx == 17 && n == capacity && capacity == 4
+            pointers << buffer << status
+            status[0, 4] = [1].pack('L')
+            buffer[0, 16] = [0xabcd02ff, 0x0001fe00].pack('Q*')
+            2
+          end)
+          raise unless cpu.run_instructions_with_opcodes(4) == [[0xabcd, 2, 255], [1, 0xfe, 0]]
+          raise unless cpu.instance_variable_get(:@halted)
+          gpu = RHDL::Examples::CPU8Bit::ArcilatorGpuRunner.allocate
+          gpu.instance_variable_set(:@fn_runner_read_memory, lambda do |ctx, off, len, buffer|
+            raise unless len == 4
+            pointers << buffer
+            buffer[0, 4] = 'abcd'
+            off
+          end)
+          raise unless gpu.runner_read_memory(2, 4) == [97, 98]
+          raise unless gpu.runner_read_memory(0, 4) == []
+          raise unless pointers.length == 4 && pointers.all?(&:freed?)
+          puts "FREED byte and opcode buffers, including partial and empty results"
+          RUBY
+  rake:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [short, med]
+    timeout-minutes: 355
+    env:
+      LEVEL: ${{ matrix.level }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RHDL_FAIL_ON_PENDING: '1'
+      RSPEC_SEED: '45414'
+      RSPEC_QUIET_OUTPUT: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run the documented Rake entry point on one checkout
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          echo "Clean checkout, three workers, level $LEVEL"
+          time bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
+          ruby -e '
+            text = File.read(ARGV.fetch(0))
+            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
+            total = rows.sum { |n, _, _| n.to_i }
+            abort "Expected three worker summaries" unless rows.size == 3
+            expected = { "short" => 2329, "med" => 5412, "full" => 6820 }.fetch(ENV.fetch("LEVEL"))
+            abort "Inventory mismatch: #{total} versus #{expected}" if total != expected
+            abort "Seed override ignored" unless text.scan(/^Randomized with seed 45412$/).size >= 3
+            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
+            puts "All workers combined: #{total} examples"
+          ' "$RUNNER_TEMP/reports"
+          df -h .
