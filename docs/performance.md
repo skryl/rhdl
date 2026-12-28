@@ -249,6 +249,41 @@ once each. The three replays per trial matched every LCD image, frame
 ID, program counter and button sample. The results show that this host
 can reach native speed, with variation between runs.
 
+### Game Boy performance after the CIRCT migration
+
+The [verified browser build](https://github.com/skryl/rhdl/actions/runs/52201123306/job/161432332141)
+presented all 600 frames once each in 10.033 seconds, or **59.80 FPS**.
+The 95th percentile display interval was 16.915 ms. Chromium 145 used the
+default scheduled Verilator worker on an Intel Xeon 6975P-C. Replaying
+the same inputs without pacing verified 601 states per backend, including
+the starting state. Scheduled Verilator ran at 145.54 FPS, plain Verilator
+at 15.72 and Arcilator at 5.17. These rates measure simulation capacity.
+The live worker paces the display to the Game Boy clock.
+
+In separate 600-frame trials, all six tabs sustained 59.80–59.90 FPS.
+Tracing cost the most on the schematic. It increased main-thread task
+time from 3.22 to 5.05 ms per frame and worker clock time from 7.92
+to 10.81 ms. The two
+threads can run concurrently, so their times can overlap.
+
+| Active tab | Main, tracing off (ms) | Main, tracing on (ms) | Worker, tracing off (ms) | Worker, tracing on (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| I/O | 1.85 | 2.47 | 7.83 | 8.14 |
+| Components | 2.77 | 2.85 | 7.91 | 7.85 |
+| Waveform | 2.42 | 3.20 | 8.10 | 8.00 |
+| Schematic | 3.22 | 5.05 | 7.92 | 10.81 |
+| Memory | 2.07 | 2.55 | 7.75 | 8.12 |
+| Editor | 2.14 | 2.53 | 7.68 | 8.35 |
+
+These are averages per displayed frame from one run per setting. An
+[earlier run](https://github.com/skryl/rhdl/actions/runs/52187684281/job/161385183756)
+on a different host measured 56.61 FPS with schematic tracing. To compare
+changes, repeat both settings on the same machine.
+
+```bash
+(cd web && bun run bench:gameboy:tabs 600 24 01)
+```
+
 The [panel activity test](../web/test/integration/renderer_visibility.test.ts)
 checks the cost of live signal and wire updates separately. It counts
 draws, DOM updates, geometry copies and display requests, and exercises

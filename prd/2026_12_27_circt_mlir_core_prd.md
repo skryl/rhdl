@@ -228,14 +228,6 @@ speed controller referenced by the board wrapper. The wrapper binds
 interfaces from the verified translation unit before selecting its own
 dependencies.
 
-The [browser run](https://github.com/skryl/rhdl/actions/runs/52183488851/job/161373366862)
-at `475632b2` passed 558 tests across 125 files. Chromium 145 displayed
-600 consecutive Game Boy frames at 59.80 FPS, with no missing or repeated
-frames. Replaying the same inputs without pacing verified the initial state
-and 600 frames at 146.26 FPS on scheduled Verilator, 15.82 on plain
-Verilator and 5.18 on Arcilator. Separate checks measured the six panels
-with and without tracing. All 12 measured intervals sustained 59.80 FPS.
-
 The [JIT shell runs](https://github.com/skryl/rhdl/actions/runs/52186852853/job/161377126020)
 booted xv6 on both CPU variants, executed an echo command over UART and
 returned to the prompt in 12 minutes 44 seconds total. The
@@ -265,15 +257,6 @@ passed 168 examples including 128 clocks of cache initialization, reset
 during initialization and a one-cycle CPU request. It ran the same
 stimulus on the imported module, the in-memory projection and fresh MLIR
 from Ruby.
-
-[Chromium on the refreshed package](https://github.com/skryl/rhdl/actions/runs/52187684281/job/161385183756)
-passed 558 tests across 125 files. Live presentation reached 59.80 FPS
-with zero repeats or missing frames over 600 intervals. Replaying those
-inputs without pacing verified 601 states per backend at 85.45 FPS on
-scheduled Verilator, 8.63 on plain Verilator and 4.53 on Arcilator. All
-six panels sustained 59.81 FPS with tracing off. With tracing on, the
-component graph measured 56.61 FPS and the other five measured at least
-59.80 FPS. These are observations on a shared CPU runner.
 
 The [updated library checks](https://github.com/skryl/rhdl/actions/runs/52192194857/job/161394307236)
 passed 2,604 examples including the AO486 internal clock probe. The
@@ -312,6 +295,41 @@ reopening the bytecode and expires after the source file changes. The
 [packaged gem](https://github.com/skryl/rhdl/actions/runs/52201467552)
 ran the dependency-free reference on Ruby 3.1.7 and 3.3.14 outside the
 checkout. Both versions produced the same compiled model ID.
+
+The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410855340)
+and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410854980)
+produced different MLIR digests and the same 17 Game Boy observations.
+The last sample was clock 808,658,176, frame 1,422, PC `$3330`. The
+[separate runtime comparison](https://github.com/skryl/rhdl/actions/runs/52199771692/job/161418641852)
+matched CPU timing, bus pins and video on staged and normalized Verilator,
+staged and saved-core Arcilator and compiled Rust. It samples every
+128 clocks through clock 16,384, then checks the state and video at
+clock 4,000,000.
+
+The [clean web build](https://github.com/skryl/rhdl/actions/runs/52201123306/job/161422905831)
+rebuilt all 12 simulators and regenerated three checkpoint sets. The
+[checked-in distribution](https://github.com/skryl/rhdl/commit/5a33ce3a90c92d771574baac482cfd8ca1c9dc50)
+changed six Rust binaries, both generated preset lists, the stamp and
+the three checkpoint files. The six Arcilator and Verilator binaries
+were byte-identical. A [fresh checkout](https://github.com/skryl/rhdl/actions/runs/52204368192/job/161433330020)
+matched all 18 objects and file modes.
+
+[Chromium 145.0.7632.6](https://github.com/skryl/rhdl/actions/runs/52201123306/job/161432332141)
+passed 558 tests across 125 files with the browser workers. With tracing
+off the Game Boy Verilator worker produced 600 displayed frames in
+10.033 seconds, or 59.80 FPS. No frame was missed or repeated. The
+95th percentile display interval was 16.915 ms. An unpaced replay
+verified 601 states per backend and measured 145.54 FPS on scheduled
+Verilator, 15.72 on plain Verilator and 5.17 on Arcilator. The separate six-tab
+runs, with tracing enabled and disabled, measured between 59.80 and
+59.90 FPS on that Intel Xeon 6975P-C host.
+
+The [desktop prebuild and full browser suite](https://github.com/skryl/rhdl/actions/runs/52204910470/job/161435059990)
+passed all 560 tests in 125 files, including the two desktop tests
+added after the benchmark. The package hook detected a stale RISC-V
+Linux descriptor, swapped Game Boy checkpoints, a missing worker and
+a missing Ruby terminal binary. The repaired desktop resources matched
+the production web directory byte for byte.
 
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
@@ -458,7 +476,7 @@ remain unchanged throughout the transition.
   from manifests. Let the generic runner load a saved plan or compatible
   JSON. Keep hierarchy, source and schematic data separate from
   execution. Rebuild affected binaries, checkpoints and the build stamp together.
-- [ ] **Exit.** `bundle exec rake web:check` verifies fresh inputs and shipped
+- [x] **Exit.** `bundle exec rake web:check` verifies fresh inputs and shipped
   bytes. Chromium loads and steps every supported pairing (currently 21 across
   seven presets and 12 simulator binaries). Check display, keyboard, touch,
   traces, restore and hidden tabs. Preserve scheduled Verilator as the Game
