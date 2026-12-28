@@ -49,12 +49,15 @@ check covering a change.
 | `bundle exec rake packages:check` | Check the dependency graph, build strict gems, install them in a temporary home, exercise the SDK without boards, and then install the examples |
 | `bundle exec rake packages:contracts` | Check live compiler output against the shared schemas and binary header |
 | `bundle exec rake packages:native` | Run the installation checks plus native Rust and gate builds, CLI export, a cross-frontend counter and an HDL to Ruby to MLIR round trip |
+| `bundle exec rake packages:matrix` | Compare counter outputs from the packaged Ruby, JavaScript and Rust frontends with the Ruby interpreter across all five session backends |
 | `bundle exec rake spec:short` | Fast project regressions |
 | `bundle exec rake hygiene:check web:check` | Check project layout, fresh plans, simulator binaries, checkpoints and the production web bundle |
 
 The first check needs Ruby and the third-party gem dependencies. Compiled
 checks require the pinned CIRCT distribution and a C++17 compiler.
-Native checks also require stable Rust and Cargo. See the
+Native checks also require stable Rust and Cargo. The optional
+[cross-language matrix](../circt-conformance/README.md) additionally uses
+Node.js 20.6 or newer, npm, tar, Arcilator and Verilator. See the
 [SDK instructions](../circt-rb/README.md) and
 [browser build guide](../../docs/web_simulator.md). For the full workflow,
 see [CI](../../.github/workflows/tests.yml).

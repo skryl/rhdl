@@ -103,3 +103,8 @@ checks remain available. No registry or repository migration occurs in CI.
   five SDK backends without CIRCT. The native compiler used Rust and a linker
   to populate its cache on first open. All five replayed with an empty PATH
   once the native cache was warm.
+- The opt-in `packages:matrix` task runs packaged Ruby, JavaScript and Rust
+  counters through all five session backends. Both widths matched the Ruby
+  reference across 30 combinations and 390 pin vectors. A temporary copy
+  with the JavaScript increment disabled failed at the first rising edge
+  after reset. The short test tier does not run the matrix.

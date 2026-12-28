@@ -18,6 +18,21 @@ check compares the dependency-free reference simulator with the native
 interpreter. The Rust frontend check uses the native interpreter.
 Add `--all` to the Rust command to include the JIT and ahead-of-time compiler.
 
+## Check the packaged frontends together
+
+Run `bundle exec rake packages:matrix` from the monorepo root when changing
+a package boundary or preparing to split repositories. The task builds the
+Ruby SDK into a fresh gem home, packs `@circt/core` locally and builds the
+Rust example against a local crate archive. The JavaScript and Rust programs
+produce MLIR bytecode. The Ruby frontend elaborates its own counter.
+
+All three designs run on the Rust interpreter, JIT, native compiler,
+Arcilator and Verilator through the same session API. The test checks the
+low and high clock phases against the [Ruby reference](../circt-rb/test/counter_vectors.rb)
+and the expected values in the shared vectors. The two widths currently
+exercise 30 combinations and 390 pin updates. Use the individual checks
+above for a faster test of one frontend.
+
 ## Synchronous counter
 
 [counter.json](counter.json) uses format `circt.conformance.counter.v1`.

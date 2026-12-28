@@ -23,6 +23,11 @@ namespace :packages do
     check_packages('--native')
   end
 
+  desc 'Compare packaged Ruby, JavaScript and Rust counters on all five session backends'
+  task :matrix do
+    check_packages('--matrix')
+  end
+
   desc 'Validate the serialized artifacts from a live CIRCT compile'
   task :contracts do
     ruby File.expand_path('../circt-contracts/test/artifacts.rb', __dir__)

@@ -90,7 +90,7 @@ module Workspace
     end
   end
 
-  def check(native: false)
+  def check(native: false, matrix: false)
     sdk, examples = specifications.partition { |spec| spec.loaded_from.start_with?(File.join(ROOT, 'circt-rb/')) }
     Dir.mktmpdir('circt-install') do |home|
       Gem.use_paths(home, [home, *Gem.path])
@@ -111,6 +111,7 @@ module Workspace
           run.call('circt-rb/test/conformance.rb')
           run.call('circt-rb/test/compiler_installed.rb')
         end
+        run.call('circt-workspace/matrix.rb', VERSION.to_s) if matrix
 
         install(home, examples)
         run.call('circt-rb-examples/test/installed.rb')
@@ -121,6 +122,6 @@ module Workspace
 end
 
 if $PROGRAM_NAME == __FILE__
-  abort 'Usage: check.rb [--native]' unless [[], ['--native']].include?(ARGV)
-  Workspace.check(native: ARGV.include?('--native'))
+  abort 'Usage: check.rb [--native | --matrix]' unless [[], ['--native'], ['--matrix']].include?(ARGV)
+  Workspace.check(native: ARGV.include?('--native'), matrix: ARGV.include?('--matrix'))
 end
