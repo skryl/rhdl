@@ -30,6 +30,26 @@ pub(super) fn check_wide_probes(active: impl Fn(&CoreSimulator) -> bool) {
         }
     }
 
+    sim.reset();
+    sim.evaluate();
+    assert_eq!(sim.peek_word_by_name("tie", 2).unwrap(), 1);
+
+    // The low byte still depends on assignment order. Reading before the
+    // tie-off must see the old signal, even when the read is truncated.
+    let mut ordered = module.clone();
+    ordered["assigns"][1]["expr"] = json!({
+        "kind":"resize","width":8,
+        "expr":{"kind":"signal","name":"tie","width":129}
+    });
+    ordered["assigns"].as_array_mut().unwrap().swap(0, 1);
+    let mut sim = CoreSimulator::new(&payload(&ordered)).unwrap();
+    assert!(!active(&sim));
+    sim.poke("tie", 42).unwrap();
+    sim.evaluate();
+    assert_eq!(sim.peek("y").unwrap(), 42);
+    sim.evaluate();
+    assert_eq!(sim.peek("y").unwrap(), 3);
+
     // Reading the high bit requires a real multiword evaluation.
     module["assigns"][1]["expr"] = json!({
         "kind":"slice","width":1,"low":128,"high":128,
@@ -40,4 +60,3 @@ pub(super) fn check_wide_probes(active: impl Fn(&CoreSimulator) -> bool) {
     sim.evaluate();
     assert_eq!(sim.peek("y").unwrap(), 1);
 }
-

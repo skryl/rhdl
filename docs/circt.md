@@ -422,11 +422,17 @@ of those child processes.
 
 The Game Boy Verilator check compares staged HDL, normalized Verilog
 and regenerated Verilog. Enabling its other backends adds Arcilator and
-compiled IR to the runtime comparison. The separate
-[Prince of Persia regression](gameboy.md#prince-of-persia-gameplay)
+compiled IR to the runtime comparison. The [CPU probe map](../examples/gameboy/utilities/import/cpu_probes.rb)
+uses the T80 instruction decoder input, the low 16 bits of the first
+save-state bus for the program counter and the live CPU data input.
+Arcilator observes these ports on a private copy of the MLIR. The native
+compiler reads them from the freshly elaborated hierarchy. This keeps
+the comparison independent of the temporary register numbers GHDL assigns.
+
+The [Prince of Persia regression](gameboy.md#prince-of-persia-gameplay)
 boots the game, plays part of Level 1 and compares LCD output on the
-directly imported, freshly raised, staged and handwritten designs. The handwritten board runs
-both on Verilator and in the native compiler.
+directly imported, freshly raised, staged and handwritten designs. The
+handwritten board runs both on Verilator and in the native compiler.
 
 In the [web simulator](web_simulator.md#game-boy-runner), the handwritten hierarchy
 produces the Rust compiler input and both external models. Arcilator
