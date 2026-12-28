@@ -102,8 +102,12 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         allow(RHDL::Codegen::CIRCT::Host).to receive(:executable).and_return('/opt/rhdl/host')
         expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("llhd\0")
         expect(Open3).to receive(:capture3).with(
-          'circt-opt', '--llhd-wrap-procedural-ops', '--llhd-inline-calls', '--symbol-dce', '--llhd-mem2reg',
-          '--llhd-hoist-signals', '--llhd-deseq', '--emit-bytecode', stdin_data: "llhd\0"
+          'circt-opt', '--llhd-wrap-procedural-ops', '--emit-bytecode', stdin_data: "llhd\0"
+        ).and_return(["wrapped\0", '', status])
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:lower_scf).with("wrapped\0").and_return("flow\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-opt', '--llhd-inline-calls', '--symbol-dce', '--llhd-mem2reg',
+          '--llhd-hoist-signals', '--llhd-deseq', '--emit-bytecode', stdin_data: "flow\0"
         ).and_return(["inferred\0", '', status])
         expect(RHDL::Codegen::CIRCT::Host).to receive(:attach_presets).with("inferred\0").and_return("bc\0")
         expect(Open3).to receive(:capture3).with(

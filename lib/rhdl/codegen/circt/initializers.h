@@ -65,7 +65,6 @@ class Initializers : private HostRewriter {
     mlirPassManagerAddOwnedPass(pm, mlirCreateCIRCTConversionConvertMooreToCore());
     mlirPassManagerAddOwnedPass(pm, mlirCreateTransformsCSEPass());
     mlirPassManagerAddOwnedPass(pm, mlirCreateTransformsCanonicalizerPass());
-    mlirPassManagerAddOwnedPass(pm, mlirCreateConversionSCFToControlFlowPass());
     auto status = mlirPassManagerRunOnOp(pm, anchor);
     mlirPassManagerDestroy(pm);
     if (mlirLogicalResultIsFailure(status))

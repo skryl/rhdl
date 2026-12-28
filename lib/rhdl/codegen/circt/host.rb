@@ -75,6 +75,10 @@ module RHDL
           run('materialize-initializers', moore)
         end
 
+        def lower_scf(llhd)
+          run('lower-scf', llhd)
+        end
+
         def attach_presets(llhd)
           run('attach-presets', llhd)
         end

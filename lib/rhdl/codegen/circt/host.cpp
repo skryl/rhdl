@@ -393,7 +393,19 @@ int main(int argc, char **argv) {
       inspect(root);
     else if (string(argv[1]) == "materialize-initializers")
       Initializers{root, false};
-    else if (string(argv[1]) == "attach-presets")
+    else if (string(argv[1]) == "lower-scf") {
+      // LLHD must wrap module-level procedural ops first. Lowering SCF
+      // earlier can introduce illegal control-flow blocks in hw.module.
+      auto pm = mlirPassManagerCreate(ctx);
+      mlirPassManagerAddOwnedPass(pm, mlirCreateConversionSCFToControlFlowPass());
+      auto status = mlirPassManagerRunOnOp(pm, root);
+      mlirPassManagerDestroy(pm);
+      if (mlirLogicalResultIsFailure(status))
+        throw std::runtime_error("SCF to CF conversion failed");
+      mlirOperationWriteBytecode(root, [](MlirStringRef chunk, void *) {
+        std::cout.write(chunk.data, chunk.length);
+      }, nullptr);
+    } else if (string(argv[1]) == "attach-presets")
       Initializers{root, true};
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);

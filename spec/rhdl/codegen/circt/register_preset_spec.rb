@@ -223,6 +223,52 @@ RSpec.describe 'CIRCT register presets' do
     check_startup_and_shift(unit, :y)
   end
 
+  it 'keeps a clocked value live through an initialized combinational alias' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg y);
+        reg state = 1'b1;
+        always @(posedge clk) state <= d;
+        always @* y = state;
+        initial y = 1'b1;
+      endmodule
+    VERILOG
+    expect(unit.mlir).not_to include('rhdl.initial')
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 0).evaluate.expect(:y, 1)
+      sim.step(:clk).expect(:y, 0)
+      sim.poke(:d, 1).step(:clk).expect(:y, 1)
+    end
+  end
+
+  it 'distinguishes an explicit zero from an uninitialized register on the same clock' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input [7:0] d, output [7:0] y, output [7:0] n);
+        reg [7:0] ctrl = 8'h00;
+        reg [7:0] ordinary;
+        always @(posedge clk) begin
+          ctrl <= d;
+          ordinary <= d;
+        end
+        assign y = ctrl;
+        assign n = ordinary;
+      endmodule
+    VERILOG
+    presets = unit.top.regs.to_h { |reg| [reg.name, reg.initial_value] }
+    expect(presets).to include('ctrl' => 0, 'ordinary' => nil)
+  end
+
+  it 'rejects conflicting initial blocks on the same variable' do
+    expect do
+      compile_verilog(<<~VERILOG)
+        module chip(input clk, input d, output reg y);
+          always @(posedge clk) y <= d;
+          initial y = 1'b0;
+          initial y = 1'b1;
+        endmodule
+      VERILOG
+    end.to raise_error(ArgumentError, /conflicting.*initial|multiple drivers/i)
+  end
+
   it 'reports original include locations if a transformed import fails' do
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, 'child.v'), <<~VERILOG)
