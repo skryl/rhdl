@@ -241,7 +241,9 @@ module RHDL
         def debug_map
           all = hierarchy
           @view_lock.synchronize do
-            @views[:debug_map] ||= SourceMap.new(all, top_name, fingerprint, @source_files)
+            # Build provenance includes the original input bytes. Operation
+            # identities must survive reopening the exact verified bytecode.
+            @views[:debug_map] ||= SourceMap.new(all, top_name, Digest::SHA256.hexdigest(bytecode), @source_files)
           end
         end
 

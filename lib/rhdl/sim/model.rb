@@ -19,11 +19,12 @@ module RHDL
                      capabilities: [:signals], debug: false, **options)
         design.executable!
         features = capabilities.map(&:to_s).uniq.sort
-        sources = debug && design.debug_map.to_h
+        sources = debug && JSON.generate(design.debug_map.to_h)
+        source_digest = sources && Digest::SHA256.hexdigest(sources)
         identity = { backend: backend.to_s, abi: ABI, target: target, tools: tools, options: options,
                      circt: Codegen::CIRCT::Verifier::RELEASE, capabilities: features }
         key = design.model_key(backend, target: target, abi: ABI, tools: tools, options: options,
-                              capabilities: features, source_files: sources && sources.fetch('files'))
+                              capabilities: features, source_files: source_digest)
         root = File.expand_path(cache || File.join(ENV.fetch('XDG_CACHE_HOME') { '~/.cache' }, 'rhdl', 'models'))
         dir = File.join(root, key)
         FileUtils.mkdir_p(root, mode: 0o700)
@@ -41,8 +42,8 @@ module RHDL
               )
               if sources
                 map = File.join(temp, SOURCE_FILE)
-                File.write(map, JSON.generate(sources))
-                info[:source_sha256] = Digest::SHA256.file(map).hexdigest
+                File.binwrite(map, sources)
+                info[:source_sha256] = source_digest
               end
               info[:manifest_sha256] = Digest::SHA256.hexdigest(JSON.generate(info))
               File.write(File.join(temp, 'manifest.json'), JSON.pretty_generate(info) + "\n")

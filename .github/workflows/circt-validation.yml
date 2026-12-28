@@ -23,4 +23,4 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Check frontend selection, mapping and source metadata
-        run: bundle exec rspec --format documentation spec/rhdl/codegen/circt/verified_module_spec.rb spec/rhdl/codegen/circt/origins_spec.rb spec/rhdl/codegen/circt/arc_probes_spec.rb spec/rhdl/codegen/build_manifest_spec.rb
+        run: bundle exec rspec --format documentation spec/rhdl/codegen/circt/verified_module_spec.rb spec/rhdl/codegen/circt/origins_spec.rb spec/rhdl/codegen/circt/arc_probes_spec.rb spec/rhdl/codegen/build_manifest_spec.rb spec/rhdl/codegen/circt/api_spec.rb

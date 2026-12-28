@@ -213,8 +213,11 @@ built-in backend from `:interpreter`, `:jit`, `:compiler`, `:arcilator` or
 
 `design.debug_map.resolve('second__y')` follows an instance path to the
 source spans of its driving operation. `debug_map.to_h` returns version 1
-of the map. It includes the top symbol, unit fingerprint, file digests,
-operation IDs in the form `module/index`, kinds, operands, typed results,
+of the map. Its `fingerprint` is the SHA-256 digest of the verified bytecode.
+That lets a map follow a design from MLIR text to saved bytecode.
+`design.fingerprint` also identifies the original compiler input, so the
+two representations have distinct build provenance. The map includes
+the top symbol, file digests, operation IDs in the form `module/index`, kinds, operands, typed results,
 origins and a signal-to-operation index. Fused locations can carry several
 origins. Build with `debug: true` to store the map in `sources.json`.
 `model.origins(signal)` then works after reload. The older

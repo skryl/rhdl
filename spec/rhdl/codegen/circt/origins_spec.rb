@@ -45,9 +45,11 @@ RSpec.describe 'CIRCT source origins' do
       expect(design.provenance).to eq('emitter' => 'custom')
       map = design.debug_map.to_h.merge('hints' => [{ 'operation' => 'Select/0', 'name' => 'selected_word' }])
       expect(map.fetch('files').fetch(source)).to eq(Digest::SHA256.file(source).hexdigest)
+      expect(map.fetch('fingerprint')).to eq(Digest::SHA256.hexdigest(design.bytecode))
       regenerate = lambda do
         copy = compiler.compile(design.bytecode, frontend: :mlir, top: 'Select', files: [source], hints: map)
-        expect(copy.fingerprint).to eq(design.fingerprint)
+        expect(copy.bytecode).to eq(design.bytecode)
+        expect(copy.debug_map.to_h.fetch('fingerprint')).to eq(map.fetch('fingerprint'))
         circt::Raise.to_sources(copy, strict: true).sources.fetch('Select')
       end
       expect(regenerate.call).to include('selected_word')
