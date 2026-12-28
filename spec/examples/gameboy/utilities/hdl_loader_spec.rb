@@ -55,6 +55,11 @@ RSpec.describe RHDL::Examples::GameBoy::HdlLoader do
     expect(described_class.resolve_hdl_dir).to eq(described_class::DEFAULT_HDL_DIR)
   end
 
+  it 'recognizes the checkout path as the packaged hand-written HDL tree' do
+    checkout = File.expand_path('../../../../examples/gameboy/hdl', __dir__)
+    expect(described_class.resolve_hdl_dir(hdl_dir: checkout)).to eq(described_class::DEFAULT_HDL_DIR)
+  end
+
   it 'executes each raised class body once when a later dependency is required' do
     Dir.mktmpdir('rhdl_gameboy_hdl_loader') do |dir|
       File.write(File.join(dir, 'parent.rb'), <<~RUBY)

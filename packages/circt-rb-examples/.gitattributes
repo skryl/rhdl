@@ -1,0 +1,3 @@
+# Preserve the original CRLF source files during moves and compatibility fixes.
+gems/circt-apple2/lib/**/*.rb whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+gems/circt-gameboy/lib/**/*.rb whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -148,7 +148,7 @@ RSpec.describe RHDL::Examples::SPARC64::Integration::ImportLoader do
   end
 
   it 'invalidates the patched build digest when the shared import pipeline changes' do
-    shared_import_path = File.expand_path('../../../../lib/rhdl/codegen/circt/import.rb', __dir__)
+    shared_import_path = File.realpath('../../../../lib/rhdl/codegen/circt/import.rb', __dir__)
     digests = Hash.new('same-digest')
     allow(Digest::SHA256).to receive(:file) do |path|
       instance_double('DigestFile', hexdigest: digests[path])

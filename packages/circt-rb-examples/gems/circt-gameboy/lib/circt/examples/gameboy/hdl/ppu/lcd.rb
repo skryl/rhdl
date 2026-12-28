@@ -1,0 +1,91 @@
+# Game Boy LCD Controller
+# Corresponds to: reference/rtl/lcd.v
+#
+# Handles LCD timing and signal generation for display output.
+# This module is primarily for MiSTer FPGA output formatting.
+
+require 'rhdl/hdl'
+require 'rhdl/dsl/behavior'
+require 'rhdl/dsl/sequential'
+
+module RHDL
+  module Examples
+    module GameBoy
+      class LCD < RHDL::HDL::SequentialComponent
+    include RHDL::DSL::Behavior
+    include RHDL::DSL::Sequential
+
+    # Display specifications:
+    # - 160x144 active pixels
+    # - 456 dots per line (including HBlank)
+    # - 154 lines per frame (including VBlank)
+    # - 59.7275 Hz frame rate
+
+    SCREEN_WIDTH = 160
+    SCREEN_HEIGHT = 144
+    DOTS_PER_LINE = 456
+    LINES_PER_FRAME = 154
+
+    input :clk
+    input :ce
+    input :reset
+
+    input :lcd_on          # LCD enable
+    input :is_gbc           # Game Boy Color mode
+
+    # Pixel input from PPU
+    input :pixel_data, width: 15   # RGB555
+    input :pixel_valid             # Pixel valid strobe
+
+    # LCD output signals
+    output :lcd_clk        # Pixel clock
+    output :lcd_de         # Data enable (active during visible area)
+    output :lcd_hsync      # Horizontal sync
+    output :lcd_vsync      # Vertical sync
+    output :lcd_r, width: 5
+    output :lcd_g, width: 5
+    output :lcd_b, width: 5
+
+    # Internal counters
+    wire :h_counter, width: 9   # 0-455
+    wire :v_counter, width: 8   # 0-153
+    wire :visible_area
+
+    behavior do
+      # Visible area detection
+      visible_area <= lcd_on &
+                      (h_counter < lit(SCREEN_WIDTH, width: 9)) &
+                      (v_counter < lit(SCREEN_HEIGHT, width: 8))
+
+      # Output signals
+      lcd_de <= visible_area
+      lcd_clk <= ce
+
+      # Sync signals (active low)
+      lcd_hsync <= ~((h_counter >= lit(SCREEN_WIDTH + 8, width: 9)) &
+                     (h_counter < lit(SCREEN_WIDTH + 8 + 32, width: 9)))
+      lcd_vsync <= ~((v_counter >= lit(SCREEN_HEIGHT + 1, width: 8)) &
+                     (v_counter < lit(SCREEN_HEIGHT + 1 + 4, width: 8)))
+
+      # RGB output
+      lcd_r <= mux(visible_area, pixel_data[4..0], lit(0, width: 5))
+      lcd_g <= mux(visible_area, pixel_data[9..5], lit(0, width: 5))
+      lcd_b <= mux(visible_area, pixel_data[14..10], lit(0, width: 5))
+    end
+
+    sequential clock: :clk, reset: :reset, reset_values: {
+      h_counter: 0,
+      v_counter: 0
+    } do
+      # Assign each register once. LCD off takes priority over clock enable.
+      end_of_line = h_counter == lit(DOTS_PER_LINE - 1, width: 9)
+      end_of_frame = v_counter == lit(LINES_PER_FRAME - 1, width: 8)
+      next_h = mux(end_of_line, lit(0, width: 9), h_counter + lit(1, width: 9))
+      next_v = mux(end_of_frame, lit(0, width: 8), v_counter + lit(1, width: 8))
+      h_counter <= mux(lcd_on, mux(ce, next_h, h_counter), lit(0, width: 9))
+      v_counter <= mux(lcd_on, mux(ce & end_of_line, next_v, v_counter), lit(0, width: 8))
+    end
+      end
+    end
+  end
+end
