@@ -26,6 +26,9 @@ module RHDL
             raise Unsupported, "#{@backend} port adapter accepts scalar ports of 1 to 64 bits"
           end
           tools = { bridge: Digest::SHA256.file(HEADER).hexdigest, builder: Digest::SHA256.file(__FILE__).hexdigest }
+          host = Codegen::CIRCT::Host
+          sources = host::SOURCES + %w[host.rb tooling.rb arcilator_presets.rb].map { |file| File.join(File.dirname(host::SOURCE), file) }
+          tools[:lowering] = Digest::SHA256.hexdigest(sources.map { |file| Digest::SHA256.file(file).digest }.join)
           tool = @backend == :verilator ? 'firtool' : 'arcilator'
           compiler = Codegen::CIRCT::Verifier.require_tool!(tool)
           tools[tool] = command(compiler, '--version').strip
@@ -122,6 +125,7 @@ module RHDL
           state_file = File.join(work, 'state.json')
           llvm = File.join(work, 'model.ll')
           object = File.join(work, 'model.o')
+          mlir = Codegen::CIRCT::ArcilatorPresets.prepare(mlir, File.join(work, 'packed.mlir'))
           reset = async_domain(unit)
           args = reset ? ['--async-resets-as-sync'] : []
           command(*Codegen::CIRCT::Tooling.arcilator_command!(mlir_path: mlir, state_file: state_file,
@@ -130,6 +134,7 @@ module RHDL
           state = JSON.parse(File.read(state_file)).find { |entry| entry['name'] == unit.top_name }
           raise Unsupported, "Missing ARC state for #{unit.top_name}" unless state
 
+          initial = Codegen::CIRCT::ArcilatorPresets.initial_symbol(state)
           size = Integer(state.fetch('numStateBytes'))
           offsets = state.fetch('states').to_h { |v| [v.fetch('name'), Integer(v.fetch('offset'))] }
           reads = []
@@ -147,8 +152,10 @@ module RHDL
           end
           source = wrapper(work, unit.interface, <<~CPP)
             extern "C" void #{unit.top_name}_eval(void *);
+            #{"extern \"C\" void #{initial}(void *);" if initial}
             struct Model {
               alignas(64) uint8_t bytes[#{size}] = {};
+              #{"Model() { #{initial}(bytes); }" if initial}
               void eval() {
                 #{reset}
                 #{unit.top_name}_eval(bytes);

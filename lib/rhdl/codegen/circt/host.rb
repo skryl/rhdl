@@ -12,7 +12,7 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         SOURCE = File.expand_path('host.cpp', __dir__)
-        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
+        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
         DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } +

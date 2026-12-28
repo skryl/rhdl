@@ -369,6 +369,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
 }
 #include "rewrite.h"
 #include "arc_probes.h"
+#include "arc_presets.h"
 #include "initializers.h"
 #include "lower_processes.h"
 #include "resolve_signals.h"
@@ -407,6 +408,8 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "arc-presets")
+      ArcPreset::prepare(root);
     else if (string(argv[1]) == "materialize-initializers")
       Initializers(root).materialize();
     else if (string(argv[1]) == "lower-scf") {

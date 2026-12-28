@@ -9,6 +9,16 @@ permissions:
   contents: read
 
 jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect all simulator state initialization sites
+        run: |
+          set -euo pipefail
+          git grep -nE 'initialFnSym|finalFnSym|initializeFnSym|initial_fn|initial_sym|_initial\(|numStateBytes|_eval\(void|state_bytes\b' -- 'lib/*.rb' 'lib/*.cpp' 'lib/*.h' 'lib/*.rs' 'examples/*.rb' 'examples/*.cpp' 'examples/*.h' 'web/*.ts' | cut -c1-210 || :
+          git grep -nE 'arcilator_command|arcilator_binary|arcilator_presets|[Aa]rcilator.*[Ll][Ll][Vv][Mm]|arc_model|arcilator_input' -- 'lib/*.rb' 'examples/*.rb' | cut -c1-164 || :
+          git grep -nE 'initialFnSym|initial_fn|initial_sym|_initial\(|numStateBytes|_eval\(void' -- 'spec/*.rb' | cut -c1-158 || :
   probes:
     runs-on: ubuntu-24.04
     steps:
@@ -22,30 +32,37 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check the actual LLVM initialization entry points
-        run: |
-          grep -E 'mlirValueSetType|mlirValueReplaceAllUsesExcept|mlirOperationSetOperand|mlirOpOperandSet' "$HOME/.local/include/mlir-c/IR.h" || true
-          git grep -nE 'ArcilatorPresets|arcilator_presets|_initial\b|_initialize\b' -- 'lib/*.rb' 'examples/*.rb' 'spec/*.rb' | grep -E 'arc|mlir|riscv|480|[Pp]reset' | cut -c1-155 | head -60 || true
-          cat > "$RUNNER_TEMP/inspect.mlir" <<'MLIR'
-          hw.module @startup(in %clk : i1, in %rst : i1, in %data : i8, out y : i8) {
-            %clock = seq.to_clock %clk
-            %clear = hw.constant 3 : i8
-            %state = seq.firreg %data clock %clock reset async %rst, %clear preset 0xA5 : i8
-            hw.output %state : i8
-          }
-          MLIR
-          arcilator "$RUNNER_TEMP/inspect.mlir" --async-resets-as-sync --state-file="$RUNNER_TEMP/layout.json" -o "$RUNNER_TEMP/inspect.ll"
-          cat "$RUNNER_TEMP/layout.json"
-          head -106 "$RUNNER_TEMP/inspect.ll"
       - name: Check power-on data on both RTL session engines
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y verilator
           bundle exec rspec --format documentation spec/rhdl/codegen/circt/register_preset_spec.rb --example 'on arcilator' --example 'on verilator'
+          bundle exec rspec --format documentation spec/rhdl/codegen/circt/tooling_spec.rb spec/rhdl/codegen/circt/arc_probes_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb
 
-  formatting:
+  audit:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Check formatting of the shared Rust tests
-        run: rustfmt --edition 2021 --check lib/rhdl/sim/native/ir/common/word_tests.rs
+      - name: Inventory compatibility paths and test scopes
+        run: |
+          set -euo pipefail
+          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
+          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
+          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
+          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
+          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+
+          echo 'OLD CODE REFERENCES'
+          git grep -nE 'CpuProbes::PATHS|n1787|n1796|n1799|n1800|tap_cpu_input|libCIRCTCAPI|CIRCTCAPILLHD|runtime_frontend\.rs|verilog_initializers|initializers\.h|assembly parser|CIRCTCAPIArc|mlir_parser' -- 'lib/*.rb' 'docs/*md' 'spec/*rb' 'examples/*rb' '*.yml' 'README.md' | cut -c1-230 || :
+          echo 'MIGRATION SCOPE'
+          git diff --shortstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -nr | head -44 || :
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -k2rn | head -27 || :
+          echo 'TEST PARTITIONS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          git ls-files 'web/test/*' | wc -l
+          git grep -nE 'record_activity|CIRCT.*old|rhdl\.json|--input-format=json|ir_json|RHDL_.*SKIP|REQUIRED_CIRCT' -- .github/workflows/test* docs/*.md | cut -c1-220 || :
+          echo 'HOST HEADERS'
+          git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
+          git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :

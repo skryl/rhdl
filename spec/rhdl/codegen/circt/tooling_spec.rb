@@ -640,8 +640,16 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         cleaned = File.read(prepared.fetch(:flattened_cleaned_hwseq_mlir_path))
         expect(cleaned).to include('preset 41986 : !hw.array<2xi8>')
         packed = File.read(input)
-        expect(packed).to include('preset 41986 {name = "data"} : i16')
-        expect(packed).to match(/sym @store reset sync %rst, %\S+ preset 31685 \{name = "s\/backup"\} : i16/)
+        registers = lambda do |source|
+          mod = RHDL::Codegen::CIRCT::Host.read(source).fetch('capture')
+          mod.operations.select { |op| op.name == 'seq.firreg' }
+        end
+        before = registers.call(cleaned)
+        after = registers.call(packed)
+        expect(after.map { |op| op.attributes.fetch('name') }).to eq(%w[data s/backup])
+        expect(after.map(&:attributes)).to eq(before.map(&:attributes))
+        expect(after.map { |op| op.results.first.type }).to eq(%w[i16 i16])
+        expect(after.map { |op| op.operands.length }).to eq([2, 4])
         state = File.join(dir, 'state.json')
         command = described_class.arcilator_command!(mlir_path: input, state_file: state,
                                                      out_path: File.join(dir, 'capture.ll'),
