@@ -297,6 +297,22 @@ in the generated layout. A typed rewrite packs initialized array registers
 on its private copy, preserving source locations, reset operands and
 register attributes.
 
+[Two failing regressions](https://github.com/skryl/rhdl/actions/runs/52202587064/job/161427613651)
+reproduced a stale Apple II library and a missing Game Boy timing probe
+that was silently read as zero. The [board tests](https://github.com/skryl/rhdl/actions/runs/52203349914/job/161430019680)
+now check source bytes, headers, flags, tool versions, simultaneous
+builders, replaced binaries and mismatched state layouts. The MOS 6502
+verified two different programs against the same Verilator build. The
+first startup took 13.47 seconds and the second took 0.21 seconds.
+
+[External frontend tests](https://github.com/skryl/rhdl/actions/runs/52204030615/job/161432249127)
+reject a cached design with a different top. The source map keys operations
+to the verified bytecode and input file digests. An external name survives
+reopening the bytecode and expires after the source file changes. The
+[packaged gem](https://github.com/skryl/rhdl/actions/runs/52201467552)
+ran the dependency-free reference on Ruby 3.1.7 and 3.3.14 outside the
+checkout. Both versions produced the same compiled model ID.
+
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak
 memory. Tests and measurements use GitHub Actions because the workspace

@@ -9,6 +9,181 @@ permissions:
   contents: read
 
 jobs:
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [lib, gameboy-rest, gameboy-parity, gameboy-raised, gameboy-direct, gameboy-staged, gameboy-native, gameboy-handwritten, sparc64-integration, sparc64-profile, sparc64-import, riscv, ao486, apple2, other, mos6502, sparc64-runners]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [[ "$SCOPE" = gameboy-* ]]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:gameboy])
+              gameplay = all.find { |path| path.end_with?("/import/gameplay_spec.rb") }
+              runtime = all.find { |path| path.end_with?("/import/runtime_parity_3way_spec.rb") }
+              abort "Missing Game Boy comparisons" unless gameplay && runtime
+              env = SpecLevels.environment(:full)
+              kind = ENV.fetch("SCOPE").delete_prefix("gameboy-")
+              case kind
+              when "rest"
+                files = all - [gameplay, runtime]
+                puts "Checking #{files.length} of the #{all.length} Game Boy files"
+                run_parallel_rspec(files, env: env)
+              when "parity"
+                puts "Checking 1 of the #{all.length} Game Boy files"
+                sh env, *rspec_cmd, runtime, "--format", "documentation"
+              else
+                puts "Checking Game Boy gameplay on #{kind}"
+                sh env, *rspec_cmd, gameplay, "--fail-if-no-examples", "--example", "boots the #{kind} design", "--format", "documentation"
+              end
+            '
+          elif [[ "$SCOPE" = sparc64-* ]]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+              files = all.group_by do |path|
+                case path
+                when %r{/integration/} then "sparc64-integration"
+                when %r{/import/} then "sparc64-import"
+                when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+                else "sparc64-runners"
+                end
+              end.fetch(ENV.fetch("SCOPE"))
+              puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+              sh SpecLevels.environment(:full), *rspec_cmd, *files, "--format", "documentation"
+            '
+          elif [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inventory compatibility paths and test scopes
+        run: |
+          set -euo pipefail
+          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
+          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
+          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
+          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
+          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+
+          echo 'OLD CODE REFERENCES'
+          git grep -nE 'CpuProbes::PATHS|n1787|n1796|n1799|n1800|tap_cpu_input|libCIRCTCAPI|CIRCTCAPILLHD|runtime_frontend\.rs|verilog_initializers|initializers\.h|assembly parser|CIRCTCAPIArc|mlir_parser' -- 'lib/*.rb' 'docs/*md' 'spec/*rb' 'examples/*rb' '*.yml' 'README.md' | cut -c1-230 || :
+          echo 'MIGRATION SCOPE'
+          git diff --shortstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -nr | head -44 || :
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -k2rn | head -27 || :
+          echo 'TEST PARTITIONS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          git ls-files 'web/test/*' | wc -l
+          git grep -nE 'record_activity|CIRCT.*old|rhdl\.json|--input-format=json|ir_json|RHDL_.*SKIP|REQUIRED_CIRCT' -- .github/workflows/test* docs/*.md | cut -c1-220 || :
+          echo 'HOST HEADERS'
+          git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
+          git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
+          echo 'WEB DISTRIBUTION'
+          git ls-files -s -- web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs
+          echo 'SPECS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check expression sharing and ordered stores
+        run: |
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml -- --nocapture
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
   probes:
     runs-on: ubuntu-24.04
     steps:
@@ -22,5 +197,9 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check frontend selection, mapping and source metadata
-        run: bundle exec rspec --format documentation spec/rhdl/codegen/circt/verified_module_spec.rb spec/rhdl/codegen/circt/origins_spec.rb spec/rhdl/codegen/circt/arc_probes_spec.rb spec/rhdl/codegen/build_manifest_spec.rb spec/rhdl/codegen/circt/api_spec.rb
+      - name: Check power-on data on both RTL session engines
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y verilator
+          bundle exec rspec --format documentation spec/rhdl/codegen/circt/register_preset_spec.rb --example 'on arcilator' --example 'on verilator'
+          bundle exec rspec --format documentation spec/rhdl/codegen/circt/tooling_spec.rb spec/rhdl/codegen/circt/arc_probes_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb
