@@ -9,14 +9,352 @@ permissions:
   contents: read
 
 jobs:
-  compare:
+  wasm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 165
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+
+      - name: Build proposed compiler source and record its exact Git object
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
+          src = file.read_text()
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;\nconst SCHEDULED_SAMPLES_PER_FN: usize = 256;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let slots = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for (_, expr) in slots.clone() {"
+          new = "        let slots: Vec<_> = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))\n            .collect();\n        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {\n            return self.generate_sample_block(&slots, scheduled);\n        }\n\n        // Keep the optimizer's working set bounded on large imported designs.\n        // Every helper reads the same pre-edge signals. Only next_regs changes,\n        // and its original slot numbers include holes sampled by the host.\n        let mut code = String::new();\n        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {\n            code.push_str(\"    #[inline(never)]\\n\");\n            code.push_str(&format!(\n                \"    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\\n\"\n            ));\n            code.push_str(&self.generate_sample_block(chunk, true));\n            code.push_str(&format!(\"    }}\\n    sample_chunk_{i}(s, wh, ow, next_regs);\\n\"));\n        }\n        code\n    }\n\n    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for &(_, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (seq, expr) in slots {"
+          new = "        for &(seq, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {\n        let fixture"
+          new = "    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {\n        let mut fixture"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          new = "        // Slot zero runs on the host. The last copy is in a different\n        // compiled helper from saved and must still read its old value.\n        let module = &mut fixture[\"modules\"][0];\n        for i in 0..SCHEDULED_SAMPLES_PER_FN {\n            let name = format!(\"copy_{i}\");\n            module[\"regs\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"name\": name, \"width\": 8\n            }));\n            module[\"processes\"][0][\"statements\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"kind\": \"seq_assign\", \"target\": name,\n                \"expr\": {\"kind\": \"expr_ref\", \"id\": 0, \"width\": 8}\n            }));\n        }\n        let last_copy = format!(\"copy_{}\", SCHEDULED_SAMPLES_PER_FN - 1);\n        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        assert!(!core.compiled_samples[0]);\n        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));\n        let code = core.generate_core_code(false);\n        assert!(code.contains(\"sample_chunk_1(\"));\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {"
+          new = "        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);"
+          new = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);\n            assert_eq!(core.peek(\"copy_0\").unwrap(), older);\n            assert_eq!(core.peek(&last_copy).unwrap(), older);"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],"
+          new = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],\n                \"exprs\": [{\"kind\": \"signal\", \"name\": \"saved\", \"width\": 8}],"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          echo "PROPOSED $(git hash-object lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)"
+          git diff --check
+
+      - name: Verify fresh plan creation for every runner
+        run: |
+          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
+          ls -lh web/assets/fixtures/*/ir/*.rhdp
+          arcilator --version
+          sudo apt-get install -y gperf
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Load Verilator
+        id: verilator
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Build Verilator with the JSON tree API
+        if: steps.verilator.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
+          cd "$RUNNER_TEMP/verilator"
+          autoconf
+          ./configure --prefix="$HOME/vl"
+          make -j2 verilator_bin
+          make -j2 install
+      - uses: actions/cache/save@v4
+        if: steps.verilator.outputs.cache-hit != 'true'
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Select Verilator and Clang
+        run: |
+          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
+          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
+      - name: Compile the twelve WebAssembly simulators
+        run: |
+          clang --version
+          verilator --version
+          em++ --version
+          bundle exec rake web:build
+      - name: Generate exploration and preset assets
+        run: |
+          bundle exec rake web:generate
+          ls -lh web/assets/pkg/*.wasm
+      - name: Regenerate the three checkpoint sets with independent restore comparisons
+        run: |
+          set -euo pipefail
+          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
+          compiler=$!
+          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
+          arcilator=$!
+          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
+          verilator=$!
+          status=0
+          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
+          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
+          exit "$status"
+      - name: Stage the public simulator distribution
+        run: |
+          set -euo pipefail
+          mkdir -p build-output
+          touch build-output/changed-files
+          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
+            git ls-files --stage --error-unmatch "$file"
+            test ! -L "$file"
+            cp --parents "$file" build-output
+            sha256sum "$file"
+            echo "OBJECT $(git hash-object "$file") $file"
+            if [[ "$(git rev-parse "HEAD:$file")" != "$(git hash-object "$file")" ]]; then echo "$file" >> build-output/changed-files; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-simulator-output
+          path: build-output/
+          include-hidden-files: true
+          retention-days: 3
+      - name: Check the production bundle and verify the shipped simulator vectors
+        run: bundle exec rake web:check
+
+  distribution:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        files:
+          - web/assets/pkg/ir_interpreter.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/.web_build_stamp
+          - web/assets/pkg/ir_compiler.wasm web/assets/pkg/apple2_verilator.wasm web/assets/fixtures/gameboy/roms/pop.checkpoints
+          - web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
+          - web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/riscv_verilator.wasm web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
+          - web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/gameboy_arcilator.wasm web/app/components/runner/config/generated_presets.ts
+          - web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/gameboy_verilator.wasm web/app/components/runner/config/generated_presets.mjs
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
+      - name: Export the verified public distribution for the branch commit
+        env:
+          PUBLIC_FILES: ${{ matrix.files }}
+        run: |
+          set -euo pipefail
+          for file in $PUBLIC_FILES; do
+            test -f "$file" && test ! -L "$file"
+            if ! grep -Fqx "$file" changed-files; then echo "UNCHANGED $file"; continue; fi
+            echo "BEGIN-DISTRIBUTION $file"
+            base64 -w 4096 "$file"
+            echo "END-DISTRIBUTION $file"
+          done
+
+  chromium:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
     env:
+      RHDL_REQUIRE_CHROMIUM: "1"
+      RHDL_TEST_DIST_ONLY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pinned CIRCT and web dependencies
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          cd web
+          bun install --frozen-lockfile
+          bunx playwright install --with-deps chromium --only-shell
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Build the standalone Ruby terminal
+        run: bundle exec rake web:mruby
+      - name: Apply the compiler source used in the web build
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
+          src = file.read_text()
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;\nconst SCHEDULED_SAMPLES_PER_FN: usize = 256;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let slots = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for (_, expr) in slots.clone() {"
+          new = "        let slots: Vec<_> = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))\n            .collect();\n        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {\n            return self.generate_sample_block(&slots, scheduled);\n        }\n\n        // Keep the optimizer's working set bounded on large imported designs.\n        // Every helper reads the same pre-edge signals. Only next_regs changes,\n        // and its original slot numbers include holes sampled by the host.\n        let mut code = String::new();\n        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {\n            code.push_str(\"    #[inline(never)]\\n\");\n            code.push_str(&format!(\n                \"    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\\n\"\n            ));\n            code.push_str(&self.generate_sample_block(chunk, true));\n            code.push_str(&format!(\"    }}\\n    sample_chunk_{i}(s, wh, ow, next_regs);\\n\"));\n        }\n        code\n    }\n\n    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for &(_, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (seq, expr) in slots {"
+          new = "        for &(seq, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {\n        let fixture"
+          new = "    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {\n        let mut fixture"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          new = "        // Slot zero runs on the host. The last copy is in a different\n        // compiled helper from saved and must still read its old value.\n        let module = &mut fixture[\"modules\"][0];\n        for i in 0..SCHEDULED_SAMPLES_PER_FN {\n            let name = format!(\"copy_{i}\");\n            module[\"regs\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"name\": name, \"width\": 8\n            }));\n            module[\"processes\"][0][\"statements\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"kind\": \"seq_assign\", \"target\": name,\n                \"expr\": {\"kind\": \"expr_ref\", \"id\": 0, \"width\": 8}\n            }));\n        }\n        let last_copy = format!(\"copy_{}\", SCHEDULED_SAMPLES_PER_FN - 1);\n        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        assert!(!core.compiled_samples[0]);\n        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));\n        let code = core.generate_core_code(false);\n        assert!(code.contains(\"sample_chunk_1(\"));\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {"
+          new = "        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);"
+          new = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);\n            assert_eq!(core.peek(\"copy_0\").unwrap(), older);\n            assert_eq!(core.peek(&last_copy).unwrap(), older);"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],"
+          new = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],\n                \"exprs\": [{\"kind\": \"signal\", \"name\": \"saved\", \"width\": 8}],"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          echo "PROPOSED $(git hash-object lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)"
+          rm changed-files
+      - name: Verify the production package from a clean checkout
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rake web:check
+          cd web
+          bun run typecheck
+      - name: Run Apple II and RISC-V with explicit Rust, Arcilator and Verilator selection
+        if: ${{ !cancelled() }}
+        env:
+          RHDL_BENCH_BACKENDS: compiler,arcilator,verilator
+        run: |
+          set -euo pipefail
+          result=0
+          bundle exec rake 'bench:web[apple2,10000]' || result=1
+          bundle exec rake 'bench:web[riscv,10000]' || result=1
+          exit "$result"
+      - name: Measure input, checkpoint transfer and active workers across all three Game Boy backends
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run bench:gameboy 1
+      - name: Run every Bun and Chromium suite
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run test:full
+
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run every Rust engine test after removing assembly parsing
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
+          src = file.read_text()
+          old = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;"
+          new = "const LARGE_NON_TICK_CHUNKED_EVALUATE_ASSIGNS_PER_FN: usize = 1_024;\nconst SCHEDULED_SAMPLES_PER_FN: usize = 256;"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let slots = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr));\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for (_, expr) in slots.clone() {"
+          new = "        let slots: Vec<_> = self.seq_exprs.iter().enumerate()\n            .filter(|(seq, _)| !scheduled || self.compiled_samples[*seq])\n            .map(|(seq, &(process, stmt))| (seq, &self.ir.processes[process].statements[stmt].expr))\n            .collect();\n        if !scheduled || slots.len() <= SCHEDULED_SAMPLES_PER_FN {\n            return self.generate_sample_block(&slots, scheduled);\n        }\n\n        // Keep the optimizer's working set bounded on large imported designs.\n        // Every helper reads the same pre-edge signals. Only next_regs changes,\n        // and its original slot numbers include holes sampled by the host.\n        let mut code = String::new();\n        for (i, chunk) in slots.chunks(SCHEDULED_SAMPLES_PER_FN).enumerate() {\n            code.push_str(\"    #[inline(never)]\\n\");\n            code.push_str(&format!(\n                \"    unsafe fn sample_chunk_{i}(s: *mut u128, wh: *const u64, ow: *const *const u64, next_regs: &mut [u128]) {{\\n\"\n            ));\n            code.push_str(&self.generate_sample_block(chunk, true));\n            code.push_str(&format!(\"    }}\\n    sample_chunk_{i}(s, wh, ow, next_regs);\\n\"));\n        }\n        code\n    }\n\n    fn generate_sample_block(&self, slots: &[(usize, &ExprDef)], scheduled: bool) -> String {\n        let mut seq_use_counts: HashMap<usize, usize> = HashMap::new();\n        for &(_, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (seq, expr) in slots {"
+          new = "        for &(seq, expr) in slots {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {\n        let fixture"
+          new = "    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {\n        let mut fixture"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          new = "        // Slot zero runs on the host. The last copy is in a different\n        // compiled helper from saved and must still read its old value.\n        let module = &mut fixture[\"modules\"][0];\n        for i in 0..SCHEDULED_SAMPLES_PER_FN {\n            let name = format!(\"copy_{i}\");\n            module[\"regs\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"name\": name, \"width\": 8\n            }));\n            module[\"processes\"][0][\"statements\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"kind\": \"seq_assign\", \"target\": name,\n                \"expr\": {\"kind\": \"expr_ref\", \"id\": 0, \"width\": 8}\n            }));\n        }\n        let last_copy = format!(\"copy_{}\", SCHEDULED_SAMPLES_PER_FN - 1);\n        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        assert!(!core.compiled_samples[0]);\n        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));\n        let code = core.generate_core_code(false);\n        assert!(code.contains(\"sample_chunk_1(\"));\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {"
+          new = "        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);"
+          new = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);\n            assert_eq!(core.peek(\"copy_0\").unwrap(), older);\n            assert_eq!(core.peek(&last_copy).unwrap(), older);"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],"
+          new = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],\n                \"exprs\": [{\"kind\": \"signal\", \"name\": \"saved\", \"width\": 8}],"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          echo "PROPOSED $(git hash-object lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)"
+          for crate in ir_interpreter ir_compiler ir_jit; do
+            cargo test --locked --manifest-path lib/rhdl/sim/native/ir/$crate/Cargo.toml
+          done
+
+
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [sparc64-profile, sparc64-integration]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
       OBJCACHE: ccache
       PARALLEL_TEST_PROCESSORS: '3'
       RHDL_FAIL_ON_PENDING: '1'
-      RSPEC_QUIET_OUTPUT: '1'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
 
     steps:
       - name: Checkout repository
@@ -60,97 +398,9 @@ jobs:
             lib/rhdl/sim/native/ir/ir_compiler -> target
             examples/mos6502/utilities/simulators/isa_simulator_native -> target
 
-      - name: Build native extensions
+      - name: Verify the proposed compiler and mixed-width boundary regression
         run: |
           set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Raise and re-elaborate one post-optimization core for all profiles
-        run: |
-          set -euo pipefail
-          lscpu | grep 'Model name'
-          free -m
-          rustc -Vv
-          mkdir -p "$RUNNER_TEMP/s1"
-          export SOURCE_DIR="$RUNNER_TEMP/s1"
-          bundle exec ruby -Ilib - <<'RUBY'
-          require 'rhdl'
-          require_relative 'spec/support/sparc64/mlir_opt_matrix_support'
-          root = ENV.fetch('SOURCE_DIR')
-          matrix = Sparc64MlirOptMatrixSupport
-          id = matrix::VARIANTS.first.fetch(:id)
-          report = matrix.profile_variant_to_mlir_hierarchy!(report_path: File.join(root, 'profile.json'), variant_id: id, sample_seconds: 600)
-          abort report.slice('variant', 'export_error').inspect unless report['completed']
-          output = matrix.optimize_post_export_variant(index: 1, variant_id: id, exported_mlir_path: report.fetch('exported_mlir_path'), exported_mlir_bytes: report.fetch('exported_mlir_bytes'), work_dir: root)
-          abort output.inspect unless output.fetch(:success)
-          mlir = File.binread(output.fetch(:optimized_mlir_path))
-          File.binwrite(File.join(root, 'top.mlir'), mlir)
-          RUBY
-          sha256sum "$SOURCE_DIR/top.mlir"
-      - name: Compile and drive each design through the actual Rust runner
-        run: |
-          set -euo pipefail
-          export SOURCE_DIR="$RUNNER_TEMP/s1"
-          export RUSTC_BIN="$(rustup which rustc)"
-          mkdir "$SOURCE_DIR/bin"
-          cat > "$SOURCE_DIR/bin/rustc" <<'SH'
-          #!/bin/bash
-          set -euo pipefail
-          if [[ "${!#}" == *.rs ]]; then
-            sha256sum "${!#}" >> "$SOURCE_DIR/$PROFILE.flags"
-            printf '%s\n' "$*" >> "$SOURCE_DIR/$PROFILE.flags"
-          fi
-          exec /usr/bin/time -f "RUSTC $PROFILE wall=%e cpu=%U rss=%M" -o "$SOURCE_DIR/$PROFILE.measure" -a "$RUSTC_BIN" "$@"
-          SH
-          chmod +x "$SOURCE_DIR/bin/rustc"
-          cat > "$SOURCE_DIR/drive.rb" <<'RUBY'
-          require 'rhdl'
-          require 'digest'
-          require_relative File.join(Dir.pwd, 'examples/sparc64/utilities/runners/ir_runner')
-          require_relative File.join(Dir.pwd, 'examples/sparc64/utilities/integration/programs')
-          $stdout.sync = true
-          root = ENV.fetch('SOURCE_DIR')
-          label = ENV.fetch('PROFILE')
-          input = File.binread(File.join(root, 'top.mlir'))
-          sim = RHDL::Sim::Native::IR::Simulator.new(input, backend: :compiler, input_format: :mlir, skip_signal_widths: true, retain_ir_json: false)
-          abort 'unexpected runner' unless sim.compiled? && sim.runner_kind == :sparc64
-          code = sim.generated_code
-          groups = code.scan(/fn sample_chunk_/).size
-          puts "COMPILED #{label} #{sim.signal_count} signals #{sim.reg_count} regs #{groups} groups #{code.bytesize} bytes"
-          raise 'wrong compiler built' unless (label == 'before') == groups.zero?
-          board = RHDL::Examples::SPARC64
-          images = board::Integration::ProgramImageBuilder.new.build(board::Integration::Programs.fetch(:dual_core_sum_squares))
-          runner = board::IrRunner.new(component_class: Object, sim_factory: -> { sim })
-          observations = []
-          times = 3.times.map do |trial|
-            runner.load_images(boot_image: images.boot_bytes, program_image: images.program_bytes)
-            duration = 0
-            [1, 3, 1, 11, 48, 192, 768, 3072].each do |cycles|
-              start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-              result = runner.run_cycles(cycles)
-              duration += Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
-              raise result.inspect unless result[:cycles_run] == cycles
-              values = Array.new(sim.signal_count) { |i| sim.peek_by_idx(i) }
-              digest = Digest::SHA256.hexdigest(values.join(','))
-              observations << [trial, runner.clock_count, digest]
-            end
-            bus = runner.wishbone_trace.map(&:to_h)
-            observations << [trial, bus, runner.mailbox_status, runner.mailbox_value, runner.unmapped_accesses]
-            puts "OBSERVED #{label} trial #{trial} #{runner.clock_count} clocks #{bus.length} transactions mailbox #{runner.mailbox_status} value #{runner.mailbox_value} #{duration.round(6)}s"
-            duration
-          end
-          sim.close
-          puts "OBSERVATIONS #{label} #{observations.size} entries #{Digest::SHA256.hexdigest(JSON.generate(observations))} median #{times.sort[1].round(6)}s"
-          File.write(File.join(root, "#{label}.json"), JSON.generate(observations))
-          RUBY
-          run_profile() {
-            local label=$1
-            mkdir "$SOURCE_DIR/$label"
-            TMPDIR="$SOURCE_DIR/$label" PROFILE="$label" PATH="$SOURCE_DIR/bin:$PATH" bundle exec ruby -Ilib "$SOURCE_DIR/drive.rb"
-            cat "$SOURCE_DIR/$label.flags" "$SOURCE_DIR/$label.measure"
-            test -s "$SOURCE_DIR/$label.measure"
-          }
-          run_profile before
           python3 - <<'PY'
           import pathlib
           file = pathlib.Path('lib/rhdl/sim/native/ir/ir_compiler/src/core.rs')
@@ -167,12 +417,182 @@ jobs:
           new = "        for &(seq, expr) in slots {"
           assert src.count(old) == 1, old
           src = src.replace(old,new,1)
+          old = "    fn scheduled_sampler_compiles_scalar_inputs_alongside_wide_state() {\n        let fixture"
+          new = "    fn scheduled_sample_chunks_preserve_slot_numbers_and_pre_edge_values() {\n        let mut fixture"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        let code = core.generate_core_code(false);\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          new = "        // Slot zero runs on the host. The last copy is in a different\n        // compiled helper from saved and must still read its old value.\n        let module = &mut fixture[\"modules\"][0];\n        for i in 0..SCHEDULED_SAMPLES_PER_FN {\n            let name = format!(\"copy_{i}\");\n            module[\"regs\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"name\": name, \"width\": 8\n            }));\n            module[\"processes\"][0][\"statements\"].as_array_mut().unwrap().push(serde_json::json!({\n                \"kind\": \"seq_assign\", \"target\": name,\n                \"expr\": {\"kind\": \"expr_ref\", \"id\": 0, \"width\": 8}\n            }));\n        }\n        let last_copy = format!(\"copy_{}\", SCHEDULED_SAMPLES_PER_FN - 1);\n        let mut core = CoreSimulator::new(&fixture.to_string()).unwrap();\n        assert!(!core.compiled_samples[0]);\n        assert!(core.compiled_samples[1..].iter().all(|&compiled| compiled));\n        let code = core.generate_core_code(false);\n        assert!(code.contains(\"sample_chunk_1(\"));\n        core.compile_code(&code).unwrap();\n        assert!(core.compiled_sample_fn.is_some());"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "        for (data, previous) in [(42, 0), (17, 42), (81, 17)] {"
+          new = "        for (data, previous, older) in [(42, 0, 0), (17, 42, 0), (81, 17, 42)] {"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);"
+          new = "            assert_eq!(core.peek(\"previous\").unwrap(), previous);\n            assert_eq!(core.peek(\"copy_0\").unwrap(), older);\n            assert_eq!(core.peek(&last_copy).unwrap(), older);"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          old = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],"
+          new = "                \"regs\": [{\"name\": \"wide\", \"width\": 257}, {\"name\": \"saved\", \"width\": 8}],\n                \"exprs\": [{\"kind\": \"signal\", \"name\": \"saved\", \"width\": 8}],"
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
           file.write_text(src)
           PY
-          for count in 256 512 1024; do
-            echo "BUILD $count"
-            sed -i -E "s/(const SCHEDULED_SAMPLES_PER_FN: usize = )[0-9]+;/\1$count;/" lib/rhdl/sim/native/ir/ir_compiler/src/core.rs
-            cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
-            run_profile "$count"
-            cmp "$SOURCE_DIR/before.json" "$SOURCE_DIR/$count.json"
-          done
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path('spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb')
+          src = file.read_text()
+          old = "  # Each variant builds both Arcilator and an independent 9–13 MB Rust\n  # translation unit. Allow a cold build for each on a shared runner."
+          new = "  # Each variant builds both Arcilator and a fresh Rust simulator.\n  # Allow a cold build of each backend on a shared runner."
+          assert src.count(old) == 1, old
+          src = src.replace(old,new,1)
+          file.write_text(src)
+          PY
+          echo "PROPOSED $(git hash-object lib/rhdl/sim/native/ir/ir_compiler/src/core.rs) $(git hash-object spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb)"
+          git diff --check
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml scheduled_sample
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          export RUSTC_BIN="$(rustup which rustc)"
+          export STATS_DIR="$RUNNER_TEMP/profiles"
+          mkdir -p "$STATS_DIR/bin"
+          cat > "$STATS_DIR/bin/rustc" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          if [[ "${!#}" == */rhdl_ir_*.rs ]]; then
+            src="${!#}"
+            sha=$(git hash-object "$src")
+            bytes=$(stat -c%s "$src")
+            groups=$(grep -c 'unsafe fn sample_chunk_' "$src" || :)
+            scores=$(grep -c 'next_regs\[' "$src" || :)
+            exec /usr/bin/time -f "S1RUST $sha bytes=$bytes groups=$groups slots=$scores wall=%e cpu=%U rss=%M" -o "$STATS_DIR/report" -a "$RUSTC_BIN" "$@"
+          fi
+          exec "$RUSTC_BIN" "$@"
+          SH
+          chmod +x "$STATS_DIR/bin/rustc"
+          export PATH="$STATS_DIR/bin:$PATH"
+          trap 'if test -f "$STATS_DIR/report"; then cat "$STATS_DIR/report"; fi' EXIT
+          bundle exec ruby -rrake -rjson -rdigest -rtmpdir - <<'RUBY'
+          load "Rakefile"
+          Rake::Task["build:setup:binstubs"].invoke
+          env = SpecLevels.environment(:full)
+          scope = ENV.fetch("SCOPE")
+          parallel = true
+          filter = []
+          case scope
+          when /\Agameboy-/
+            all = spec_files_for_pattern(SPEC_PATHS[:gameboy])
+            gameplay = all.find { |path| path.end_with?("/import/gameplay_spec.rb") }
+            runtime = all.find { |path| path.end_with?("/import/runtime_parity_3way_spec.rb") }
+            abort "Missing Game Boy comparisons" unless gameplay && runtime
+            kind = scope.delete_prefix("gameboy-")
+            parallel = kind == "rest"
+            case kind
+            when "rest"
+              files = all - [gameplay, runtime]
+              puts "Checking #{files.length} of the #{all.length} Game Boy files"
+            when "parity"
+              files = [runtime]
+              puts "Checking 1 of the #{all.length} Game Boy files"
+            else
+              files = [gameplay]
+              filter = ["--example", "boots the #{kind} design"]
+              puts "Checking Game Boy gameplay on #{kind}"
+            end
+          when /\Asparc64-/
+            parallel = false
+            all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+            files = all.group_by do |path|
+              case path
+              when %r{/integration/} then "sparc64-integration"
+              when %r{/import/} then "sparc64-import"
+              when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+              else "sparc64-runners"
+              end
+            end.fetch(scope)
+            puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+          when "other"
+            all = spec_files_for_pattern(SPEC_PATHS[:all])
+            scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+            abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+            files = all - scoped
+            puts "Checking #{files.length} remaining files out of #{all.length}"
+          else
+            files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS.fetch(scope.to_sym)), :full)
+            puts "pspec:full (#{scope}) — #{files.size} spec files"
+          end
+          abort "Empty selection" if files.empty?
+          def inventory(dir)
+            reports = Dir.glob(File.join(dir, "worker-*.json")).sort
+            abort "Missing JSON reports" if reports.empty?
+            reports.to_h do |path|
+              report = JSON.parse(File.read(path))
+              examples, summary = report.fetch("examples"), report.fetch("summary")
+              abort "Invalid #{path} #{summary}" unless summary.values_at("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count") == [examples.size, 0, 0, 0] && examples.all? { |e| e.fetch("status") == "passed" }
+              rows = examples.map do |e|
+                id = e.fetch("id").delete_prefix("./")
+                group = id.partition("[")[0]
+                # Each mirrored file generates two examples in a shared definition.
+                # Its local group number depends on the worker's file list.
+                key = group.end_with?("/source_file_definition.rb") ? e.fetch("full_description") : id
+                digest = Digest::SHA256.hexdigest(JSON.generate([group, key, e.fetch("file_path").delete_prefix("./"), e.fetch("line_number")]))
+                [group, digest]
+              end
+              [File.basename(path), rows.sort]
+            end
+          end
+          def record(label, rows)
+            puts "#{label}-COUNT #{rows.size}"
+            rows.group_by(&:first).sort.each do |path, checks|
+              checks.map(&:last).sort.each_slice(12) { |part| puts "#{label} #{path} #{part.join(' ')}" }
+            end
+          end
+          Dir.mktmpdir("inventory-") do |root|
+            if scope == "other"
+              Dir.mkdir(File.join(root, "global"))
+              manifest = File.join(root, "global", "worker-1.json")
+              sh env, *rspec_cmd, *all, "--dry-run", "--format", "json", "--out", manifest, verbose: false
+              selected = inventory(File.dirname(manifest)).values.flatten(1)
+              puts "Dry run selected #{selected.size} examples in #{all.size} files"
+              record("PLANNED", selected)
+            end
+            expected, actual = %w[dry actual].map do |mode|
+              dir = File.join(root, mode)
+              Dir.mkdir(dir)
+              opts = mode == "dry" ? ["--dry-run"] : []
+              if parallel
+                opts += ["--format", "progress"] unless mode == "dry"
+                opts += ["--format", "json", "--out", "#{dir}/worker-$TEST_ENV_NUMBER.json"]
+                run_parallel_rspec(["--group-by", "filesize", *files], env: env, test_options: opts.join(" "))
+              else
+                opts += ["--format", "documentation"] unless mode == "dry"
+                sh env, *rspec_cmd, *files, *filter, *opts, "--format", "json", "--out", "#{dir}/worker-1.json", verbose: false
+              end
+              inventory(dir)
+            end
+            abort "Missing or changed worker inventory" unless expected == actual
+            rows = actual.values.flatten(1)
+            abort "No examples found" if rows.empty?
+            abort "Expected one gameplay case" if !filter.empty? && rows.size != 1
+            puts "Verified #{rows.size} examples across #{actual.size} workers"
+            record("COVERED", rows)
+            puts "COVERED-FILES #{files.size}"
+          end
+          RUBY
