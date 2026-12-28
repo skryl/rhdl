@@ -1,0 +1,45 @@
+name: Ruby examples
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: circt-rb-examples
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-rb
+          path: circt-rb
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-host
+          path: circt-host
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-runtime
+          path: circt-runtime
+          persist-credentials: false
+      - name: Ensure libffi headers for Fiddle
+        run: |
+          if ! pkg-config --exists libffi; then
+            sudo apt-get update
+            sudo apt-get install -y libffi-dev
+          fi
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          working-directory: circt-rb-examples
+          bundler-cache: true
+      - name: Build, install and test board gems
+        working-directory: circt-rb-examples
+        run: ruby ../circt-rb/test/packages.rb

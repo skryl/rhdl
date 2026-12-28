@@ -1,8 +1,8 @@
 # CIRCT verifier for Node.js
 
-Verify hardware MLIR in JavaScript or TypeScript and save bytecode. This
-independent preview comes from the RHDL project. It is unaffiliated with
-the LLVM and CIRCT projects.
+Verify hardware MLIR in JavaScript or TypeScript and save bytecode. This module
+is part of the [CIRCT JavaScript SDK](https://github.com/circtio/circt-js),
+an independent project unaffiliated with upstream LLVM and CIRCT.
 
 Use Node.js 20 or newer. Install [firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
 and add its `bin` directory to `PATH`. The package uses a local compiler

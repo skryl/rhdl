@@ -12,6 +12,7 @@ exclude = [
 version = "0.1.0-alpha.1"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/skryl/rhdl"
 publish = false
 
 [workspace.dependencies]
@@ -33,6 +34,7 @@ description = "Load host-verified execution plans and drive a selected native si
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

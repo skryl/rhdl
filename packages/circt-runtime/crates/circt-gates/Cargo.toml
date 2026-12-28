@@ -4,6 +4,7 @@ description = "Gate-level interpreter, Cranelift JIT and native compiler"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lib]

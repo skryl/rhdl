@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check package boundaries
+        run: ruby test/layout.rb --standalone
+      - name: Run the engines and exercise each native library
+        run: |
+          cargo test --locked --workspace
+          cargo build --locked --workspace
+          cargo test --locked -p circt-gates --features jit
+          cargo test --locked -p circt-gates --features compiler
+          cargo run --locked --example check -- target/debug/libir_interpreter.so
+          cargo run --locked --example check -- target/debug/libir_jit.so
+          cargo run --locked --example check -- --compile target/debug/libir_compiler.so
+      - name: Run the same register in WebAssembly
+        run: |
+          cargo build --locked -p circt-wasm --release --target wasm32-unknown-unknown
+          node test/wasm.mjs target/wasm32-unknown-unknown/release/circt_wasm.wasm

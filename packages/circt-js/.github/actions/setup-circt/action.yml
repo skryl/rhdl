@@ -1,0 +1,26 @@
+name: Set up CIRCT
+description: Install the SDK's pinned Linux x64 CIRCT tools
+runs:
+  using: composite
+  steps:
+    - name: Verify and extract the CIRCT release
+      shell: bash
+      env:
+        RELEASE: firtool-1.143.0
+        SHA256: 09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/circt"
+        archive="$RUNNER_TEMP/circt.tar.gz"
+        mkdir -p "$root"
+        curl --fail --location --silent --show-error --retry 3 \
+          "https://github.com/llvm/circt/releases/download/$RELEASE/circt-full-shared-linux-x64.tar.gz" \
+          --output "$archive"
+        printf '%s  %s\n' "$SHA256" "$archive" | sha256sum --check --strict
+        tar -xzf "$archive" -C "$root"
+        opt=$(find "$root" -path '*/bin/circt-opt' -print -quit)
+        test -x "$opt"
+        bin=$(dirname "$opt")
+        test -x "$bin/arcilator"
+        printf '%s\n' "$bin" >> "$GITHUB_PATH"
+        printf 'LD_LIBRARY_PATH=%s/lib%s\n' "$(dirname "$bin")" "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"

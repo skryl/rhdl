@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# Run from a checkout before packaging the Ruby bindings. The released Cargo
-# workspace has no dependency on the parent repository or on Ruby.
+# Standalone CI checks the crate and source inventory. The default mode
+# also requires the compatibility links and browser stamp in circt-workspace.
 require 'digest'
 require 'json'
 require 'open3'
@@ -17,9 +17,12 @@ def cargo_metadata(dir)
   JSON.parse(output)
 end
 
+standalone = ARGV == ['--standalone']
+abort 'Usage: ruby test/layout.rb [--standalone]' unless standalone || ARGV.empty?
+
 runtime = File.expand_path('..', __dir__)
 root = File.expand_path('../..', runtime)
-native = File.join(root, 'lib/rhdl/sim/native')
+native = standalone ? runtime : File.join(root, 'lib/rhdl/sim/native')
 sources = CirctRuntime::RubySources
 all = sources.files(native)
 raise 'the Rust and gates bindings must be separable' unless
@@ -50,6 +53,20 @@ manifests.each do |manifest|
     File.basename(target) == 'target' && File.identical?(File.dirname(target), dir)
 end
 
+packages = cargo_metadata(runtime).fetch('packages')
+packages.each do |package|
+  package.fetch('targets').each do |target|
+    source = File.realpath(target.fetch('src_path'))
+    raise "target outside the runtime workspace: #{source}" unless source.start_with?(File.realpath(runtime) + '/')
+  end
+end
+expected = %w[circt-runtime circt-plan circt-trace circt-interpreter circt-jit circt-compiler circt-gates circt-ffi circt-wasm]
+names = packages.map { |entry| entry.fetch('name') }
+raise "unexpected packages: #{names.inspect}" unless names.sort == expected.sort
+
+puts "Verified #{names.size} workspace packages, #{manifests.size} legacy crates and #{all.size} native sources."
+exit if standalone
+
 # The web stamp validates the source bytes, including the AOT build script,
 # without having to recompile any WASM for a filesystem-only move.
 stamp = JSON.parse(File.read(File.join(root, 'web/assets/pkg/.web_build_stamp')))
@@ -63,16 +80,4 @@ raise 'WASM source inventory differs from the packaged files' unless packaged ==
 inputs.each do |path, digest|
   raise "WASM input changed: #{path}" unless Digest::SHA256.file(File.join(native, 'ir', path)).hexdigest == digest
 end
-
-packages = cargo_metadata(runtime).fetch('packages')
-packages.each do |package|
-  package.fetch('targets').each do |target|
-    source = File.realpath(target.fetch('src_path'))
-    raise "target outside the runtime workspace: #{source}" unless source.start_with?(File.realpath(runtime) + '/')
-  end
-end
-expected = %w[circt-runtime circt-plan circt-trace circt-interpreter circt-jit circt-compiler circt-gates circt-ffi circt-wasm]
-names = packages.map { |entry| entry.fetch('name') }
-raise "unexpected packages: #{names.inspect}" unless names.sort == expected.sort
-
-puts "Verified #{names.size} workspace packages, #{manifests.size} legacy crates, #{all.size} native sources and #{inputs.size} web inputs."
+puts "Verified #{inputs.size} web inputs."

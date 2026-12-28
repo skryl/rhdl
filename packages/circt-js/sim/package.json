@@ -9,7 +9,9 @@
   "scripts": { "test": "node --test test.mjs" },
   "engines": { "node": ">=20" },
   "dependencies": { "@circt/core": "0.0.1-alpha.1" },
-  "homepage": "https://github.com/skryl/rhdl",
+  "homepage": "https://github.com/circtio/circt-js/tree/main/sim",
+  "repository": { "type": "git", "url": "git+https://github.com/circtio/circt-js.git", "directory": "sim" },
+  "bugs": { "url": "https://github.com/circtio/circt-js/issues" },
   "keywords": ["mlir", "circt", "arcilator", "simulation"],
   "license": "MIT",
   "publishConfig": { "registry": "https://registry.npmjs.org/", "access": "public", "tag": "next" }

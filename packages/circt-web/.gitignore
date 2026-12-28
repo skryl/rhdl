@@ -2,7 +2,11 @@
 /dist/
 /test-results/
 /assets/fixtures/*
-/assets/pkg/*
+!/assets/fixtures/gameboy/
+/assets/fixtures/gameboy/*
+!/assets/fixtures/gameboy/roms/
+/assets/fixtures/gameboy/roms/*
+!/assets/fixtures/gameboy/roms/pop*.checkpoints
 /build/gameboy/
 /build/arcilator/*
 !/build/arcilator/.gitignore

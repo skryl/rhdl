@@ -1,0 +1,110 @@
+PATH
+  remote: ../circt-rb/gems
+  glob: */*.gemspec
+  specs:
+    circt (0.1.0.pre.1)
+      circt-cli (= 0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+      circt-debug (= 0.1.0.pre.1)
+      circt-diagram (= 0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+      circt-import (= 0.1.0.pre.1)
+      circt-raise (= 0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+      circt-sim-arcilator (= 0.1.0.pre.1)
+      circt-sim-gates (= 0.1.0.pre.1)
+      circt-sim-rust (= 0.1.0.pre.1)
+      circt-sim-verilator (= 0.1.0.pre.1)
+      circt-synth (= 0.1.0.pre.1)
+      circt-test (= 0.1.0.pre.1)
+      circt-tui (= 0.1.0.pre.1)
+    circt-cli (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+      circt-diagram (= 0.1.0.pre.1)
+      circt-import (= 0.1.0.pre.1)
+      circt-raise (= 0.1.0.pre.1)
+      circt-sim-gates (= 0.1.0.pre.1)
+      circt-tui (= 0.1.0.pre.1)
+    circt-components (0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+    circt-core (0.1.0.pre.1)
+    circt-debug (0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+    circt-diagram (0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+      circt-synth (= 0.1.0.pre.1)
+    circt-dsl (0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+    circt-import (0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+    circt-raise (0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+      circt-import (= 0.1.0.pre.1)
+      syntax_tree (~> 6.0)
+    circt-sim (0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+      fiddle (~> 1.1.1)
+    circt-sim-arcilator (0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+    circt-sim-gates (0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+      circt-synth (= 0.1.0.pre.1)
+    circt-sim-rust (0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+    circt-sim-verilator (0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+    circt-synth (0.1.0.pre.1)
+      circt-core (= 0.1.0.pre.1)
+    circt-test (0.1.0.pre.1)
+      circt-sim (= 0.1.0.pre.1)
+    circt-tui (0.1.0.pre.1)
+      circt-debug (= 0.1.0.pre.1)
+
+PATH
+  remote: gems
+  glob: */*.gemspec
+  specs:
+    circt-ao486 (0.1.0.pre.1)
+      circt (= 0.1.0.pre.1)
+    circt-apple2 (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+    circt-cpu8 (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+    circt-examples (0.1.0.pre.1)
+      circt-ao486 (= 0.1.0.pre.1)
+      circt-apple2 (= 0.1.0.pre.1)
+      circt-cpu8 (= 0.1.0.pre.1)
+      circt-dsl (= 0.1.0.pre.1)
+      circt-gameboy (= 0.1.0.pre.1)
+      circt-mos6502 (= 0.1.0.pre.1)
+      circt-riscv (= 0.1.0.pre.1)
+      circt-sparc64 (= 0.1.0.pre.1)
+    circt-gameboy (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+    circt-mos6502 (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+    circt-riscv (0.1.0.pre.1)
+      circt-components (= 0.1.0.pre.1)
+    circt-sparc64 (0.1.0.pre.1)
+      circt (= 0.1.0.pre.1)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    fiddle (1.1.8)
+    prettier_print (1.2.1)
+    syntax_tree (6.3.0)
+      prettier_print (>= 1.2.0)
+
+PLATFORMS
+  ruby
+  x86_64-linux
+
+DEPENDENCIES
+  circt (= 0.1.0.pre.1)!
+  circt-examples (= 0.1.0.pre.1)!
+
+BUNDLED WITH
+   2.5.22

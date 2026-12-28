@@ -1,0 +1,14 @@
+name: Documentation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  guides:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: ruby test/links.rb
+      - run: ruby -c examples/frontend.rb

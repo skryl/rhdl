@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.74"
 description = "Parameterizable hardware examples using the Rust CIRCT frontend"
 license = "MIT"
+repository = "https://github.com/skryl/rhdl"
 publish = false
 
 [dependencies]

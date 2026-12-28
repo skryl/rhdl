@@ -8,11 +8,11 @@
     "circt-rb":             { "kind": "gems", "requires": ["circt-host", "circt-runtime"] },
     "circt-rb-examples":    { "kind": "gems", "requires": ["circt-rb"] },
     "circt-js":             { "kind": "npm", "requires": [] },
-    "circt-js-examples":    { "kind": "npm", "requires": ["circt-js"] },
+    "circt-js-examples":    { "kind": "npm", "requires": ["circt-js", "circt-conformance"] },
     "circt-rs":             { "kind": "cargo", "requires": [] },
     "circt-rs-examples":    { "kind": "cargo", "requires": ["circt-rs"] },
     "circt-visualizer":     { "kind": "npm", "requires": [] },
-    "circt-web":            { "kind": "bun", "requires": ["circt-visualizer"] },
+    "circt-web":            { "kind": "bun", "requires": ["circt-visualizer"], "optional": ["circt-desktop"] },
     "circt-desktop":        { "kind": "bun", "requires": ["circt-web"] },
     "circt-docs":           { "kind": "docs", "requires": [] },
     "circt-workspace":      { "kind": "integration", "requires": [] }

@@ -1,24 +1,23 @@
 # CIRCT Ruby SDK
 
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
-backend plugins and a reference simulator. All 17 gems in this checkout
-use `0.1.0.pre.1`. This is a development version. The published `circt`
-verifier preview has a smaller API. Use the workspace Gemfile for these
-examples. The unrelated `rhdl` package on RubyGems is not required.
+backend plugins and a reference simulator. All 17 gems in this directory
+use the development version `0.1.0.pre.1`. The published `circt` verifier
+preview has a smaller API. Use this checkout for the examples below.
+The unrelated `rhdl` package on RubyGems is not required.
 
-## Start in the checkout
+## Start with the Ruby interpreter
 
-Use Ruby 3.1 or newer. CI uses Ruby 3.3. From the monorepo root, run
+Ruby 3.1 or newer can run the reference interpreter from this package
+alone. From the workspace root, use
+`RHDL_MINIMAL_RUNTIME=1 irb -Ilib -rcirct/dsl`. From `packages/circt-rb`,
+open the same shell with the two local load paths.
 
 ```sh
-bundle install
-bundle exec circt --help
-bundle exec rake packages:check
+RHDL_MINIMAL_RUNTIME=1 irb -Igems/circt-core/lib -Igems/circt-dsl/lib -rcirct/dsl
 ```
 
-For the tool-free interactive interpreter, start
-`RHDL_MINIMAL_RUNTIME=1 irb -Ilib -rcirct/dsl`. A standalone script can use
-`RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib script.rb`.
+Paste the following into the shell, or save it as `inverter.rb`.
 
 ```ruby
 require 'circt/dsl'
@@ -35,14 +34,45 @@ dut.propagate
 raise unless dut.get_output(:y) == 1
 ```
 
+The same simulation runs with RubyGems disabled.
+
+```sh
+RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Igems/circt-core/lib -Igems/circt-dsl/lib inverter.rb
+```
+
+## Set up the SDK
+
+The SDK bundle builds the `fiddle` extension. Install a C compiler, Make
+and libffi headers (`build-essential libffi-dev` on Debian or Ubuntu).
+CI uses Ruby 3.3. From the workspace root, run `bundle install` and
+`bundle exec rake packages:check` to test the SDK and board gems together.
+
+To work on just the SDK, keep `circt-host` and `circt-runtime` beside
+`circt-rb` with Git symlinks enabled. This is the layout under `packages/`.
+Run the following from the workspace root.
+
+```sh
+cd packages/circt-rb
+bundle install
+bundle exec circt --help
+ruby test/packages.rb
+```
+
+The Gemfile resolves every SDK gem from `gems/`. The test builds the gems
+in strict mode, verifies their installed files and runs each entry point,
+the CLI and the reference interpreter in fresh Ruby processes. Run it with
+plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
+
 ## Compile and simulate
 
-Install the pinned CIRCT distribution with `bundle exec rake deps:circt`.
-Put its `bin` on PATH. The typed host also needs its C API headers and
-libraries and a C++17 compiler. To use Rust, install stable Rust and run
+Install the shared-library distribution of
+[firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
+and put its `bin` on PATH. The typed host needs its C API headers and
+libraries and a C++17 compiler. The full workspace also provides
+`bundle exec rake deps:circt` from its root. To use Rust, install stable Rust and run
 `bundle exec circt-native build rust interpreter` once, then start a fresh
-Ruby process. This step is explicit so installing a gem or opening a shell
-never runs Cargo.
+Ruby process. Save the following as `half_adder.rb` and run
+`bundle exec ruby half_adder.rb`.
 
 ```ruby
 require 'circt/components'
@@ -91,8 +121,8 @@ A focused require loads only its dependencies. Example machines live in
 | [circt-cli](gems/circt-cli) | `circt/cli` | `circt` command and task classes |
 
 The SDK preserves existing `RHDL::` classes. For example, `CIRCT::HDL`
-and `RHDL::HDL` refer to the same component library. Existing checkout
-scripts can use `require 'rhdl'` and `bundle exec rhdl`. New callers can
+and `RHDL::HDL` refer to the same component library. Existing scripts can
+use `require 'rhdl'`. The workspace also provides `bundle exec rhdl`. New callers can
 use `require 'circt/examples/cpu8'` for the optional educational CPU.
 
 ## Build a gem
@@ -102,13 +132,14 @@ Build from a gem's directory with Git symlinks enabled. To build
 `circt-sim-rust` and `circt-sim-gates`, also check out `circt-runtime`
 beside `circt-rb`. Missing native source trees cause the build to fail.
 The gemspecs materialize their source files in the package. Consumers of a
-built gem need no checkout links.
+built gem need no checkout links. From the workspace root, run
 
 ```sh
 cd packages/circt-rb/gems/circt-core
 gem build --strict circt-core.gemspec
 ```
 
-The [workspace checks](../circt-workspace/README.md) build and install the
-complete local graph with exact internal versions. See the
-[developer guide](../circt-docs/README.md) for adding emitters and backends.
+See the [workspace checks](../circt-workspace/README.md) for cross-package
+tests, the [developer guide](../circt-docs/README.md) for adding emitters
+and backends and the [Ruby guides](../circt-docs/docs/overview.md)
+for the language and simulation APIs.

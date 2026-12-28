@@ -8,7 +8,9 @@
   "files": ["index.js", "index.d.ts", "LICENSE", "README.md"],
   "scripts": { "test": "node --test test.mjs" },
   "engines": { "node": ">=20" },
-  "homepage": "https://github.com/skryl/rhdl",
+  "homepage": "https://github.com/circtio/circt-js/tree/main/core",
+  "repository": { "type": "git", "url": "git+https://github.com/circtio/circt-js.git", "directory": "core" },
+  "bugs": { "url": "https://github.com/circtio/circt-js/issues" },
   "keywords": ["mlir", "circt", "hardware"],
   "license": "MIT",
   "publishConfig": { "registry": "https://registry.npmjs.org/", "access": "public", "tag": "next" }

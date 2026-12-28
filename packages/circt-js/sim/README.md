@@ -1,8 +1,9 @@
 # @circt/sim
 
 Run a trusted MLIR testbench using the native Arcilator JIT from Node.js.
-This independent preview comes from the RHDL project and is unaffiliated
-with LLVM and upstream CIRCT.
+This module is part of the
+[CIRCT JavaScript SDK](https://github.com/circtio/circt-js), an independent
+project unaffiliated with upstream LLVM and CIRCT.
 
 Use Node.js 20 or newer with the [firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
 distribution's `circt-opt` and `arcilator` on PATH. This package uses

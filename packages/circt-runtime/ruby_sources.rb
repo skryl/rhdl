@@ -2,7 +2,7 @@
 
 module CirctRuntime
   # Expand the native source directories explicitly. Git records directory
-  # links in the monorepo, whereas RubyGems needs files below each link.
+  # links in circt-workspace, whereas RubyGems needs files below each link.
   module RubySources
     SHARED_FILES = {
       ir: %w[ir/common/*.rs ir/gameboy_wasm/*.rs ir/gameboy_wasm/*.cpp],

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Integration check for the monorepo. The Rust example emits MLIR bytecode,
+# Integration check for circt-workspace. The Rust example emits MLIR bytecode,
 # the Ruby host lowers it, and the Rust session clocks the resulting plan.
 require 'json'
 require 'open3'

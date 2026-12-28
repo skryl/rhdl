@@ -29,15 +29,30 @@ travel with the design. Each simulator decides how to lower it.
 * Checksums detect stale files and accidental corruption. Use artifacts from
   trusted producers. Loading a native model can execute code.
 
+## Test this package
+
+From this package directory, use Ruby 3.3 and Bundler to validate every
+Draft 4 schema against valid and malformed records and check the contiguous
+76-byte binary plan layout.
+
+```sh
+bundle install
+bundle exec ruby test/schemas.rb
+```
+
+The standalone check uses the JSON Schema validator as a test dependency.
+It requires no compiler or sibling repository.
+
 ## Change a contract
 
-Update producer, consumer, and schema together in this workspace. Bump
+Update the producer, consumer and schema together. Bump
 the corresponding format version for incompatible fields or encoding.
 Preserve the previous version's reader while old artifacts are supported.
 Regenerate affected plans and browser assets before changing the checked-in
 stamp. A change to the Game Boy design also requires fresh checkpoints.
 
-Run `bundle exec rake packages:contracts` from the workspace with the pinned
-CIRCT tools. It validates emitted debug and non-debug manifests, source
-maps, plan headers and vector data, and checks malformed samples. The
-JSON Schema validator is a test-only dependency.
+From the [workspace root](../circt-workspace/README.md) with the pinned
+CIRCT tools, run `bundle exec rake packages:contracts`.
+The integration test in [test/artifacts.rb](test/artifacts.rb) validates
+emitted debug and non-debug manifests, source maps, plan headers, shared
+vectors and malformed samples.

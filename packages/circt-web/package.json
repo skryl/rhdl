@@ -1,6 +1,11 @@
 {
   "name": "@circt/web",
   "private": true,
+  "license": "MIT",
+  "description": "Browser simulator with WebAssembly backends, live waveforms and schematic workers",
+  "homepage": "https://github.com/skryl/rhdl#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/skryl/rhdl.git", "directory": "packages/circt-web" },
+  "bugs": { "url": "https://github.com/skryl/rhdl/issues" },
   "type": "module",
   "scripts": {
     "build": "bun run build.ts",

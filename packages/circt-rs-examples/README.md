@@ -1,11 +1,14 @@
 # Rust CIRCT examples
 
 Generate a rising-edge register or a synchronous, active-high reset counter
-through the sibling circt-rs frontend. The executable takes an output path,
+through the [Rust frontend](../circt-rs/README.md). The executable takes an output path,
 an optional positive bit width and a design name. By default it writes
 verified bytecode for an eight-bit register.
 
-With circt-opt from firtool-1.143.0 on PATH, run from this package directory.
+The examples depend on the exact version of `circt` in the sibling
+`circt-rs` directory. With Rust and
+[firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
+on PATH, run these commands from `packages/circt-rs-examples`.
 
 ```sh
 cargo test --locked
@@ -16,5 +19,6 @@ circt-opt /tmp/count2.mlirbc
 ```
 
 The generated MLIR bytecode goes directly into the host compiler. The
-monorepo's `packages/circt-runtime/test/conformance.rb` verifies the register
-and the shared counter cases across the native Rust engines.
+[runtime conformance test](../circt-runtime/test/conformance.rb)
+in [circt-workspace](../circt-workspace/README.md)
+verifies the register and shared counter cases across the native Rust engines.

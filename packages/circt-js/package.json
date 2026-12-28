@@ -1,6 +1,11 @@
 {
   "name": "@circt/js",
   "private": true,
+  "license": "MIT",
+  "description": "JavaScript SDK for checking, compiling and simulating hardware MLIR with CIRCT",
+  "homepage": "https://github.com/circtio/circt-js#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/circtio/circt-js.git" },
+  "bugs": { "url": "https://github.com/circtio/circt-js/issues" },
   "type": "module",
   "workspaces": ["core", "sim"],
   "scripts": {

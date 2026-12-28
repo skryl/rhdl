@@ -1,0 +1,42 @@
+name: JavaScript examples
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: circt-js-examples
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: circt-js-examples
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: circtio/circt-js
+          ref: main
+          path: circt-js
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: circtio/circt-conformance
+          ref: main
+          path: circt-conformance
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./circt-js/.github/actions/setup-circt
+      - run: npm ci --ignore-scripts --offline
+      - run: npm test
+      - run: npm run test:conformance

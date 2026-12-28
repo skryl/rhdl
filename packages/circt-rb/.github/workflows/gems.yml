@@ -1,0 +1,40 @@
+name: Ruby SDK
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: circt-rb
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-host
+          path: circt-host
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-runtime
+          path: circt-runtime
+          persist-credentials: false
+      - name: Ensure libffi headers for Fiddle
+        run: |
+          if ! pkg-config --exists libffi; then
+            sudo apt-get update
+            sudo apt-get install -y libffi-dev
+          fi
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          working-directory: circt-rb
+          bundler-cache: true
+      - name: Build, install and test SDK gems
+        working-directory: circt-rb
+        run: ruby test/packages.rb

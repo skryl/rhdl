@@ -2,13 +2,23 @@
 
 Each frontend implements a circuit independently and compares observed outputs
 with the same inputs and expected results. The vectors are plain JSON and
-do not require a library. Standalone package tests have no dependency on
-this directory. Run these cross-package checks from the workspace root with
-the pinned CIRCT tools on `PATH`, the Ruby bundle installed and the native
-interpreter built.
+do not require a library. See the [counter schema](../circt-contracts/schemas/counter.schema.json)
+for the fields and numeric bounds.
+
+## Test this package
+
+Run `node --test test/counter.test.mjs` from this package directory with
+Node.js 22. This checks every value after reset, including wraparound,
+without a compiler or another package.
+
+## Exercise individual frontends
+
+Run these checks from the [workspace root](../circt-workspace/README.md)
+with the pinned CIRCT tools on PATH, the Ruby bundle installed and the
+native interpreter built.
 
 ```sh
-(cd packages/circt-js-examples && npm ci --offline --ignore-scripts && npm run test:conformance)
+(cd packages/circt-js-examples && npm ci --ignore-scripts && npm run test:conformance)
 bundle exec ruby packages/circt-rb/test/conformance.rb
 bundle exec ruby packages/circt-runtime/test/conformance.rb
 ```
@@ -20,8 +30,8 @@ Add `--all` to the Rust command to include the JIT and ahead-of-time compiler.
 
 ## Check the packaged frontends together
 
-Run `bundle exec rake packages:matrix` from the monorepo root when changing
-a package boundary or preparing to split repositories. The task builds the
+Run `bundle exec rake packages:matrix` from the integration workspace root
+when changing a package boundary or updating the vectors. The task builds the
 Ruby SDK into a fresh gem home, packs `@circt/core` locally and builds the
 Rust example against a local crate archive. The JavaScript and Rust programs
 produce MLIR bytecode. The Ruby frontend elaborates its own counter.

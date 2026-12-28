@@ -1,2 +1,16 @@
+# Keep generated and optional files local except the shipped browser assets.
 *
 !.gitignore
+!.web_build_stamp
+!ir_interpreter.wasm
+!ir_compiler*.wasm
+!*_verilator.wasm
+!*_arcilator.wasm
+!ghostty-web.js
+!ghostty-vt.wasm
+!__vite-browser-external-*.js
+!vim.data
+!vim.js
+!vim.wasm
+!vimwasm.js
+!vimwasm.js.map

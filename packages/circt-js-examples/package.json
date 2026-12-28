@@ -1,6 +1,11 @@
 {
   "name": "@circt/examples",
   "private": true,
+  "license": "MIT",
+  "description": "A clocked counter frontend and Arcilator testbench for the CIRCT JavaScript SDK",
+  "homepage": "https://github.com/skryl/rhdl#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/skryl/rhdl.git", "directory": "packages/circt-js-examples" },
+  "bugs": { "url": "https://github.com/skryl/rhdl/issues" },
   "type": "module",
   "dependencies": {
     "@circt/core": "file:../circt-js/core",

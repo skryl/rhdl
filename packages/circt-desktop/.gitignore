@@ -2,5 +2,5 @@ node_modules/
 build/
 artifacts/
 
-# Synced from web/dist/ by prebuild script - do not edit directly
+# Synced from the circt-web dist/ directory by prebuild script - do not edit directly
 src/simulator/

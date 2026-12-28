@@ -10,10 +10,11 @@ module CirctGem
       spec.version = CIRCT::VERSION
       spec.authors = ['Alex Skryl']
       spec.summary = summary
-      spec.homepage = 'https://github.com/skryl/rhdl'
+      spec.homepage = 'https://github.com/skryl/rhdl/tree/codex/circt-reorg/packages/circt-rb'
       spec.license = 'MIT'
       spec.required_ruby_version = '>= 3.1'
-      spec.metadata['source_code_uri'] = spec.homepage
+      spec.metadata['source_code_uri'] = "#{spec.homepage}/gems/#{spec.name}"
+      spec.metadata['documentation_uri'] = 'https://github.com/skryl/rhdl/tree/codex/circt-reorg/packages/circt-docs/docs'
       spec.metadata['rubygems_mfa_required'] = 'true'
       spec.metadata['allowed_push_host'] = 'https://rubygems.org'
       spec.require_paths = ['lib']
@@ -29,8 +30,8 @@ module CirctGem
     end
   end
 
-  # Only the monorepo has directory links. Ship regular source files, never
-  # links to a developer's machine, Cargo build trees or prebuilt libraries.
+  # Source checkouts use links to sibling projects. Ship regular source files,
+  # never those links, Cargo build trees or prebuilt libraries.
   def self.native_files(dir, family)
     native_dir = 'lib/rhdl/sim/native'
     case family
@@ -48,6 +49,9 @@ module CirctGem
     when :abi
       ["#{native_dir}/port_abi.h"]
     when :ir, :netlist
+      unless File.file?(File.expand_path('../circt-runtime/ruby_sources.rb', __dir__))
+        raise ArgumentError, 'Check out circt-runtime beside circt-rb with Git symlinks enabled.'
+      end
       require_relative '../circt-runtime/ruby_sources'
       files = CirctRuntime::RubySources.files(File.join(dir, native_dir), family: family)
       files.map { |file| File.join(native_dir, file) }

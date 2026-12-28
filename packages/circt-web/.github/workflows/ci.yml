@@ -1,0 +1,45 @@
+name: Web simulator
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: circt-web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: circt-web
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: circtio/circt-visualizer
+          ref: main
+          path: circt-visualizer
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test:short
+      - run: bun run build:prod
+      - name: Check the entry point, worker scripts and stamped binaries
+        run: |
+          bun -e '
+            import { hasBundledEntry, hasBundledSimulators } from "./tools/bundled_simulators";
+            const { outputs } = await Bun.file("assets/pkg/.web_build_stamp").json();
+            if (!hasBundledEntry("dist") || !hasBundledSimulators("dist/assets/pkg", outputs)) {
+              throw new Error("Incomplete browser bundle or mismatched simulator binary");
+            }
+          '

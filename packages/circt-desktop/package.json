@@ -2,6 +2,11 @@
   "name": "@circt/desktop",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "description": "Electrobun desktop shell for the CIRCT web simulator",
+  "homepage": "https://github.com/skryl/rhdl#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/skryl/rhdl.git", "directory": "packages/circt-desktop" },
+  "bugs": { "url": "https://github.com/skryl/rhdl/issues" },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test test/",

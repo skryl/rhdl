@@ -10,10 +10,11 @@ module CirctExamplesGem
       spec.version = VERSION
       spec.authors = ['Alex Skryl']
       spec.summary = summary
-      spec.homepage = 'https://github.com/skryl/rhdl'
+      spec.homepage = 'https://github.com/skryl/rhdl/tree/codex/circt-reorg/packages/circt-rb-examples'
       spec.license = 'MIT'
       spec.required_ruby_version = '>= 3.1'
-      spec.metadata['source_code_uri'] = spec.homepage
+      spec.metadata['source_code_uri'] = "#{spec.homepage}/gems/#{spec.name}"
+      spec.metadata['documentation_uri'] = 'https://github.com/skryl/rhdl/tree/codex/circt-reorg/packages/circt-docs/docs'
       spec.metadata['rubygems_mfa_required'] = 'true'
       spec.metadata['allowed_push_host'] = 'https://rubygems.org'
       spec.require_paths = ['lib']

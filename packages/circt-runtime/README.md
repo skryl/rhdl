@@ -2,7 +2,7 @@
 
 This Cargo workspace owns the Rust simulation engines and their common C ABI.
 An already lowered model runs without Ruby or an installed CIRCT compiler.
-Building a new model requires the pinned host compiler. The host accepts MLIR
+Building a new model requires the [pinned host compiler](../circt-host/README.md). The host accepts MLIR
 text or bytecode and lowers it separately for the selected backend.
 
 ## Packages
@@ -22,14 +22,15 @@ text or bytecode and lowers it separately for the selected backend.
 The source in `ir/` and `netlist/` belongs to this workspace. Its six legacy
 Cargo manifests are intentionally excluded from the workspace so existing
 Ruby and browser builds retain their own lockfiles, artifact names and target
-directories. The workspace manifests compile those same files. The monorepo
-links the compatibility paths to these sources. The Ruby gem builders expand
-the links into regular files using `ruby_sources.rb`. Packages in this workspace
-are private until an independent distribution is prepared.
+directories. The workspace manifests compile those same files.
+[The integration workspace](../circt-workspace/README.md)
+links compatibility paths to this package. The [Ruby gem builders](../circt-rb/README.md)
+expand the links into regular files using `ruby_sources.rb`. Publication to
+crates.io is disabled while the packages use local source dependencies.
 
 ## Local checks
 
-Use Rust stable. From the workspace directory, the first two commands test the
+Use Rust stable. From this package directory, the first two commands test the
 engines and generate their shared libraries. Use each gate feature separately
 because the evaluators export the same symbols.
 
@@ -57,21 +58,24 @@ RHDL_AOT_SOURCE="$PWD/target/register.rs" cargo build --locked -p circt-compiler
 cargo run --locked --example check -- target/debug/libir_compiler.so
 ```
 
-With the pinned Rust toolchain and wasm32 target installed, Node can exercise
-the same register fixture using the standalone WebAssembly build.
+With the `wasm32-unknown-unknown` target installed for Rust stable, Node.js
+22 can exercise the same register using the standalone WebAssembly build.
 
 ```sh
-cargo +1.100.1 build --locked -p circt-wasm --release --target wasm32-unknown-unknown
+cargo build --locked -p circt-wasm --release --target wasm32-unknown-unknown
 node test/wasm.mjs target/wasm32-unknown-unknown/release/circt_wasm.wasm
 ```
 
-Pass the browser's ir_interpreter.wasm as an optional second argument to
-compare the full export list.
+Pass [the browser interpreter](../circt-web/assets/pkg/ir_interpreter.wasm)
+as an optional second file argument to compare the complete export list.
+With Ruby 3.3, `ruby test/layout.rb --standalone` additionally checks that
+the local Cargo targets and Ruby package sources stay inside this checkout.
 
 ## Cross-package checks
 
-From the monorepo root, validate the linked source inventory, regenerate the
-fixture in a scratch file, and run the Rust frontend through the Ruby host
+From the [workspace root](../circt-workspace/README.md), validate the linked
+source inventory, regenerate the fixture in a scratch file and run the
+[Rust frontend](../circt-rs/README.md) through the Ruby host
 and Rust runtime. The conformance check verifies the model ID, clock behavior
 and trace for the register and the shared counter cases. Omit `--all` to use
 the interpreter only.

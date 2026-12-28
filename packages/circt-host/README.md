@@ -16,7 +16,7 @@ Put its bin directory on PATH or supply `-DCIRCT_ROOT=/path/to/firtool-1.143.0`
 when configuring. The build checks the release, C API headers and libraries.
 No LLVM source tree is required.
 
-From this package directory, run the following commands.
+Run the following commands from this package directory.
 
 ```sh
 cmake -S . -B build
@@ -47,5 +47,6 @@ The `inspect` command writes binary `RHDL-CAPI-4` records. These describe a
 verified module for the host adapter and include value IDs, widths and source
 origins. The simulation backend creates its own executable model.
 
-The Ruby adapter in circt-core continues to build and cache these same sources
-on demand. This standalone build does not change the adapter or its cache.
+The [Ruby adapter in circt-core](../circt-rb/gems/circt-core)
+builds and caches these same sources on demand. This standalone build does
+not change the adapter or its cache.

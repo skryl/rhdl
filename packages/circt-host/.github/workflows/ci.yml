@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned CIRCT shared tools
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/circt.tar.gz"
+          prefix="$RUNNER_TEMP/circt"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/llvm/circt/releases/download/firtool-1.143.0/circt-full-shared-linux-x64.tar.gz \
+            --output "$archive"
+          echo "09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6  $archive" | sha256sum --check
+          mkdir -p "$prefix"
+          tar -xzf "$archive" --strip-components=1 -C "$prefix"
+          tool="$(find "$prefix" -path '*/bin/circt-opt' -print -quit)"
+          test -x "$tool"
+          bin="$(dirname "$tool")"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$bin/../lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Build the reader and import executables
+        run: |
+          cmake -S . -B build
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure

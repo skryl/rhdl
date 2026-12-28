@@ -9,6 +9,11 @@ npm ci --ignore-scripts
 npm test
 ```
 
+The [web simulator](../circt-web) resolves this
+library from the sibling directory `circt-visualizer`. Its main bundle
+and drawing worker share the same rendering code. Use Node.js 20 or later
+to develop this library independently.
+
 The tests build ESM with TypeScript and exercise the public package in Node.
 Bun and browser bundlers can use the source entry directly. A local
 `npm pack` also builds the JavaScript entry for Node.

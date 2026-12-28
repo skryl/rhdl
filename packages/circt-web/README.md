@@ -1,31 +1,53 @@
 # CIRCT web simulator
 
-This Bun project owns the browser application, simulation workers, fixture
-checks and production bundle. The workspace's `web/` link opens this directory.
-Keep the `circt-visualizer/` checkout alongside this project. Bun installs
-that package locally for both the main bundle and the schematic worker.
+This Bun project provides the browser application, simulation workers,
+checks for packaged assets and production bundle. It consumes the
+[visualizer](../circt-visualizer) from the sibling package.
+
+## Test the web UI independently
+
+Install [Bun](https://bun.sh/). From the workspace root, run the
+following commands. The `web/` compatibility link also opens this project.
 
 ```sh
+cd packages/circt-web
 bun install --frozen-lockfile
 bun run typecheck
 bun run test:short
+bun run build:prod
 ```
 
-Run `bundle exec rake web:check` from the RHDL workspace root to generate
-the design fixtures, check the committed simulator binaries and build
-`dist/`. With those inputs in place, rebuild the UI with `bun run build:prod`
-and run `bun run verify:bundle` here. The verifier checks the entry point,
-workers, default inputs, execution plans, checkpoints and WASM against
-the source checkout. Desktop packaging uses `bun run verify:bundle --desktop`
-to require a complete Ruby terminal too. To include that terminal, activate
-Emscripten and run `bundle exec rake web:mruby web:check` from the workspace
-root.
+These commands exercise the browser code, check the shipped simulator
+binaries in unit tests and bundle the app and workers. Repeat the frozen
+install after editing the visualizer. Loading the board presets also
+requires the generated hardware plans, source bundles and software assets.
 
-Use `bun run test:med` for Chromium coverage with available fixtures.
-`bun run test:full` requires the complete set of optional fixtures in
-both the source and production bundle. See the workspace testing guide
-for asset generation.
+## Build and run the complete simulator
 
-Tools that read board software or write documentation resolve the RHDL
+Follow the [workspace](../circt-workspace) setup instructions and the
+[web simulator guide](../circt-docs/docs/web_simulator.md)
+for the pinned CIRCT tools. Run these commands from the workspace root.
+
+```sh
+bundle exec rake web:check
+(cd packages/circt-web && bun run verify:bundle)
+bundle exec rake web:start
+```
+
+The `web:check` task checks the committed binaries against newly compiled
+designs, generates fixtures and builds `packages/circt-web/dist/`. The
+bundle verifier checks the entry point, workers, default inputs, execution
+plans, checkpoints and WASM. To package the Ruby terminal for the
+[desktop app](../circt-desktop), activate Emscripten
+and run `bundle exec rake web:mruby web:check` before `bun run verify:bundle --desktop`
+in the web directory.
+
+Use `bun run test:med` here for Chromium coverage with available fixtures.
+`bun run test:full` requires all optional fixtures in both the source and
+production bundle. See the [test levels](../circt-docs/docs/web_simulator.md#run-tests)
+for the required browser install and asset generation.
+
+Tools that read board software or write documentation look for the
 workspace two levels above this package. Set `CIRCT_WORKSPACE_ROOT` to
-the absolute path of that workspace when using an external checkout.
+the workspace's absolute path to run them from another checkout. The
+`desktop/` link points to the `../circt-desktop` sibling.
