@@ -47,6 +47,48 @@ RSpec.describe 'CIRCT source origins' do
     expect(unit.debug_map.resolve('first__y_3')).to eq(unit.debug_map.resolve('left'))
   end
 
+  it 'keeps location metadata on terminators out of the physical signal namespace' do
+    %w[first__y rhdl.first__y].each do |name|
+      annotated = pair.sub('hw.output %p, %q : i8, i8', 'hw.output %p, %q : i8, i8 loc("' + name + '"("unrelated.sv":55:2))')
+      unit = circt::Design.from_mlir(annotated)
+      [unit, circt::Design.from_mlir(unit.bytecode)].each do |design|
+        expect(design.flat.nets.map(&:name)).to include('first__y')
+        expect(design.debug_map.resolve('first__y').map(&:file)).to eq(%w[logic.sv logic.sv])
+        origins = design.debug_map.to_h.fetch('operations').fetch('Pair/2').fetch('origins')
+        expect(origins.first.fetch('file')).to eq('unrelated.sv')
+      end
+    end
+  end
+
+  it 'distinguishes a local wire from the input that shares its display name' do
+    unit = circt::Design.from_mlir(<<~MLIR)
+      hw.module @Top(in %a : i8, in %d : i8, out y : i8) {
+        %w = hw.wire %d name "a" : i8 loc("alias.sv":15:9)
+        hw.output %w : i8
+      }
+    MLIR
+    expect(unit.flat.nets.map(&:name)).to include('a_2')
+    expect(unit.debug_map.resolve('a')).to be_empty
+    expect(unit.debug_map.resolve('a_2').map(&:file)).to eq(['alias.sv'])
+    expect(unit.debug_map.resolve('a_2')).to eq(unit.debug_map.resolve('y'))
+  end
+
+  it 'follows an input through an identity child back to the original driver' do
+    unit = circt::Design.from_mlir(<<~MLIR)
+      hw.module @Pass(in %a : i8, out y : i8) {
+        hw.output %a : i8
+      }
+      hw.module @Top(in %d : i8, out y : i8) {
+        %child = hw.instance "u" @Pass(a: %drive : i8) -> (y: i8)
+        %drive = hw.wire %d name "driver" : i8 loc("driver.sv":3:4)
+        hw.output %child : i8
+      }
+    MLIR
+    %w[driver u__a u__y y].each do |signal|
+      expect(unit.debug_map.resolve(signal).map(&:file)).to eq(['driver.sv'])
+    end
+  end
+
   it 'carries source files and verified hints with direct MLIR and bytecode' do
     Dir.mktmpdir do |root|
       source = File.join(root, 'logic.sv')

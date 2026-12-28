@@ -95,6 +95,8 @@ RSpec.describe RHDL::Codegen::CIRCT::Flatten do
     nested = described_class.to_flat_module(package, top: :top, prefix: 'inner__')
     expect(nested.ports).to be_empty
     expect(nested.nets.map(&:name)).to include('inner__a', 'inner__y', 'inner__u__y')
+    bare = described_class.to_flat_module(package, top: :top, prefix: 'inner')
+    expect(bare.nets.map(&:name)).to eq(nested.nets.map(&:name))
     expect(described_class).not_to receive(:to_flat_module)
     export = RHDL::Codegen::CIRCT::Design.runtime_module(package)
     expect(export.assigns.map(&:target)).to eq(flat.assigns.map(&:target))

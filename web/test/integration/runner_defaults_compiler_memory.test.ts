@@ -4,24 +4,9 @@ import assert from 'node:assert/strict';
 import { GENERATED_RUNNER_PRESETS } from '../../app/components/runner/config/generated_presets';
 import { startBrowserTest } from './browser_test_harness';
 
-const EXPECTED_RUNNERS = ['cpu', 'mos6502', 'apple2', 'gameboy', 'riscv', 'riscv_linux'];
+const EXPECTED_RUNNERS = ['cpu', 'mos6502', 'apple2', 'gameboy', 'riscv', 'riscv_linux'] as const;
 const DEFAULT_MEMORY_LENGTH = 768;
 const DEFAULT_TRACE_ENABLED_ON_LOAD = false;
-
-type RunnerPreset = {
-  preferredBackend?: string;
-  io?: {
-    memory?: {
-      dumpLength?: number;
-    };
-  };
-  defaults?: {
-    traceEnabled?: boolean;
-  };
-  traceEnabledOnLoad?: boolean;
-};
-
-const presets: Record<string, RunnerPreset> = GENERATED_RUNNER_PRESETS;
 
 test('runner presets select Verilator for Game Boy and compiler for the other systems', { timeout: 120000 }, async (t) => {
   const session = await startBrowserTest(t);
@@ -57,14 +42,12 @@ test('runner presets select Verilator for Game Boy and compiler for the other sy
     }
     const available = new Set(Array.from(select.options).map((opt) => opt.value));
     return expected.every((id) => available.has(id));
-  }, EXPECTED_RUNNERS, { timeout: 120000 });
+  }, [...EXPECTED_RUNNERS], { timeout: 120000 });
 
   // The browser only receives the bundled app. Read the generated config in Bun.
   for (const runnerId of EXPECTED_RUNNERS) {
-    const preset = presets[runnerId];
-    const traceEnabled = Object.prototype.hasOwnProperty.call(preset || {}, 'traceEnabledOnLoad')
-      ? preset?.traceEnabledOnLoad === true
-      : preset?.defaults?.traceEnabled === true;
+    const preset = GENERATED_RUNNER_PRESETS[runnerId];
+    const traceEnabled = preset.traceEnabledOnLoad;
     assert.equal(preset?.preferredBackend, runnerId === 'gameboy' ? 'verilator' : 'compiler', `${runnerId} preferred backend`);
     assert.equal(preset?.io?.memory?.dumpLength, DEFAULT_MEMORY_LENGTH, `${runnerId} memory dump length`);
     assert.equal(traceEnabled, DEFAULT_TRACE_ENABLED_ON_LOAD, `${runnerId} trace enabled on load`);
