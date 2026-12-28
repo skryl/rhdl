@@ -9,13 +9,157 @@ permissions:
   contents: read
 
 jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+
+      - name: Build with the proposed host dependency list
+        run: |
+          set -euo pipefail
+          ruby -rjson - <<'RUBY'
+          path = 'lib/rhdl/cli/tasks/web_generate_task.rb'
+          content = File.read(path)
+          JSON.parse(<<~'PATCH').each do |before, after|
+          [["require_relative '../../codegen/circt/typed_view'","require_relative '../../codegen/circt/tooling'\nrequire_relative '../../codegen/circt/typed_view'"],["                      'lib/rhdl/codegen/circt/{tooling,arcilator_presets}.rb',\n",""],["          Dir.glob(wrappers, base: PROJECT_ROOT).sort.each do |path|","          # Arcilator also runs the native CIRCT host after the hierarchy\n          # export. Keep its source list in sync with native build receipts.\n          root = Pathname.new(PROJECT_ROOT)\n          arc_sources = RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES.map do |source|\n            Pathname.new(source).relative_path_from(root).to_s\n          end\n          (Dir.glob(wrappers, base: PROJECT_ROOT) + arc_sources).sort.each do |path|"]]
+          PATCH
+            raise 'unexpected generator source' unless content.sub!(before) { after }
+          end
+          File.write(path, content)
+          RUBY
+          echo "GENERATOR $(git hash-object lib/rhdl/cli/tasks/web_generate_task.rb)"
+          ruby -c lib/rhdl/cli/tasks/web_generate_task.rb
+          git diff --check
+      - name: Verify fresh plan creation for every runner
+        run: |
+          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
+          ls -lh web/assets/fixtures/*/ir/*.rhdp
+          arcilator --version
+          sudo apt-get install -y gperf
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Load Verilator
+        id: verilator
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Build Verilator with the JSON tree API
+        if: steps.verilator.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
+          cd "$RUNNER_TEMP/verilator"
+          autoconf
+          ./configure --prefix="$HOME/vl"
+          make -j2 verilator_bin
+          make -j2 install
+      - uses: actions/cache/save@v4
+        if: steps.verilator.outputs.cache-hit != 'true'
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Select Verilator and Clang
+        run: |
+          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
+          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
+      - name: Compile the twelve WebAssembly simulators
+        run: |
+          clang --version
+          verilator --version
+          em++ --version
+          bundle exec rake web:build
+      - name: Generate exploration and preset assets
+        run: |
+          bundle exec rake web:generate
+          ls -lh web/assets/pkg/*.wasm
+      - name: Regenerate the three checkpoint sets with independent restore comparisons
+        run: |
+          set -euo pipefail
+          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
+          compiler=$!
+          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
+          arcilator=$!
+          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
+          verilator=$!
+          status=0
+          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
+          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
+          exit "$status"
+      - name: Stage the public simulator distribution
+        run: |
+          set -euo pipefail
+          mkdir -p build-output
+          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
+            git ls-files --stage --error-unmatch "$file"
+            test ! -L "$file"
+            cp --parents "$file" build-output
+            sha256sum "$file"
+            echo "OBJECT $(git hash-object "$file") $file"
+          done
+      - name: Check the production bundle and tracked outputs
+        run: |
+          set -euo pipefail
+          bundle exec rake web:check
+          git diff --exit-code -- web/app/components/runner/config/generated_presets.{mjs,ts}
+          ruby -rjson - <<'RUBY'
+          path = 'web/assets/pkg/.web_build_stamp'
+          old = JSON.parse(IO.popen(['git', 'show', "HEAD:#{path}"], &:read))
+          fresh = JSON.parse(File.read(path))
+          changed = fresh.fetch('inputs').select { |file, hash| old.dig('inputs', file) != hash }.keys
+          puts "New inputs: #{changed.inspect}"
+          abort 'missing host input' unless %w[host.cpp arc_presets.h host.rb].all? { |file| changed.include?("lib/rhdl/codegen/circt/#{file}") }
+          abort 'unexpected binary change' unless old.fetch('outputs') == fresh.fetch('outputs')
+          puts 'All twelve builds reproduced the previous binaries byte for byte'
+          RUBY
+          git diff --exit-code -- web/assets/fixtures/gameboy/roms/*.checkpoints
+          echo "STAMP $(git hash-object web/assets/pkg/.web_build_stamp)"
+          cat web/assets/pkg/.web_build_stamp
+      - name: Prove an isolated header edit makes the build stale
+        run: |
+          set -euo pipefail
+          header=lib/rhdl/codegen/circt/arc_presets.h
+          printf '\n// Freshness test in the CI checkout\n' >> "$header"
+          touch --date='2000-01-01' "$header"
+          if bundle exec rake web:verify > probe.txt 2>&1; then
+            echo 'Incorrectly accepted a changed C++ source' >&2
+            exit 1
+          fi
+          grep -F 'Checked-in CIRCT WASM binaries are missing or stale' probe.txt
+          git restore "$header"
+          bundle exec rake web:verify
+
   timing:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        variants: ['split20', 'split500', 'no-inline', 'small', 'fast-isel']
+        variants: ['arc-noinline baseline']
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -125,8 +269,8 @@ jobs:
             end
           end
           Model.singleton_class.prepend(TraceCompile)
-          if label.start_with?('split')
-            flags = Model::ARC_FLAGS + ["--split-funcs-threshold=#{label.delete_prefix('split')}"]
+          if label == 'arc-noinline'
+            flags = Model::ARC_FLAGS + ['--inline=false']
             Model.send(:remove_const, :ARC_FLAGS)
             Model.const_set(:ARC_FLAGS, flags.freeze)
           end
