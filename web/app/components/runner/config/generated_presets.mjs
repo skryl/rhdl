@@ -89,7 +89,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler_cpu.wasm",
-        "sha256": "ebaaf68057b4b11bdcfe615c7ea253975ff39896358ca3f26e77e489f556b4e7",
+        "sha256": "2b1fe1168f34587627781e3cac05ce5b8156a571a524054a66560bfc7a3f743d",
         "model_id": "53accd625f1be3e03938b8385b903b4289698f0aa2098da0f7938632226ed283"
       }
     }
@@ -165,7 +165,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler_mos6502.wasm",
-        "sha256": "501be224beeeb3674c795e9c0c42e0b0bb9b476cf855ecf31884aa4773a3ec33",
+        "sha256": "2ac41baa3a67b9ea0d0e54bbb3de4a48875aef2d774f011b55de02e658f787ee",
         "model_id": "2eafb0f601d27c70fff1a86edfe7fa66876e96c2baca58887943109b2ce5a0ba"
       }
     }
@@ -234,7 +234,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler.wasm",
-        "sha256": "6295a5b712f237177990392e3bbce00190e0cb9b9018a030b75079f4695ad78a",
+        "sha256": "a803b0dcdcc78f359162229badf51fe4d4dbe5aaba0eaf928355dd28bffe600e",
         "model_id": "c59b04114266fddbc66c93b20102d1de588b3a88cc9d92f6fbef0535cc1b6346"
       },
       "arcilator": {
@@ -324,7 +324,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler_gameboy.wasm",
-        "sha256": "2e66d04115dd49eb7ff956cab9be4e5614cf545f90d6f5870554557a5de0a562",
+        "sha256": "f24fa22cdf059bd6f8a88d12794c400e07b783cac1b2a919c244a3003d6926aa",
         "model_id": "4b26b44898908d31c11b57ff932fc7bb0565d41f7bcaa442497fa9ac355f61d1"
       },
       "arcilator": {
@@ -425,7 +425,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler_riscv.wasm",
-        "sha256": "8c4465c2cc383ae285717d5e60952fceb75e54187e6665388e0c965c711cf53a",
+        "sha256": "a9f4dc29b369fc387d7885286f29629446a7a4dc134fcee50977bc7c0d0f1bad",
         "model_id": "f054599daf0a265e11a3f6df1cc25aa6af05da8330a826064ab6f8e8d629e8cf"
       },
       "arcilator": {
@@ -538,7 +538,7 @@ export const GENERATED_RUNNER_PRESETS = Object.freeze({
       },
       "compiler": {
         "path": "./assets/pkg/ir_compiler_riscv.wasm",
-        "sha256": "8c4465c2cc383ae285717d5e60952fceb75e54187e6665388e0c965c711cf53a",
+        "sha256": "a9f4dc29b369fc387d7885286f29629446a7a4dc134fcee50977bc7c0d0f1bad",
         "model_id": "f054599daf0a265e11a3f6df1cc25aa6af05da8330a826064ab6f8e8d629e8cf"
       },
       "arcilator": {
