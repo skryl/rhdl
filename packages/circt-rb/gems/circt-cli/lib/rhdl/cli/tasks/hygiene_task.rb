@@ -44,11 +44,10 @@ module RHDL
           'packages/circt-runtime/netlist/netlist_compiler/.gitignore' => %w[/target/ /lib/]
         }.freeze
 
-        TRACKED_EPHEMERA = %w[
-          .tmp/riscv_ext_probe.err
-          .tmp/riscv_ext_probe.s
-          packages/circt-web/test-results/.last-run.json
-        ].freeze
+        TRACKED_EPHEMERA = {
+          '.' => %w[.tmp/riscv_ext_probe.err .tmp/riscv_ext_probe.s],
+          'packages/circt-web' => %w[test-results/.last-run.json]
+        }.freeze
 
         DEFAULT_SHARED_SYMLINKS = {
           'examples/mos6502/software/code/fig_forth/fig6502.asm' => 'examples/apple2/software/code/fig_forth/fig6502.asm',
@@ -187,11 +186,14 @@ module RHDL
         end
 
         def check_tracked_ephemera
-          out, status = git_capture('ls-files', '--', *TRACKED_EPHEMERA)
-          return ["Failed to list tracked ephemera: #{out.strip}"] unless status.success?
+          TRACKED_EPHEMERA.flat_map do |repo, paths|
+            out, status = git_capture('-C', repo, 'ls-files', '--', *paths)
+            next ["Failed to list tracked ephemera in #{repo}: #{out.strip}"] unless status.success?
 
-          out.lines.map(&:strip).reject(&:empty?).map do |path|
-            "Tracked ephemeral file must be removed from git: #{path}"
+            out.lines(chomp: true).map do |file|
+              path = repo == '.' ? file : File.join(repo, file)
+              "Tracked ephemeral file must be removed from git: #{path}"
+            end
           end
         end
 

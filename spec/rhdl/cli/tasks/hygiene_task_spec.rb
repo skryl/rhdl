@@ -53,6 +53,24 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
       end
     end
 
+    it 'checks ephemeral files in both the workspace and browser indexes' do
+      Dir.mktmpdir('circt_hygiene') do |dir|
+        web = File.join(dir, 'packages/circt-web')
+        { dir => '.tmp/riscv_ext_probe.s', web => 'test-results/.last-run.json' }.each do |repo, file|
+          FileUtils.mkdir_p(File.join(repo, File.dirname(file)))
+          system('git', 'init', '-q', repo, exception: true)
+          File.write(File.join(repo, file), 'test')
+          system('git', '-C', repo, 'add', '--', file, exception: true)
+        end
+
+        task = described_class.new(root: dir)
+        expect(task.send(:check_tracked_ephemera)).to contain_exactly(
+          a_string_ending_with('.tmp/riscv_ext_probe.s'),
+          a_string_ending_with('packages/circt-web/test-results/.last-run.json')
+        )
+      end
+    end
+
     it 'checks required and forbidden entries in .gitignore' do
       Dir.mktmpdir('rhdl_hygiene_gitignore_spec') do |dir|
         File.write(File.join(dir, '.gitignore'), "/.tmp/\n")

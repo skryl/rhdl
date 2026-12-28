@@ -1,0 +1,5 @@
+# Browser build inputs are hashed byte for byte.
+lib/rhdl/cli/tasks/web_generate_task.rb text eol=lf
+lib/rhdl/cli/tasks/utilities/web_*.rb text eol=lf
+lib/rhdl/cli/tasks/utilities/gameboy_schedule/*.rb text eol=lf
+examples/riscv/utilities/runners/hdl_*.h text eol=lf

@@ -1,0 +1,3 @@
+# Browser build inputs are hashed byte for byte.
+src/*.h text eol=lf
+src/*.cpp text eol=lf

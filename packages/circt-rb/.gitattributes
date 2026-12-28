@@ -1,0 +1,2 @@
+# Browser build inputs are hashed byte for byte.
+gems/circt-core/lib/rhdl/codegen/circt/*.rb text eol=lf

@@ -6,7 +6,6 @@ begin
 
   original_clean_task = Rake::Task.task_defined?('clean') ? Rake::Task['clean'] : nil
   original_clobber_task = Rake::Task.task_defined?('clobber') ? Rake::Task['clobber'] : nil
-  original_release_task = Rake::Task.task_defined?('release') ? Rake::Task['release'] : nil
 
   namespace :gem do
     desc "Build the rhdl gem package"
@@ -33,13 +32,9 @@ begin
       end
     end
 
-    desc "Release the rhdl gem"
+    desc "Explain where the CIRCT gems are released"
     task :release do
-      if original_release_task
-        original_release_task.invoke
-      else
-        abort "Bundler release task is not available. Ensure bundler gem tasks are loaded."
-      end
+      raise 'This workspace is checkout-only. Release SDK and example gems from circt-rb and circt-rb-examples.'
     end
   end
 
@@ -65,7 +60,8 @@ begin
   Rake.application.instance_variable_get(:@tasks).delete('build:checksum')
   Rake.application.instance_variable_get(:@tasks).delete('install')
   Rake.application.instance_variable_get(:@tasks).delete('install:local')
-  Rake.application.instance_variable_get(:@tasks).delete('release')
+  # Bundler also exposes tasks that can push tags without publishing a gem.
+  Rake.application.instance_variable_get(:@tasks).delete_if { |name, _| name == 'release' || name.start_with?('release:') }
   Rake.application.instance_variable_get(:@tasks).delete('clean')
   Rake.application.instance_variable_get(:@tasks).delete('clobber')
 

@@ -670,6 +670,13 @@ RSpec.describe 'Rakefile interface' do
     end
   end
 
+  describe 'workspace package safety' do
+    it 'does not expose Bundler tasks that tag or publish this checkout' do
+      expect(Rake::Task.tasks.map(&:name).grep(/\Arelease(?:\z|:)/)).to be_empty
+      expect { Rake::Task['gem:release'].invoke }.to raise_error(RuntimeError, /circt-rb/)
+    end
+  end
+
   describe 'rake task existence' do
     # Verify all custom rake tasks exist
       %w[
