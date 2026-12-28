@@ -360,6 +360,48 @@ RSpec.describe 'Verified CIRCT designs' do
     expect(updated.modules.first.assigns.first.expr.value).to eq(1)
   end
 
+  it 'reuses a complete verified scope with locations from text and bytecode' do
+    source = <<~MLIR
+      #pin = loc("chip.sv":12:4)
+      module attributes {test.part = "cell"} {
+        hw.module @leaf(in %a: i8, out y: i8) {
+          %one = hw.constant 1 : i8
+          %next = comb.add %a, %one : i8 loc(#pin)
+          hw.output %next : i8
+        }
+        hw.module @chip(in %a: i8, out y: i8) {
+          %out = hw.instance "u" @leaf(a: %a: i8) -> (y: i8)
+          hw.output %out : i8
+        }
+        hw.module @sibling() { hw.output }
+      }
+    MLIR
+    bytecode = circt::Design.from_mlir(source, top: 'chip').bytecode
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'chip.mlir')
+      [source, bytecode].each do |unit|
+        File.binwrite(file, unit)
+        result = RHDL::Codegen.raise_circt_components(unit, top: 'chip', strict: true)
+        expect(result).to be_success
+        component = result.components.fetch('chip')
+        cached = component.to_circt_design(core_mlir_path: file)
+        expect(cached.source_map).to eq('leaf' => :source, 'chip' => :source)
+        expect(cached.definitions.keys).to contain_exactly('leaf', 'chip')
+        expect(cached.mlir).to include('test.part = "cell"', '"chip.sv":12:4')
+        expect(cached.debug_map.resolve(:y).map(&:file)).to include('chip.sv')
+        expect(cached.component_names.keys).to contain_exactly('leaf', 'chip')
+
+        # Even when the parent was untouched, the imported body must not
+        # hide a change made to a child after raising.
+        result.components.fetch('leaf').behavior { y <= a ^ 2 }
+        changed = component.to_circt_design(core_mlir_path: file)
+        expect(changed.source_map.fetch('leaf')).to eq(:generated)
+        expect(changed.mlir).to include('comb.xor')
+        expect(changed.mlir).not_to include('comb.add')
+      end
+    end
+  end
+
   it 'keeps imported, source-backed and independently regenerated traces equivalent' do
     source = <<~MLIR
       hw.module @parity(in %a: i8, in %b: i8, out y: i1) {
