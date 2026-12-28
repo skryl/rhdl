@@ -9,81 +9,33 @@ permissions:
   contents: read
 
 jobs:
-
-  integration:
+  typed:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: ao486
-            submodule: examples/ao486/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/integration/verilator_runner_boot_smoke_spec.rb --example "builds the simulator"
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Inspect the pinned C API pass interface
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
-
-      - name: Check the emitted AO486 layout
-        if: always()
-        run: |
-          grep 'error:' examples/ao486/.verilator_build/*/build.log | head -64 || true
-          find examples/ao486/.verilator_build -name Vao486___024root.h -exec grep -E 'l1_icache_inst__DOT__(state|fillcount|cache_mux|memory_addr_a|read_addr|LRU_addr|gcache_0_ram__DOT__address_b_reg_clock0)' {} + | head -50 || true
+          cd "$HOME/.local"
+          ls lib | grep -E 'CAPI(Conversion|LLHD|Moore|Pass|Transforms|Register)'
+          for file in lib/lib{MLIR,CIRCT}CAPI{Conversion,LLHD,Moore,Transforms,IR,RegisterEverything}.so; do
+            if test -f "$file"; then
+              echo "$file"
+              nm -D "$file" | grep -Ei 'SCFTo(ControlFlow|CF)|MooreToCore|Register(All|.*Passes)|Create.*(Signals|deseq|mem2reg|WrapProcedural|InlineCalls|SymbolDCE|Canonicalize|CSE)' | grep -v ' _Z' | head -n 60 || true
+            fi
+          done
+          cat include/circt-c/Dialect/LLHD.h
+          ls include/{mlir-c,circt-c}
+          cat include/mlir-c/Pass.h | grep -iE 'passmanager|pipeline'
+          circt-verilog --help | grep -iE 'bytecode|mlir-print|opt|pass' | head -n 100
+          echo 'module test(input clk, input d, output reg q = 1, output reg y); always @(posedge clk) q <= d; always @* y = q; initial y = 1; endmodule' > test.sv
+          circt-verilog --ir-moore --mlir-print-op-generic test.sv
+          circt-verilog --ir-llhd --mlir-print-op-generic test.sv
