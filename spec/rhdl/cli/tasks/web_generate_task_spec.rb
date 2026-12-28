@@ -246,8 +246,12 @@ RSpec.describe RHDL::CLI::Tasks::WebGenerateTask do
         expect(content).not_to include('ASYNCIFY')
         expect(content).to include("conf.linker.flags << %q{-sEXPORTED_RUNTIME_METHODS=['callMain']}")
         expect(content).to include("conf.linker.flags << '--embed-file'")
-        expect(content).to include('@/rhdl.rb')
-        expect(content).to include('@/rhdl/codegen/circt/design.rb')
+        # The terminal runs without the checkout's load path or RubyGems.
+        expect(content).to include('/circt-rb/gems/circt/lib/rhdl.rb@/rhdl.rb')
+        expect(content).to include('@/circt.rb', '@/circt/namespace.rb', '@/circt/dsl.rb')
+        expect(content).to include('@/rhdl/sim/component.rb', '@/rhdl/codegen/circt/design.rb')
+        destinations = content.scan(%r{@/([^"]+\.rb)"}).flatten
+        expect(destinations.uniq).to eq(destinations)
         expect(content).not_to include('lib/rhdl@/rhdl')
         expect(content).not_to include('/target/')
       end
