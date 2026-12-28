@@ -27,80 +27,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ghdl
           ghdl --version
-      - name: Inspect debug locations reported by the pinned tools
+      - name: Check mixed language location recovery
         run: |
-          cat > "$RUNNER_TEMP/example.sv" <<'SV'
-          `line 31 "design_source.sv" 0
-          module example(input [3:0] a, output [3:0] y);
-            assign y = a ^ 4'b1001;
+          cat > "$RUNNER_TEMP/preset.sv" <<'SV'
+          module preset(input clk, input [7:0] d, output [7:0] q);
+            reg [7:0] state;
+            initial begin
+              state = 8'haf;
+            end
+            always @(posedge clk) state <= d;
+            assign q = state;
           endmodule
           SV
-          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/example.sv"
-          circt-verilog --help | grep -iE 'locat|path.*map|line.*direct|source.*file' || true
-          sed -i '/^    unit = compiler.compile/i\    Dir.mktmpdir do |stage|\n      result = described_class.new(input: wrapper).stage(out_dir: stage)\n      puts File.read(result.fetch(:provenance).fetch(:pure_verilog_files).find { |r| r[:generated] }.fetch(:path))\n    end' spec/rhdl/codegen/circt/mixed_sources_spec.rb
+          echo '`include "preset.sv"' > "$RUNNER_TEMP/preset_wrapper.sv"
+          circt-verilog -E --mlir-print-debuginfo "$RUNNER_TEMP/preset_wrapper.sv"
+          circt-verilog --help-hidden | grep -iE 'preprocess|line (mapping|direct|markers)|source file' || true
           sed -i '/^    unit = compiler.compile/a\    puts unit.mlir' spec/rhdl/codegen/circt/mixed_sources_spec.rb
-          RSPEC_QUIET_OUTPUT=0 bundle exec rspec spec/rhdl/codegen/circt/mixed_sources_spec.rb --format documentation
-
-  measurements:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
-          path: baseline
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Build both checkouts with identical locked dependencies
-        run: |
-          set -euo pipefail
-          ruby -v
-          rustc --version
-          firtool --version
-          (cd baseline && bundle config set --local path "$GITHUB_WORKSPACE/vendor/bundle" && bundle check)
-          for crate in ir_compiler ir_interpreter ir_jit; do
-            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
-            diff -q "baseline/$file" "$file"
-          done
-          (cd baseline && bundle exec rake native:build native:check)
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
-      - name: Reproduce the original 28 examples
-        working-directory: baseline
-        run: |
-          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
-            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
-            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
-      - name: Compare twelve alternating pairs per design
-        run: |
-          set -euo pipefail
-          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
-          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
-          echo "CPU $cpu"
-          for pair in {1..12}; do
-            for design in counter cpu8 mos6502; do
-              if (( pair % 2 == 1 )); then order="baseline ."; else order=". baseline"; fi
-              for root in $order; do
-                tmp=$(mktemp -d)
-                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/script/benchmark_circt.rb" "$design")
-                rm -rf "$tmp"
-              done
-            done
-          done
+          sed -i '/^      design = compiler.compile(input/a\      puts design.mlir' spec/rhdl/codegen/circt/compiler_spec.rb
+          RSPEC_QUIET_OUTPUT=0 bundle exec rspec spec/rhdl/codegen/circt/{mixed_sources,compiler}_spec.rb --example "keeps source locations" --example "MixedSources" --format documentation

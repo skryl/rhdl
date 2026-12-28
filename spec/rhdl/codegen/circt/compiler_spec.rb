@@ -43,6 +43,30 @@ RSpec.describe 'CIRCT frontend contract' do
     end
   end
 
+  it 'keeps source locations and initialization for clocked SystemVerilog registers' do
+    Dir.mktmpdir('events') do |dir|
+      input = File.join(dir, 'preset.sv')
+      File.write(input, <<~SV)
+        module preset(input clk, input [7:0] d, output [7:0] q);
+          reg [7:0] state;
+          initial begin
+            state = 8'haf;
+          end
+          always @(posedge clk) state <= d;
+          assign q = state;
+        endmodule
+      SV
+      design = compiler.compile(input, frontend: :systemverilog, top: 'preset')
+      expect(design.mlir).to include('preset 0xaf')
+      expect(design.debug_map.resolve(:q).map { |span| [File.expand_path(span.file), span.line] }).to include([input, 6])
+      expect(compiler.compile(input, frontend: :systemverilog, top: 'preset').fingerprint).to eq(design.fingerprint)
+      RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
+        sim.poke(:clk, 0).poke(:d, 27).evaluate.expect(:q, 175)
+        sim.step(:clk).expect(:q, 27)
+      end
+    end
+  end
+
   def compile_rtl(text)
     Dir.mktmpdir('events') do |root|
       path = File.join(root, 'events.sv')

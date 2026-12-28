@@ -71,9 +71,9 @@ jobs:
       - name: Check standalone RTL adapters
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
+          sudo apt-get install -y ghdl verilator
           bundle exec rspec spec/rhdl/sim/session_spec.rb --example "on arcilator" --example "on verilator"
-          bundle exec rspec spec/rhdl/codegen/circt/compiler_spec.rb
+          bundle exec rspec spec/rhdl/codegen/circt/{compiler,mixed_sources}_spec.rb
 
   rspec:
     # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.

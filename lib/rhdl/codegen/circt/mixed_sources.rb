@@ -64,6 +64,7 @@ module RHDL
               )
             end
 
+            vhdl_inputs = config[:vhdl_files].map { |entry| entry.fetch(:path) }.to_set
             synth_targets = Array(config[:vhdl_synth_targets])
             synth_targets = mixed_vhdl_synth_targets(config) if synth_targets.empty?
             specialization = expand_vhdl_synth_targets_for_specializations(
@@ -96,6 +97,7 @@ module RHDL
                     out_path: out_path,
                     module_name: target[:module_name]
                   )
+                  restore_vhdl_locations!(out_path, vhdl_inputs)
                   generated_verilog_files << out_path
                   generated_verilog_entries << {
                     path: out_path,
@@ -469,6 +471,36 @@ module RHDL
           entities
         end
 
+        # Slang honors line directives even for nested includes. Staging can
+        # move between builds and generated Verilog may have no source span.
+        def line_directive(path, number)
+          raise ArgumentError, 'Invalid line break in HDL path' if path.match?(/[\r\n]/)
+
+          escaped = path.gsub(/["\\]/) { |char| "\\#{char}" }
+          %(`line #{number} "#{escaped}" 0\n)
+        end
+
+        # GHDL annotates the next generated statement with its input location.
+        # Trust only files passed to analysis. Give unmarked lines a stable
+        # generated identity so they cannot inherit a previous VHDL location.
+        def restore_vhdl_locations!(path, inputs)
+          generated = File.join('generated_vhdl', File.basename(path))
+          output = line_directive(generated, 1)
+          origin = nil
+          File.foreach(path).with_index(1) do |line, number|
+            if origin
+              output << line_directive(origin[1], origin[2]) << line
+              output << line_directive(generated, number + 1)
+              origin = nil
+            else
+              output << line
+              marker = line.match(%r{\A\s*/\*\s+(.+):([1-9]\d*):\d+\s*\*/\s*\z})
+              origin = marker if marker && inputs.include?(marker[1])
+            end
+          end
+          File.write(path, output)
+        end
+
         def write_staged_verilog_entry(staged_verilog_path:, source_files:)
           ensure_dir(File.dirname(staged_verilog_path))
           lines = []
@@ -497,7 +529,7 @@ module RHDL
               rewrite_plan: specialization_rewrites
             )
             rewritten = materialize_vhdl_input_defaults(rewritten, input_defaults)
-            File.write(staged_path, rewritten)
+            File.write(staged_path, line_directive(source_path, 1) + rewritten)
             {
               path: staged_path,
               language: 'verilog',
@@ -548,8 +580,8 @@ module RHDL
               missing = input_defaults.fetch(found[1]).except(*connected)
               unless missing.empty?
                 result << source[cursor...(end_index - 1)]
-                result << ",\n" unless args.empty? || args.end_with?(',')
-                result << missing.map { |port, value| "  .#{port}(#{value})" }.join(",\n") << ')'
+                result << ', ' unless args.empty? || args.end_with?(',')
+                result << missing.map { |port, value| ".#{port}(#{value})" }.join(', ') << ')'
               else
                 result << source[cursor...end_index]
               end
@@ -785,7 +817,9 @@ module RHDL
             end.compact
 
             replacements.each do |start_index, end_index, replacement|
-              updated[start_index...end_index] = replacement
+              # Retain the lines occupied by a multiline generic override.
+              lines = updated[start_index...end_index].count("\n")
+              updated[start_index...end_index] = replacement + ("\n" * lines)
             end
           end
           updated

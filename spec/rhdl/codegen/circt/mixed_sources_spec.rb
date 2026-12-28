@@ -17,6 +17,8 @@ RSpec.describe RHDL::Codegen::CIRCT::MixedSources do
   end
 
   before do
+    skip 'GHDL is unavailable' unless HdlToolchain.which('ghdl')
+
     File.write(vhdl, <<~VHDL)
       library ieee;
       use ieee.std_logic_1164.all;
@@ -39,6 +41,7 @@ RSpec.describe RHDL::Codegen::CIRCT::MixedSources do
 
   it 'keeps locations in original source files when the mixed staging directory goes away', timeout: 45 do
     unit = compiler.compile(wrapper, frontend: :mixed)
+    expect(unit.mlir).not_to include('.mixed_import/')
     expect(unit.hierarchy.keys).to contain_exactly('chip', 'invert_word')
     expect(unit.debug_map.to_h.fetch('files').keys).to contain_exactly(vhdl, wrapper)
     expect(unit.debug_map.resolve(:y).map { |span| [span.file, span.line] }).to include([wrapper, 4])
