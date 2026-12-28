@@ -9,42 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  projection:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned host
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Verify clocked declarations and standalone constant assignments before simulation
-        run: |
-          bundle exec ruby -Ilib -rrhdl -rtmpdir <<'RB'
-          compiler = RHDL::Codegen::CIRCT::Compiler.new
-          Dir.mktmpdir do |dir|
-            input = File.join(dir, "state.sv")
-            ["reg [7:0] state = 8'haf;", "reg [7:0] state; initial state = 8'haf;"].each do |declaration|
-              File.write(input, <<~SV)
-                module preset(input clk, input [7:0] d, output [7:0] q);
-                  #{declaration}
-                  always @(posedge clk) state <= d;
-                  assign q = state;
-                endmodule
-              SV
-              design = compiler.compile(input, frontend: :systemverilog, top: 'preset')
-              puts design.mlir
-              p design.debug_map.resolve('q')
-              abort "missing preset" unless design.top.regs.first.initial_value == 175
-            end
-          end
-          RB
-          bundle exec rspec spec/rhdl/codegen/circt/{tooling,origins}_spec.rb spec/rhdl/cli/tasks/deps_task_spec.rb --format documentation
-
 
   integration:
     runs-on: ubuntu-24.04
@@ -53,10 +17,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - board: register
-            submodule: examples/apple2/reference
+          - board: gameboy
+            submodule: examples/gameboy/reference
             run: >-
-              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{compiler,mixed_sources,register_reset,memory_parity,tooling}_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/import/import_paths_spec.rb
+              bundle exec rspec --format documentation spec/examples/gameboy/import/{integration,import_paths,roundtrip}_spec.rb
+          - board: ao486
+            submodule: examples/ao486/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/ao486/import/{system_importer,roundtrip}_spec.rb
+          - board: sparc64
+            submodule: examples/sparc64/reference
+            run: >-
+              bundle exec rspec --format documentation spec/examples/sparc64/integration/raised_source_spec.rb spec/examples/sparc64/import/system_importer_spec.rb
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"

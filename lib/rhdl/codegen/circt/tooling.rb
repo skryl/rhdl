@@ -109,7 +109,8 @@ module RHDL
           flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }
           lower = [tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-']
           result = run_external_command(tool: tool, cmd: lower, out_path: out_path, stdin_data: bytecode)
-          result[:command] = [input[:command], 'materialize-initializers', result[:command]].join(' | ')
+          transform = shell_join([Host.executable, 'materialize-initializers'])
+          result[:command] = [input[:command], transform, result[:command]].join(' | ')
           result[:stderr] = input[:stderr] + result[:stderr]
           result
         rescue RuntimeError, ArgumentError => error

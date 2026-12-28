@@ -99,6 +99,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
         out_path = File.join(dir, 'out.mlir')
         expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
                                             .and_return(['moore input', 'frontend warning', status])
+        allow(RHDL::Codegen::CIRCT::Host).to receive(:executable).and_return('/opt/rhdl/host')
         expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("bc\0")
         expect(Open3).to receive(:capture3).with(
           'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: "bc\0"
@@ -106,7 +107,7 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
 
         result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: out_path)
         expect(result[:success]).to be(true)
-        expect(result[:command]).to include('--ir-moore', 'materialize-initializers', '--ir-hw')
+        expect(result[:command]).to include('--ir-moore', '/opt/rhdl/host materialize-initializers', '--ir-hw')
         expect(result[:stderr]).to eq('frontend warning')
         expect(result[:output_path]).to eq(out_path)
         expect(File.read(out_path)).to include('hw.module @in')
