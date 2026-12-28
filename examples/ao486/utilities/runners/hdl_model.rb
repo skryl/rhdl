@@ -72,7 +72,7 @@ module RHDL
           state_path = File.join(dir, 'cpu.state.json')
           RHDL::Codegen::BuildManifest.build(
             inputs: inputs, input_names: { mlir => 'ao486.mlir' }, outputs: [library, state_path],
-            tools: %w[circt-opt arcilator clang clang++],
+            tools: %w[circt-opt arcilator clang llc clang++],
             options: { top: 'ao486', flags: ARC_FLAGS }
           ) do
             prepared = tooling.prepare_arcilator_input_from_circt_mlir(
@@ -86,7 +86,12 @@ module RHDL
             wrapper = File.join(dir, 'model.cpp')
             File.write(wrapper, arcilator_source(JSON.parse(File.read(state_path))))
             obj = File.join(dir, 'cpu.o')
-            run!('clang', '-O2', '-fPIC', '-c', llvm, '-o', obj)
+            # Keep Clang's IR optimizations for long guest runs. The llc
+            # shipped with CIRCT selects instructions much faster on this CPU.
+            optimized = File.join(dir, 'cpu.opt.ll')
+            run!('clang', '-fPIC', '-O2', '-S', '-emit-llvm', llvm, '-o', optimized)
+            run!('llc', '-O2', '-filetype=obj', '-relocation-model=pic', optimized, '-o', obj)
+            File.unlink(optimized)
             run!('clang++', '-std=c++17', '-O2', '-shared', '-fPIC', wrapper, obj, '-o', "#{library}.tmp")
             File.rename("#{library}.tmp", library)
           end
