@@ -351,7 +351,7 @@ RSpec.describe 'IR simulator input formats' do
     end
   end
 
-  describe 'circt runtime json generation and backend parity' do
+  describe 'CIRCT JSON compatibility and backend parity' do
     it 'replays a legacy v1 JSON expression deeper than the default Ruby nesting limit' do
       skip 'IR interpreter unavailable' unless RHDL::Sim::Native::IR::INTERPRETER_AVAILABLE
 
@@ -518,7 +518,7 @@ RSpec.describe 'IR simulator input formats' do
       end
     end
 
-    it 'uses JSON export plus circt autodetection by default for available native backends' do
+    it 'autodetects an explicitly exported v1 JSON payload on every available native backend' do
       ir = counter_ir
 
       [

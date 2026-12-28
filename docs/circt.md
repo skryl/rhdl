@@ -121,6 +121,12 @@ the same. Each Arcilator receipt covers both the executable model and its
 state layout. A missing receipt, mismatched layout or damaged library
 triggers a rebuild. If compilation fails, the runner reports the failure.
 
+AO486 imports each CPU into a process-specific workspace. Its self-contained
+MLIR and SystemVerilog exports have stable names in the build manifest so
+workers can share byte-identical models. Headers and other path-dependent
+sources keep their original paths. The manifest checks input hashes again
+before publishing a successful build.
+
 `design.top` and `design.modules` expose typed views. `design.flat` exposes
 a connected view for inspection. Use `RHDL::Codegen.mlir(design)` for the
 complete unit, `RHDL::Codegen::Schematic.bundle(design: design)` for
@@ -156,6 +162,17 @@ Existing saved JSON can still be opened with
 compatibility exports. Decimal strings represent integers too large for a
 64-bit JSON number. Older payloads can lack asynchronous reset metadata.
 Recompile from source to capture pulses between edges.
+
+| Compatibility path | Regression coverage |
+| --- | --- |
+| Saved v1 JSON, including nested expressions and automatic format detection | [Native input formats](../spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb) |
+| Pre-profile HW module signatures with an arrow return type | [Raising historical and current assembly](../spec/rhdl/codegen/circt/raise_spec.rb) |
+| Diagnostic import of an incomplete library with external modules | [Top selection and verification errors](../spec/rhdl/codegen/circt/api_spec.rb) |
+| Explicit fragment cleanup for older importers | [Import cleanup](../spec/rhdl/codegen/circt/import_cleanup_spec.rb) |
+
+The [plan tests](../spec/rhdl/sim/native/ir/plan_spec.rb) disable the legacy
+assembly reader, flattener and JSON exporter while compiling registers from
+Ruby and independent MLIR.
 
 ## Extending the toolchain
 

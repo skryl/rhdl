@@ -292,9 +292,12 @@ first startup took 13.47 seconds and the second took 0.21 seconds.
 reject a cached design with a different top. The source map keys operations
 to the verified bytecode and input file digests. An external name survives
 reopening the bytecode and expires after the source file changes. The
-[packaged gem](https://github.com/skryl/rhdl/actions/runs/52201467552)
-ran the dependency-free reference on Ruby 3.1.7 and 3.3.14 outside the
-checkout. Both versions produced the same compiled model ID.
+[installed gem](https://github.com/skryl/rhdl/actions/runs/52210808746/job/161454029869)
+ran the dependency-free reference on Ruby 3.1.7 and
+[3.3.14](https://github.com/skryl/rhdl/actions/runs/52210808746/job/161454029943)
+outside the checkout. Both versions preserved the bytecode source map,
+produced the same compiled model ID and reloaded the plan with an empty
+executable search path.
 
 The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410855340)
 and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410854980)
@@ -329,7 +332,10 @@ passed all 560 tests in 125 files, including the two desktop tests
 added after the benchmark. The package hook detected a stale RISC-V
 Linux descriptor, swapped Game Boy checkpoints, a missing worker and
 a missing Ruby terminal binary. The repaired desktop resources matched
-the production web directory byte for byte.
+the production web directory byte for byte. A clean
+[Electrobun 1.18.1 Linux build](https://github.com/skryl/rhdl/actions/runs/52210808746/job/161454029504)
+also packaged the full production directory, including six plans and
+all three checkpoint sets, without changing a byte.
 
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak

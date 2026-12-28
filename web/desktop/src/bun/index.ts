@@ -11,15 +11,4 @@ const windowConfig: BrowserWindowConfig = {
   },
 };
 
-const mainWindow = new BrowserWindow(windowConfig);
-
-mainWindow.on("dom-ready", () => {
-  // Enable cross-origin isolation for SharedArrayBuffer (required by WASM backends).
-  // The native webview should handle this via response headers, but we also inject
-  // the meta tags as a belt-and-suspenders approach.
-  mainWindow.webview.executeJavaScript(`
-    if (!window.crossOriginIsolated) {
-      console.warn('[RHDL Desktop] crossOriginIsolated is false; WASM SharedArrayBuffer may not work.');
-    }
-  `);
-});
+new BrowserWindow(windowConfig);
