@@ -382,57 +382,24 @@ module RHDL
 
       # Export MOS6502 CPU to Verilog
       verilog_file = File.join(VERILOG_DIR, 'mos6502.v')
-      verilog_codegen = File.expand_path('../../../../lib/rhdl/dsl/codegen.rb', __dir__)
-      circt_codegen = File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__)
-      export_deps = [__FILE__, verilog_codegen, circt_codegen].select { |p| File.exist?(p) }
-      needs_export = !File.exist?(verilog_file) ||
-                     export_deps.any? { |p| File.mtime(p) > File.mtime(verilog_file) }
-
-      if needs_export
-        puts "  Exporting MOS6502 to Verilog..."
-        export_verilog(verilog_file)
-      end
+      export_verilog(verilog_file)
 
       # Create C++ wrapper
       wrapper_file = File.join(VERILOG_DIR, 'sim_wrapper.cpp')
       header_file = File.join(VERILOG_DIR, 'sim_wrapper.h')
       create_cpp_wrapper(wrapper_file, header_file)
 
-      # Check if we need to rebuild
-      lib_file = shared_lib_path
-      needs_build = !File.exist?(lib_file) ||
-                    File.mtime(verilog_file) > File.mtime(lib_file) ||
-                    File.mtime(wrapper_file) > File.mtime(lib_file)
-
-      if needs_build
-        puts "  Compiling with Verilator..."
-        compile_verilator(verilog_file, wrapper_file)
-      end
+      verilog_simulator.compile_cached(
+        verilog_files: [verilog_file], wrapper_file: wrapper_file, dependencies: [__FILE__, header_file]
+      )
 
       # Load the shared library
       puts "  Loading Verilator simulation..."
-      load_shared_library(lib_file)
+      load_shared_library(shared_lib_path)
     end
 
     def export_verilog(output_file)
-      # Export CPU and all subcomponents
-      all_verilog = []
-
-      # Main CPU
-      all_verilog << RHDL::Examples::MOS6502::CPU.to_verilog
-
-      # Subcomponents
-      [Registers, StatusRegister, ProgramCounter, StackPointer,
-       InstructionRegister, AddressLatch, DataLatch, ControlUnit,
-       ALU, InstructionDecoder, AddressGenerator, IndirectAddressCalc].each do |klass|
-        begin
-          all_verilog << klass.to_verilog
-        rescue StandardError => e
-          puts "    Warning: Could not export #{klass}: #{e.message}"
-        end
-      end
-
-      File.write(output_file, all_verilog.join("\n\n"))
+      write_file_if_changed(output_file, RHDL::Examples::MOS6502::CPU.to_verilog_hierarchy)
     end
 
     def create_cpp_wrapper(cpp_file, header_file)
@@ -1090,9 +1057,6 @@ module RHDL
       verilog_simulator.write_file_if_changed(path, content)
     end
 
-    def compile_verilator(verilog_file, wrapper_file)
-      verilog_simulator.compile_backend(verilog_file: verilog_file, wrapper_file: wrapper_file)
-    end
 
     def build_shared_library(_wrapper_file = nil)
       verilog_simulator.build_shared_library

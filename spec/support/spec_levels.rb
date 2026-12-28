@@ -44,7 +44,7 @@ module SpecLevels
     examples/apple2/integration/**/*
     examples/gameboy/hdl/{gb,ppu/video,ppu/video_pipeline}
     examples/gameboy/import/gameplay
-    examples/mos6502/integration/karateka_divergence
+    examples/mos6502/integration/{karateka_divergence,verilator_runner}
     examples/sparc64/integration/**/*
     examples/sparc64/runners/{import_loader,ir_runner_mlir_profile}
     rhdl/sim/native/ir/sparc64_runner_extension

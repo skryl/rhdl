@@ -1391,24 +1391,6 @@ module RHDL
         end
       end
 
-      def hdl_source_dependency_paths
-        paths = []
-        wrapper_path = File.expand_path('../../hdl/gameboy.rb', __dir__)
-        loader_path = File.expand_path('../hdl_loader.rb', __dir__)
-        speedcontrol_path = File.expand_path('../../hdl/speedcontrol.rb', __dir__)
-        paths << wrapper_path if File.file?(wrapper_path)
-        paths << loader_path if File.file?(loader_path)
-        paths << speedcontrol_path if File.file?(speedcontrol_path)
-
-        if @resolved_hdl_dir && Dir.exist?(@resolved_hdl_dir)
-          paths.concat(Dir.glob(File.join(@resolved_hdl_dir, '**', '*.rb')))
-        end
-
-        staged_verilog = runtime_staged_verilog_entry
-        paths << staged_verilog if staged_verilog && File.file?(staged_verilog)
-        paths.uniq
-      end
-
       def direct_verilog_mode?
         !@direct_verilog_source_plan.nil?
       end
@@ -1551,20 +1533,7 @@ module RHDL
             log "  Using staged mixed-source Verilog: #{verilog_file}"
           else
             verilog_file = File.join(VERILOG_DIR, "gameboy_#{stem}.v")
-            verilog_codegen = File.expand_path('../../../../lib/rhdl/dsl/codegen.rb', __dir__)
-            circt_codegen = File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__)
-            export_deps = [__FILE__, verilog_codegen, circt_codegen, *hdl_source_dependency_paths].select { |p| File.exist?(p) }
-            current_verilog = current_component_verilog
-            needs_export = needs_component_verilog_export?(
-              verilog_file,
-              export_deps: export_deps,
-              current_verilog: current_verilog
-            )
-
-            if needs_export
-              log "  Exporting #{@component_class} to Verilog..."
-              export_verilog(verilog_file, verilog_text: current_verilog)
-            end
+            export_verilog(verilog_file)
           end
         end
 
@@ -1573,27 +1542,14 @@ module RHDL
         header_file = File.join(VERILOG_DIR, "sim_wrapper_#{stem}.h")
         create_cpp_wrapper(wrapper_file, header_file)
 
-        # Check if we need to rebuild
-        lib_file = shared_lib_path
-        simulator_codegen = File.expand_path('../../../../lib/rhdl/codegen/verilog/sim/verilog_simulator.rb', __dir__)
-        # Direct HDL and its includes are already part of the cache key.
-        build_deps = [wrapper_file, header_file, __FILE__, simulator_codegen]
-        build_deps.push(verilog_file, *hdl_source_dependency_paths) unless direct_verilog_mode?
-        needs_build = !File.exist?(lib_file) ||
-                      build_deps.any? { |path| File.exist?(path) && File.mtime(path) > File.mtime(lib_file) }
+        compile_verilator(verilog_files || verilog_file, wrapper_file, header_file)
 
-        if needs_build
-          log "  Compiling with Verilator..."
-          compile_verilator(verilog_files || verilog_file, wrapper_file)
-        end
-
-        # Load the shared library
         log "  Loading Verilator simulation..."
-        load_shared_library(lib_file)
+        load_shared_library(shared_lib_path)
       end
 
       def export_verilog(output_file, verilog_text: nil)
-        File.write(output_file, verilog_text || current_component_verilog)
+        write_file_if_changed(output_file, verilog_text || current_component_verilog)
       end
 
       def current_component_verilog
@@ -1605,13 +1561,6 @@ module RHDL
                    @component_class
                  end
         make_verilator_compatible(RHDL::Codegen.verilog(source))
-      end
-
-      def needs_component_verilog_export?(verilog_file, export_deps:, current_verilog:)
-        return true unless File.exist?(verilog_file)
-        return true if export_deps.any? { |path| File.mtime(path) > File.mtime(verilog_file) }
-
-        File.read(verilog_file) != current_verilog
       end
 
       def make_verilator_compatible(verilog)
@@ -2683,7 +2632,7 @@ module RHDL
         verilog_simulator.write_file_if_changed(path, content)
       end
 
-      def compile_verilator(verilog_file_or_files, wrapper_file)
+      def compile_verilator(verilog_file_or_files, wrapper_file, header_file)
         if wrapped_gameboy?
           # Keep read access to the signals the generated wrapper actually
           # probes. Marking every net writable forces a full recomputation
@@ -2694,11 +2643,12 @@ module RHDL
           write_file_if_changed(config, (['`verilator_config'] + directives).join("\n") + "\n")
           verilog_file_or_files = [config, *Array(verilog_file_or_files)]
         end
-        if verilog_file_or_files.is_a?(Array)
-          verilog_simulator.compile_backend(verilog_files: verilog_file_or_files, wrapper_file: wrapper_file)
-        else
-          verilog_simulator.compile_backend(verilog_file: verilog_file_or_files, wrapper_file: wrapper_file)
-        end
+        sources = Array(verilog_file_or_files)
+        includes = verilog_inputs(*sources).fetch(:dependency_paths)
+        verilog_simulator.compile_cached(
+          verilog_files: sources, wrapper_file: wrapper_file,
+          dependencies: [__FILE__, header_file, File.join(__dir__, 'lcd_capture.hpp'), *includes]
+        )
       end
 
       def build_shared_library(_wrapper_file = nil)

@@ -89,46 +89,17 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
     VERILOG
   end
 
-  describe '#needs_component_verilog_export?' do
-    it 'refreshes cached component verilog when the generated text changes even if mtimes do not' do
+  describe '#export_verilog' do
+    it 'replaces stale content and preserves an unchanged export' do
       Dir.mktmpdir('rhdl_gb_verilog_cache') do |dir|
         cached = File.join(dir, 'gameboy.v')
-        dep = File.join(dir, 'gameboy.rb')
-        File.write(dep, '# source')
         File.write(cached, 'old verilog')
-        older = Time.now - 60
-        File.utime(older, older, dep)
-        File.utime(Time.now, Time.now, cached)
-
-        expect(
-          runner.send(
-            :needs_component_verilog_export?,
-            cached,
-            export_deps: [dep],
-            current_verilog: 'new verilog'
-          )
-        ).to be(true)
-      end
-    end
-
-    it 'keeps cached component verilog when dependencies and generated text are unchanged' do
-      Dir.mktmpdir('rhdl_gb_verilog_cache') do |dir|
-        cached = File.join(dir, 'gameboy.v')
-        dep = File.join(dir, 'gameboy.rb')
-        File.write(dep, '# source')
-        File.write(cached, 'same verilog')
-        older = Time.now - 60
-        File.utime(older, older, dep)
-        File.utime(Time.now, Time.now, cached)
-
-        expect(
-          runner.send(
-            :needs_component_verilog_export?,
-            cached,
-            export_deps: [dep],
-            current_verilog: 'same verilog'
-          )
-        ).to be(false)
+        expect(runner.send(:export_verilog, cached, verilog_text: 'new verilog')).to be(true)
+        expect(File.read(cached)).to eq('new verilog')
+        old = Time.at(1000)
+        File.utime(old, old, cached)
+        expect(runner.send(:export_verilog, cached, verilog_text: 'new verilog')).to be(false)
+        expect(File.mtime(cached)).to eq(old)
       end
     end
   end
@@ -890,10 +861,12 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
             return ctx->dut->rootp->gameboy__DOT__gb_core__DOT__video__DOT__lcdc_q;
           CPP
           simulator = runner.send(:verilog_simulator)
-          allow(simulator).to receive(:compile_backend)
-          runner.send(:compile_verilator, ['core.v', 'board.v'], cpp)
+          header = File.join(dir, 'sim_wrapper.h')
+          allow(simulator).to receive(:compile_cached)
+          runner.send(:compile_verilator, ['core.v', 'board.v'], cpp, header)
 
-          expect(simulator).to have_received(:compile_backend) do |verilog_files:, wrapper_file:|
+          expect(simulator).to have_received(:compile_cached) do |verilog_files:, wrapper_file:, dependencies:|
+            expect(dependencies).to include(header)
             expect(wrapper_file).to eq(cpp)
             config, *sources = verilog_files
             expect(sources).to eq(%w[core.v board.v])

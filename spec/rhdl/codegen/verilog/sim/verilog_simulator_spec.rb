@@ -63,6 +63,37 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
     end
   end
 
+  describe '#compile_cached' do
+    it 'invalidates the binary when the HDL, wrapper, header, lowering flags or output change' do
+      Dir.mktmpdir do |dir|
+        sources = %w[cpu.v board.cpp board.h].map { |file| File.join(dir, file) }
+        sources.each { |path| File.write(path, 'v1') }
+        compile = lambda do |flags|
+          simulator = described_class.new(
+            backend: :verilator, build_dir: dir, library_basename: 'test', top_module: 'cpu',
+            extra_verilator_flags: flags
+          )
+          simulator.prepare_build_dirs!
+          allow(simulator).to receive(:compile_backend) { File.write(simulator.shared_library_path, 'library') }
+          simulator.compile_cached(verilog_files: [sources[0]], wrapper_file: sources[1], dependencies: [sources[2]])
+        end
+
+        expect(compile.call([])).to be(true)
+        expect(compile.call([])).to be(false)
+        sources.each do |path|
+          old = File.mtime(path)
+          File.write(path, 'v2')
+          File.utime(old, old, path)
+          expect(compile.call([])).to be(true)
+          expect(compile.call([])).to be(false)
+        end
+        expect(compile.call(['--public-flat-rw'])).to be(true)
+        File.write(Dir[File.join(dir, 'obj_dir/test/libtest.*')].fetch(0), 'foreign')
+        expect(compile.call(['--public-flat-rw'])).to be(true)
+      end
+    end
+  end
+
   describe '#compile_verilator' do
     it 'creates the per-library build directory on the first compilation' do
       Dir.mktmpdir('rhdl_cold_build') do |dir|

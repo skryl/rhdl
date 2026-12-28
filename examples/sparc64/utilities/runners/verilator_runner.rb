@@ -386,24 +386,18 @@ module RHDL
 
           lib_file = verilog_sim.shared_library_path
           build_deps = [
-            @source_bundle.top_file,
             *@source_bundle.source_files,
-            wrapper_file,
             header_file,
             __FILE__,
             File.join(__dir__, 'wishbone_cycle.hpp'),
             File.expand_path('../integration/constants.rb', __dir__),
-            File.expand_path('../../../../lib/rhdl/codegen/verilog/sim/verilog_simulator.rb', __dir__),
             File.expand_path('../integration/staged_verilog_bundle.rb', __dir__)
           ].select { |path| File.exist?(path) }
 
-          needs_build = !File.exist?(lib_file) ||
-                        build_deps.any? { |path| File.mtime(path) > File.mtime(lib_file) }
-          verilog_sim.compile_backend(
-            verilog_file: @source_bundle.top_file,
-            wrapper_file: wrapper_file,
-            log_file: verilator_build_log
-          ) if needs_build
+          verilog_sim.compile_cached(
+            verilog_files: [@source_bundle.top_file], wrapper_file: wrapper_file,
+            dependencies: build_deps, log_file: verilator_build_log
+          )
 
           load_shared_library(lib_file)
         end

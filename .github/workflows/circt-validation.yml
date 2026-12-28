@@ -22,5 +22,12 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check consumers and hardware builds
+        run: |
+          git grep -nE 'compile_backend\(|compile_verilator\W|export_mlir\W|needs_component_verilog_export\?|\.compile_cached\(' -- 'lib/*.rb' 'examples/*.rb' 'spec/*.rb' | cut -c1-200 || :
+          git grep -nE 'File\.mtime|needs_rebuild|rebuild_required\?' -- 'examples/*/utilities/runners/*.rb' | cut -c1-200 || :
+          sudo apt-get update && sudo apt-get install -y verilator
       - name: Check board cache and observation contract
-        run: bundle exec rspec --format documentation spec/examples/apple2/runners/arcilator_runner_build_spec.rb spec/examples/gameboy/import/headless_runtime_support_spec.rb spec/rhdl/codegen/build_manifest_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb spec/examples/sparc64/runners/arcilator_runner_spec.rb
+        run: |
+          bundle exec rspec --format documentation spec/examples/apple2/runners/arcilator_runner_build_spec.rb spec/examples/gameboy/import/headless_runtime_support_spec.rb spec/rhdl/codegen/build_manifest_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb spec/examples/sparc64/runners/arcilator_runner_spec.rb spec/rhdl/codegen/verilog/sim/verilog_simulator_spec.rb spec/examples/gameboy/utilities/verilator_runner_spec.rb
+          INCLUDE_SLOW_TESTS=1 RSPEC_QUIET_OUTPUT=0 bundle exec rspec --format documentation spec/examples/mos6502/integration/verilator_runner_spec.rb

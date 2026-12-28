@@ -453,22 +453,12 @@ module RHDL
             threads: @threads
           )
 
-          lib_file = @verilog_simulator.shared_library_path
-          needs_build = !File.exist?(lib_file) ||
-                        File.mtime(verilog_file) > File.mtime(lib_file) ||
-                        File.mtime(wrapper_file) > File.mtime(lib_file) ||
-                        File.mtime(__FILE__) > File.mtime(lib_file)
-
-          if needs_build
-            puts '  Compiling with Verilator...'
-            @verilog_simulator.compile_backend(
-              verilog_file: verilog_file,
-              wrapper_file: wrapper_file,
-              log_file: verilator_build_log
-            )
-          end
-
-          @lib_path = lib_file
+          @verilog_simulator.compile_cached(
+            verilog_files: [verilog_file], wrapper_file: wrapper_file,
+            dependencies: [__FILE__, header_file, *Dir.glob(File.join(__dir__, 'hdl_*.h'))],
+            log_file: verilator_build_log
+          )
+          @lib_path = @verilog_simulator.shared_library_path
         end
 
         def verilator_build_log
