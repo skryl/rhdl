@@ -38,6 +38,8 @@ jobs:
             enc = RHDL::Sim::Native::IR.const_get(:PlanEncoder).new
             enc.encode(mod)
             records = enc.instance_variable_get(:@records)
+            puts "WIDE ASSIGNS"
+            mod.assigns.select { |a| a.expr.width > 64 || a.target.to_s.match?(/gg_code|zero_129/) }.each { |a| p [a.target, a.expr.class.to_s, a.expr.width, enc.instance_variable_get(:@ids)[a.expr]] }
             labels = %w[signal literal unary binary mux slice concat resize read]
             p records.select { |_,w,_,_| w > 64 }.map { |tag,w,ex,parts| [labels[tag],w] }.tally
             p records.select { |tag,_,_,_| tag == 2 || tag == 3 }.map { |_,_,ex,_| ex }.tally
@@ -45,3 +47,19 @@ jobs:
             p mod.processes.map { |pr| pr.clock }.uniq
           end
           RB
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check expression sharing and ordered stores
+        run: |
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml -- --nocapture

@@ -1397,6 +1397,46 @@ mod tests {
         assert_eq!(sim.all_comb_ops.iter().filter(|op| op.op_type == OP_ADD).count(), 1);
     }
 
+    #[test]
+    fn literal_tie_offs_retain_all_probe_bits_on_the_word_path() {
+        let mut module = json!({
+            "name":"tie_off",
+            "ports":[{"name":"clk","direction":"in","width":1},
+                     {"name":"d","direction":"in","width":8},
+                     {"name":"y","direction":"out","width":8}],
+            "nets":[{"name":"tie","width":129}],
+            "assigns":[
+                {"target":"tie","expr":{"kind":"expr_ref","id":0,"width":129}},
+                {"target":"y","expr":{"kind":"signal","name":"d","width":8}}
+            ],
+            "exprs":[{"kind":"literal","value":"340282366920938463481821351505477763075","width":129}]
+        });
+        let payload = |unit: &serde_json::Value| {
+            json!({"circt_json_version":1,"modules":[unit]}).to_string()
+        };
+        let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
+        assert!(sim.use_flat_ops);
+        for input in [0, 255, 17] {
+            sim.poke("d", input).unwrap();
+            sim.poke_word_by_name("tie", 2, 0).unwrap();
+            sim.evaluate();
+            assert_eq!(sim.peek("y").unwrap(), input);
+            for (word, expected) in [3, 1, 1].into_iter().enumerate() {
+                assert_eq!(sim.peek_word_by_name("tie", word).unwrap(), expected);
+            }
+        }
+
+        // Reading the high bit requires a real multiword evaluation.
+        module["assigns"][1]["expr"] = json!({
+            "kind":"slice","width":1,"low":128,"high":128,
+            "base":{"kind":"signal","name":"tie","width":129}
+        });
+        let mut sim = CoreSimulator::new(&payload(&module)).unwrap();
+        assert!(!(sim.use_flat_ops));
+        sim.evaluate();
+        assert_eq!(sim.peek("y").unwrap(), 1);
+    }
+
     fn counter_noncompact_payload() -> String {
         json!({
             "circt_json_version": 1,
