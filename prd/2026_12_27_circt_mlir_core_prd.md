@@ -12,14 +12,14 @@ importer, Ruby flattener and runtime JSON disabled. Verify the selected top,
 source location and output on each edge. Then reopen the compiled artifact
 in a process without CIRCT. This proves the new path before migrating a CPU.
 
-## Context
+## Starting point on master
 
 The [first transition](2026_12_12_circt_design_transition_prd.md) delivered
 pinned verification, specialized hierarchies, tested imports and working native
 and browser simulators. Keep those results. The remaining work is to make the
 verified module sufficient to compile, simulate, inspect or raise a design.
 
-| Current path | What still couples the stages |
+| Path on the base commit | Coupling to remove |
 | --- | --- |
 | [Design](../lib/rhdl/codegen/circt/design.rb) and [verifier](../lib/rhdl/codegen/circt/verifier.rb) | Verification hashes the emitted bytecode. Consumers still use the paired Ruby graph, assembly or a location-stripped projection. Import builds Ruby nodes before a design can be used. |
 | [Ruby simulator entry](../lib/rhdl/sim/native/ir/simulator.rb) and [Rust reader](../lib/rhdl/sim/native/ir/common/runtime_frontend.rs) | A `Design` defaults to compact runtime JSON. Explicit MLIR uses a second text parser and builds `serde_json::Value` before constructing `ModuleIR`. Changing the default flag alone leaves both problems. |
@@ -128,7 +128,7 @@ Check each exit only after collecting evidence.
   synthesis can proceed independently once the verified module exists.
 - **Removal (9).** Delete superseded code after the migration tests pass.
 
-### Branch evidence
+### Implementation milestones
 
 [Run 52165005138](https://github.com/skryl/rhdl/actions/runs/52165005138)
 at `bd7a318b` passed 49 host and installer examples plus four interpreter
@@ -282,6 +282,20 @@ passed 174 examples. Two builds from the same VHDL and SystemVerilog
 inputs produced identical fingerprints. The source map resolved both
 original input lines. The direct import and MLIR freshly generated from
 raised Ruby passed all 256 pairs of four-bit inputs.
+
+The [handwritten Game Boy comparison](https://github.com/skryl/rhdl/actions/runs/52198930148/job/161415969488)
+passed all 100 frames on the Rust interpreter, JIT, compiler and Verilator
+in 16 minutes 36 seconds. Before the fix, two tied-off 129-bit probes
+forced every expression onto the multiword evaluator. The scalar engines
+now retain every bit of a constant probe and still use full-width evaluation
+when a calculation reads that probe.
+
+[Arcilator and Verilator startup](https://github.com/skryl/rhdl/actions/runs/52201040693/job/161422646476)
+passed four power-on, capture and reset checks, followed by 68 tooling
+and runner tests. The Arcilator adapter uses the initial function named
+in the generated layout. A typed rewrite packs initialized array registers
+on its private copy, preserving source locations, reset operands and
+register attributes.
 
 The [paired measurements](../docs/performance.md#comparing-a-saved-execution-plan-with-the-previous-release)
 include model size, cold and warm compilation, native execution and peak

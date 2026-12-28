@@ -119,6 +119,27 @@ complete unit, `RHDL::Codegen::Schematic.bundle(design: design)` for
 schematics and `RHDL::Sim.gate_level(design, lanes: 1)` for gate simulation.
 Gate port names include the top symbol, such as `invert.a` and `invert.y`.
 
+### Backend capabilities
+
+| Session backend | Model | Supported observations |
+| --- | --- | --- |
+| `:interpreter`, `:jit`, `:compiler` | Rust execution plan | Ports, internal probes and VCD traces |
+| `:arcilator` | Shared library built from LLVM | Scalar input and output ports from 1 to 64 bits |
+| `:verilator` | Shared library built from SystemVerilog | Scalar input and output ports from 1 to 64 bits |
+
+The two RTL adapters require portable identifiers. The Arcilator session
+supports an asynchronous reset on a single isolated register domain with
+a top-level reset and clock. It rejects mixed domains and memories in that
+case. When Arcilator reports an initializer, a fresh model runs it once
+before the first evaluation. The board wrappers use the same convention.
+A hardware reset can load a different value from the power-on preset.
+
+The built-in sessions provide no generic checkpoint format. A plugin can
+declare `:checkpoint` and implement `checkpoint` and `restore`. The browser
+uses board-specific snapshots with model and layout checks. Build browser
+artifacts on the host with `bundle exec rake web:build`. A Rust JIT model
+requires a native host.
+
 ### Legacy payloads
 
 Existing saved JSON can still be opened with
@@ -344,6 +365,24 @@ The Apple II diagnostic ROM is distributed separately. Download
 [apple2dead.bin v1.0.1](https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin)
 and set `RHDL_APPLE2_DEADTEST_ROM` to its absolute path. The netlist
 test verifies the digest before executing it.
+
+### Ruby reference and backend parity
+
+[The accumulator fixture](../spec/fixtures/circt/accumulator.rb) uses a
+fixed seed, explicit overflow and hold cases and a reset pulse between
+clock edges. It checks every observation against independent arithmetic.
+Run the reference from the checkout without installing gems or CIRCT.
+
+```bash
+RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib spec/fixtures/circt/accumulator.rb
+```
+
+After installing the compiler and simulators, run
+`bundle exec rspec spec/rhdl/sim/session_spec.rb` to apply the same 514
+observations to all five backends. A failure reports the backend, seed,
+cycle, pins and differing value. Keep directed [memory](../spec/rhdl/codegen/circt/memory_parity_spec.rb)
+and [reset](../spec/rhdl/codegen/circt/register_preset_spec.rb) cases
+alongside the shared stimulus when extending the supported operations.
 
 ### Test levels
 

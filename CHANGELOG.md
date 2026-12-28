@@ -48,6 +48,8 @@ These changes target the next major release. The current gem version remains unc
 
 ### Changed
 
+- Arcilator sessions and board runners call the initializer recorded in the state layout. Packed register presets and logical resets keep their separate values.
+- Game Boy traces read the T80 program counter, instruction and bus signals through named ports across direct and regenerated models.
 - The [Apple II CLI](docs/cli.md#examples-apple-ii-command) now accepts the runner's Ruby, IR and CIRCT mode names. Existing `--mode hdl` commands select Ruby or the requested native IR backend.
 - Updated RISC-V docs to include xv6 compatibility coverage and direct commands for `xv6_readiness_spec` and `xv6_shell_io_spec`.
 - All [web simulator presets](docs/web_simulator.md#simulation-workers) now run the hardware clock in a worker on supported browsers. The schematic uses separate workers for layout and drawing. Hidden panels stop rendering while requested traces continue to record.
