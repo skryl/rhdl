@@ -79,6 +79,26 @@ RSpec.describe 'Verified CIRCT netlist lowering' do
     end
   end
 
+  it 'keeps an instance pin independent of a same-spelled top input after synthesis' do
+    design = RHDL::Codegen::CIRCT::Design.from_mlir(<<~MLIR)
+      hw.module @Pass(in %a : i8, out y : i8) {
+        hw.output %a : i8
+      }
+      hw.module @dut(in %u__y : i8, in %d : i8, out result : i8) {
+        %child = hw.instance "u" @Pass(a: %d : i8) -> (y: i8)
+        %v = comb.xor %u__y, %child : i8
+        hw.output %v : i8
+      }
+    MLIR
+    sim = RHDL::Sim.gate_level(design, lanes: 1)
+    sim.poke('dut.u__y', [5])
+    sim.poke('dut.d', [3])
+    sim.evaluate
+    expect(value(sim, :result)).to eq(6)
+  ensure
+    sim&.close
+  end
+
   it 'uses actual operations even for subclasses of a built-in gate' do
     sim = simulator(RHDL::SpecFixtures::ModifiedAndGate.new('dut'))
     sim.poke('dut.a0', 1)

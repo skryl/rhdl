@@ -94,7 +94,8 @@ module RHDL
 
         def lowering_digest
           files = %w[native/ir/plan_encoder.rb native/ir/plan.rb ../codegen/circt/typed_view.rb
-                     ../codegen/circt/typed_memory.rb ../codegen/circt/ir.rb ../codegen/circt/host.rb]
+                     ../codegen/circt/typed_memory.rb ../codegen/circt/flat_names.rb
+                     ../codegen/circt/ir.rb ../codegen/circt/host.rb]
           sources = files.map { |file| File.expand_path(file, __dir__) } + Codegen::CIRCT::Host::SOURCES
           # Reuse only the previous digest in this process. Recheck identity
           # on every build, including edits and atomic file replacement.

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'flat_names'
+
 module RHDL
   module Codegen
     module CIRCT
@@ -25,7 +27,7 @@ module RHDL
               }
             end
           end
-          index(hierarchy, top, '')
+          index(hierarchy, top, FlatNames.build(hierarchy, top))
           @data = immutable('version' => VERSION, 'fingerprint' => fingerprint, 'top' => top,
                             'files' => files, 'operations' => @operations, 'signals' => @signals)
           @origins.freeze
@@ -63,7 +65,7 @@ module RHDL
 
         private
 
-        def index(hierarchy, name, prefix)
+        def index(hierarchy, name, scope)
           mod = hierarchy.fetch(name)
           ids = {}
           outputs = mod.ports.select { |p| p.direction == :out }
@@ -71,23 +73,23 @@ module RHDL
             id = "#{name}/#{i}"
             if op.name == 'hw.instance'
               child = op.attributes.fetch('moduleName')
-              path = "#{prefix}#{op.attributes.fetch('instanceName')}__"
-              index(hierarchy, child, path)
+              nested = scope.children.fetch(op)
+              index(hierarchy, child, nested)
               ports = hierarchy.fetch(child).ports.select { |p| p.direction == :out }
               ports.zip(op.results).each do |port, result|
-                ids[result.id] = @signals.fetch("#{path}#{port.name}", [id])
+                ids[result.id] = @signals.fetch(nested.labels.fetch(port.name), [id])
               end
               next
             end
             op.results.each { |r| ids[r.id] = [id] }
             labels = [op.attributes['name'], *op.origins.map { |s| s.name.delete_prefix('rhdl.') }]
-            labels.compact.reject(&:empty?).uniq.each { |label| @signals["#{prefix}#{label}"] = [id] }
+            labels.compact.reject(&:empty?).uniq.each { |label| @signals[scope.labels.fetch(label)] = [id] }
           end
           output = mod.operations.find { |op| op.name == 'hw.output' }
           return unless output
 
           outputs.zip(output.operands).each do |port, value|
-            @signals["#{prefix}#{port.name}"] = ids.fetch(value, EMPTY)
+            @signals[scope.labels.fetch(port.name)] = ids.fetch(value, EMPTY)
           end
         end
 

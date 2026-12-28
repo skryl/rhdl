@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'ir'
+require_relative 'flat_names'
 require_relative 'typed_memory'
 
 module RHDL
@@ -32,7 +33,7 @@ module RHDL
           new(design.execution_hierarchy, design.top_name, prefix: prefix, probes: true).build
         end
 
-        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false)
+        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false, scope: nil)
           @local = local
           @probes = probes
           @hierarchy = hierarchy
@@ -47,8 +48,8 @@ module RHDL
           @slices = {}
           @holds = {}
           @outputs = []
-          @names = {}
-          @children = {}
+          @scope = scope || (local ? FlatNames.new(prefix) : FlatNames.build(hierarchy, name, prefix: prefix))
+          @children = {}.compare_by_identity
           @read_latencies = {}
           @hints = {}.compare_by_identity
           @mod.operations.each_with_index do |op, i|
@@ -107,7 +108,7 @@ module RHDL
             next unless op.results.one?
 
             label = probe_label(op)
-            next if !label || @names.key?("#{@prefix}#{label}")
+            next if !label || @scope.allocated?(label)
 
             named[label] = named.key?(label) ? nil : @values[op.results.first.id]
           end
@@ -163,12 +164,7 @@ module RHDL
         end
 
         def unique(base)
-          name = "#{@prefix}#{base}"
-          suffix = 1
-          suffix += 1 while @names.key?(suffix == 1 ? name : "#{name}_#{suffix}")
-          name = "#{name}_#{suffix}" if suffix > 1
-          @names[name] = true
-          name
+          @scope.allocate(base)
         end
 
         def declare(op)
@@ -188,26 +184,26 @@ module RHDL
             # evaluate after reset. Give the storage its source name instead
             # of exposing a combinational copy that still contains zero.
             source = probe_label(op)
-            if source && name == "#{source}_q" && !@names.key?("#{@prefix}#{source}")
+            if source && name == "#{source}_q" && !@scope.allocated?(source)
               name = source
             end
             @values[result.id] = IR::Signal.new(name: unique(name), width: result.width)
           when 'hw.instance'
             child = @hierarchy.fetch(op.attributes.fetch('moduleName'))
-            path = "#{@prefix}#{op.attributes.fetch('instanceName')}__"
-            @children[op] = [child, path]
+            scope = @scope.children.fetch(op) unless @local
+            @children[op] = [child, scope]
             child.ports.select { |p| p.direction == :out }.zip(op.results).each do |port, output|
               @values[output.id] = if @local
                                      net("#{op.attributes.fetch('instanceName')}.#{port.name}", port.width)
                                    else
-                                     IR::Signal.new(name: "#{path}#{port.name}", width: port.width)
+                                     IR::Signal.new(name: scope.labels.fetch(port.name), width: port.width)
                                    end
             end
           end
         end
 
         def instance(op)
-          child, path = @children.fetch(op)
+          child, scope = @children.fetch(op)
           if @local
             inputs = op.operands.each
             outputs = op.results.each
@@ -224,9 +220,9 @@ module RHDL
                                                  parameters: op.attributes.fetch('parameters', {}))
             return
           end
-          self.class.new(@hierarchy, child.name, prefix: path, model: @model, probes: @probes).build
+          self.class.new(@hierarchy, child.name, prefix: scope.prefix, model: @model, probes: @probes, scope: scope).build
           child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
-            drive("#{path}#{port.name}", value(id))
+            drive(scope.labels.fetch(port.name), value(id))
           end
         end
 
@@ -328,7 +324,7 @@ module RHDL
           if (feedback = @holds.delete(id))
             drive(feedback.name, expr)
             expr = feedback
-          elsif (hint = @hints[op]) && !@names.key?(hint)
+          elsif (hint = @hints[op]) && !@scope.allocated?(hint)
             wire = net(hint, expr.width)
             drive(wire.name, expr)
             expr = wire

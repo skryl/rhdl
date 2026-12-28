@@ -35,6 +35,18 @@ RSpec.describe 'CIRCT source origins' do
     expect(circt::Design.from_mlir(unit.bytecode).debug_map.resolve('second__y')).to eq(index.resolve('first__y'))
   end
 
+  it 'maps a renamed child output without overwriting top ports or their existing suffixes' do
+    text = pair.sub('in %s: i1', 'in %first__y: i8, in %first__y_2: i8, in %s: i1')
+    unit = circt::Design.from_mlir(text)
+    names = unit.flat.nets.map { |net| net.name.to_s }
+    expect(names).to include('first__y_3', 'second__y')
+    expect(names).not_to include('first__y', 'first__y_2')
+    expect(unit.debug_map.resolve('first__y')).to be_empty
+    expect(unit.debug_map.resolve('first__y_2')).to be_empty
+    expect(unit.debug_map.resolve('first__y_3').map(&:file)).to eq(%w[logic.sv logic.sv])
+    expect(unit.debug_map.resolve('first__y_3')).to eq(unit.debug_map.resolve('left'))
+  end
+
   it 'carries source files and verified hints with direct MLIR and bytecode' do
     Dir.mktmpdir do |root|
       source = File.join(root, 'logic.sv')
