@@ -60,6 +60,7 @@ module RHDL
 
         def initialize(backend)
           @backend = backend
+          @digest_lock = Mutex.new
         end
 
         # A large raised design can contain repeated decode expressions.
@@ -95,7 +96,19 @@ module RHDL
           files = %w[native/ir/plan_encoder.rb native/ir/plan.rb ../codegen/circt/typed_view.rb
                      ../codegen/circt/typed_memory.rb ../codegen/circt/ir.rb ../codegen/circt/host.rb]
           sources = files.map { |file| File.expand_path(file, __dir__) } + Codegen::CIRCT::Host::SOURCES
-          Digest::SHA256.hexdigest(sources.map { |file| Digest::SHA256.file(file).digest }.join)
+          # Reuse only the previous digest in this process. Recheck identity
+          # on every build, including edits and atomic file replacement.
+          @digest_lock.synchronize do
+            identity = sources.map do |file|
+              stat = File.stat(file)
+              [file, stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]
+            end
+            return @digest if identity == @digest_sources
+
+            digest = Digest::SHA256.hexdigest(sources.map { |file| Digest::SHA256.file(file).digest }.join)
+            @digest_sources = identity
+            @digest = digest.freeze
+          end
         end
 
         def open(model)

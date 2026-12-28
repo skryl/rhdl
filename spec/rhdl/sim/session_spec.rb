@@ -136,8 +136,16 @@ RSpec.describe 'Backend-neutral simulation sessions' do
       File.write(file, 'before')
       stub_const('RHDL::Codegen::CIRCT::Host::SOURCES', host::SOURCES + [file])
       first = builder.lowering_digest
-      File.write(file, 'after')
-      expect(builder.lowering_digest).not_to eq(first)
+      expect(builder.lowering_digest).to equal(first)
+      stamp = File.mtime(file)
+      staged = File.join(root, 'replacement.h')
+      File.write(staged, 'second')
+      File.utime(stamp, stamp, staged)
+      File.rename(staged, file)
+      second = builder.lowering_digest
+      expect(second).not_to eq(first)
+      File.write(file, 'edited in place')
+      expect(builder.lowering_digest).not_to eq(second)
     end
   end
 
