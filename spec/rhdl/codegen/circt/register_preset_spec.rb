@@ -269,6 +269,55 @@ RSpec.describe 'CIRCT register presets' do
     end.to raise_error(ArgumentError, /conflicting.*initial|multiple drivers/i)
   end
 
+  it 'keeps the power-on value on both halves of a dual-edge sample' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg q);
+        initial q = 1'b1;
+        always @(clk) q = d;
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:d, 0).poke(:clk, 0).evaluate.expect(:q, 1)
+      sim.poke(:clk, 1).commit.expect(:q, 0)
+      sim.poke(:d, 1).evaluate.expect(:q, 0)
+      sim.poke(:clk, 0).commit.expect(:q, 1)
+    end
+  end
+
+  it 'applies a declaration value until a constant synchronous reset is sampled' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input [7:0] d, output [7:0] y);
+        reg [7:0] ctrl = 8'h00;
+        wire reset = 1'b1;
+        always @(posedge clk) begin
+          if (reset) ctrl <= 8'ha2;
+          else ctrl <= d;
+        end
+        assign y = ctrl;
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 22).evaluate.expect(:y, 0)
+      sim.step(:clk).expect(:y, 0xa2)
+    end
+  end
+
+  it 'uses the last blocking assignment within a single initial block' do
+    unit = compile_verilog(<<~VERILOG)
+      module chip(input clk, input d, output reg y);
+        always @(posedge clk) y <= d;
+        initial begin
+          y = 1'b0;
+          y = 1'b1;
+        end
+      endmodule
+    VERILOG
+    RHDL::Sim::Session.open(unit, backend: :interpreter) do |sim|
+      sim.poke(:clk, 0).poke(:d, 0).evaluate.expect(:y, 1)
+      sim.step(:clk).expect(:y, 0)
+    end
+  end
+
   it 'reports original include locations if a transformed import fails' do
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, 'child.v'), <<~VERILOG)

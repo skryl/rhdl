@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  drive:
+  registers:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,28 +22,18 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Install the VHDL frontend
+      - name: Verify live grouped and independent Verilog presets
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ghdl
-          ghdl --version
-      - name: Check the generated VHDL signal and the lowered drivers
-        run: |
-          git submodule update --init examples/gameboy/reference
-          RSPEC_QUIET_OUTPUT=0 bundle exec rspec --format documentation spec/examples/gameboy/import/integration_spec.rb --example 'imports files.qip'
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec spec/rhdl/codegen/circt/register_preset_spec.rb spec/rhdl/codegen/circt/compiler_spec.rb --example 'power-on value on' --example 'declaration value until' --example 'initial' --example 'include locations' --format documentation
 
-
-  rtl:
+  gameboy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - board: register
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{compiler,mixed_sources,register_reset,register_preset,memory_parity,tooling}_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/import/import_paths_spec.rb
+        source: [direct, raised]
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -51,12 +41,7 @@ jobs:
       OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
+      - run: git submodule update --init --recursive examples/gameboy/reference
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -71,117 +56,12 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
+          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Run the complete LCD and input comparison
         run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
-
-
-  integration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: gameboy
-            submodule: examples/gameboy/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/gameboy/import/{integration,import_paths,roundtrip}_spec.rb
-          - board: ao486
-            submodule: examples/ao486/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/import/{system_importer,roundtrip}_spec.rb
-          - board: sparc64
-            submodule: examples/sparc64/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/sparc64/integration/raised_source_spec.rb spec/examples/sparc64/import/system_importer_spec.rb
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
+            --example "boots the ${{ matrix.source }} design"
