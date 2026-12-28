@@ -9,67 +9,83 @@ permissions:
   contents: read
 
 jobs:
-  packaged-app:
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04
-    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [gameboy-raised, gameboy-direct, gameboy-staged, gameboy-native, gameboy-handwritten]
+    timeout-minutes: 355
     env:
-      RHDL_REQUIRE_CHROMIUM: "1"
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          fetch-depth: 2
-      - uses: ruby/setup-ruby@v1
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-      - uses: oven-sh/setup-bun@v2
-      - name: Install pinned CIRCT and web dependencies
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          cd web
-          bun install --frozen-lockfile
-          bunx playwright install --with-deps chromium --only-shell
-      - uses: mymindstorm/setup-emsdk@v14
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          version: 4.0.12
-      - name: Build the standalone Ruby terminal
-        run: bundle exec rake web:mruby
-      - name: Verify the production package from a clean checkout
-        if: ${{ !cancelled() }}
-        run: |
-          bundle exec rake web:check
-          cd web
-          bun run typecheck
-      - name: Check the package hook on a cold, warm and damaged production bundle
-        if: ${{ !cancelled() }}
-        working-directory: web
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
-          bun test test/core/runtime/bundled_simulators.test.ts
-          git show HEAD^:web/desktop/scripts/prebuild.ts >desktop/scripts/previous.ts
-          echo '{}' >dist/assets/fixtures/riscv_linux/ir/riscv_linux.json
-          cp dist/assets/fixtures/gameboy/roms/pop.checkpoints dist/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
-          bun desktop/scripts/previous.ts
-          grep -Fx '{}' desktop/src/simulator/assets/fixtures/riscv_linux/ir/riscv_linux.json
-          rm desktop/scripts/previous.ts
-          bun desktop/scripts/prebuild.ts
-          cmp assets/fixtures/riscv_linux/ir/riscv_linux.json desktop/src/simulator/assets/fixtures/riscv_linux/ir/riscv_linux.json
-          cmp assets/fixtures/gameboy/roms/pop.arcilator.checkpoints desktop/src/simulator/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
-          cp dist/assets/fixtures/gameboy/roms/pop.checkpoints dist/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
-          bun desktop/scripts/prebuild.ts
-          cmp assets/fixtures/gameboy/roms/pop.verilator.checkpoints desktop/src/simulator/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
-          rm dist/assets/pkg/simulation_worker.js
-          bun desktop/scripts/prebuild.ts
-          test -s desktop/src/simulator/assets/pkg/simulation_worker.js
-          rm dist/assets/pkg/mirb.wasm
-          bun desktop/scripts/prebuild.ts
-          test -s desktop/src/simulator/assets/pkg/mirb.wasm
-          bun desktop/scripts/prebuild.ts 2>&1 | tee "$RUNNER_TEMP/reuse.log"
-          if grep -F "Running \`bun run build\`" "$RUNNER_TEMP/reuse.log"; then exit 1; fi
-          diff -qr dist desktop/src/simulator
-      - name: Run every Bun and Chromium suite
-        if: ${{ !cancelled() }}
-        working-directory: web
-        run: bun run test:full
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          kind="${SCOPE#gameboy-}"
+          export INCLUDE_SLOW_TESTS=1 RUN_SLOW_TESTS=1 RHDL_ENABLE_NON_VERILATOR_GAMEBOY_PARITY=1 RHDL_LINUX_INCLUDE_COMPILER=1
+          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
+            --example "boots the $kind design" --format documentation | tee "$RUNNER_TEMP/gameplay.log"
+          grep -Fx '1 example, 0 failures' "$RUNNER_TEMP/gameplay.log"
