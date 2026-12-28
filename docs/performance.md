@@ -35,8 +35,8 @@ for design in counter cpu8 mos6502; do
 done
 ```
 
-[Run 52178874361](https://github.com/skryl/rhdl/actions/runs/52178874361/job/161351296782)
-compared `0fc3d6f8` with `4ee563b6` on the same Ubuntu 24.04 runner.
+[Run 52195400263](https://github.com/skryl/rhdl/actions/runs/52195400263/job/161404561189)
+compared `0fc3d6f8` with `dcc613a6` on the same Ubuntu 24.04 runner.
 It alternated the two revisions for 12 pairs, pinned the process to one CPU
 and used an empty temporary directory per invocation. Each cell gives the
 median for the previous JSON path followed by the median for a binary plan.
@@ -44,17 +44,16 @@ The byte count covers the simulator input alone.
 
 | Design | Bytes | Cold export (ms) | Repeat export (ms) | First load (ms) | Cached load (ms) | 100k ticks (ms) | Peak MiB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Counter | 2,561 → 733 | 208 → 233 | 1.27 → 1.14 | 80 → 79 | 0.33 → 0.34 | 1.42 → 1.52 | 48.8 → 48.9 |
-| 8-bit CPU | 82,272 → 22,600 | 274 → 294 | 32.0 → 10.4 | 213 → 192 | 4.07 → 1.63 | 14.43 → 15.28 | 52.2 → 51.2 |
-| MOS 6502 | 513,395 → 86,695 | 597 → 630 | 214 → 48 | 1,321 → 1,516 | 23.30 → 6.95 | 58.59 → 61.15 | 74.0 → 66.8 |
+| Counter | 2,561 → 733 | 173 → 201 | 0.97 → 0.51 | 71 → 70 | 0.26 → 0.14 | 1.16 → 1.19 | 48.9 → 47.1 |
+| 8-bit CPU | 82,272 → 22,600 | 227 → 258 | 24.26 → 6.95 | 178 → 160 | 3.26 → 1.30 | 11.60 → 11.89 | 52.3 → 49.8 |
+| MOS 6502 | 513,395 → 86,695 | 477 → 529 | 168.07 → 37.26 | 1,041 → 1,224 | 18.62 → 5.74 | 37.50 → 38.72 | 74.3 → 65.9 |
 
-The host reads and verifies the full hierarchy before lowering. This
-work adds about 25 ms to a cold counter export here. For the 6502,
-sharing expression records and compiling assignments in groups of 48
-kept the named probes available and reduced the measured tick regression
-from 29% to 4%. The first native load still took 15% longer. Cached loads
-and repeat exports accounted for the largest time savings. Timings vary
-with hardware, libraries and tool versions.
+The host reads and verifies the full hierarchy before lowering. Cold exports
+took 11–16% longer. For the 6502, the first native load took 18% longer,
+while repeat exports took 78% less time and cached loads took 69% less.
+The native compiler shares expression records and uses signal widths when
+loading narrow values. The 100,000-tick runs took 2–3% longer across the
+three designs. Timings vary with hardware, libraries and tool versions.
 
 ## Benchmarking Rake Tasks
 
