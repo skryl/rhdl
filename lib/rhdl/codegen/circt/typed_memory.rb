@@ -15,7 +15,7 @@ module RHDL
         def memory(op, words: nil)
           result = op.results.first
           unsupported(op, 'expected a one-dimensional integer memory') if result.element_width.zero?
-          name = (op.attributes['rhdl.memory'] || op.attributes['name']).to_s
+          name = (@scope.storage[op] || op.attributes['rhdl.memory'] || op.attributes['name']).to_s
           name = "mem_#{result.id}" if name.empty?
           mem = IR::Memory.new(name: unique(name), width: result.element_width, depth: result.depth,
                                initial_data: words)
@@ -161,14 +161,28 @@ module RHDL
           when Choice
             mux(array.select, read_word(array.yes, address, seen), read_word(array.no, address, seen))
           when Array
-            return array.fetch(address.value) if address.is_a?(IR::Literal)
+            return array_word(array, address.value) if address.is_a?(IR::Literal)
 
-            array.each_with_index.reduce(literal(0, array.first.width)) do |fallback, (word, index)|
-              select = IR::BinaryOp.new(op: :==, left: address, right: literal(index, address.width), width: 1)
-              mux(select, word, fallback)
-            end
+            # One extra leaf covers all unused addresses with zero. Omit it
+            # when the element count itself cannot fit in the index width.
+            last = array.size
+            last = (1 << address.width) - 1 if last.bit_length > address.width
+            select_word(array, address, 0, last)
           else raise TypedView::Unsupported, "Unsupported array operand #{array.class}"
           end
+        end
+
+        def array_word(words, index)
+          index.between?(0, words.size - 1) ? words[index] : literal(0, words.first.width)
+        end
+
+        # Split the unsigned index range in half without copying the table.
+        def select_word(words, address, first, last)
+          return array_word(words, first) if first == last
+
+          middle = (first + last + 1) / 2
+          lower = IR::BinaryOp.new(op: :<, left: address, right: literal(middle, address.width), width: 1)
+          mux(lower, select_word(words, address, first, middle - 1), select_word(words, address, middle, last))
         end
 
         def array_depth(array)
