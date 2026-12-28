@@ -1,0 +1,5 @@
+# Vim's data archive stores text at byte offsets recorded by the loader.
+# Keep all packed assets byte-identical on checkouts with core.autocrlf.
+assets/pkg/*.data binary
+assets/pkg/*.wasm binary
+assets/fixtures/**/*.checkpoints binary
