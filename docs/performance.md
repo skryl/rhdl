@@ -133,6 +133,14 @@ bundle exec rake bench:web[riscv]           # RISC-V xv6 web WASM benchmark
 bundle exec rake bench:web[riscv,100000]    # RISC-V custom cycle count
 ```
 
+To require all three backends, use
+`RHDL_BENCH_BACKENDS=compiler,arcilator,verilator bundle exec rake 'bench:web[apple2,10000]'`.
+Without the variable the task discovers available backends. It checks the
+runner kind, loaded byte counts, warmup and measured cycle counts. A failed
+run or a missing explicitly selected backend returns an error after the
+summary. A legacy module that cannot report completed cycles cannot be
+timed by these tasks.
+
 ### Game Boy in Chromium
 
 The Game Boy benchmark uses the production web application in headless
@@ -155,7 +163,9 @@ at a comparison point.
   The debugger and rendering are paused.
 * `uiFps` is the median rate of completed hardware frames with the normal
   Run loop, display and debugger active. Each sample counts all hardware
-  frames completed by the first repaint after at least six frames.
+  frames completed by the first repaint after at least six frames. The
+  benchmark verifies that the worker is active at every sample and fails
+  if the simulation falls back to the main thread.
 
 Use the same browser build and an idle machine when comparing changes.
 The output includes individual samples so scheduling delays are visible.

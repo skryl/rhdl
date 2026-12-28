@@ -32,9 +32,15 @@ tool, a mismatched release or invalid MLIR stops compilation. The
 GHDL for mixed VHDL designs. Arcilator is required for the Arcilator runners.
 Use `bundle exec rake deps:install` for the wider development toolchain.
 
-A C++ compiler and the matching CIRCT shared libraries are needed to build
-the host bridge on first use. Pure Ruby simulation and reopening a compatible
-saved model require no CIRCT installation. Build the native simulator
+Both setup tasks use a C++17 compiler and the matching CIRCT shared libraries
+to build the inspection and conversion hosts. Only the import stages that
+need conversion passes load the larger set of libraries. The hosts are
+cached in `$XDG_CACHE_HOME/rhdl/circt` or `~/.cache/rhdl/circt`. Changes to
+their sources, compiler command or pinned CIRCT release cause a rebuild
+on use.
+
+Pure Ruby simulation and reopening a compatible saved model require no
+CIRCT installation. Build the native simulator
 extensions with `bundle exec rake native:build native:check` before using
 the Rust engines. Parsing a new design, including a bytecode file, requires
 the pinned compiler.
@@ -123,9 +129,12 @@ triggers a rebuild. If compilation fails, the runner reports the failure.
 
 AO486 imports each CPU into a process-specific workspace. Its self-contained
 MLIR and SystemVerilog exports have stable names in the build manifest so
-workers can share byte-identical models. Headers and other path-dependent
-sources keep their original paths. The manifest checks input hashes again
-before publishing a successful build.
+workers can share byte-identical models. Arcilator compiles a private
+copy of the MLIR with temporary workspace locations stripped. That same
+copy supplies the manifest hash. The original locations remain available
+to the debugger and raiser. Headers and other path-dependent inputs keep
+their original paths. The manifest checks hashes again before publishing
+a successful build.
 
 `design.top` and `design.modules` expose typed views. `design.flat` exposes
 a connected view for inspection. Use `RHDL::Codegen.mlir(design)` for the
@@ -240,6 +249,15 @@ origins. Build with `debug: true` to store the map in `sources.json`.
 `model.origins(signal)` then works after reload. The older
 `design.source_map` tracks module sources and reuse during elaboration.
 
+The simulator, schematic and source map use the same physical names.
+A top-level input named `u__y` keeps its name when instance `u` also has
+an output named `y`. That output becomes `u__y_2`, or `u__y_3` if the first
+suffix is already used. Inspect the schematic's `live_name` or the flat
+view to find the actual name. An identity module links its output back
+through the input to the original driver, even for forward references.
+Location annotations on a terminator stay in the operation record and
+cannot rename a pin.
+
 To propose a wire name during raising, add a `hints` array to a copy of
 the map, for example `[{"operation":"Select/0","name":"selected_word"}]`.
 Pass the map as `hints:` to `Design.from_mlir`. The raiser currently accepts
@@ -322,6 +340,11 @@ A `seq.compreg` reset is synchronous. For `seq.firreg`, RHDL preserves
 input on the clock edge. An asynchronous reset needs a constant reset
 value. Set `reset_kind: :sync` in a Ruby `sequential` block to request
 a synchronous reset. The DSL default remains `:async`.
+
+Dynamic reads of a constructed array use a balanced tree of unsigned
+index comparisons. For example, a 1,024-word array needs ten selector
+levels. Unused index patterns return zero for both constant and variable
+reads of these arrays.
 
 For `seq.firmem`, the runtime supports zero- or one-cycle reads and
 one-cycle writes. A one-cycle read samples the previous word before
@@ -420,6 +443,11 @@ Run the reference from the checkout without installing gems or CIRCT.
 RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib spec/fixtures/circt/accumulator.rb
 ```
 
+The [short reference test](../spec/rhdl/dsl_minimal_runtime_spec.rb)
+runs in its own Ruby process with an empty executable search path. CI
+runs it before installing the compiler and verifies that no simulator
+extension or compiler bridge loads, even after the last edge.
+
 After installing the compiler and simulators, run
 `bundle exec rspec spec/rhdl/sim/session_spec.rb` to apply the same 514
 observations to all five backends. A failure reports the backend, seed,
@@ -477,6 +505,7 @@ for engine in ir_interpreter ir_jit ir_compiler; do
   cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$engine/Cargo.toml" || exit 1
 done
 (cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
+(cd web/desktop && bun install && bun run typecheck)
 bundle exec rake hygiene:check web:check
 bundle exec rake 'pspec[all]'
 ```

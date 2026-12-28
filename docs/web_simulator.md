@@ -341,6 +341,7 @@ binary mismatch. The desktop package includes the Ruby terminal.
 ```bash
 # From repository root
 bundle exec rake desktop:install   # Install Electrobun dependencies
+(cd web/desktop && bun run typecheck)
 bundle exec rake web:mruby        # Build the local Ruby terminal assets
 bundle exec rake web:bundle       # Ensure web/dist is fresh (or run `bun run build` in web/)
 bundle exec rake desktop:dev      # Build and launch desktop app in dev mode
@@ -430,8 +431,9 @@ bundle exec rake web:check
 The full level runs all unit and browser tests including both xv6
 shells. Install Emscripten and activate it in the
 current shell. Build the optional Ruby terminal before packaging the
-site. The tests serve the production bundle with the isolation headers
-needed by the terminal worker.
+site. The full suite serves only files under `web/dist` with the isolation
+headers needed by the terminal worker. A missing entry point, model or
+worker fails the test even if the original source file is available.
 
 ```bash
 bundle exec rake web:mruby web:check
@@ -442,7 +444,8 @@ Both med and full require Chromium and a production bundle. Full also
 checks for mruby and xv6 before running. The older `bun run test:integration`
 command runs only browser scenarios and permits missing dependencies to
 skip those cases. Set `RHDL_REQUIRE_CHROMIUM=1` to require Chromium for
-an individual browser test.
+an individual browser test. Add `RHDL_TEST_DIST_ONLY=1` to test the exact
+production files, as CI does for its Chromium tests.
 
 Useful integration suites:
 

@@ -267,8 +267,9 @@ original input lines. The direct import and MLIR freshly generated from
 raised Ruby passed all 256 pairs of four-bit inputs.
 
 The [handwritten Game Boy comparison](https://github.com/skryl/rhdl/actions/runs/52198930148/job/161415969488)
-passed all 100 frames on the Rust interpreter, JIT, compiler and Verilator
-in 16 minutes 36 seconds. Before the fix, two tied-off 129-bit probes
+ran through 100 displayed frames in 16 minutes 36 seconds. The Rust
+interpreter, JIT, compiler and Verilator matched CPU registers, VSync counts
+and every LCD pixel at six observation points. Before the fix, two tied-off 129-bit probes
 forced every expression onto the multiword evaluator. The scalar engines
 now retain every bit of a constant probe and still use full-width evaluation
 when a calculation reads that probe.
@@ -299,15 +300,35 @@ outside the checkout. Both versions preserved the bytecode source map,
 produced the same compiled model ID and reloaded the plan with an empty
 executable search path.
 
-The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410855340)
-and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52197362400/job/161410854980)
-produced different MLIR digests and the same 17 Game Boy observations.
-The last sample was clock 808,658,176, frame 1,422, PC `$3330`. The
+The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52205088702/job/161435618623)
+and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52205088702/job/161435618576)
+produced different MLIR digests (`7f79b2c9` and `586b3ec0`) and the same
+17 Game Boy observations. The last sample was clock 808,658,176, frame
+1,422, PC `$3330`. The [handwritten](https://github.com/skryl/rhdl/actions/runs/52205088702/job/161435618251)
+and [native](https://github.com/skryl/rhdl/actions/runs/52205088702/job/161435618688) designs
+matched all 17 LCD hashes using their own dot clock. Their last sample
+was dot 101,082,272, frame 1,424, PC `$3334`. The
 [separate runtime comparison](https://github.com/skryl/rhdl/actions/runs/52199771692/job/161418641852)
 matched CPU timing, bus pins and video on staged and normalized Verilator,
 staged and saved-core Arcilator and compiled Rust. It samples every
 128 clocks through clock 16,384, then checks the state and video at
 clock 4,000,000.
+
+An [AO486 cache test](https://github.com/skryl/rhdl/actions/runs/52213172156/job/161461575166)
+starts both BIOS probes in one process, starts them again in a second
+process and checks that neither backend rewrote its build receipt. Cold
+startup took 267.03 seconds and reuse took 7.34 seconds. Arcilator
+compiles and hashes the same private MLIR copy with process-specific
+source paths removed. The original file retains locations for raising.
+
+The [shared signal tests](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
+reproduce collisions between ports, wires, nested instances, sibling
+registers and generated clock names. They verify the resulting connections
+in the native plan, optional Synth netlist, source map and schematic.
+The same run checked all 1,024 indices of a ten-level array selector.
+The [Rust tests](https://github.com/skryl/rhdl/actions/runs/52214580067/job/161466078472)
+reject duplicate physical signal names while keeping memory names in a
+separate namespace.
 
 The [clean web build](https://github.com/skryl/rhdl/actions/runs/52201123306/job/161422905831)
 rebuilt all 12 simulators and regenerated three checkpoint sets. The
@@ -483,8 +504,9 @@ remain unchanged throughout the transition.
   JSON. Keep hierarchy, source and schematic data separate from
   execution. Rebuild affected binaries, checkpoints and the build stamp together.
 - [x] **Exit.** `bundle exec rake web:check` verifies fresh inputs and shipped
-  bytes. Chromium loads and steps every supported pairing (currently 21 across
-  seven presets and 12 simulator binaries). Check display, keyboard, touch,
+  bytes. Chromium loads and steps all 20 packaged backend combinations
+  across six presets and 12 simulator binaries. It also exercises the
+  generic interpreter, for a total of 21 combinations. Check display, keyboard, touch,
   traces, restore and hidden tabs. Preserve scheduled Verilator as the Game
   Boy default with Prince of Persia at the New Game menu. Compare 600 LCD
   intervals on the same host with tracing off, then measure tracing separately.
