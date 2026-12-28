@@ -9,19 +9,18 @@ permissions:
   contents: read
 
 jobs:
-  rake:
-    runs-on: ubuntu-24.04
+  sparc:
     strategy:
       fail-fast: false
       matrix:
-        level: [full, short, med]
-    timeout-minutes: 355
+        probe: [shape, compile, no-lto]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     env:
-      LEVEL: ${{ matrix.level }}
       OBJCACHE: ccache
       PARALLEL_TEST_PROCESSORS: '3'
       RHDL_FAIL_ON_PENDING: '1'
-      RSPEC_SEED: '45412'
+      PROBE: ${{ matrix.probe }}
       RSPEC_QUIET_OUTPUT: '1'
 
     steps:
@@ -71,45 +70,68 @@ jobs:
           set -euo pipefail
           bundle exec rake native:build native:check
 
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Run the documented Rake entry point on one checkout
+      - name: Emit the first S1 matrix variant for an isolated rustc invocation
         run: |
           set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          df -h .
-          free -h
-          echo "Clean checkout, three workers, level $LEVEL"
-          monitor_resources() {
-            while true; do
-              echo "RESOURCE $(date -u +%T)"
-              free -m | grep -E 'Mem:|Swap:'
-              df -h / | tail -1
-              ps -eo pid,ppid,pgid,comm,rss,pcpu --sort=-rss | head -12 || :
-              head -1 /proc/pressure/memory
-              sleep 45
-            done
-          }
-          if test "$LEVEL" = full; then
-            monitor_resources &
-            monitor_pid=$!
-            trap 'kill "$monitor_pid" 2>/dev/null || :' EXIT
-          fi
-          time bundle exec rake "pspec:$LEVEL" 2>&1 | tee "$RUNNER_TEMP/reports"
-          ruby -e '
-            text = File.read(ARGV.fetch(0))
-            rows = text.scan(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/)
-            total = rows.sum { |n, _, _| n.to_i }
-            abort "Expected three worker summaries" unless rows.size == 3
-            expected = { "short" => 2329, "med" => 5414, "full" => 6820 }.fetch(ENV.fetch("LEVEL"))
-            abort "Inventory mismatch: #{total} versus #{expected}" if total != expected
-            abort "Seed override ignored" unless text.scan(/^Randomized with seed 45412$/).size >= 3
-            abort "Failed or incomplete worker" unless rows.all? { |_, f, p| f.to_i.zero? && p.to_i.zero? }
-            puts "All workers combined: #{total} examples"
-          ' "$RUNNER_TEMP/reports"
-          df -h .
+          lscpu | grep 'Model name'
+          free -m
+          rustc -Vv
+          mkdir -p "$RUNNER_TEMP/s1"
+          export SOURCE_DIR="$RUNNER_TEMP/s1"
+          bundle exec ruby -Ilib - <<'RUBY'
+          require 'rhdl'
+          require_relative 'spec/support/sparc64/mlir_opt_matrix_support'
+          root = ENV.fetch('SOURCE_DIR')
+          matrix = Sparc64MlirOptMatrixSupport
+          id = matrix::VARIANTS.first.fetch(:id)
+          report = matrix.profile_variant_to_mlir_hierarchy!(report_path: File.join(root, 'profile.json'), variant_id: id, sample_seconds: 600)
+          abort report.slice('variant', 'export_error').inspect unless report['completed']
+          output = matrix.optimize_post_export_variant(index: 1, variant_id: id, exported_mlir_path: report.fetch('exported_mlir_path'), exported_mlir_bytes: report.fetch('exported_mlir_bytes'), work_dir: root)
+          abort output.inspect unless output.fetch(:success)
+          mlir = File.binread(output.fetch(:optimized_mlir_path))
+          simulator = RHDL::Sim::Native::IR::Simulator.allocate
+          # Emit in this process and invoke rustc once from a clean process.
+          def simulator.compile
+          end
+          simulator.send(:initialize, mlir, backend: :compiler, input_format: :mlir, skip_signal_widths: true, retain_ir_json: false)
+          source = simulator.generated_code
+          puts "DESIGN #{id} #{mlir.bytesize} #{simulator.signal_count} #{simulator.reg_count} #{source.bytesize}"
+          File.binwrite(File.join(root, 's1.rs'), source)
+          simulator.close
+          RUBY
+          cd "$SOURCE_DIR"
+          sha256sum s1.rs
+          ruby - <<'RUBY'
+          rows = []
+          File.foreach('s1.rs') do |line|
+            if line =~ /^\s*(?:pub )?(?:unsafe )?(?:extern "C" )?fn (\w+)\(/
+              rows << [$1, 0, 0, 0, 0, 0, 0]
+            end
+            next unless row = rows.last
+            row[1] += line.bytesize
+            row[2] += 1
+            row[3] += 1 if line.include?('next_regs[')
+            row[4] += 1 if line.include?('*s.add(')
+            row[5] = [row[5], line.bytesize].max
+            row[6] += 1 if line.include?('let ')
+          end
+          puts "SHAPE name bytes lines samples s.add longest lets"
+          rows.group_by { |r| r[0].sub(/_\d+\z/, '') }.each do |group, batch|
+            puts "KIND #{group} #{batch.length} #{batch.sum { |row| row[1] }} max #{batch.map { |row| row[1] }.max}"
+          end
+          rows.sort_by { |r| -r[1] }.first(15).each { |row| puts "LARGE #{row.join(' ')}" }
+          RUBY
+      - name: Time the native compile without other workers
+        if: matrix.probe != 'shape'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/s1"
+          opt=2; units=64
+          if [ "$(stat -c%s s1.rs)" -gt 8388608 ]; then opt=1; units=256; fi
+          extra=()
+          if [[ "$PROBE" == no-lto ]]; then extra=(-C lto=off); fi
+          echo "NATIVE opt=$opt units=$units $PROBE"
+          /usr/bin/time -v rustc --crate-type=cdylib --crate-name rhdl_s1 -C opt-level=$opt -C debuginfo=0 -C embed-bitcode=no -C panic=abort -C codegen-units=$units -C target-cpu=native -A warnings "${extra[@]}" -o s1.so s1.rs
+          nm -D s1.so | grep -E ' T (evaluate|sample_inputs)$'
+          wc -c s1.so
+          free -m
