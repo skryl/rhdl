@@ -25,3 +25,9 @@ To emit just the design for another backend, run this without installing any dep
 ```sh
 node --input-type=module -e "import { counter } from './counter.mjs'; process.stdout.write(counter(8))"
 ```
+
+## Workspace conformance
+
+After the local install, run `npm run test:conformance` to compare Arcilator
+samples with the [shared counter vectors](../circt-conformance/README.md).
+This separate check requires the `circt-conformance/` sibling directory.

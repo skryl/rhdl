@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test": "node --test counter.test.mjs",
+    "test:conformance": "node --test conformance.mjs",
     "start": "node run.mjs"
   },
   "engines": { "node": ">=20" }
