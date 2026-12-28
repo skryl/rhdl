@@ -70,9 +70,9 @@ module RHDL
             )
             simulator.prepare_build_dirs!
             simulator.write_file_if_changed(wrapper_path, wrapper_source)
-            simulator.compile_backend(
-              verilog_file: import_result.normalized_verilog_path,
-              wrapper_file: wrapper_path
+            simulator.compile_cached(
+              verilog_files: [import_result.normalized_verilog_path], wrapper_file: wrapper_path,
+              dependencies: [__FILE__, HdlModel::HEADER]
             )
 
             {

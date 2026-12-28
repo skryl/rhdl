@@ -69,6 +69,35 @@ values or **Schematic** for the [interactive circuit diagram](docs/web_simulator
 
 ## Quick Start
 
+### Run a component in a Ruby shell
+
+From the checkout, start IRB with the Ruby interpreter. This path needs
+no project gems, native extensions or compiler.
+
+```sh
+RHDL_MINIMAL_RUNTIME=1 irb -Ilib -rrhdl
+```
+
+```ruby
+class Inverter < RHDL::Sim::Component
+  input :a
+  output :y
+  behavior { y <= ~a }
+end
+
+dut = Inverter.new('inv')
+dut.set_input(:a, 0)
+dut.propagate
+dut.get_output(:y) # => 1
+dut.set_input(:a, 1)
+dut.propagate
+dut.get_output(:y) # => 0
+```
+
+For a script, use `RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Ilib -rrhdl example.rb`.
+The [reference tests](docs/circt.md#ruby-reference-and-backend-parity)
+replay the same inputs on this interpreter and the compiled backends.
+
 ### Installation
 
 The gem requires Ruby 3.1 or later. CI uses Ruby 3.3. From a source
@@ -80,7 +109,7 @@ bundle install
 bundle exec rhdl --help
 ```
 
-Pure Ruby simulation works after `bundle install`. Compiling a new design for
+Compiling a new design for
 Verilog, native simulation, schematics or gate-level synthesis requires CIRCT
 `firtool-1.143.0`. Install the pinned tools before compiling. To run
 the native backends, also install stable Rust and build the extensions.

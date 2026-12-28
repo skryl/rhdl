@@ -93,12 +93,14 @@ RSpec.describe RHDL::Examples::GameBoy::VerilogRunner do
     it 'replaces stale content and preserves an unchanged export' do
       Dir.mktmpdir('rhdl_gb_verilog_cache') do |dir|
         cached = File.join(dir, 'gameboy.v')
+        runner.instance_variable_set(:@output_port_aliases, {})
+        allow(runner).to receive(:current_component_verilog).and_return('new verilog')
         File.write(cached, 'old verilog')
-        expect(runner.send(:export_verilog, cached, verilog_text: 'new verilog')).to be(true)
+        expect(runner.send(:export_verilog, cached)).to be(true)
         expect(File.read(cached)).to eq('new verilog')
         old = Time.at(1000)
         File.utime(old, old, cached)
-        expect(runner.send(:export_verilog, cached, verilog_text: 'new verilog')).to be(false)
+        expect(runner.send(:export_verilog, cached)).to be(false)
         expect(File.mtime(cached)).to eq(old)
       end
     end

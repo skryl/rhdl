@@ -1548,8 +1548,8 @@ module RHDL
         load_shared_library(shared_lib_path)
       end
 
-      def export_verilog(output_file, verilog_text: nil)
-        write_file_if_changed(output_file, verilog_text || current_component_verilog)
+      def export_verilog(output_file)
+        write_file_if_changed(output_file, current_component_verilog)
       end
 
       def current_component_verilog

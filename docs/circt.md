@@ -113,6 +113,14 @@ digests, backend, profile, tool versions, target, options and ABI. A second
 top in the same file gets a distinct model ID. The default cache lives
 under `$XDG_CACHE_HOME/rhdl/models` or `~/.cache/rhdl/models`.
 
+The board runners keep build directories for their C++ device wrappers.
+[BuildManifest](../lib/rhdl/codegen/build_manifest.rb) checks the HDL,
+included headers, compiler versions and build options before reusing a
+binary. A changed file invalidates the cache even if its timestamp stays
+the same. Each Arcilator receipt covers both the executable model and its
+state layout. A missing receipt, mismatched layout or damaged library
+triggers a rebuild. If compilation fails, the runner reports the failure.
+
 `design.top` and `design.modules` expose typed views. `design.flat` exposes
 a connected view for inspection. Use `RHDL::Codegen.mlir(design)` for the
 complete unit, `RHDL::Codegen::Schematic.bundle(design: design)` for
