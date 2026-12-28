@@ -5,6 +5,13 @@
 require 'rbconfig'
 require 'rubygems'
 
+# Test the isolation boundary even on machines with no other SDK installed.
+abort "Unexpected consumer gem paths: #{Gem.path}" unless Gem.path == [Gem.dir]
+%w[CIRCT_WORKSPACE_ROOT CIRCT_EXAMPLES_ROOT RHDL_MINIMAL_RUNTIME].each do |name|
+  abort "Consumer inherited #{name}" if ENV.key?(name)
+end
+abort 'Found a CPU board before installing examples' unless Gem::Specification.find_all_by_name('circt-cpu8').empty?
+
 entries = {
   'circt/core' => 'CIRCT::Compiler',
   'circt/import' => 'CIRCT::Import',
@@ -25,8 +32,7 @@ entries = {
   'circt' => 'CIRCT::Verifier'
 }
 
-env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'PATH' => '',
-        'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR) }
+env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'RUBYLIB' => nil, 'PATH' => '' }
 entries.each do |entry, constant|
   code = <<~'RUBY'
     require 'rubygems'
@@ -57,6 +63,10 @@ entries.each do |entry, constant|
       require 'circt/verifier'
       abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
       abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
+    elsif entry == 'circt/sim'
+      require 'fiddle'
+      version = Gem.loaded_specs.fetch('fiddle').version.to_s
+      abort "Activated Fiddle #{version} but loaded #{Fiddle::VERSION}" unless Fiddle::VERSION == version
     elsif entry == 'circt'
       require 'rhdl'
       require 'rhdl/cli'

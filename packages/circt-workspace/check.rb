@@ -9,6 +9,7 @@ require 'rubygems/user_interaction'
 require 'stringio'
 require 'tmpdir'
 require_relative 'projects'
+require_relative '../circt-rb/test/consumer'
 
 module Workspace
   VERSION = Gem::Version.new('0.1.0.pre.1')
@@ -76,13 +77,10 @@ module Workspace
 
   def check(native: false, matrix: false)
     sdk, examples = specifications.partition { |spec| spec.loaded_from.start_with?(File.join(ROOT, 'circt-rb/')) }
-    Dir.mktmpdir('circt-install') do |home|
-      Gem.use_paths(home, [home, *Gem.path])
-      environment = {
-        'GEM_HOME' => home, 'GEM_PATH' => Gem.path.join(File::PATH_SEPARATOR),
-        'BUNDLE_GEMFILE' => nil, 'RUBYOPT' => nil,
-        'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR)
-      }
+    external = (sdk + examples).flat_map(&:runtime_dependencies).uniq.reject { |dep| dep.name.match?(/\Acirct(?:-|$)/) }
+    requests = Gem::RequestSet.new(*external)
+    requests.resolve_current # Only installed gems, including their transitive dependencies.
+    PackageConsumer.with_home(requests.specs) do |home, environment|
       Dir.mktmpdir('circt-consumer') do |dir|
         run = lambda do |test, *args|
           system(environment, RbConfig.ruby, File.join(ROOT, test), *args, chdir: dir, exception: true)

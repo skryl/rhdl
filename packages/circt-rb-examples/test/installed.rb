@@ -13,7 +13,7 @@ if ARGV.empty?
   # dependencies in the Ruby simulation and source discovery checks.
   env = {
     'RUBYOPT' => nil,
-    'RUBYLIB' => RbConfig::CONFIG.values_at('rubylibdir', 'archdir').join(File::PATH_SEPARATOR),
+    'RUBYLIB' => nil,
     'BUNDLE_GEMFILE' => nil,
     'RHDL_GAMEBOY_HDL_DIR' => nil,
     'CIRCT_WORKSPACE_ROOT' => nil,

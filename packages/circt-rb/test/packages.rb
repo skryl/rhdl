@@ -7,6 +7,7 @@ require 'fileutils'
 require 'rubygems/installer'
 require 'rubygems/package'
 require 'tmpdir'
+require_relative 'consumer'
 
 sdk = File.expand_path('..', __dir__)
 root = Bundler.root.to_s
@@ -16,9 +17,7 @@ packages, external = Bundler.load.specs.partition { |spec| spec.name.match?(/\Ac
 expected = projects.flat_map { |project| Dir[File.join(project, 'gems/*/*.gemspec')] }
 abort 'Gemfile must resolve every local gem' unless packages.map(&:loaded_from).sort == expected.sort
 
-Dir.mktmpdir('circt-packages') do |home|
-  paths = external.reject { |spec| spec.name == 'bundler' }.map(&:base_dir)
-  Gem.use_paths(home, [home, *paths.uniq])
+PackageConsumer.with_home(external.reject { |spec| spec.name == 'bundler' }) do |home, env|
   # Bundler provides specifications in dependency order. Install only the
   # strict builds so omissions in the payload fail outside the checkout.
   packages.each do |spec|
@@ -44,12 +43,6 @@ Dir.mktmpdir('circt-packages') do |home|
     end
   end
 
-  env = {
-    'GEM_HOME' => home, 'GEM_PATH' => Gem.path.join(File::PATH_SEPARATOR),
-    'RUBYLIB' => nil, 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil,
-    'CIRCT_WORKSPACE_ROOT' => nil, 'CIRCT_EXAMPLES_ROOT' => nil,
-    'RHDL_MINIMAL_RUNTIME' => nil
-  }
   Dir.mktmpdir('circt-consumer') do |dir|
     tests.each do |test|
       system(env, RbConfig.ruby, File.join(root, 'test', test), chdir: dir, exception: true)

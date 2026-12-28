@@ -63,6 +63,11 @@ Node.js 20.6 or newer, npm, tar, Arcilator and Verilator. See the
 [browser build guide](../circt-docs/docs/web_simulator.md). For the full workflow,
 see [CI](../../.github/workflows/tests.yml).
 
+The Ruby installation checks copy only the required third-party gems
+and compiled extensions into a temporary gem home. They ignore installed
+SDKs and boards, along with `CIRCT_WORKSPACE_ROOT`, `CIRCT_EXAMPLES_ROOT`
+and `RHDL_MINIMAL_RUNTIME` in the test programs.
+
 ## Test an isolated component
 
 Run `ruby packages/circt-workspace/verify.rb` before installing gems. It
@@ -83,11 +88,13 @@ ruby packages/circt-workspace/verify.rb --snapshot circt-rb-examples "$out/ruby"
 (cd "$out/ruby/circt-rb-examples" && bundle install && ruby ../circt-rb/test/packages.rb)
 ```
 
-The export uses Git and tar. It needs no network access and leaves existing
-destinations alone. It omits Git history, local build output and uncommitted
-edits. Dependency installation may need network access. To check another
-component, replace `circt-rb-examples` with its project name and follow
-that project's README.
+The export uses Git and tar. All required Git objects must already be
+available locally. It never fetches missing objects or replaces an existing
+directory. It omits Git history, local build output and uncommitted
+edits. Commit changes to dependency metadata, source links and workflow
+definitions before exporting. Dependency installation may need network
+access. To check another component, replace `circt-rb-examples` with its
+project name and follow that project's README.
 
 After a split, the workspace's Git tree pins the component revisions. The
 same verifier checks that all components are initialized and on the expected
