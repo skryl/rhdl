@@ -54,7 +54,7 @@ RSpec.describe RHDL::CLI::Tasks::HygieneTask do
     end
 
     it 'checks ephemeral files in both the workspace and browser indexes' do
-      Dir.mktmpdir('circt_hygiene') do |dir|
+      GitFixture.mktmpdir('circt_hygiene') do |dir|
         web = File.join(dir, 'packages/circt-web')
         { dir => '.tmp/riscv_ext_probe.s', web => 'test-results/.last-run.json' }.each do |repo, file|
           FileUtils.mkdir_p(File.join(repo, File.dirname(file)))

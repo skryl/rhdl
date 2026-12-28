@@ -17,7 +17,7 @@ RSpec.describe 'CIRCT project boundaries' do
   let(:sdk) { File.join(@root, 'packages/circt-sdk') }
 
   around do |example|
-    Dir.mktmpdir('project boundaries ') do |dir|
+    GitFixture.mktmpdir('project boundaries ') do |dir|
       @root = File.join(dir, 'checkout')
       example.run
     end
@@ -67,6 +67,21 @@ RSpec.describe 'CIRCT project boundaries' do
     result
   end
 
+  it 'isolates inherited Git paths and hooks and restores them after a fixture' do
+    inherited = {
+      'GIT_DIR' => @root, 'GIT_WORK_TREE' => @root, 'GIT_INDEX_FILE' => File.join(@root, 'foreign-index'),
+      'GIT_CONFIG_COUNT' => '1', 'GIT_CONFIG_KEY_0' => 'core.hooksPath', 'GIT_CONFIG_VALUE_0' => @root,
+      'GIT_ALLOW_PROTOCOL' => 'https'
+    }
+    ENV.update(inherited)
+    GitFixture.mktmpdir('nested fixture ') do |dir|
+      expect(ENV.values_at('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')).to eq([nil, nil, nil])
+      expect(git(dir, 'config', '--get', 'core.hooksPath')).to eq(File::NULL)
+      expect(ENV['GIT_ALLOW_PROTOCOL']).to eq('file')
+    end
+    expect(ENV.to_h.slice(*inherited.keys)).to eq(inherited)
+  end
+
   it 'exports only committed files and the transitive dependencies of the selected project' do
     fixture
     File.write(File.join(host, 'local-only'), 'ignored')
@@ -79,6 +94,50 @@ RSpec.describe 'CIRCT project boundaries' do
     expect(Dir.children(dest)).to contain_exactly('circt-host', 'circt-sdk')
     run_script('--snapshot', 'circt-app', "#{dest}2")
     expect(Dir.children("#{dest}2")).to contain_exactly('circt-host', 'circt-sdk', 'circt-app')
+  end
+
+  it 'never fetches missing objects from a partial clone or leaves a partial snapshot' do
+    fixture
+    git(@root, 'config', 'uploadpack.allowfilter', 'true')
+    parent = File.dirname(@root)
+    source = File.join(parent, 'source')
+    FileUtils.mv(@root, source)
+    git(parent, 'clone', '--filter=blob:none', '--no-checkout', "file://#{source}", @root)
+    # Give the checkout its metadata and files, but leave payloads out of
+    # the object store. A normal Git archive would fetch them on demand.
+    git(@root, 'read-tree', 'HEAD')
+    FileUtils.cp_r(File.join(source, 'packages'), @root)
+    git(@root, 'checkout', 'HEAD', '--', 'packages/circt-workspace', 'packages/circt-sdk/native',
+        'packages/circt-sdk/.github', 'packages/circt-host/.github', 'packages/circt-app/.github')
+    dest = File.join(parent, 'export')
+    ENV['GIT_TRACE'] = File.join(parent, 'git.trace')
+    run_script('--snapshot', 'circt-sdk', dest, error: /Cannot extract|promisor|lazy fetch/i)
+    expect(File.read(ENV.fetch('GIT_TRACE'))).not_to include('git-upload-pack')
+    expect(File).not_to exist(dest)
+  end
+
+  it 'never combines local dependency metadata with committed snapshot sources' do
+    fixture
+    dest = File.join(File.dirname(@root), 'dirty')
+    projects['circt-app']['requires'] = []
+    File.write(File.join(workspace, 'projects.json'), JSON.generate('schema' => 1, 'projects' => projects))
+    run_script('--snapshot', 'circt-app', dest, error: /uncommitted.*projects\.json/)
+    expect(File).not_to exist(dest)
+    git(@root, 'restore', 'packages/circt-workspace/projects.json')
+
+    File.unlink(File.join(sdk, 'native'))
+    File.symlink('../circt-host/README.md', File.join(sdk, 'native'))
+    git(@root, 'add', 'packages/circt-sdk/native')
+    run_script('--snapshot', 'circt-app', dest, error: /uncommitted.*native/)
+    expect(File).not_to exist(dest)
+  end
+
+  it 'detects a modified workflow in a pinned project before creating a snapshot' do
+    fixture(pinned: %w[circt-host circt-sdk circt-app])
+    dest = File.join(File.dirname(@root), 'dirty')
+    File.write(File.join(host, '.github/workflows/ci.yml'), "jobs: {}\n")
+    run_script('--snapshot', 'circt-app', dest, error: /uncommitted.*ci\.yml/)
+    expect(File).not_to exist(dest)
   end
 
   it 'rejects cycles before any files are written' do
@@ -103,6 +162,21 @@ RSpec.describe 'CIRCT project boundaries' do
     commit(@root)
     File.write(File.join(host, 'generated'), 'only here')
     run_script(error: /helper.*untracked/)
+  end
+
+  it 'rejects an untracked intermediate alias to a committed file' do
+    fixture
+    File.symlink('../circt-host/local-build', File.join(sdk, 'helper'))
+    commit(@root)
+    File.symlink('README.md', File.join(host, 'local-build'))
+    run_script(error: /helper.*untracked/)
+  end
+
+  it 'rejects a link that exits the packages root even if it comes back into the checkout' do
+    fixture
+    File.symlink('../../packages/circt-host/README.md', File.join(sdk, 'helper'))
+    commit(@root)
+    run_script(error: /helper.*outside/)
   end
 
   it 'rejects missing and self dependencies' do

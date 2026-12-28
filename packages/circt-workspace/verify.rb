@@ -3,14 +3,18 @@
 # Verify either a single Git checkout or a workspace pinned with gitlinks.
 # The optional snapshot only reads local commits. It never clones or fetches.
 require 'open3'
+require 'tmpdir'
 require 'yaml'
 require_relative 'projects'
 
 module Workspace
+  # A partial clone may otherwise contact its promisor remote even during
+  # read-only Git operations. The protocol limit also covers older Git.
+  OFFLINE = { 'GIT_NO_LAZY_FETCH' => '1', 'GIT_ALLOW_PROTOCOL' => '' }.freeze
   module_function
 
   def git(dir, *args)
-    out, err, status = Open3.capture3('git', '-C', dir, *args)
+    out, err, status = Open3.capture3(OFFLINE, 'git', '-C', dir, *args)
     raise "#{dir}: git #{args.join(' ')} failed: #{err.strip}" unless status.success?
 
     out.chomp
@@ -65,22 +69,42 @@ module Workspace
     end
   end
 
-  def check_links(name, trees)
-    allowed = [name] + REQUIREMENTS.fetch(name) + PROJECTS.fetch(name).fetch('optional', [])
-    trees.fetch(name).each do |link, (mode, _)|
-      next unless mode == '120000'
-
-      path = File.join(ROOT, name, link)
-      unless File.symlink?(path) && File.exist?(path) && !File.readlink(path).start_with?('/')
-        raise "#{name}/#{link} is not a working relative symlink"
-      end
-      target = File.realpath(path)
-      raise "#{name}/#{link} points outside packages" unless target.start_with?("#{ROOT}/")
-
-      sibling, file = target.delete_prefix("#{ROOT}/").split('/', 2)
-      raise "#{name}/#{link} uses undeclared sibling #{sibling}" unless allowed.include?(sibling)
-      raise "#{name}/#{link} points to an untracked file" if file && !trees.fetch(sibling).key?(file)
+  # An ignored alias or a path that leaves packages/ can work in a developer
+  # checkout but break when the project is extracted into a new directory.
+  def check_link(name, link, trees)
+    label = File.join(name, link)
+    path = File.join(ROOT, label)
+    unless File.symlink?(path) && !File.readlink(path).start_with?('/')
+      raise "#{label} is not a relative symlink"
     end
+
+    allowed = [name] + REQUIREMENTS.fetch(name) + PROJECTS.fetch(name).fetch('optional', [])
+    parts = File.dirname(label).split('/')
+    File.readlink(path).split('/').each do |part|
+      case part
+      when '.', '' then next
+      when '..'
+        raise "#{label} points outside packages" if parts.empty?
+
+        parts.pop
+      else
+        parts << part
+        sibling = parts.first
+        raise "#{label} uses undeclared sibling #{sibling}" unless allowed.include?(sibling)
+        if parts.length > 1 && !trees.fetch(sibling).key?(parts.drop(1).join('/'))
+          raise "#{label} points to an untracked file"
+        end
+      end
+    end
+    raise "#{label} is a broken symlink" unless File.exist?(path)
+    raise "#{label} points outside packages" if parts.empty? || !File.realpath(path).start_with?("#{ROOT}/")
+  end
+
+  # Never use an edited dependency list or link to select the contents of
+  # a committed snapshot. Unrelated edits and local builds can stay in place.
+  def check_committed(dir, *paths)
+    changed = git(dir, 'diff', '--name-only', 'HEAD', '--', *paths)
+    raise "Cannot snapshot uncommitted project metadata: #{changed}" unless changed.empty?
   end
 
   def check_workflows(name, paths)
@@ -100,7 +124,8 @@ module Workspace
     end
   end
 
-  def verify
+  def verify(snapshot: false)
+    check_committed(File.dirname(ROOT), '.gitmodules', 'packages/circt-workspace/projects.json') if snapshot
     repos = sources
     trees = repos.transform_values { |repo, ref| tree(repo, ref, recursive: true) }
     trees.each do |name, files|
@@ -109,7 +134,9 @@ module Workspace
           raise "#{name} is missing #{path}"
         end
       end
-      check_links(name, trees)
+      links = files.keys.select { |path| files[path].first == '120000' }
+      check_committed(File.join(ROOT, name), '.github/workflows', *links) if snapshot
+      links.each { |link| check_link(name, link, trees) }
       check_workflows(name, files.keys.grep(%r{\A\.github/workflows/[^/]+\.ya?ml\z}))
     end
     repos
@@ -118,12 +145,19 @@ module Workspace
   def snapshot(repos, project, destination)
     raise "Unknown component #{project}" unless repos.key?(project)
 
-    Dir.mkdir(destination)
-    order(REQUIREMENTS, [project]).each do |name|
-      repo, ref = repos.fetch(name)
-      archive = ['git', '-C', repo, 'archive', '--format=tar', "--prefix=#{name}/", ref]
-      extract = ['tar', '-xf', '-', '-C', destination]
-      raise "Cannot extract #{name}" unless Open3.pipeline(archive, extract).all?(&:success?)
+    # Stage beside the destination so a failed archive leaves no partial
+    # snapshot. mkdir refuses existing directories, including empty ones.
+    Dir.mktmpdir('circt-export', File.dirname(File.expand_path(destination))) do |stage|
+      order(REQUIREMENTS, [project]).each do |name|
+        repo, ref = repos.fetch(name)
+        archive = [OFFLINE, 'git', '-C', repo, 'archive', '--format=tar', "--prefix=#{name}/", ref]
+        extract = ['tar', '-xf', '-', '-C', stage]
+        unless Open3.pipeline(archive, extract).all?(&:success?)
+          raise "Cannot extract #{name}. Check that the checkout contains all Git objects."
+        end
+      end
+      Dir.mkdir(destination)
+      Dir.each_child(stage) { |name| File.rename(File.join(stage, name), File.join(destination, name)) }
     end
   end
 end
@@ -134,7 +168,7 @@ if $PROGRAM_NAME == __FILE__
   end
 
   begin
-    repos = Workspace.verify
+    repos = Workspace.verify(snapshot: ARGV.any?)
     puts "Verified #{repos.size} components in the CIRCT workspace."
     Workspace.snapshot(repos, *ARGV.drop(1)) if ARGV.any?
   rescue TSort::Cyclic => e
