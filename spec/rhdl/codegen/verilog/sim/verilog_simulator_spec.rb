@@ -64,6 +64,30 @@ RSpec.describe RHDL::Codegen::Verilog::VerilogSimulator do
   end
 
   describe '#compile_cached' do
+    it 'shares self-contained RTL between import workers and recompiles a changed export' do
+      Dir.mktmpdir do |dir|
+        simulator = described_class.new(
+          backend: :verilator, build_dir: dir, library_basename: 'test', top_module: 'cpu'
+        )
+        simulator.prepare_build_dirs!
+        wrapper = File.join(dir, 'board.cpp')
+        File.write(wrapper, 'wrapper')
+        expect(simulator).to receive(:compile_backend).twice do |verilog_files:, **|
+          File.write(simulator.shared_library_path, File.read(verilog_files.fetch(0)))
+        end
+        builds = %w[v1 v1 v2].map do |export|
+          Dir.mktmpdir do |workspace|
+            path = File.join(workspace, 'cpu.sv')
+            File.write(path, export)
+            simulator.compile_cached(verilog_files: [path], wrapper_file: wrapper, dependencies: [],
+                                     input_names: { path => 'cpu.sv' })
+          end
+        end
+        expect(builds).to eq([true, false, true])
+        expect(File.read(simulator.shared_library_path)).to eq('v2')
+      end
+    end
+
     it 'invalidates the binary when the HDL, wrapper, header, lowering flags or output change' do
       Dir.mktmpdir do |dir|
         sources = %w[cpu.v board.cpp board.h].map { |file| File.join(dir, file) }

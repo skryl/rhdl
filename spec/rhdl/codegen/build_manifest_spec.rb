@@ -15,8 +15,9 @@ RSpec.describe RHDL::Codegen::BuildManifest do
     end
   end
 
-  def build(top: 'chip', tools: [], &block)
-    described_class.build(inputs: [@input], outputs: [@library, @state], options: { top: top }, tools: tools) do
+  def build(top: 'chip', tools: [], input_names: {}, &block)
+    described_class.build(inputs: [@input], outputs: [@library, @state], options: { top: top },
+                          tools: tools, input_names: input_names) do
       File.write(@library, File.read(@input))
       File.write(@state, '[]')
       block&.call
@@ -32,6 +33,24 @@ RSpec.describe RHDL::Codegen::BuildManifest do
     File.utime(old, old, @input)
     expect(build).to be(true)
     expect(File.read(@library)).to eq('changed')
+  end
+
+  it 'reuses identical generated inputs across workspaces only under an explicit logical name' do
+    original = @input
+    expect(build).to be(true)
+    Dir.mktmpdir do |workspace|
+      @input = File.join(workspace, File.basename(original))
+      FileUtils.cp(original, @input)
+      expect(build).to be(true)
+      expect(build(input_names: { @input => 'ao486.mlir' })).to be(true)
+    end
+
+    @input = original
+    names = { original => 'ao486.mlir' }
+    expect(build(input_names: names)).to be(false)
+    File.write(@input, 'changed')
+    expect(build(input_names: names)).to be(true)
+    expect { build(top: 'other', input_names: names) { File.write(@input, 'race') } }.to raise_error(/inputs changed/)
   end
 
   it 'checks the selected top and the actual compiler version' do

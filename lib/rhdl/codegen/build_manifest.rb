@@ -12,12 +12,14 @@ module RHDL
     # a shared library and the Arcilator layout that describes its state).
     # Publish a receipt for the complete set only after a successful build.
     module BuildManifest
-      def self.build(inputs:, outputs:, options:, tools: [], path: "#{outputs.fetch(0)}.build.json")
+      # Only self-contained generated inputs may use a stable logical name
+      # across temporary workspaces. Keep paths for sources with includes.
+      def self.build(inputs:, outputs:, options:, tools: [], input_names: {}, path: "#{outputs.fetch(0)}.build.json")
         FileUtils.mkdir_p(File.dirname(path))
         File.open("#{path}.lock", 'a') do |lock|
           lock.flock(File::LOCK_EX)
           sources = [__FILE__, *inputs].uniq
-          before = digests(sources)
+          before = digests(sources, input_names)
           identity = {
             schema: 1, platform: RUBY_PLATFORM, inputs: before, options: options,
             tools: tools.uniq.to_h { |tool| [tool, version(tool)] }
@@ -31,7 +33,7 @@ module RHDL
           # are restored later. Invalidate the old receipt before invoking it.
           File.unlink(path) if File.exist?(path)
           yield
-          raise "Build inputs changed while producing #{path}" unless before == digests(sources)
+          raise "Build inputs changed while producing #{path}" unless before == digests(sources, input_names)
 
           outputs.each do |file|
             raise "Missing or invalid build output #{file}" unless File.file?(file) && !File.symlink?(file)
@@ -42,8 +44,8 @@ module RHDL
         end
       end
 
-      def self.digests(paths)
-        paths.map { |file| [file, Digest::SHA256.file(file).hexdigest] }
+      def self.digests(paths, names = {})
+        paths.map { |file| [names.fetch(file, file), Digest::SHA256.file(file).hexdigest] }
       end
 
       def self.version(tool)

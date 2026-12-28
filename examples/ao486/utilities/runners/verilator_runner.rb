@@ -70,9 +70,10 @@ module RHDL
             )
             simulator.prepare_build_dirs!
             simulator.write_file_if_changed(wrapper_path, wrapper_source)
+            rtl = import_result.normalized_verilog_path
             simulator.compile_cached(
-              verilog_files: [import_result.normalized_verilog_path], wrapper_file: wrapper_path,
-              dependencies: [__FILE__, HdlModel::HEADER]
+              verilog_files: [rtl], wrapper_file: wrapper_path, dependencies: [__FILE__, HdlModel::HEADER],
+              input_names: { rtl => 'ao486.sv' }
             )
 
             {

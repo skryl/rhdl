@@ -15,7 +15,8 @@ module RHDL
       # generated code only differs in how a pin reaches the underlying model.
       module HdlModel
         # The host holds reset stable across both phases of the clock.
-        ARC_FLAGS = %w[--async-resets-as-sync --observe-ports --observe-wires --observe-registers].freeze
+        # The ABI reads only the ports and integer registers in the state layout.
+        ARC_FLAGS = %w[--async-resets-as-sync --observe-ports --observe-registers].freeze
         BUILD_ROOT = File.expand_path('../../../../tmp/ao486_arcilator', __dir__)
         HEADER = File.join(__dir__, 'hdl_abi.hpp')
 
@@ -61,7 +62,7 @@ module RHDL
           library = File.join(dir, "ao486.#{RbConfig::CONFIG.fetch('DLEXT')}")
           state_path = File.join(dir, 'cpu.state.json')
           RHDL::Codegen::BuildManifest.build(
-            inputs: inputs, outputs: [library, state_path],
+            inputs: inputs, input_names: { mlir => 'ao486.mlir' }, outputs: [library, state_path],
             tools: %w[circt-opt arcilator clang clang++],
             options: { top: 'ao486', flags: ARC_FLAGS }
           ) do

@@ -97,10 +97,10 @@ module RHDL
 
         # Keep the receipt outside obj_dir, which a cold Verilator build clears.
         # Dependencies include board headers and any HDL sources read via includes.
-        def compile_cached(verilog_files:, wrapper_file:, dependencies:, **options)
+        def compile_cached(verilog_files:, wrapper_file:, dependencies:, input_names: {}, **options)
           BuildManifest.build(
             path: File.join(build_dir, ".#{sanitize_path_component(library_basename)}.build.json"),
-            inputs: [__FILE__, wrapper_file, *verilog_files, *dependencies],
+            inputs: [__FILE__, wrapper_file, *verilog_files, *dependencies], input_names: input_names,
             outputs: [shared_library_path], tools: ['verilator', cxx],
             options: { backend: backend, top: top_module, prefix: verilator_prefix, cxx: cxx,
                        cflags: cflags, flags: @extra_verilator_flags, threads: threads,
