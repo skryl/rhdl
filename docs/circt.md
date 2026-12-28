@@ -479,14 +479,18 @@ The [browser suite](web_simulator.md#run-tests) uses the same level names.
 
 The [file groups](../spec/support/spec_levels.rb) use observed runtimes
 and cold setup costs. Selection happens before RSpec loads the files.
-Measured with three workers after installation, the
-[short suite](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371420)
-ran 2,326 examples in 163 files in 54 seconds. The
-[medium suite](https://github.com/skryl/rhdl/actions/runs/52219768797/job/161482695808)
-ran 5,411 examples in 364 files in 7 minutes 5 seconds. Full includes
-648 files. Seven additional suite loaders are available as explicit file
-paths. Directory runs exclude them to avoid repeating examples.
-Parallelism, cached hardware builds and the host affect these estimates.
+These repository-wide runs used three workers, seed 45412 and strict
+pending checks on separate clean checkouts. Times exclude installation.
+
+| Command | Files | Examples | Elapsed time |
+| --- | ---: | ---: | ---: |
+| [`bundle exec rake pspec:short`](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867253) | 163 | 2,329 | 46.5 seconds |
+| [`bundle exec rake pspec:med`](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867284) | 364 | 5,414 | 4 minutes 42 seconds |
+| [`bundle exec rake pspec:full`](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561866866) | 648 | 6,820 | 3 hours 40 minutes |
+
+Seven additional suite loaders are available as explicit file paths.
+Directory runs exclude them to avoid repeating examples. Parallelism,
+cached hardware builds and the host affect these estimates.
 The groups are checked in so that a clean checkout gets the same coverage.
 New files default to med outside matching path groups. Keep very
 expensive examples tagged `:slow` and put files with heavy setup in
@@ -534,11 +538,11 @@ Initialize the reference submodules with `git submodule update --init --recursiv
 Install Node.js for the external emitter example and a Clang build that
 targets WebAssembly with `wasm-ld` for the Arcilator web test. Use a
 clean shell without `SPEC_OPTS` filters and check for zero pending examples.
-The example below limits the number of test workers to reduce peak memory
-during simultaneous hardware builds.
+To reproduce the full run above, use the same worker count and seed.
+Reduce the worker count on hosts with limited memory.
 
 ```bash
-RHDL_FAIL_ON_PENDING=1 PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec:full
+RHDL_FAIL_ON_PENDING=1 PARALLEL_TEST_PROCESSORS=3 RSPEC_SEED=45412 bundle exec rake pspec:full
 ```
 
 For one system, replace `pspec:full` with a scoped task such as

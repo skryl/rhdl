@@ -1,6 +1,6 @@
 # Make verified CIRCT MLIR the compiler boundary
 
-**Status** Validating the release on 2026-12-28
+**Status** All nine phases passed verification on 2026-12-28 at [`91437755`](https://github.com/skryl/rhdl/commit/91437755024b7c760d44ea37adfd9683014d6777).
 
 **Branch** `codex/circt-mlir-core`
 
@@ -130,22 +130,45 @@ Check each exit only after collecting evidence.
 
 ### Release verification
 
-The [full run at `ff604f1a`](https://github.com/skryl/rhdl/actions/runs/52217020642)
-passed 6,817 examples from 648 files across 17 groups. Each group checked
-its report against discovery with the same files and filters. The combined
-reports matched an [independent full discovery](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906691)
-with no missing, extra, duplicate or pending examples. The comparison
-used the source file and example description to distinguish specifications
-generated from shared templates. Seven suite loaders are excluded from
-directory discovery to avoid repeating examples.
+The [full suite](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561866866)
+ran on one clean checkout at `91437755`. All 6,820 examples passed in
+3 hours 40 minutes with zero pending. Three workers used seed 45412.
+Across 294 samples taken 45 seconds apart, available memory stayed at
+or above 9,026 MiB and swap usage stayed at zero. The [test guide](../docs/circt.md#test-levels)
+records the commands and timings for all three levels.
+
+The [17 groups at `7cbac2be`](https://github.com/skryl/rhdl/actions/runs/52236624369)
+passed all 6,820 examples. The reports matched [independent discovery at `91437755`](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867278)
+across 648 files. No examples were missing, extra, duplicated or pending.
+The comparison used the source file and example description to distinguish
+430 SPARC64 and 94 AO486 cases generated from shared templates. Directory
+discovery excludes seven suite loaders to avoid repeating examples.
+
+After the Rust sampler change, the [updated SPARC64 runs](https://github.com/skryl/rhdl/actions/runs/52240996414)
+passed all 37 integration examples and four profile and optimization
+examples. A [clean checkout](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867246)
+confirmed that the compiler source and regression on the branch were
+identical to those tested. Substituting the new SPARC64, library and
+remaining unscoped reports still matched the full inventory exactly.
+
+The native checks ran on Ubuntu 24.04 x86-64 with Ruby 3.3.14, Rust
+1.101.0, CIRCT `firtool-1.143.0`, GHDL 4.1.0 and Verilator 5.020.
+The web build used Verilator 5.032 and Emscripten 4.0.12. Browser tests
+used Bun 1.5.0 and Chromium 145.0.7632.6.
 
 | Check | Result |
 | --- | --- |
-| [Library](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906542) and [native engines](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906390) | 2,666 Ruby examples and 69 Rust tests passed. |
-| [SPARC64 integration](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906447) | All 37 examples passed, including dual-core bus transactions, guest results and raised-source checks. |
-| [RISC-V](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906529) and [AO486](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906518) | All 463 and 277 examples passed, including xv6 and DOS keyboard input. |
+| [Library](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867250) and [native engines](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195313) | 2,669 Ruby examples and 69 Rust tests passed. |
+| [SPARC64 integration](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195299) | All 37 examples passed, including dual-core bus transactions, guest results and raised-source checks. |
+| [RISC-V](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303628) and [AO486](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303469) | All 463 and 277 examples passed, including xv6 and DOS keyboard input. |
 | [Game Boy](../docs/gameboy.md#prince-of-persia-gameplay) | Five paths reached the lower chamber with matching LCD hashes at all 17 samples. |
-| [Optional GPU support](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906691) | The pinned Arcilator lacks the GPU lowering option. The explicit unsupported-capability diagnostic passed. |
+| [Optional GPU support](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867278) | The pinned Arcilator lacks the GPU lowering option. The explicit unsupported-capability diagnostic passed. |
+
+Both [PR jobs at `91437755`](https://github.com/skryl/rhdl/actions/runs/52244672237)
+passed. The compiler job ran 176 focused examples and four Rust plan tests.
+The main job passed 6,260 non-slow examples on four workers, including
+the cold AO486 build. It also passed 69 Rust tests, 534 short web tests
+and 18 Chromium checks against the production bundle.
 
 The [replay check](https://github.com/skryl/rhdl/actions/runs/52226813368/job/161505226866)
 verified explicit RSpec seeds on a single process and across parallel
@@ -321,25 +344,25 @@ first startup took 13.47 seconds and the second took 0.21 seconds.
 reject a cached design with a different top. The source map keys operations
 to the verified bytecode and input file digests. An external name survives
 reopening the bytecode and expires after the source file changes. The
-[installed gem](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038888)
+[installed gem](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867162)
 ran the dependency-free reference on Ruby 3.1.7 and
-[3.3.14](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038980)
+[3.3.14](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867283)
 outside the checkout. Both versions preserved the bytecode source map,
 produced the same compiled model ID and reloaded the plan with an empty
 executable search path.
 
-The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906626)
-and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906568)
+The [mixed HDL import](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303410)
+and [fresh compile of 76 Ruby files](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303390)
 logged MLIR digests of `7f79b2c9` for the imported core and `4986bbdf`
 for the regenerated hierarchy. The raised run isolated the Ruby files
 before elaboration. The clocks, frames, scanlines, program counters and LCD
-hashes in both logs agreed at all 17 samples with the [staged reference](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906326).
+hashes in both logs agreed at all 17 samples with the [staged reference](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303413).
 The last sample was clock 808,658,176, frame
-1,422, PC `$3330`. The [handwritten](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906569)
-and [native](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906406) designs
+1,422, PC `$3330`. The [handwritten](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303320)
+and [native](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303424) designs
 matched all 17 LCD hashes using their own dot clock. Their last sample
 was dot 101,082,272, frame 1,424, PC `$3334`. The
-[separate runtime comparison](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161473906577)
+[separate runtime comparison](https://github.com/skryl/rhdl/actions/runs/52236624369/job/161536303043)
 matched CPU timing, bus pins and video on staged and normalized Verilator,
 staged and saved-core Arcilator and compiled Rust. It samples every
 128 clocks through clock 16,384, then checks the state and video at
@@ -364,6 +387,33 @@ took 89.14 seconds for the model build. Clang alone took 245.14 seconds.
 The median time for 200,000 cycles across three repeats improved from
 6.316 to 6.126 seconds. All six runs matched the 42 register and display
 observations. The runner records both tool versions in the build receipt.
+
+The [parallel regression](https://github.com/skryl/rhdl/actions/runs/52228563264/job/161510823245)
+at `333013ac` ran four workers on an AMD EPYC 7763 with seed 45412.
+The headless case took 118.86 seconds and the BIOS case 119.18 seconds.
+They shared one build, and a fresh process ran the headless case in
+7.69 seconds without changing the receipt. The timeouts stayed at 360
+and 420 seconds. The [unoptimized comparison](https://github.com/skryl/rhdl/actions/runs/52226813368/job/161505226509)
+showed why preserving optimization matters. On its Intel Xeon runner,
+a DOS boot and `VER` command took 435 seconds at `-O0` and 301 seconds
+at `-O2` with the library already built.
+
+The [parallel SPARC64 run](https://github.com/skryl/rhdl/actions/runs/52235527958/job/161532849983)
+exposed a large register sampler. On a single design, the
+[compiler change](https://github.com/skryl/rhdl/commit/12a64243f73ab71063e6a388f89a734cbfe66d22)
+reduced peak `rustc` memory from 14.78 GiB to 1.05 GiB. The
+[paired test](../docs/performance.md#compiling-large-register-banks)
+compared all signals, bus transactions and final state over 4,096 clocks.
+The [complete optimization matrix](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195351)
+used fresh MLIR from raised Ruby in all four variants. Three cold Rust
+compiler invocations each produced 28 sampling functions. The largest
+peak was 1.27 GiB. Arcilator and the Rust compiler passed all four variants.
+
+The [buffer lifetime tests](../docs/performance.md#native-trace-buffers)
+also reproduced a leak in the native simulation wrappers. After the
+[cleanup](https://github.com/skryl/rhdl/commit/1e75dbc3c92ab5edabbc60726744fcbf0c3ad3a8),
+128 repeated one-MiB trace reads grew resident memory by 2 MiB on Ruby 3.3.
+The tests check release on success, early return and an exception.
 
 The [shared signal tests](https://github.com/skryl/rhdl/actions/runs/52215583436/job/161469306525)
 reproduce collisions between ports, wires, nested instances, sibling
@@ -391,6 +441,15 @@ is exported. Editing only `arc_presets.h` and backdating the file made
 `web:verify` fail. Restoring the header made it pass. The PR job checks
 that both preset files are tracked and match a fresh export.
 
+The [final compiler build](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550194971)
+regenerated the 12 simulators with the new register sampler. Five Rust
+compiler binaries changed. The other seven and all three Game Boy checkpoint
+sets reproduced byte for byte. The [refresh](https://github.com/skryl/rhdl/commit/d9dd5b186e08cf5a5405b0ac024ea1c374fc0ad4)
+includes the five binaries, the new stamp and both preset lists. A
+[clean checkout](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867246)
+matched all 18 hashes and modes and the exact generator source used to
+compile them.
+
 [Chromium 145.0.7632.6](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161480655174)
 displayed all 600 consecutive frames from the scheduled Game Boy
 Verilator worker in 10.033 seconds, or 59.80 FPS with tracing off.
@@ -407,9 +466,11 @@ first proved that removing the CPU program, MOS 6502 snapshot or xv6
 kernel fails the corresponding boot test. After restoring the files,
 all 565 tests across 126 files passed, including the Ruby terminal
 and the xv6 shell boots. The browser server could only serve files from
-`web/dist`.
+`web/dist`. The [rebuild with the new register sampler](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161557801160)
+passed the same 565 tests in 11 minutes 28 seconds. All three Game Boy
+backends matched the same four samples for PC, frame number and LCD hash.
 
-The [Electrobun 1.18.1 Linux build](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481039137)
+The [Electrobun 1.18.1 Linux build](https://github.com/skryl/rhdl/actions/runs/52244667951/job/161561867381)
 matched the production site byte for byte. It opened the packaged app
 under Xvfb, selected the Game Boy runner and verified all four LCD shades.
 After deliberately corrupting a startup program, the prebuild hook
@@ -583,7 +644,7 @@ comparison.
   explicit JSON export from normal builds. Keep public typed views derived
   from MLIR. Update the migration table, CLI help, examples, architecture
   docs and source-map format. Publish one minimal frontend and backend example.
-- [ ] **Exit.** The only remaining legacy paths have named compatibility tests.
+- [x] **Exit.** The only remaining legacy paths have [named compatibility tests](../docs/circt.md#legacy-payloads).
   A clean checkout reproduces the models and all release gates below pass.
   Record tool versions, results, performance, unsupported capabilities and
   the tested commit before requesting merge approval.

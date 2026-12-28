@@ -97,6 +97,68 @@ as a control because it uses a separate path without this helper.
 Each board matched all 50 register samples across variants. The
 RISC-V and Game Boy samples included only the program counter.
 
+## Compiling large register banks
+
+In the [SPARC64 matrix](../spec/examples/sparc64/runners/ir_runner_mlir_opt_matrix_spec.rb),
+the first variant starts from fresh Verilog, flattens and canonicalizes the
+design, raises it to Ruby and emits new MLIR. The compiler samples 6,914
+register inputs in Rust. The host handles the remaining slots, including
+wide values. Previously a single generated function contained
+[100,609 lines](https://github.com/skryl/rhdl/actions/runs/52238214636/job/161541402284).
+When the full suite ran three workers, one
+[25-second interval](https://github.com/skryl/rhdl/actions/runs/52235527958/job/161532849983)
+saw the compiler grow from 1,196 to 12,538 MiB of resident memory just
+before the runner shut down.
+
+The [new generator](../lib/rhdl/sim/native/ir/ir_compiler/src/core.rs)
+splits large scheduled samplers into functions of at most 256 inputs.
+Each function reads the same pre-edge signals and fills the original
+positions in the next-state buffer. The simulator commits state after
+sampling finishes. The boundary test checks that two helpers can use a
+shared expression across an edge even when the first slot belongs to the
+host.
+
+[Measurements on one AMD EPYC 7763](https://github.com/skryl/rhdl/actions/runs/52239472926/job/161545408381)
+used the same MLIR and separate empty compiler caches. All four used
+`rustc` at optimization level 2 with 64 code generation units. Compile
+time and peak resident memory cover a single cold `rustc` process per
+configuration. Simulation time is the median of three runs.
+
+| Inputs per function | Functions | Rust source (bytes) | Compile (s) | Peak GiB | 4,096 clocks (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 1 | 6,347,605 | 881.74 | 14.78 | 2.093 |
+| 256 | 28 | 7,891,935 | 219.10 | 1.05 | 2.071 |
+| 512 | 14 | 7,287,677 | 201.22 | 1.17 | 2.076 |
+| 1,024 | 7 | 7,043,559 | 345.47 | 1.68 | 2.075 |
+
+The 256-input limit gave the lowest peak memory. It repeats some shared
+expressions across functions, increasing generated source size by 24%.
+All configurations agreed at eight snapshots of all 7,401 signal slots
+per run, and on all 1,321 bus transactions. These measurements cover
+startup. The [dual-core test](../spec/examples/sparc64/integration/multicore_spec.rb)
+separately checks completion and each acknowledged transfer against the
+staged Verilog. The [full SPARC64 integration run](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161550195299)
+passed all 37 examples. Its three cold Rust builds each sampled 6,929
+inputs in 28 functions and peaked at 1.23, 1.41 and 1.74 GiB respectively.
+
+## Native trace buffers
+
+The Ruby wrappers copy trace data out of temporary native buffers. Each
+wrapper now releases the buffer as soon as it has copied the result. This
+also covers exceptions and early returns. The small reusable signal buffers
+stay with the simulator until Ruby collects it.
+
+The [Ruby 3.3 check](https://github.com/skryl/rhdl/actions/runs/52236462600/job/161535793840)
+ran each wrapper in a fresh process. A callback supplied one MiB to
+`trace_to_vcd` on every read. After three warmup reads, the check measured
+resident memory across 128 reads, verified every copy and ran garbage
+collection every four reads. Both processes grew by 130 MiB at `333013ac`
+and 2 MiB at `4ce2c05e`. The [Ruby 3.1 check](https://github.com/skryl/rhdl/actions/runs/52236462600/job/161535793769)
+saw 132 MiB of growth before the fix and none afterward. The
+[regression tests](../spec/rhdl/sim/native/abi_spec.rb) check buffer
+ownership directly, so they do not depend on operating system memory
+accounting.
+
 ## Benchmarking Rake Tasks
 
 RHDL includes rake tasks for benchmarking different system configurations:

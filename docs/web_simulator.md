@@ -448,8 +448,8 @@ bundle exec rake web:mruby web:check
 ```
 
 On Linux with Chromium 145, the [medium run without mruby](https://github.com/skryl/rhdl/actions/runs/52219768797/job/161482695409)
-passed 561 tests in 65 seconds. The [full run](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038647)
-passed 565 in 13 minutes 25 seconds. These times exclude installation
+passed 561 tests in 65 seconds. The [full run](https://github.com/skryl/rhdl/actions/runs/52240996414/job/161557801160)
+passed 565 in 11 minutes 28 seconds. These times exclude installation
 and bundling. The two xv6 boots account for most of the full run.
 
 Both med and full require Chromium and a production bundle. Full also
