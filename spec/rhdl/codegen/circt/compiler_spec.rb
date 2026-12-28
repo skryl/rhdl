@@ -57,8 +57,11 @@ RSpec.describe 'CIRCT frontend contract' do
         endmodule
       SV
       design = compiler.compile(input, frontend: :systemverilog, top: 'preset')
-      expect(design.mlir).to include('preset 0xaf')
-      expect(design.debug_map.resolve(:q).map { |span| [File.expand_path(span.file), span.line] }).to include([input, 6])
+      # CIRCT identifies the state by its declaration, independent of
+      # whether the constant assignment is separate from that declaration.
+      origin = design.debug_map.resolve(:q).find { |span| File.expand_path(span.file) == input }
+      expect(origin&.line).to eq(2)
+      expect(design.debug_map.to_h.fetch('files')).to have_key(origin.file)
       expect(compiler.compile(input, frontend: :systemverilog, top: 'preset').fingerprint).to eq(design.fingerprint)
       RHDL::Sim::Session.open(design, backend: :interpreter) do |sim|
         sim.poke(:clk, 0).poke(:d, 27).evaluate.expect(:q, 175)

@@ -27,10 +27,32 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ghdl
           ghdl --version
-      - name: Check mixed language location recovery
+      - name: Verify stable names and locations across two builds
+        run: bundle exec rspec spec/rhdl/codegen/circt/mixed_sources_spec.rb --format documentation
+
+  presets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
         run: |
-          cat > "$RUNNER_TEMP/preset.sv" <<'SV'
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Inspect preserved register attributes and input labels
+        run: |
+          echo 'hw.module @sample(in %clock: !seq.clock, in %d: i8, out q: i8) {
+            %state = seq.firreg %d clock %clock preset 0xaf : i8 loc("original.sv":2:13)
+            hw.output %state : i8
+          }' | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
+          cat > "$RUNNER_TEMP/initialized.sv" <<'SV'
+          `line 8 "original.sv" 0
           module preset(input clk, input [7:0] d, output [7:0] q);
+            // Count from the first rising edge
             reg [7:0] state;
             initial begin
               state = 8'haf;
@@ -39,9 +61,10 @@ jobs:
             assign q = state;
           endmodule
           SV
-          echo '`include "preset.sv"' > "$RUNNER_TEMP/preset_wrapper.sv"
-          circt-verilog -E --mlir-print-debuginfo "$RUNNER_TEMP/preset_wrapper.sv"
-          circt-verilog --help-hidden | grep -iE 'preprocess|line (mapping|direct|markers)|source file' || true
-          sed -i '/^    unit = compiler.compile/a\    puts unit.mlir' spec/rhdl/codegen/circt/mixed_sources_spec.rb
-          sed -i '/^      design = compiler.compile(input/a\      puts design.mlir' spec/rhdl/codegen/circt/compiler_spec.rb
-          RSPEC_QUIET_OUTPUT=0 bundle exec rspec spec/rhdl/codegen/circt/{mixed_sources,compiler}_spec.rb --example "keeps source locations" --example "MixedSources" --format documentation
+          echo '`include "initialized.sv"' > "$RUNNER_TEMP/wrapper.sv"
+          circt-verilog -E "$RUNNER_TEMP/wrapper.sv"
+          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
+          sed -i -e "s/state;/state = 8'haf;/" -e 's/assign q = .*/assign q = state;/' -e '/initial begin/,/^  end$/d' "$RUNNER_TEMP/initialized.sv"
+          cat "$RUNNER_TEMP/initialized.sv"
+          circt-verilog --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo
+          circt-verilog --help-hidden | grep -Ei 'initial|source.*locat|line.*[Mm]arker|[Mm]acro|clock|register' | head -50

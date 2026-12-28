@@ -3,6 +3,7 @@
 require_relative 'design'
 require_relative 'tooling'
 require 'tmpdir'
+require 'pathname'
 
 module RHDL
   module Codegen
@@ -84,6 +85,12 @@ module RHDL
 
         private
 
+        # Slang prints source locations relative to its working directory.
+        # Use those same names for the file digest keys in a saved source map.
+        def source_label(path)
+          Pathname.new(File.expand_path(path)).relative_path_from(Pathname.pwd).to_s
+        end
+
         def verilog(path, top:, tool_args: [], out_dir: nil, wired_or: [])
           return Dir.mktmpdir('rhdl-sv') { |dir| verilog(path, top: top, tool_args: tool_args, out_dir: dir, wired_or: wired_or) } unless out_dir
 
@@ -95,7 +102,7 @@ module RHDL
           raise FrontendError, "circt-verilog failed\n#{result[:stderr]}" unless result[:success]
 
           text, passes = self.class.normalize(mlir, wired_or: wired_or)
-          Emission.new(mlir: text, top: top, files: [File.expand_path(path)],
+          Emission.new(mlir: text, top: top, files: [source_label(path)],
                        provenance: { command: result[:command], passes: passes, wired_or: wired_or })
         end
 
@@ -108,7 +115,7 @@ module RHDL
           stage = MixedSources.new(top: top, **source).stage(out_dir: out_dir)
           result = verilog(stage.fetch(:pure_verilog_entry_path), top: top || stage[:top_name],
                            tool_args: [*tool_args, *stage[:tool_args]], out_dir: out_dir, wired_or: wired_or)
-          result.files = stage[:provenance].fetch(:source_files).map { |entry| entry.fetch(:path) }
+          result.files = stage[:provenance].fetch(:source_files).map { |entry| source_label(entry.fetch(:path)) }
           result.provenance = result.provenance.merge(stage.fetch(:provenance))
           result
         end

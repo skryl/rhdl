@@ -39,20 +39,28 @@ RSpec.describe RHDL::Codegen::CIRCT::MixedSources do
     VERILOG
   end
 
+  def origins(unit, signal)
+    files = unit.debug_map.to_h.fetch('files')
+    unit.debug_map.resolve(signal).map do |span|
+      expect(files.fetch(span.file)).to eq(Digest::SHA256.file(span.file).hexdigest)
+      [File.expand_path(span.file), span.line]
+    end
+  end
+
   it 'keeps locations in original source files when the mixed staging directory goes away', timeout: 45 do
     unit = compiler.compile(wrapper, frontend: :mixed)
     expect(unit.mlir).not_to include('.mixed_import/')
     expect(unit.hierarchy.keys).to contain_exactly('chip', 'invert_word')
-    expect(unit.debug_map.to_h.fetch('files').keys).to contain_exactly(vhdl, wrapper)
-    expect(unit.debug_map.resolve(:y).map { |span| [span.file, span.line] }).to include([wrapper, 4])
-    expect(unit.debug_map.resolve('child__q').map { |span| [span.file, span.line] }).to include([vhdl, 8])
+    expect(unit.debug_map.to_h.fetch('files').keys.map { |file| File.expand_path(file) }).to contain_exactly(vhdl, wrapper)
+    expect(origins(unit, :y)).to include([wrapper, 4])
+    expect(origins(unit, 'child__q')).to include([vhdl, 8])
     expect(compiler.compile(wrapper, frontend: :mixed).fingerprint).to eq(unit.fingerprint)
   end
 
   it 'keeps standalone VHDL operation locations after lowering through GHDL', timeout: 45 do
     unit = compiler.compile(vhdl, frontend: :vhdl)
     expect(unit.top_name).to eq('invert_word')
-    expect(unit.debug_map.resolve(:q).map { |span| [span.file, span.line] }).to include([vhdl, 8])
+    expect(origins(unit, :q)).to include([vhdl, 8])
     expect(compiler.compile(vhdl, frontend: :vhdl).fingerprint).to eq(unit.fingerprint)
   end
 end
