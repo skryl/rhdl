@@ -30,8 +30,6 @@ module RHDL
           modes_to_run.each do |m|
             puts "Generating #{m} diagrams..."
             base_dir = File.join(Config.diagrams_dir, m)
-            Config::CATEGORIES.each { |c| ensure_dir(File.join(base_dir, c)) }
-
             components_to_use = m == 'gate' ? Config::GATE_LEVEL_COMPONENTS : Config.hdl_components.keys
 
             components_to_use.each do |name|
@@ -67,8 +65,7 @@ module RHDL
           require 'rhdl/hdl'
           require 'rhdl/diagram'
 
-          component_class = component_ref.split('::').inject(Object) { |mod, name| mod.const_get(name) }
-          component = component_class.new(component_ref.downcase)
+          component = Config.create_component(component_ref, instance_name: File.basename(component_ref).downcase)
 
           diagram = case options[:level]
                     when 'component'
@@ -266,6 +263,8 @@ module RHDL
           }
 
           Config::CATEGORIES.each do |category|
+            next unless Config.hdl_components.keys.any? { |name| name.start_with?("#{category}/") }
+
             readme << "### #{category_names[category]}"
             readme << ""
 

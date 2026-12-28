@@ -67,6 +67,7 @@ module RHDL
         def export_simcpu
           require 'rhdl/hdl'
           require 'rhdl/codegen'
+          Config.load_example('cpu8')
 
           puts_header("RHDL SimCPU Gate-Level Export")
 

@@ -180,14 +180,14 @@ module RHDL
         def headless_runner_class
           return options[:headless_runner_class] if options[:headless_runner_class]
 
-          require File.join(Config.examples_dir, 'ao486/utilities/runners/headless_runner')
+          require Config.example_file!('ao486/utilities/runners/headless_runner.rb')
           RHDL::Examples::AO486::HeadlessRunner
         end
 
         def importer_class
           return options[:importer_class] if options[:importer_class]
 
-          require File.join(Config.examples_dir, 'ao486/utilities/import/cpu_importer')
+          Config.load_example('ao486')
           RHDL::Examples::AO486::Import::CpuImporter
         end
 

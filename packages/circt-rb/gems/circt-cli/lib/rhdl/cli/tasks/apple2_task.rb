@@ -61,7 +61,7 @@ module RHDL
         private
 
         def apple2_script
-          File.join(Config.project_root, 'examples/apple2/bin/apple2')
+          Config.example_file!('apple2/bin/apple2')
         end
 
         def run_with_rom(rom_file)

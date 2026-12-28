@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'rhdl/workspace'
+require 'rhdl/examples'
 
 module RHDL
   module CLI
@@ -29,15 +29,48 @@ module RHDL
       end
 
       def self.roms_dir
-        @roms_dir ||= File.join(project_root, 'examples/mos6502/software/roms')
+        @roms_dir ||= File.join(examples_dir, 'mos6502/software/roms')
       end
 
       def self.examples_dir
-        @examples_dir ||= File.join(project_root, 'examples')
+        @examples_dir ||= RHDL::Examples.root
       end
 
       def self.apple2_dir
-        @apple2_dir ||= File.join(project_root, 'examples/mos6502')
+        @apple2_dir ||= File.join(examples_dir, 'mos6502')
+      end
+
+      # Interactive launchers and their assets live in a separate workspace.
+      def self.example_file!(relative_path)
+        path = File.join(examples_dir, relative_path)
+        return path if File.file?(path)
+
+        raise ArgumentError, "Missing #{path}. Set CIRCT_EXAMPLES_ROOT to the checkout's examples directory."
+      end
+
+      # Installed board models are optional. Only a missing entry point can
+      # be ignored when enumerating boards. Errors within a board must surface.
+      def self.load_example(board, optional: false)
+        feature = "circt/examples/#{board}"
+        require feature
+        true
+      rescue LoadError => e
+        unless e.path == feature
+          raise ArgumentError, "Unable to load circt-#{board}. #{e.message}", cause: nil
+        end
+        return false if optional
+
+        raise ArgumentError, "Install the circt-#{board} gem to use this example.", cause: nil
+      end
+
+      def self.cpu_components
+        return {} unless load_example('cpu8', optional: true)
+
+        {
+          'cpu/instruction_decoder' => -> { RHDL::HDL::CPU::InstructionDecoder.new('decoder') },
+          'cpu/accumulator' => -> { RHDL::HDL::CPU::Accumulator.new('acc') },
+          'cpu/cpu' => -> { RHDL::HDL::CPU::CPU.new('cpu') }
+        }
       end
 
       # Diagram configuration
@@ -96,12 +129,10 @@ module RHDL
           'combinational/mux2' => -> { RHDL::HDL::Mux2.new('mux2', width: 8) },
           'combinational/mux4' => -> { RHDL::HDL::Mux4.new('mux4', width: 8) },
           'combinational/mux8' => -> { RHDL::HDL::Mux8.new('mux8', width: 8) },
-          'combinational/muxn' => -> { RHDL::HDL::MuxN.new('muxn', width: 8, inputs: 4) },
           'combinational/demux2' => -> { RHDL::HDL::Demux2.new('demux2', width: 8) },
           'combinational/demux4' => -> { RHDL::HDL::Demux4.new('demux4', width: 8) },
           'combinational/decoder_2to4' => -> { RHDL::HDL::Decoder2to4.new('dec2to4') },
           'combinational/decoder_3to8' => -> { RHDL::HDL::Decoder3to8.new('dec3to8') },
-          'combinational/decoder_n' => -> { RHDL::HDL::DecoderN.new('decn', width: 4) },
           'combinational/encoder_4to2' => -> { RHDL::HDL::Encoder4to2.new('enc4to2') },
           'combinational/encoder_8to3' => -> { RHDL::HDL::Encoder8to3.new('enc8to3') },
           'combinational/zero_detect' => -> { RHDL::HDL::ZeroDetect.new('zero_det', width: 8) },
@@ -121,10 +152,7 @@ module RHDL
           'memory/stack' => -> { RHDL::HDL::Stack.new('stack', data_width: 8, depth: 16) },
           'memory/fifo' => -> { RHDL::HDL::FIFO.new('fifo', data_width: 8, depth: 16) },
 
-          # CPU
-          'cpu/instruction_decoder' => -> { RHDL::HDL::CPU::InstructionDecoder.new('decoder') },
-          'cpu/accumulator' => -> { RHDL::HDL::CPU::Accumulator.new('acc') },
-          'cpu/cpu' => -> { RHDL::HDL::CPU::CPU.new('cpu') }
+          **cpu_components
         }.freeze
       end
 
@@ -200,9 +228,7 @@ module RHDL
           'combinational/lzcount' => -> { RHDL::HDL::LZCount.new('lzcount', width: 8) },
           'combinational/barrel_shifter' => -> { RHDL::HDL::BarrelShifter.new('barrel', width: 8) },
 
-          # CPU
-          'cpu/instruction_decoder' => -> { RHDL::HDL::CPU::InstructionDecoder.new('decoder') },
-          'cpu/cpu' => -> { RHDL::HDL::CPU::CPU.new('cpu') }
+          **cpu_components.slice('cpu/instruction_decoder', 'cpu/cpu')
         }.freeze
       end
 
@@ -226,12 +252,43 @@ module RHDL
         'mos6502/mos6502_memory' => ['examples/mos6502/hdl/memory', 'RHDL::Examples::MOS6502::Memory']
       }.freeze
 
-      # Instantiate a component by name
-      def self.create_component(name)
-        creator = hdl_components[name] || gate_synth_components[name]
-        raise ArgumentError, "Unknown component: #{name}" unless creator
+      def self.example_components
+        installed = {
+          'cpu' => load_example('cpu8', optional: true),
+          'mos6502' => load_example('mos6502', optional: true)
+        }
+        EXAMPLE_COMPONENTS.select { |name, _| installed.fetch(name.split('/').first) }
+      end
 
-        creator.call
+      # Short references carry parameter bindings. Keep the instance intact
+      # when handing it to the compiler, including widths and input counts.
+      def self.resolve_component(reference)
+        creator = hdl_components[reference] || gate_synth_components[reference]
+        return creator.call if creator
+
+        name = EXAMPLE_COMPONENTS.dig(reference, 1) || reference
+        case name.delete_prefix('::')
+        when %r{\A(?:cpu/|(?:CIRCT|RHDL)::HDL::CPU::)}
+          load_example('cpu8')
+        when /\A(?:CIRCT|RHDL)::Examples::(CPU8|MOS6502|Apple2|GameBoy|RISCV|AO486|SPARC64)::/
+          load_example(Regexp.last_match(1).downcase)
+        end
+
+        component = begin
+          Object.const_get(name)
+        rescue NameError
+          nil
+        end
+        return component if component.is_a?(Class) && component.respond_to?(:to_circt_design)
+
+        raise ArgumentError, "Unknown component: #{reference}. Use 'circt tui --list' to list components."
+      end
+
+      def self.create_component(reference, instance_name: nil)
+        component = resolve_component(reference)
+        return component unless component.is_a?(Class)
+
+        component.new(instance_name || component.name.split('::').last.downcase)
       end
     end
   end

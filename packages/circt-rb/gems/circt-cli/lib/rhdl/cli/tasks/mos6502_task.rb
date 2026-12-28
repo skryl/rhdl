@@ -26,7 +26,7 @@ module RHDL
 
         # Build the mini monitor ROM
         def build_rom
-          require File.join(Config.project_root, 'spec/support/mos6502_assembler')
+          Config.load_example('mos6502')
 
           puts "MOS 6502 ROM Assembler"
           puts '=' * 50
@@ -34,8 +34,7 @@ module RHDL
 
           ensure_dir(Config.rom_output_dir)
 
-          asm_file = File.join(Config.roms_dir, 'mini_monitor.asm')
-          raise "Assembly file not found: #{asm_file}" unless File.exist?(asm_file)
+          asm_file = Config.example_file!('mos6502/software/roms/mini_monitor.asm')
 
           source = File.read(asm_file)
           puts "Source: #{asm_file}"
@@ -107,7 +106,7 @@ module RHDL
         private
 
         def mos6502_script
-          File.join(Config.project_root, 'examples/mos6502/bin/mos6502')
+          Config.example_file!('mos6502/bin/mos6502')
         end
 
         def run_with_rom(rom_file, rom_address)

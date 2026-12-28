@@ -195,7 +195,7 @@ module RHDL
 
           # Load dependencies
           require 'circt/cli'
-          require File.join(Config.examples_dir, 'mos6502/utilities/apple2/harness')
+          require Config.example_file!('mos6502/utilities/apple2/harness.rb')
 
           # Create runner with disk
           runner = RHDL::Examples::MOS6502::Apple2Harness::ISARunner.new

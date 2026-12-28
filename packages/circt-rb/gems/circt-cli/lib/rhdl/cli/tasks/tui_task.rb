@@ -40,18 +40,7 @@ module RHDL
           require 'rhdl/tui'
           require 'rhdl/debug'
 
-          # Try to find component by short name first
-          component = if Config.hdl_components.key?(component_ref)
-                        Config.hdl_components[component_ref].call
-                      else
-                        # Try as a class reference
-                        begin
-                          component_class = component_ref.split('::').inject(Object) { |mod, name| mod.const_get(name) }
-                          component_class.new(component_ref.split('::').last.downcase)
-                        rescue NameError
-                          raise ArgumentError, "Component not found: #{component_ref}\nUse 'rhdl tui --list' to see available components"
-                        end
-                      end
+          component = Config.create_component(component_ref)
 
           # Create debug simulator
           simulator = RHDL::Debug::DebugSimulator.new

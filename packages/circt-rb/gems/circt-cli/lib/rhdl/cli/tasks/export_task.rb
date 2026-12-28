@@ -25,6 +25,12 @@ module RHDL
         def export_all
           require 'circt/cli'
 
+          scope = options[:scope] || 'all'
+          examples = %w[all examples].include?(scope) ? Config.example_components : {}
+          if scope == 'examples' && examples.empty?
+            raise ArgumentError, 'Install circt-cpu8 or circt-mos6502 to export examples.'
+          end
+
           validate_batch!
           out_dir = options[:out] || Config.verilog_dir
           ensure_dir(out_dir)
@@ -32,17 +38,16 @@ module RHDL
           failures = []
 
           # Export lib components
-          if %w[all lib].include?(options[:scope] || 'all')
+          if %w[all lib].include?(scope)
             puts "Exporting lib/ components..."
             components = RHDL::Codegen.list_components
-            example_names = Config::EXAMPLE_COMPONENTS.values.map(&:last)
 
             components.each do |info|
               component = info[:class]
               # Explicit examples include the 8-bit CPU, which still lives
               # under RHDL::HDL. Emit those only in the examples scope.
               next unless component.name.to_s.start_with?('RHDL::HDL::')
-              next if example_names.include?(component.name)
+              next if component.name.start_with?('RHDL::HDL::CPU::')
 
               relative_path = info[:relative_path]
 
@@ -59,13 +64,12 @@ module RHDL
           end
 
           # Export example components
-          if %w[all examples].include?(options[:scope] || 'all')
+          unless examples.empty?
             puts "\nExporting examples/ components..."
 
-            Config::EXAMPLE_COMPONENTS.each do |relative_path, (require_path, class_name)|
+            examples.each do |relative_path, (_, class_name)|
               begin
-                require File.join(Config.project_root, require_path)
-                component = class_name.split('::').inject(Object) { |o, c| o.const_get(c) }
+                component = Object.const_get(class_name)
 
                 verilog_file = File.join(out_dir, "#{relative_path}.v")
                 write_component_verilog(component, verilog_file)
@@ -97,16 +101,16 @@ module RHDL
 
           require 'circt/cli'
 
-          component_class = component_ref.split("::").inject(Object) { |mod, name| mod.const_get(name) }
+          component = Config.resolve_component(component_ref)
           ensure_dir(out_dir)
 
           unless lang == "verilog"
             raise ArgumentError, "Unknown language: #{lang}. Only 'verilog' is supported."
           end
 
-          top_name = options[:top] || component_class.name.split("::").last.underscore
+          top_name = options[:top] || File.basename(component_ref).split('::').last.underscore
           output_path = File.join(out_dir, "#{top_name}.v")
-          write_component_verilog(component_class, output_path, top_name: options[:top])
+          write_component_verilog(component, output_path, top_name: options[:top])
 
           puts "Wrote #{lang} to #{out_dir}"
         end

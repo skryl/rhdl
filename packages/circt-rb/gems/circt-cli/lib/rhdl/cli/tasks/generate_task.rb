@@ -55,13 +55,17 @@ module RHDL
           GatesTask.new(clean: true).run
           puts
 
-          puts 'Cleaning native build artifacts...'
-          NativeTask.new(clean: true).run
-          puts
+          # Only the development checkout owns native, web and tmp trees.
+          # Installed commands may be running in an unrelated project.
+          if defined?(NativeTask)
+            puts 'Cleaning native build artifacts...'
+            NativeTask.new(clean: true).run
+            puts
 
-          clean_simulator_build_artifacts
-          clean_web_artifacts
-          clean_temp_artifacts
+            clean_simulator_build_artifacts
+            clean_web_artifacts
+            clean_temp_artifacts
+          end
 
           puts
           puts "All generated files cleaned."
