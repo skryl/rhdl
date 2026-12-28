@@ -54,3 +54,9 @@ jobs:
           echo 'HOST HEADERS'
           git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
           git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
+  formatting:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting of the shared Rust tests
+        run: rustfmt --edition 2021 --check lib/rhdl/sim/native/ir/common/word_tests.rs
