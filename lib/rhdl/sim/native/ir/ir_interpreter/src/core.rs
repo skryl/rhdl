@@ -1316,6 +1316,63 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn shared_pool_is_invalidated_by_a_write_to_a_previously_read_signal() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name": "feedback",
+                "ports": [{"name":"q","direction":"out","width":1},
+                          {"name":"next","direction":"out","width":1}],
+                "assigns": [
+                    {"target":"q","expr":{"kind":"expr_ref","id":0,"width":1}},
+                    {"target":"next","expr":{"kind":"expr_ref","id":0,"width":1}}
+                ],
+                "exprs": [{"kind":"binary","op":"^","width":1,
+                    "left":{"kind":"signal","name":"q","width":1},
+                    "right":{"kind":"literal","value":1,"width":1}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.use_flat_ops);
+        for _ in 0..4 {
+            sim.evaluate();
+            assert_ne!(sim.peek("q").unwrap(), sim.peek("next").unwrap());
+        }
+    }
+
+    #[test]
+    fn pooled_logic_emits_once_before_a_fanout_to_distinct_outputs() {
+        let payload = json!({
+            "circt_json_version": 1,
+            "modules": [{
+                "name":"fanout",
+                "ports":[{"name":"a","direction":"in","width":8},
+                         {"name":"lo","direction":"out","width":4},
+                         {"name":"y","direction":"out","width":8},
+                         {"name":"z","direction":"out","width":8}],
+                "assigns":[
+                    {"target":"lo","expr":{"kind":"expr_ref","id":0,"width":4}},
+                    {"target":"y","expr":{"kind":"expr_ref","id":0,"width":8}},
+                    {"target":"z","expr":{"kind":"expr_ref","id":0,"width":8}}
+                ],
+                "exprs":[{"kind":"binary","op":"+","width":8,
+                    "left":{"kind":"signal","name":"a","width":8},
+                    "right":{"kind":"literal","value":1,"width":8}}]
+            }]
+        });
+        let mut sim = CoreSimulator::new(&payload.to_string()).unwrap();
+        assert!(sim.use_flat_ops);
+        for a in [0, 17, 254, 255] {
+            sim.poke("a", a).unwrap();
+            sim.evaluate();
+            assert_eq!(sim.peek("lo").unwrap(), (a + 1) & 15);
+            assert_eq!(sim.peek("y").unwrap(), (a + 1) & 255);
+            assert_eq!(sim.peek("z").unwrap(), (a + 1) & 255);
+        }
+        assert_eq!(sim.all_comb_ops.iter().filter(|op| op.op_type == OP_ADD).count(), 1);
+    }
+
     fn counter_noncompact_payload() -> String {
         json!({
             "circt_json_version": 1,
