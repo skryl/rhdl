@@ -81,11 +81,15 @@ checkpoints](#game-boy-checkpoints) before verifying the new binaries.
 ```bash
 bundle exec rake web:check
 git add web/assets/pkg/.web_build_stamp web/assets/pkg/{ir_*,apple2_*,gameboy_*,riscv_*}.wasm
+git add web/app/components/runner/config/generated_presets.{mjs,ts}
 ```
 
-Commit the stamp and binaries with the inputs that changed. CI checks
-source hashes, regenerated execution plans, the three auxiliary HDL
-hierarchies and each binary. Each preset's JSON descriptor identifies
+Commit the stamp, binaries and generated presets with the inputs that
+changed. CI checks source hashes, regenerated execution plans, the three
+auxiliary HDL hierarchies and each binary. The stamp covers the native
+CIRCT host and its headers because they transform Arcilator inputs after
+hierarchy export. CI also checks that regenerating both preset lists
+leaves their tracked contents unchanged. Each preset's JSON descriptor identifies
 its model, port directory and compatible binaries. The worker validates
 the plan ID, ABI, length and hashes before creating the simulator. The Pages workflow also checks the packaged file hashes.
 
@@ -442,6 +446,11 @@ worker fails the test even if the original source file is available.
 bundle exec rake web:mruby web:check
 (cd web && bunx playwright install chromium && bun run test:full)
 ```
+
+On Linux with Chromium 145, the [medium run without mruby](https://github.com/skryl/rhdl/actions/runs/52219768797/job/161482695409)
+passed 561 tests in 65 seconds. The [full run](https://github.com/skryl/rhdl/actions/runs/52219256252/job/161481038647)
+passed 565 in 13 minutes 25 seconds. These times exclude installation
+and bundling. The two xv6 boots account for most of the full run.
 
 Both med and full require Chromium and a production bundle. Full also
 checks for mruby and xv6 before running. The older `bun run test:integration`

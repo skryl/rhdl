@@ -479,13 +479,13 @@ The [browser suite](web_simulator.md#run-tests) uses the same level names.
 
 The [file groups](../spec/support/spec_levels.rb) use observed runtimes
 and cold setup costs. Selection happens before RSpec loads the files.
-A [three-worker run](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371420)
-selected 163 files in short, 364 in med and 648 in full. Short ran 2,326
-examples in 54 seconds after installation. Seven additional suite loaders
-are available as explicit file paths. Directory runs exclude those loaders
-to avoid executing the same examples twice. The med examples used about
-11 minutes of cumulative worker time in a previous run. Full took about
-3.5 hours on two workers.
+Measured with three workers after installation, the
+[short suite](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371420)
+ran 2,326 examples in 163 files in 54 seconds. The
+[medium suite](https://github.com/skryl/rhdl/actions/runs/52219768797/job/161482695808)
+ran 5,411 examples in 364 files in 7 minutes 5 seconds. Full includes
+648 files. Seven additional suite loaders are available as explicit file
+paths. Directory runs exclude them to avoid repeating examples.
 Parallelism, cached hardware builds and the host affect these estimates.
 The groups are checked in so that a clean checkout gets the same coverage.
 New files default to med outside matching path groups. Keep very
@@ -500,6 +500,14 @@ original non-slow coverage including expensive builds. The unqualified
 slow-test options. Full sets all four portable opt-ins, including
 non-Verilator Game Boy parity and the Linux compiler cases.
 
+To replay the order within a failing worker, use the same file selection
+and worker count. Set `RSPEC_SEED=45412` before the Rake command, replacing
+the example number with the worker's reported seed. For a standalone RSpec
+run, `--seed 45412` takes precedence over the environment setting. Set
+`RHDL_FAIL_ON_PENDING=1` when all dependencies are installed to treat
+any skipped or pending example as a failure. Filters still select which
+examples run.
+
 ### Continuous integration
 
 To repeat the standard CI checks locally, run the following from the repository root.
@@ -511,7 +519,8 @@ done
 (cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
 (cd web/desktop && bun install && bun run typecheck)
 bundle exec rake hygiene:check web:check
-bundle exec rake 'pspec[all]'
+git diff --exit-code -- web/app/components/runner/config/generated_presets.{mjs,ts}
+RHDL_FAIL_ON_PENDING=1 bundle exec rake 'pspec[all]'
 ```
 
 CI also exercises the [startup, worker and renderer tests](web_simulator.md#testing-strategy)
@@ -520,12 +529,16 @@ in Chromium.
 ### Hardware and browser checks
 
 The longer suite includes original HDL comparisons, CPU benchmarks,
-disk boots and operating system shells. It can take several hours. The
-example below limits the number of test workers to reduce peak memory
+disk boots and operating system shells. It can take several hours.
+Initialize the reference submodules with `git submodule update --init --recursive`.
+Install Node.js for the external emitter example and a Clang build that
+targets WebAssembly with `wasm-ld` for the Arcilator web test. Use a
+clean shell without `SPEC_OPTS` filters and check for zero pending examples.
+The example below limits the number of test workers to reduce peak memory
 during simultaneous hardware builds.
 
 ```bash
-PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec:full
+RHDL_FAIL_ON_PENDING=1 PARALLEL_TEST_PROCESSORS=2 bundle exec rake pspec:full
 ```
 
 For one system, replace `pspec:full` with a scoped task such as
@@ -559,7 +572,10 @@ the shipped backends under the same browser workload.
 
 The AO486 runners import one CPU per process. Verilator compiles
 firtool's output from the normalized core, and Arcilator compiles its
-MLIR. The native runner independently raises that MLIR into Ruby,
+MLIR. The AO486 Arcilator build uses Clang to optimize the LLVM IR and
+`llc` to generate the object file. Put the `bin` directory installed by
+`deps:circt` first on `PATH` to use the matching LLVM tools. The native
+runner independently raises that MLIR into Ruby,
 regenerates the hierarchy with `fresh: true`, then runs CIRCT
 canonicalization and common subexpression elimination before compilation.
 The DOS tests boot the chip and check keyboard input at the guest prompt.

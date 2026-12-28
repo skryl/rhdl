@@ -303,29 +303,35 @@ can reach native speed, with variation between runs.
 
 ### Game Boy performance after the CIRCT migration
 
-The [verified browser build](https://github.com/skryl/rhdl/actions/runs/52201123306/job/161432332141)
+The [verified browser build](https://github.com/skryl/rhdl/actions/runs/52217020642/job/161480655174)
 presented all 600 frames once each in 10.033 seconds, or **59.80 FPS**.
-The 95th percentile display interval was 16.915 ms. Chromium 145 used the
-default scheduled Verilator worker on an Intel Xeon 6975P-C. Replaying
-the same inputs without pacing verified 601 states per backend, including
-the starting state. Scheduled Verilator ran at 145.54 FPS, plain Verilator
-at 15.72 and Arcilator at 5.17. These rates measure simulation capacity.
+The 95th percentile display interval was 16.725 ms. Chromium 145 used the
+default scheduled Verilator worker on an AMD EPYC 9V45. Replaying the
+same inputs without pacing gave matching frame numbers, program counters,
+guest input bytes (`$FF8B`) and LCD hashes at all 601 observations,
+including the start. Scheduled Verilator ran at 180.55 FPS, plain Verilator
+at 14.59 and Arcilator at 6.67. These rates measure simulation capacity.
 The live worker paces the display to the Game Boy clock.
 
-In separate 600-frame trials, all six tabs sustained 59.80–59.90 FPS.
+The shorter Level 1 comparison included the Rust compiler. During one
+six-frame sample per backend, the UI ran at 60.02 FPS on scheduled
+Verilator, 6.32 on Arcilator and 1.61 on Rust. All three matched the
+program counter, frame number and LCD at four checkpoints. Use the
+600-frame run to evaluate sustained display timing.
+
+In separate 600-frame trials, all six tabs sustained 59.80–59.81 FPS.
 Tracing cost the most on the schematic. It increased main-thread task
-time from 3.22 to 5.05 ms per frame and worker clock time from 7.92
-to 10.81 ms. The two
-threads can run concurrently, so their times can overlap.
+time from 2.41 to 5.27 ms per frame and worker clock time from 6.59
+to 9.20 ms. The threads run concurrently, so their times can overlap.
 
 | Active tab | Main, tracing off (ms) | Main, tracing on (ms) | Worker, tracing off (ms) | Worker, tracing on (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| I/O | 1.85 | 2.47 | 7.83 | 8.14 |
-| Components | 2.77 | 2.85 | 7.91 | 7.85 |
-| Waveform | 2.42 | 3.20 | 8.10 | 8.00 |
-| Schematic | 3.22 | 5.05 | 7.92 | 10.81 |
-| Memory | 2.07 | 2.55 | 7.75 | 8.12 |
-| Editor | 2.14 | 2.53 | 7.68 | 8.35 |
+| I/O | 1.28 | 1.78 | 6.37 | 6.49 |
+| Components | 2.02 | 2.29 | 6.32 | 6.55 |
+| Waveform | 1.61 | 2.54 | 6.72 | 6.75 |
+| Schematic | 2.41 | 5.27 | 6.59 | 9.20 |
+| Memory | 1.42 | 1.71 | 6.31 | 6.42 |
+| Editor | 1.29 | 1.54 | 6.62 | 6.55 |
 
 These are averages per displayed frame from one run per setting. An
 [earlier run](https://github.com/skryl/rhdl/actions/runs/52187684281/job/161385183756)
