@@ -661,7 +661,7 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
       verilog_path: input,
       out_path: File.join(tmp_dir, 'design.core.mlir'),
       tool: 'circt-verilog',
-      extra_args: []
+      extra_args: ['--mlir-print-debuginfo']
     ).and_return(
       success: true,
       command: circt_verilog_import_command(input),
@@ -709,6 +709,8 @@ RSpec.describe RHDL::CLI::Tasks::ImportTask do
       expect(payload).to eq(design.runtime_json(compact_exprs: true))
       expect(design.top.name).to eq('mixed_top')
       expect(design.source_map).to include('mixed_top' => :source, entity => :source)
+      locations = design.debug_map.resolve('leaf__dout')
+      expect(locations.map { |s| [File.expand_path(s.file), s.line] }).to include([File.join(rtl_dir, "#{entity}.vhd"), 8])
       expect(design.mlir).to eq(mlir)
       sim = RHDL::Sim::Native::IR::Simulator.new(payload, backend: :interpreter)
       [0, 1].each do |a|

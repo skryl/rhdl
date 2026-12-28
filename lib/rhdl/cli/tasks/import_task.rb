@@ -182,6 +182,7 @@ module RHDL
 
         def default_verilog_import_tool_args(top_name:, extra_args:)
           args = Array(extra_args).dup
+          args.unshift('--mlir-print-debuginfo') unless args.any? { |arg| arg.to_s.start_with?('--mlir-print-debuginfo') }
           top = top_name.to_s.strip
           return args if top.empty?
           return args if args.any? { |arg| arg.to_s.start_with?('--top=') }

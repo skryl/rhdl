@@ -22,12 +22,10 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Compare standalone and declaration forms through Moore
+      - name: Verify typed LLHD initializer operands and legalized drives
         run: |
           set -euo pipefail
-          ls "$HOME/.local/include/circt-c/Dialect/"
-          ls "$HOME/.local/lib/" | grep -i 'Moore\|CAPI'
-          circt-verilog --help | grep -Ei 'ir-|moore|lower|initial|opt' | head -70 || true
+          cat "$HOME/.local/include/circt-c/Dialect/Moore.h"
           cat > "$RUNNER_TEMP/initialized.sv" <<'SV'
           `line 8 "original.sv" 0
           module preset(input clk, input [7:0] d, output [7:0] q);
@@ -44,85 +42,63 @@ jobs:
           for kind in standalone declaration; do
             echo "SOURCE $kind"
             cat "$RUNNER_TEMP/initialized.sv"
-            circt-verilog --detect-memories --ir-moore --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic --mlir-print-debuginfo || true
+            circt-verilog --detect-memories --ir-llhd --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-debuginfo
             circt-verilog --detect-memories --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-debuginfo
+            circt-verilog --detect-memories --ir-hw --mlir-print-debuginfo "$RUNNER_TEMP/wrapper.sv" | circt-opt --llhd-sig2reg --canonicalize --llhd-lower-processes --llhd-wrap-procedural-ops --llhd-inline-calls --llhd-hoist-signals --llhd-remove-control-flow --llhd-mem2reg --llhd-deseq --llhd-sig2reg --canonicalize --llhd-combine-drives --llhd-sig2reg --canonicalize --llhd-deseq --llhd-sig2reg --canonicalize --mlir-print-debuginfo
             sed -i -e "s/state;/state = 8'haf;/" -e 's/assign q = .*/assign q = state;/' -e '/initial begin/,/^  end$/d' "$RUNNER_TEMP/initialized.sv"
           done
-          grep -A4 -B1 -E 'IntegerAttrGet|IntegerAttr.*String|IntegerAttr.*Bit|AttributeParseGet' "$HOME/.local/include/mlir-c/BuiltinAttributes.h" || true
+          circt-verilog --dump-pass-pipeline --detect-memories --ir-hw "$RUNNER_TEMP/wrapper.sv" >/dev/null || true
+          circt-verilog --ir-llhd --detect-memories "$RUNNER_TEMP/wrapper.sv" | circt-opt --mlir-print-op-generic
 
-
-  integration:
+  profile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: register
-            submodule: examples/apple2/reference
-            run: >-
-              bundle exec rspec --format documentation spec/rhdl/codegen/circt/{compiler,mixed_sources,register_reset,memory_parity,tooling}_spec.rb spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/import/import_paths_spec.rb
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
+      - name: Compare evaluation chunks for the same plan and signal directory
         run: |
           set -euo pipefail
-          bundle exec rake native:build native:check
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          dir=lib/rhdl/sim/native/ir/ir_compiler
+          sed -i 's/^                CHUNKED_EVALUATE_ASSIGNS_PER_FN,$/                std::env::var("RHDL_TRIAL_CHUNK").unwrap().parse().unwrap(),/' "$dir/src/core.rs"
+          cargo build --release --locked --manifest-path "$dir/Cargo.toml"
+          lscpu | grep -E 'Model name|CPU\(s\)' || true
+          for n in {1..4}; do
+            for chunk in 48 16 24 32 40 44 56 64 72 80 92 96 104 112 160 192 256 384 512 1024; do
+              echo "GROUP $chunk"
+              tmp=$(mktemp -d)
+              RHDL_TRIAL_CHUNK="$chunk" TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby script/benchmark_circt.rb mos6502
+              rm -rf "$tmp"
+            done
+          done
 
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
+  mixed:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
         run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Exercise CIRCT signal resolution without preprocessed source rewriting
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Install the VHDL frontend
         run: |
-          sed -i 's/return run.call(cmd) unless VerilogInitializers.candidate?(path)/return run.call(cmd)/' lib/rhdl/codegen/circt/tooling.rb
-          sed -i '/^      design = compiler.compile(input/a\      puts design.mlir' spec/rhdl/codegen/circt/compiler_spec.rb
-      - name: Check the selected design
-        run: ${{ matrix.run }}
+          sudo apt-get update -qq
+          sudo apt-get install -y ghdl
+          ghdl --version
+      - name: Verify stable names and locations across two builds
+        run: |
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec spec/rhdl/cli/tasks/{import_task,import_task_mixed}_spec.rb spec/rhdl/codegen/circt/mixed_sources_spec.rb --format documentation
