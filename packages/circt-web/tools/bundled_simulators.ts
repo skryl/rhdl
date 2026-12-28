@@ -9,6 +9,16 @@ function nonEmptyFile(path: string): boolean {
   return stat !== undefined && stat.isFile() && stat.size > 0;
 }
 
+// The web-only build can omit the optional Ruby terminal entirely. Desktop
+// ships it, and both targets must reject stale or partial terminal bundles.
+export function hasBundledTerminal(web: string, dist: string, required: boolean): boolean {
+  const files = ["mruby.js", "mruby.wasm", "mirb.js", "mirb.wasm"]
+    .map(name => [resolve(web, "assets/pkg", name), resolve(dist, "assets/pkg", name)]);
+  if (!required && files.every(pair => pair.every(path => !existsSync(path)))) return true;
+  return files.every(([source, bundled]) => nonEmptyFile(source) && nonEmptyFile(bundled) &&
+    readFileSync(source).equals(readFileSync(bundled)));
+}
+
 export function hasBundledEntry(dist: string): boolean {
   try {
     const html = readFileSync(resolve(dist, "index.html"), "utf8");

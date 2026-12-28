@@ -4,8 +4,32 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledDefaults, hasBundledPlan } from '../../../tools/bundled_simulators';
+import { hasBundledTerminal, hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledDefaults, hasBundledPlan } from '../../../tools/bundled_simulators';
 import { packCheckpoints } from '../../../app/components/gameboy/lib/checkpoints';
+
+test('a web build can omit the terminal, but desktop requires a complete matching terminal', t => {
+  const web = mkdtempSync(join(tmpdir(), 'rhdl-terminal-'));
+  const dist = join(web, 'dist');
+  t.after(() => rmSync(web, { recursive: true, force: true }));
+  const terminal = ['mruby.js', 'mruby.wasm', 'mirb.js', 'mirb.wasm'];
+  const check = (required = false) => hasBundledTerminal(web, dist, required);
+  assert.ok(check());
+  assert.equal(check(true), false);
+
+  mkdirSync(join(dist, 'assets/pkg'), { recursive: true });
+  for (const file of terminal) writeFileSync(join(dist, 'assets/pkg', file), 'current');
+  assert.equal(check(), false, 'stale terminal only in dist');
+  mkdirSync(join(web, 'assets/pkg'), { recursive: true });
+  for (const file of terminal) writeFileSync(join(web, 'assets/pkg', file), 'current');
+  assert.ok(check());
+  assert.ok(check(true));
+
+  writeFileSync(join(dist, 'assets/pkg/mirb.js'), 'outdated');
+  assert.equal(check(), false);
+  unlinkSync(join(dist, 'assets/pkg/mirb.js'));
+  unlinkSync(join(web, 'assets/pkg/mirb.js'));
+  assert.equal(check(), false, 'partial terminal in both directories');
+});
 
 test('desktop uses the main bundle referenced by index even when an older hash remains', t => {
   const dist = mkdtempSync(join(tmpdir(), 'rhdl-entry-'));

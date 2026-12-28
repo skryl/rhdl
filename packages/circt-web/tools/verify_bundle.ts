@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { webRoot as webDir } from "./paths";
 import { GENERATED_RUNNER_PRESETS } from "../app/components/runner/config/generated_presets";
-import { hasBundledEntry, hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints, hasBundledDefaults } from "./bundled_simulators";
+import { hasBundledTerminal, hasBundledEntry, hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints, hasBundledDefaults } from "./bundled_simulators";
 
 const distDir = resolve(webDir, "dist");
 // Use the checked-in stamp. The copy in dist/ could itself be stale.
@@ -14,10 +14,6 @@ const requiredDistPaths = [
   "index.html",
   "coi-serviceworker.js",
   "assets",
-  "assets/pkg/mruby.js",
-  "assets/pkg/mruby.wasm",
-  "assets/pkg/mirb.js",
-  "assets/pkg/mirb.wasm",
   "assets/pkg/mirb_worker.js",
   "assets/pkg/vimwasm.js",
   "assets/pkg/vim.js",
@@ -30,7 +26,15 @@ const requiredDistPaths = [
 ];
 
 const hasRequiredDist = (): boolean => {
-  if (!requiredDistPaths.every(path => existsSync(resolve(distDir, path)))) return false;
+  const missing = requiredDistPaths.filter(path => !existsSync(resolve(distDir, path)));
+  if (missing.length) {
+    console.warn(`[verify:bundle] Missing files in dist/: ${missing.join(", ")}`);
+    return false;
+  }
+  if (!hasBundledTerminal(webDir, distDir, process.argv.includes("--desktop"))) {
+    console.warn("[verify:bundle] Missing or stale terminal. Run bundle exec rake web:mruby before bundling.");
+    return false;
+  }
   for (const preset of Object.values(GENERATED_RUNNER_PRESETS)) {
     if (!hasBundledDefaults(webDir, distDir, preset)) {
       console.warn(`[verify:bundle] Missing or stale startup files for ${preset.id}`);

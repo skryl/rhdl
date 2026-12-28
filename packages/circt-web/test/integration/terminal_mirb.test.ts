@@ -87,6 +87,7 @@ test('terminal mirb supports one-shot and session flows', { timeout: 300000 }, a
 
   await runTerminalCommand(page, 'irb 6 * 7', '=> 42');
   await runTerminalCommand(page, 'irb "require \'rhdl\'; RHDL.minimal_runtime?"', '=> true');
+  await runTerminalCommand(page, 'irb "require \'circt\'; CIRCT::Component == RHDL::Sim::Component"', '=> true');
   // Exercise the actual embedded DSL, including active-low reset inference.
   const register = `
     require 'rhdl'

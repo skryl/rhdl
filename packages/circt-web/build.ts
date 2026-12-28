@@ -8,6 +8,7 @@
 
 import { existsSync, mkdirSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const isProduction = process.env.NODE_ENV === "production";
 const webRoot = import.meta.dir;
@@ -27,7 +28,7 @@ const cdnRewritePlugin: import("bun").BunPlugin = {
       const match = args.path.match(/\/npm\/([@\w/-]+?)@[\d.]+/);
       if (match) {
         const resolved = import.meta.resolve(match[1]);
-        return { path: resolved.replace(/^file:\/\//, "") };
+        return { path: fileURLToPath(resolved) };
       }
       return undefined;
     });

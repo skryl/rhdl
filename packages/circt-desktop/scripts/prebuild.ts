@@ -9,7 +9,8 @@ const distDir = resolve(webDir, "dist");
 const destDir = resolve(desktopDir, "src", "simulator");
 
 function runWebTask(task: "build:prod" | "verify:bundle"): boolean {
-  const result = spawnSync(process.execPath, ["run", task], {
+  const args = task === "verify:bundle" ? ["run", task, "--desktop"] : ["run", task];
+  const result = spawnSync(process.execPath, args, {
     cwd: webDir,
     stdio: "inherit",
   });
@@ -23,7 +24,7 @@ if (!existsSync(resolve(webDir, "package.json"))) {
 if (!existsSync(distDir) || !runWebTask("verify:bundle")) {
   console.warn("[prebuild] Missing, incomplete or stale web bundle. Rebuilding.");
   if (!runWebTask("build:prod") || !runWebTask("verify:bundle")) {
-    console.error("[prebuild] Could not prepare the web simulator. Run bundle exec rake web:check from the workspace root.");
+    console.error("[prebuild] Could not prepare the web simulator. Run bundle exec rake web:mruby web:check from the workspace root.");
     process.exit(1);
   }
 }

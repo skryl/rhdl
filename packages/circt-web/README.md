@@ -16,7 +16,10 @@ the design fixtures, check the committed simulator binaries and build
 `dist/`. With those inputs in place, rebuild the UI with `bun run build:prod`
 and run `bun run verify:bundle` here. The verifier checks the entry point,
 workers, default inputs, execution plans, checkpoints and WASM against
-the source checkout. Desktop packaging uses the same verifier.
+the source checkout. Desktop packaging uses `bun run verify:bundle --desktop`
+to require a complete Ruby terminal too. To include that terminal, activate
+Emscripten and run `bundle exec rake web:mruby web:check` from the workspace
+root.
 
 Use `bun run test:med` for Chromium coverage with available fixtures.
 `bun run test:full` requires the complete set of optional fixtures in

@@ -22,6 +22,7 @@ function runPrebuild(override: boolean, broken: boolean) {
       scripts: { 'verify:bundle': 'bun verify.ts', 'build:prod': 'bun build.ts' }
     }));
     writeFileSync(join(web, 'verify.ts'), `
+      if (process.argv[2] !== '--desktop') process.exit(1);
       const html = Bun.file('dist/index.html');
       if (!await html.exists() || await html.text() !== 'valid') process.exit(1);
     `);
