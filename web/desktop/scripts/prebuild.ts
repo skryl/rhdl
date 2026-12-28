@@ -11,12 +11,12 @@
  * Run automatically by Electrobun via the `scripts.preBuild` config hook.
  */
 
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, cpSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { hasBundledSimulators } from "./bundled_simulators";
+import { GENERATED_RUNNER_PRESETS } from "../../app/components/runner/config/generated_presets";
+import { hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints } from "./bundled_simulators";
 
 const desktopDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const webDir = resolve(desktopDir, "..");
@@ -29,7 +29,11 @@ const requiredDistPaths = [
   "index.html",
   "coi-serviceworker.js",
   "assets",
-  "assets/pkg/mrub*.{js,wasm}",
+  "assets/pkg/mruby.js",
+  "assets/pkg/mruby.wasm",
+  "assets/pkg/mirb.js",
+  "assets/pkg/mirb.wasm",
+  "assets/pkg/mirb_worker.js",
   "assets/pkg/vimwasm.js",
   "assets/pkg/vim.js",
   "assets/pkg/vim.wasm",
@@ -37,49 +41,20 @@ const requiredDistPaths = [
   "assets/pkg/ghostty-web.js",
   "assets/pkg/ghostty-vt.wasm",
   "assets/pkg/__vite-browser-external-2447137e.js",
-  "assets/fixtures/apple2/ir/apple2.json",
-  "assets/fixtures/apple2/ir/apple2.rhdp",
-  "assets/fixtures/cpu/ir/cpu_lib_hdl.json",
-  "assets/fixtures/cpu/ir/cpu_lib_hdl.rhdp",
-  "assets/fixtures/mos6502/ir/mos6502.json",
-  "assets/fixtures/mos6502/ir/mos6502.rhdp",
-  "assets/fixtures/gameboy/ir/gameboy.json",
-  "assets/fixtures/gameboy/ir/gameboy.rhdp",
-  "assets/fixtures/gameboy/roms/dmg_boot.bin",
-  "assets/fixtures/gameboy/roms/pop.gb",
-  "assets/fixtures/gameboy/roms/pop.checkpoints",
-  "assets/fixtures/gameboy/roms/pop.arcilator.checkpoints",
-  "assets/fixtures/gameboy/roms/pop.verilator.checkpoints",
-  "assets/fixtures/riscv/ir/riscv.json",
-  "assets/fixtures/riscv/ir/riscv.rhdp",
   "assets/fixtures/riscv/software/bin/linux_bootstrap.bin",
 ];
 
 const hasRequiredDist = (): boolean => {
-  for (const relativePath of requiredDistPaths) {
-    if (relativePath.includes("*")) {
-      const fileDir = resolve(distDir, "assets", "pkg");
-      if (!existsSync(fileDir)) {
-        return false;
-      }
-      const files = readdirSync(fileDir, { withFileTypes: true }).filter(
-        (entry) => entry.isFile() && entry.name.startsWith("mruby."),
-      );
-      if (files.length === 0) {
-        return false;
-      }
-      continue;
-    }
-
-    if (!existsSync(resolve(distDir, relativePath))) {
+  if (!requiredDistPaths.every(path => existsSync(resolve(distDir, path)))) return false;
+  for (const preset of Object.values(GENERATED_RUNNER_PRESETS)) {
+    if (!hasBundledPlan(distDir, preset, inputs, outputs)) {
+      console.warn(`[prebuild] Missing or stale hardware model for ${preset.id}`);
       return false;
     }
   }
-
-  for (const path of requiredDistPaths.filter(path => path.endsWith(".rhdp"))) {
-    const digest = createHash("sha256").update(readFileSync(resolve(distDir, path))).digest("hex");
-    const runner = path.split("/")[2];
-    if (inputs["design/" + runner] !== digest) return false;
+  if (!hasBundledCheckpoints(webDir, distDir, GENERATED_RUNNER_PRESETS.gameboy.simIrPath)) {
+    console.warn("[prebuild] Invalid Game Boy checkpoint set");
+    return false;
   }
   const bundleFiles = readdirSync(distDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())

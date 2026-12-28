@@ -329,10 +329,13 @@ and package them with the ROMs.
 ## Desktop app (Electrobun)
 
 The [desktop prebuild](../web/desktop/scripts/prebuild.ts) copies
-`web/dist/` to `web/desktop/src/simulator`. It checks for both simulation
-workers and the schematic layout and drawing workers, then verifies every simulator
-binary against the checked-in build stamp. If files are missing or stale,
-it rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
+`web/dist/` to `web/desktop/src/simulator`. It checks the terminal, both simulation
+workers and the schematic layout and drawing workers. It verifies each
+simulator binary and execution plan against the checked-in build stamp
+and every generated preset against its model ID. This includes the
+separate RISC-V Linux descriptor. The Game Boy check also validates
+the firmware, cartridge and backend-specific checkpoint files. If any
+of these checks fail, the prebuild rebuilds the bundle once. Run `bundle exec rake web:check` to diagnose a
 binary mismatch. The desktop package includes the Ruby terminal.
 
 ```bash
