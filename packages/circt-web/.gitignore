@@ -1,0 +1,10 @@
+/node_modules/
+/dist/
+/test-results/
+/assets/fixtures/*
+/assets/pkg/*
+/build/gameboy/
+/build/arcilator/*
+!/build/arcilator/.gitignore
+/build/verilator/*
+!/build/verilator/.gitignore

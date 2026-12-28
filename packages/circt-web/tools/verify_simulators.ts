@@ -1,3 +1,4 @@
+import { workspaceRoot } from './paths';
 import { validatePlan } from '../app/components/sim/runtime/execution_plan';
 // Run with "bundle exec rake web:verify". Exercise the same ABI and metadata
 // reader as the browser, using the exact binaries served by the web bundle.
@@ -55,7 +56,7 @@ function trace(path: string, json: string, backend: 'compiler' | 'interpreter', 
   }
 }
 
-const examples = join(import.meta.dir, '..', '..', 'examples');
+const examples = join(workspaceRoot, 'examples');
 
 // A tap lasts exactly one simulated frame. Prince of Persia stores FF00's two
 // groups in FF8B with directions in the high nibble. On release, wait for the

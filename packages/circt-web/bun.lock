@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "rhdl-web-simulator",
+      "name": "@circt/web",
       "dependencies": {
         "@noble/hashes": "^2.5.1",
         "cytoscape": "^3.30.2",

@@ -9,17 +9,15 @@
  */
 
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { webRoot, workspaceRoot } from './paths';
 import { readFile, mkdir } from 'node:fs/promises';
 
 import {
   createStaticServer,
-  serverBaseUrl,
-  resolveWebRoot
+  serverBaseUrl
 } from '../test/integration/browser_test_harness.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DOCS_DIR = path.resolve(__dirname, '..', '..', 'docs', 'screenshots');
+const DOCS_DIR = path.resolve(workspaceRoot, 'docs', 'screenshots');
 
 const MAIN_VIEWPORT  = { width: 1660, height: 970 };
 const RISCV_VIEWPORT = { width: 1280, height: 800 };
@@ -48,7 +46,6 @@ const MOCK_SRCMAP = {
 
 // Route CDN requests to locally bundled copies so screenshots work offline.
 async function routeCdnToLocal(page) {
-  const webRoot = resolveWebRoot(import.meta.url);
   const nodeModules = path.resolve(webRoot, 'node_modules');
   const cacheDir = path.join(nodeModules, '.cache');
 
@@ -372,7 +369,6 @@ async function navigateToMemoryAndRefresh(page) {
 
 async function main() {
   const { chromium } = await import('playwright');
-  const webRoot = resolveWebRoot(import.meta.url);
   const server = await createStaticServer(webRoot);
   const baseUrl = serverBaseUrl(server);
 

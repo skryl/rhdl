@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledDefaults, hasBundledPlan } from '../../../desktop/scripts/bundled_simulators';
+import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledDefaults, hasBundledPlan } from '../../../tools/bundled_simulators';
 import { packCheckpoints } from '../../../app/components/gameboy/lib/checkpoints';
 
 test('desktop uses the main bundle referenced by index even when an older hash remains', t => {

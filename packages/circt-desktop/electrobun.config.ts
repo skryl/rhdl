@@ -20,20 +20,20 @@ export default {
       // hashed JS bundle, service worker, and assets/.
       "src/simulator": "views/simulator",
     },
-  },
-  mac: {
-    codesign: false,
-    notarize: false,
-    bundleCEF: false,
-    defaultRenderer: "native",
-  },
-  linux: {
-    bundleCEF: false,
-    defaultRenderer: "native",
-  },
-  win: {
-    bundleCEF: false,
-    defaultRenderer: "native",
+    mac: {
+      codesign: false,
+      notarize: false,
+      bundleCEF: false,
+      defaultRenderer: "native",
+    },
+    linux: {
+      bundleCEF: false,
+      defaultRenderer: "native",
+    },
+    win: {
+      bundleCEF: false,
+      defaultRenderer: "native",
+    },
   },
   scripts: {
     preBuild: "scripts/prebuild.ts",

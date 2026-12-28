@@ -1,9 +1,10 @@
 {
-  "name": "rhdl-desktop",
+  "name": "@circt/desktop",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "bun test test/",
     "start": "electrobun run",
     "dev": "electrobun dev",
     "build:dev": "electrobun build",

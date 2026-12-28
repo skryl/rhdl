@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { selectCheckpoint } from "../../app/components/gameboy/lib/checkpoints";
-import { validatePlan, type SimulatorBinding } from "../../app/components/sim/runtime/execution_plan";
+import { selectCheckpoint } from "../app/components/gameboy/lib/checkpoints";
+import { validatePlan, type SimulatorBinding } from "../app/components/sim/runtime/execution_plan";
 
 function nonEmptyFile(path: string): boolean {
   const stat = statSync(path, { throwIfNoEntry: false });

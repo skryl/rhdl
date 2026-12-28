@@ -4,6 +4,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { Page } from 'playwright';
 
+import { workspaceRoot as repoRoot } from '../../tools/paths';
 import { startBrowserTest } from './browser_test_harness';
 
 async function switchInterpreterBackend(page: Page) {
@@ -42,8 +43,7 @@ async function loadCpuRunner(page: Page) {
 test('8bit cpu runner loads software binaries and renders expected screen output', { timeout: 180000 }, async (t) => {
   const session = await startBrowserTest(t);
   if (!session) return;
-  const { browser, baseUrl, webRoot } = session;
-  const repoRoot = path.resolve(webRoot, '..');
+  const { browser, baseUrl } = session;
   const programsPath = path.join(repoRoot, 'examples', '8bit', 'software', 'programs.json');
   const programsConfig = JSON.parse(await readFile(programsPath, 'utf8'));
   const programs = Array.isArray(programsConfig.programs) ? programsConfig.programs : [];

@@ -11,10 +11,10 @@ import {
 import { createWasmImportObject } from '../app/components/sim/controllers/runtime_controller';
 import { validatePlan } from '../app/components/sim/runtime/execution_plan';
 import { WasmIrSimulator } from '../app/components/sim/runtime/wasm_ir_simulator';
+import { webRoot as web, workspaceRoot } from './paths';
 
-const web = join(import.meta.dir, '..');
 const fixtures = join(web, 'assets/fixtures/gameboy');
-const roms = join(web, '../examples/gameboy/software/roms');
+const roms = join(workspaceRoot, 'examples/gameboy/software/roms');
 const boot = readFileSync(join(roms, 'dmg_boot.bin'));
 const cartridge = readFileSync(join(roms, 'pop.gb'));
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');

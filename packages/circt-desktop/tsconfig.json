@@ -9,6 +9,6 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "scripts/**/*.ts", "test/**/*.ts", "electrobun.config.ts"],
   "exclude": ["node_modules", "build", "artifacts"]
 }
