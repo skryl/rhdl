@@ -19,6 +19,7 @@ module SpecLevels
     rhdl/cli/tasks/{ao486,apple2,benchmark,diagram,disk_convert,export,hygiene,mos6502,tui}_task
     rhdl/cli/tasks/{import_task_mixed,web*}
     rhdl/cli/tasks/utilities/*
+    rhdl/codegen/build_manifest
     rhdl/codegen/circt/{api,arc_probes,verified_module,origins,circt_core,feedback,flatten,import,import_cleanup,mlir}
     rhdl/codegen/circt/{ordered_assignments,raise,runtime_json,to_mlir_hierarchy_performance}
     rhdl/sim/native/{abi,debug/*,ir/plan}

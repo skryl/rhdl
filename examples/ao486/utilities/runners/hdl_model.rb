@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'rbconfig'
 require 'rhdl/codegen/circt/tooling'
+require 'rhdl/codegen/build_manifest'
 require_relative 'verilator_probes'
 
 module RHDL
@@ -58,25 +59,26 @@ module RHDL
           dir = File.join(BUILD_ROOT, digest)
           FileUtils.mkdir_p(dir)
           library = File.join(dir, "ao486.#{RbConfig::CONFIG.fetch('DLEXT')}")
-          File.open(File.join(dir, 'build.lock'), 'w') do |lock|
-            lock.flock(File::LOCK_EX)
-            unless File.file?(library)
-              prepared = tooling.prepare_arcilator_input_from_circt_mlir(
-                mlir_path: mlir, work_dir: dir, base_name: 'cpu', top: 'ao486'
-              )
-              state_path = File.join(dir, 'cpu.state.json')
-              llvm = File.join(dir, 'cpu.ll')
-              run!(*tooling.arcilator_command!(
-                mlir_path: tooling.arcilator_input_path!(prepared), state_file: state_path,
-                out_path: llvm, extra_args: ARC_FLAGS
-              ))
-              wrapper = File.join(dir, 'model.cpp')
-              File.write(wrapper, arcilator_source(JSON.parse(File.read(state_path))))
-              obj = File.join(dir, 'cpu.o')
-              run!('clang', '-O2', '-fPIC', '-c', llvm, '-o', obj)
-              run!('clang++', '-std=c++17', '-O2', '-shared', '-fPIC', wrapper, obj, '-o', "#{library}.tmp")
-              File.rename("#{library}.tmp", library)
-            end
+          state_path = File.join(dir, 'cpu.state.json')
+          RHDL::Codegen::BuildManifest.build(
+            inputs: inputs, outputs: [library, state_path],
+            tools: %w[circt-opt arcilator clang clang++],
+            options: { top: 'ao486', flags: ARC_FLAGS }
+          ) do
+            prepared = tooling.prepare_arcilator_input_from_circt_mlir(
+              mlir_path: mlir, work_dir: dir, base_name: 'cpu', top: 'ao486'
+            )
+            llvm = File.join(dir, 'cpu.ll')
+            run!(*tooling.arcilator_command!(
+              mlir_path: tooling.arcilator_input_path!(prepared), state_file: state_path,
+              out_path: llvm, extra_args: ARC_FLAGS
+            ))
+            wrapper = File.join(dir, 'model.cpp')
+            File.write(wrapper, arcilator_source(JSON.parse(File.read(state_path))))
+            obj = File.join(dir, 'cpu.o')
+            run!('clang', '-O2', '-fPIC', '-c', llvm, '-o', obj)
+            run!('clang++', '-std=c++17', '-O2', '-shared', '-fPIC', wrapper, obj, '-o', "#{library}.tmp")
+            File.rename("#{library}.tmp", library)
           end
           { import_result: import_result, build_dir: dir, library_path: library }
         end

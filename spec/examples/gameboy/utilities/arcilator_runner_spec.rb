@@ -725,10 +725,12 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
         allow(runner).to receive(:llvm_object_path).and_return(File.join(build_dir, 'gameboy_arc.o'))
         allow(runner).to receive(:linked_bitcode_path).and_return(File.join(build_dir, 'gameboy_arc_jit.bc'))
         allow(runner).to receive(:jit_mode?).and_return(false)
-        expect(runner).to receive(:run_arcilator!).with(hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')))
+        expect(runner).to receive(:run_arcilator!).with(hash_including(arc_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir'))) do |**args|
+          File.write(args.fetch(:state_path), '[]')
+        end
         allow(runner).to receive(:parse_state_file!).and_return(module_name: 'gb', state_size: 1, signals: {})
         allow(runner).to receive(:write_arcilator_wrapper)
-        allow(runner).to receive(:build_runtime_library!)
+        allow(runner).to receive(:build_runtime_library!) { |**args| File.write(args.fetch(:lib_path), 'compiled') }
 
         expect(RHDL::Codegen::CIRCT::Tooling).to receive(:prepare_arcilator_input_from_circt_mlir).with(
           hash_including(
@@ -740,7 +742,7 @@ RSpec.describe RHDL::Examples::GameBoy::ArcilatorRunner do
           arcilator_input_mlir_path: File.join(build_dir, 'arc', 'gb.hwseq.mlir')
         )
 
-        runner.send(:build_simulation)
+        2.times { runner.send(:build_simulation) }
       end
     end
   end

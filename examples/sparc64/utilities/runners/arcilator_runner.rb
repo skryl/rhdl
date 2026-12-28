@@ -18,6 +18,7 @@ require 'open3'
 require 'rbconfig'
 
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/codegen/circt/tooling'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 
@@ -291,7 +292,12 @@ module RHDL
           obj_path = object_file_path
           lib_path = shared_lib_path
 
-          if rebuild_required?(lib_path: lib_path, state_path: state_path)
+          RHDL::Codegen::BuildManifest.build(
+            inputs: dependency_paths, outputs: [lib_path, state_path],
+            tools: %w[circt-verilog circt-opt arcilator llc clang clang++ g++],
+            options: { top: @top_module_name, source: source_kind, cleanup: @cleanup_mode, flags: ARC_FLAGS,
+                       import_args: (staged_verilog_import_args if source_kind == :staged_verilog) }
+          ) do
             source_mlir_path = resolve_source_mlir_input!
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
               mlir_path: source_mlir_path,
@@ -357,12 +363,6 @@ module RHDL
             "--top=#{@top_module_name}",
             *@source_bundle.verilator_args
           ]
-        end
-
-        def rebuild_required?(lib_path:, state_path:)
-          return true unless File.file?(lib_path) && File.file?(state_path)
-
-          dependency_paths.any? { |path| File.mtime(path) > File.mtime(lib_path) }
         end
 
         def dependency_paths

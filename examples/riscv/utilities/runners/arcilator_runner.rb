@@ -5,6 +5,7 @@
 require 'fileutils'
 require 'fiddle'
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/codegen/circt/tooling'
 require 'json'
 require 'open3'
@@ -583,10 +584,11 @@ module RHDL
           write_file_if_changed(mlir_file, CPU.to_mlir_hierarchy(top_name: 'riscv_cpu'))
           export_deps = [__FILE__, mlir_file, *RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES, *Dir.glob(File.join(__dir__, 'hdl_*.h'))]
           primary_output = jit? ? jit_bc_file : lib_file
-          needs_rebuild = !File.exist?(primary_output) ||
-                          export_deps.any? { |path| File.mtime(path) > File.mtime(primary_output) }
-
-          if needs_rebuild
+          RHDL::Codegen::BuildManifest.build(
+            inputs: export_deps, outputs: [primary_output, state_file],
+            tools: %w[circt-opt arcilator llc clang clang++ g++ llvm-link],
+            options: { top: 'riscv_cpu', jit: jit? }
+          ) do
             puts '  Preparing ARC MLIR...'
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arc_mlir_from_circt_mlir(
               mlir_path: mlir_file,

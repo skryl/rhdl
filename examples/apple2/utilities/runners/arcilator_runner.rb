@@ -14,6 +14,7 @@ require_relative '../renderers/color_renderer'
 require_relative '../input/ps2_encoder'
 require_relative './verilator_runner'
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/codegen/circt/tooling'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 require 'fileutils'
@@ -354,14 +355,14 @@ module RHDL
           FileUtils.mkdir_p(BUILD_DIR)
 
           lib_file = shared_lib_path
-          mlir_gen = File.expand_path('../../../../lib/rhdl/codegen/circt/mlir.rb', __dir__)
-          export_deps = [__FILE__, mlir_gen, *RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES]
-          needs_rebuild = !File.exist?(lib_file) ||
-                          export_deps.any? { |p| File.mtime(p) > File.mtime(lib_file) }
-
-          if needs_rebuild
-            puts "  Exporting Apple2 to CIRCT MLIR..."
-            export_mlir
+          mlir = Apple2.to_mlir_hierarchy(top_name: 'apple2_apple2')
+          RHDL::Codegen::BuildManifest.build(
+            inputs: [__FILE__, *RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES],
+            outputs: [lib_file, File.join(BUILD_DIR, 'apple2_state.json')],
+            tools: %w[circt-opt arcilator llc clang clang++ g++],
+            options: { top: 'apple2_apple2', mlir: Digest::SHA256.hexdigest(mlir) }
+          ) do
+            File.write(File.join(BUILD_DIR, 'apple2_hw.mlir'), mlir)
 
             puts "  Preparing ARC MLIR..."
             prepared = RHDL::Codegen::CIRCT::Tooling.prepare_arcilator_input_from_circt_mlir(
@@ -381,11 +382,6 @@ module RHDL
 
           puts "  Loading Arcilator simulation..."
           load_shared_library(lib_file)
-        end
-
-        def export_mlir
-          mlir = Apple2.to_mlir_hierarchy(top_name: 'apple2_apple2')
-          File.write(File.join(BUILD_DIR, 'apple2_hw.mlir'), mlir)
         end
 
         def compile_arcilator(mlir_file = File.join(BUILD_DIR, 'apple2_hw.mlir'))

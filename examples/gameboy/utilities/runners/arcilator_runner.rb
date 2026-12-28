@@ -9,6 +9,7 @@ require 'open3'
 require 'rbconfig'
 require 'shellwords'
 require 'rhdl/codegen'
+require 'rhdl/codegen/build_manifest'
 require 'rhdl/sim/native/mlir/arcilator/runtime'
 require_relative '../hdl_loader'
 require_relative '../output/speaker'
@@ -811,12 +812,19 @@ module RHDL
           import_support_paths_info.fetch(:verilog_paths)
         end
 
-        def wrapper_source_digest
-          return unless selected_import_verilog_path
+        def import_verilog_inputs
+          @import_verilog_inputs ||= verilog_inputs(selected_import_verilog_path, *import_support_verilog_paths)
+        end
 
-          @wrapper_source_digest ||= verilog_inputs(
-            selected_import_verilog_path, *import_support_verilog_paths
-          ).fetch(:source_digest)
+        def wrapper_source_digest
+          import_verilog_inputs.fetch(:source_digest) if selected_import_verilog_path
+        end
+
+        def source_inputs
+          return rhdl_source_dependency_paths if @use_rhdl_source
+          return import_verilog_inputs.fetch(:dependency_paths) if selected_import_verilog_path
+
+          wrapping_imported_core? ? [core_mlir_path, *rhdl_source_dependency_paths] : [core_mlir_path]
         end
 
         def source_kind
@@ -860,13 +868,16 @@ module RHDL
           end
         end
 
+        def runner_sources
+          [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb'),
+           File.join(__dir__, '../import/system_importer.rb'), File.join(__dir__, '../import/cpu_probes.rb'),
+           *RHDL::Codegen::CIRCT::Host::SOURCES,
+           *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/**/*.rb', __dir__)].sort]
+        end
+
         def runner_source_digest
           @runner_source_digest ||= Digest::SHA1.hexdigest(
-            [__FILE__, File.join(__dir__, 'lcd_capture.hpp'), File.join(__dir__, '../import/verilog_wrapper.rb'),
-             File.join(__dir__, '../import/system_importer.rb'), File.join(__dir__, '../import/cpu_probes.rb'),
-             *RHDL::Codegen::CIRCT::Host::SOURCES,
-             *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/**/*.rb', __dir__)].sort]
-              .map { |path| Digest::SHA1.file(path).hexdigest }.join
+            runner_sources.map { |path| Digest::SHA1.file(path).hexdigest }.join
           )[0, 12]
         end
 
@@ -936,10 +947,12 @@ module RHDL
           lib_path = shared_lib_path
           jit_bc_path = linked_bitcode_path
 
-          # The HDL, runner and compiler sources are hashed in build_artifact_stem.
-          needs_rebuild = !File.exist?(jit_mode? ? jit_bc_path : lib_path) || !File.exist?(state_path)
-
-          if needs_rebuild
+          RHDL::Codegen::BuildManifest.build(
+            inputs: [*runner_sources, *source_inputs],
+            outputs: [jit_mode? ? jit_bc_path : lib_path, state_path],
+            tools: %w[circt-verilog circt-opt arcilator llc clang clang++ g++ llvm-link],
+            options: { top: state_top_name, source: source_kind, jit: jit_mode?, artifact: build_artifact_stem }
+          ) do
             mlir_input_path =
               if @use_rhdl_source
                 build_rhdl_mlir!(mlir_path: import_source_mlir_path)

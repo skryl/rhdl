@@ -23,4 +23,4 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Check board cache and observation contract
-        run: bundle exec rspec --format documentation spec/examples/apple2/runners/arcilator_runner_build_spec.rb spec/examples/gameboy/import/headless_runtime_support_spec.rb
+        run: bundle exec rspec --format documentation spec/examples/apple2/runners/arcilator_runner_build_spec.rb spec/examples/gameboy/import/headless_runtime_support_spec.rb spec/rhdl/codegen/build_manifest_spec.rb spec/examples/gameboy/utilities/arcilator_runner_spec.rb spec/examples/sparc64/runners/arcilator_runner_spec.rb
