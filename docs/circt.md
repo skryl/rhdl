@@ -161,7 +161,22 @@ Recompile from source to capture pulses between edges.
 
 An emitter receives the input plus a `top:` keyword and any frontend options.
 It can return HW MLIR text, compatible bytecode or a
-`Compiler::Emission` with source files, provenance and hints.
+`Compiler::Emission` with source files, provenance and hints. A cached
+`Design` must match an explicitly requested top. If an external program
+writes MLIR or bytecode to a file, use the built-in frontend directly.
+
+```ruby
+design = RHDL::Codegen::CIRCT::Compiler.new.compile(
+  File.binread('board.mlir'), frontend: :mlir, top: 'Board',
+  files: ['src/board.js'], provenance: { emitter: 'my-js-emitter' }
+)
+```
+
+Provide the files used by the emitter so the compiler can record their
+digests. Pass a previously saved [source map](#operation-source-maps) with
+`hints:` to recover verified names while raising. A changed source file
+invalidates the hints even if the MLIR bytes are unchanged.
+
 A backend registers a builder, supported profiles, targets and capabilities.
 The builder's `build` method returns a model. Its `open` method creates an
 independent runtime. Each registry is local to the caller.

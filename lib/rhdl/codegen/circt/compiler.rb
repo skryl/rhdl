@@ -26,7 +26,9 @@ module RHDL
               Design.from_instance(component, top_name: top)
             end
           end
-          register(:mlir) { |mlir, top:| Emission.new(mlir: mlir, top: top) }
+          register(:mlir) do |mlir, top:, files: [], provenance: nil, hints: nil|
+            Emission.new(mlir: mlir, top: top, files: files, provenance: provenance, hints: hints)
+          end
           %i[verilog systemverilog].each { |name| register(name, &method(:verilog)) }
           %i[vhdl mixed].each { |name| register(name, &method(:mixed)) }
         end
@@ -42,7 +44,12 @@ module RHDL
         def compile(input, frontend:, top: nil, **options)
           emitter = @emitters.fetch(frontend.to_sym) { raise FrontendError, "Unknown frontend #{frontend}" }
           result = emitter.call(input, top: top, **options)
-          return result if result.is_a?(Design)
+          if result.is_a?(Design)
+            unless top.to_s.empty? || result.top_name == top.to_s
+              raise FrontendError, "#{frontend} returned top #{result.top_name}, requested #{top}"
+            end
+            return result
+          end
 
           result = Emission.new(mlir: result) if result.is_a?(String)
           unless result.is_a?(Emission) && result.mlir.is_a?(String)
