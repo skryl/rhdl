@@ -1,0 +1,16 @@
+{
+  "name": "@circt/sim",
+  "version": "0.0.1-alpha.1",
+  "description": "Run trusted MLIR testbenches with CIRCT Arcilator and read signal values in Node.js",
+  "type": "module",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "types": "index.d.ts",
+  "files": ["index.js", "index.d.ts", "LICENSE", "README.md", "register.mlir"],
+  "scripts": { "test": "node --test test.mjs" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "@circt/core": "0.0.1-alpha.1" },
+  "homepage": "https://github.com/skryl/rhdl",
+  "keywords": ["mlir", "circt", "arcilator", "simulation"],
+  "license": "MIT",
+  "publishConfig": { "registry": "https://registry.npmjs.org/", "access": "public", "tag": "next" }
+}

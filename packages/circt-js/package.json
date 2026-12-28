@@ -1,0 +1,10 @@
+{
+  "name": "@circt/js",
+  "private": true,
+  "type": "module",
+  "workspaces": ["core", "sim"],
+  "scripts": {
+    "test": "node --test core/test.mjs sim/test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

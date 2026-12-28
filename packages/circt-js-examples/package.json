@@ -1,0 +1,14 @@
+{
+  "name": "@circt/examples",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@circt/core": "file:../circt-js/core",
+    "@circt/sim": "file:../circt-js/sim"
+  },
+  "scripts": {
+    "test": "node --test counter.test.mjs",
+    "start": "node run.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
