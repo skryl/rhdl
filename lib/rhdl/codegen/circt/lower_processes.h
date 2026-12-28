@@ -206,6 +206,7 @@ class ProcessLowering : private HostRewriter {
           ? create("seq.firreg", type, {data, clk}, {name})
           : create("seq.firreg", type, {data, clk, reset, clears[i]},
                    {name, attr("isAsync", mlirUnitAttrGet(ctx))});
+      Initializers::preset(producer(signal), reg);
       auto next = result(create("comb.mux", type, {enable, data, result(reg)}));
       mlirOperationSetOperand(reg, 0, next);
       MlirValue args[] = {signal, result(reg), delay};
@@ -235,6 +236,9 @@ class ProcessLowering : private HostRewriter {
     auto t = mlirValueGetType(data);
     auto rise = result(create("seq.firreg", t, {data, clk}, {unnamed}));
     auto fall = result(create("seq.firreg", t, {data, inv}, {unnamed}));
+    auto sig = producer(operand(drive, 0));
+    Initializers::preset(sig, producer(rise));
+    Initializers::preset(sig, producer(fall));
     auto sample = result(create("comb.mux", t, {now, rise, fall}));
     MlirValue args[] = {operand(drive, 0), sample, operand(drive, 2)};
     mlirOperationSetOperands(drive, 3, args);

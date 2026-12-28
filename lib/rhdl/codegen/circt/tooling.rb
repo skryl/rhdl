@@ -100,33 +100,44 @@ module RHDL
         # the relationship between a signal and its state for just one pass
         # boundary, before canonicalization can fold either one away.
         def import_verilog_with_initializers(tool:, cmd:, out_path:)
+          commands = []
+          messages = []
+          stage = lambda do |args, input = nil|
+            step = run_external_command(tool: args.first, cmd: args, out_path: out_path, stdin_data: input)
+            commands << step[:command]
+            messages << step[:stderr]
+            step.merge(command: commands.join(' | '), stderr: messages.join)
+          end
+
           parse = cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '--ir-moore' : arg }
-          input = run_external_command(tool: tool, cmd: parse, out_path: out_path)
+          input = stage.call(parse)
           return input unless input[:success]
 
-          llhd = Host.materialize_initializers(input.fetch(:stdout))
-          wrap = %w[circt-opt --llhd-wrap-procedural-ops --emit-bytecode]
-          wrapped = run_external_command(tool: 'circt-opt', cmd: wrap, out_path: out_path, stdin_data: llhd)
-          return wrapped unless wrapped[:success]
+          data = input.fetch(:stdout)
+          llhd = Host.materialize_initializers(data)
+          if llhd
+            host = Host.executable
+            commands << shell_join([host, 'materialize-initializers'])
+            wrapped = stage.call(%w[circt-opt --llhd-wrap-procedural-ops --emit-bytecode], llhd)
+            return wrapped unless wrapped[:success]
 
-          flow = Host.lower_scf(wrapped.fetch(:stdout))
-          passes = %w[--llhd-inline-calls --symbol-dce]
-          passes << '--sroa' if cmd.include?('--sroa')
-          passes += %w[--llhd-mem2reg --llhd-hoist-signals --llhd-deseq --emit-bytecode]
-          inferred = run_external_command(tool: 'circt-opt', cmd: ['circt-opt', *passes], out_path: out_path, stdin_data: flow)
-          return inferred unless inferred[:success]
+            commands << shell_join([host, 'lower-scf'])
+            flow = Host.lower_scf(wrapped.fetch(:stdout))
+            passes = %w[circt-opt --llhd-inline-calls --symbol-dce]
+            passes << '--sroa' if cmd.include?('--sroa')
+            passes += %w[--llhd-mem2reg --llhd-hoist-signals --llhd-deseq --emit-bytecode]
+            inferred = stage.call(passes, flow)
+            return inferred unless inferred[:success]
 
-          bytecode = Host.attach_presets(inferred.fetch(:stdout))
-          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|mlir-.*)(?:=|\z)/) }
-          lower = [tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-']
-          result = run_external_command(tool: tool, cmd: lower, out_path: out_path, stdin_data: bytecode)
-          result[:command] = [input[:command], shell_join([Host.executable, 'materialize-initializers']),
-                              wrapped[:command], shell_join([Host.executable, 'lower-scf']),
-                              inferred[:command], shell_join([Host.executable, 'attach-presets']), result[:command]].join(' | ')
-          result[:stderr] = input[:stderr] + wrapped[:stderr] + inferred[:stderr] + result[:stderr]
-          result
+            commands << shell_join([host, 'attach-presets'])
+            data = Host.attach_presets(inferred.fetch(:stdout))
+          end
+          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }
+          flags.delete('--sroa') if llhd
+          stage.call([tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-'], data)
         rescue RuntimeError, ArgumentError => error
-          failed_result(tool: tool, cmd: cmd, out_path: out_path, stderr: error.message)
+          failed_result(tool: tool, cmd: cmd, out_path: out_path, stderr: [*messages, error.message].join)
+            .merge(command: commands.join(' | '))
         end
 
         def prepare_arc_mlir_from_verilog(verilog_path:, work_dir:, tool: DEFAULT_VERILOG_IMPORT_TOOL, stub_modules: [],

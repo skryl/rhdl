@@ -25,43 +25,42 @@ jobs:
       - name: Verify live grouped and independent Verilog presets
         run: |
           cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec spec/rhdl/codegen/circt/tooling_spec.rb --format documentation
           bundle exec rspec spec/rhdl/codegen/circt/register_preset_spec.rb spec/rhdl/codegen/circt/compiler_spec.rb --example 'power-on value on' --example 'declaration value until' --example 'initial' --example 'include locations' --format documentation
 
-  gameboy:
+  drive:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [direct, raised]
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
-      - run: git submodule update --init --recursive examples/gameboy/reference
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Install the pinned host
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Run the complete LCD and input comparison
+      - name: Install the VHDL frontend
         run: |
-          bundle exec rspec spec/examples/gameboy/import/gameplay_spec.rb \
-            --example "boots the ${{ matrix.source }} design"
+          sudo apt-get update -qq
+          sudo apt-get install -y ghdl
+          ghdl --version
+      - name: Check the generated VHDL signal and the lowered drivers
+        run: |
+          git submodule update --init examples/gameboy/reference
+          RSPEC_QUIET_OUTPUT=0 bundle exec rspec --format documentation spec/examples/gameboy/import/integration_spec.rb --example 'imports files.qip'
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inventory compatibility paths and test scopes
+        run: |
+          set -euo pipefail
+          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
+          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
+          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
+          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
+          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'

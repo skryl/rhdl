@@ -320,6 +320,22 @@ void inspect(MlirOperation root) {
     ModuleView().write(op);
 }
 
+void runPasses(MlirOperation root, std::initializer_list<MlirPass> passes, const char *failure) {
+  auto pm = mlirPassManagerCreate(mlirOperationGetContext(root));
+  for (auto pass : passes)
+    mlirPassManagerAddOwnedPass(pm, pass);
+  auto status = mlirPassManagerRunOnOp(pm, root);
+  mlirPassManagerDestroy(pm);
+  if (mlirLogicalResultIsFailure(status))
+    throw std::runtime_error(failure);
+}
+
+void writeBytecode(MlirOperation root) {
+  mlirOperationWriteBytecode(root, [](MlirStringRef chunk, void *) {
+    std::cout.write(chunk.data, chunk.length);
+  }, nullptr);
+}
+
 #include "divider.h"
 
 void project(MlirOperation root, int count, char **names, bool synth = false) {
@@ -338,9 +354,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   if (!mlirOperationVerify(copy))
     throw std::runtime_error("Invalid CIRCT projection");
   if (synth) {
-    mlirOperationWriteBytecode(copy, [](MlirStringRef chunk, void *) {
-      std::cout.write(chunk.data, chunk.length);
-    }, nullptr);
+    writeBytecode(copy);
     mlirOperationDestroy(copy);
     return;
   }
@@ -392,21 +406,14 @@ int main(int argc, char **argv) {
     if (string(argv[1]) == "inspect")
       inspect(root);
     else if (string(argv[1]) == "materialize-initializers")
-      Initializers{root, false};
+      Initializers(root).materialize();
     else if (string(argv[1]) == "lower-scf") {
       // LLHD must wrap module-level procedural ops first. Lowering SCF
       // earlier can introduce illegal control-flow blocks in hw.module.
-      auto pm = mlirPassManagerCreate(ctx);
-      mlirPassManagerAddOwnedPass(pm, mlirCreateConversionSCFToControlFlowPass());
-      auto status = mlirPassManagerRunOnOp(pm, root);
-      mlirPassManagerDestroy(pm);
-      if (mlirLogicalResultIsFailure(status))
-        throw std::runtime_error("SCF to CF conversion failed");
-      mlirOperationWriteBytecode(root, [](MlirStringRef chunk, void *) {
-        std::cout.write(chunk.data, chunk.length);
-      }, nullptr);
+      runPasses(root, {mlirCreateConversionSCFToControlFlowPass()}, "SCF to CF conversion failed");
+      writeBytecode(root);
     } else if (string(argv[1]) == "attach-presets")
-      Initializers{root, true};
+      Initializers(root).attachPresets();
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);

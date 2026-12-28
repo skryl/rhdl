@@ -72,7 +72,8 @@ module RHDL
         end
 
         def materialize_initializers(moore)
-          run('materialize-initializers', moore)
+          llhd = run('materialize-initializers', moore)
+          llhd unless llhd.empty?
         end
 
         def lower_scf(llhd)

@@ -123,6 +123,24 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
       end
     end
 
+    it 'keeps the ordinary lowering for uninitialized hardware' do
+      status = instance_double(Process::Status, success?: true)
+      host = RHDL::Codegen::CIRCT::Host
+      expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
+                                         .and_return(['original', '', status])
+      expect(host).to receive(:materialize_initializers).with('original').and_return(nil)
+      expect(host).not_to receive(:lower_scf)
+      expect(host).not_to receive(:attach_presets)
+      expect(Open3).to receive(:capture3).with(
+        'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: 'original'
+      ).and_return(["hw.module @in() { hw.output }\n", '', status])
+      Dir.mktmpdir do |dir|
+        result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: File.join(dir, 'out.mlir'))
+        expect(result[:success]).to be(true)
+        expect(result[:command]).not_to include('--llhd-deseq')
+      end
+    end
+
     it 'refuses an incompatible toolchain before writing an import or export' do
       expect(Open3).not_to receive(:capture3)
       Dir.mktmpdir('tooling_version') do |dir|

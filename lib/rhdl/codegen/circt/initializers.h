@@ -3,6 +3,8 @@
 // initial value of a signal. Neither is a second, permanent driver.
 class Initializers : private HostRewriter {
   static constexpr const char *initial = "rhdl.initial";
+  bool initialized = false;
+
   static MlirBlock body(MlirOperation op) {
     return mlirRegionGetFirstBlock(mlirOperationGetRegion(op, 0));
   }
@@ -25,8 +27,14 @@ class Initializers : private HostRewriter {
         return;
       writes.push_back(op);
     }
-    for (auto op : writes) {
+    // Blocking assignments in one procedure have a defined order.
+    // Concurrent initial procedures must agree on each target.
+    std::unordered_set<const void *> assigned;
+    for (auto it = writes.rbegin(); it != writes.rend(); ++it) {
+      auto op = *it;
       auto var = producer(operand(op, 0));
+      if (!assigned.insert(var.ptr).second)
+        continue;
       auto value = operand(op, 1);
       if (mlirOperationGetNumOperands(var) && !mlirValueEqual(operand(var, 0), value))
         throw std::runtime_error("Conflicting Verilog initial values at " + location(op));
@@ -51,24 +59,11 @@ class Initializers : private HostRewriter {
     for (auto op = mlirBlockGetFirstOperation(block); !mlirOperationIsNull(op);
          op = mlirOperationGetNextInBlock(op)) {
       if (kind(op) == "moore.variable" && mlirOperationGetNumOperands(op) == 1 &&
-          is(operand(op, 0), "moore.constant"))
+          is(operand(op, 0), "moore.constant")) {
+        initialized = true;
         mlirOperationSetLocation(op, mlirLocationNameGet(ctx, stringRef(initial), mlirOperationGetLocation(op)));
+      }
     }
-  }
-
-  void lower() {
-    for (auto op = mlirBlockGetFirstOperation(body(anchor)); !mlirOperationIsNull(op);
-         op = mlirOperationGetNextInBlock(op))
-      if (kind(op) == "moore.module")
-        prepare(op);
-    auto pm = mlirPassManagerCreate(ctx);
-    mlirPassManagerAddOwnedPass(pm, mlirCreateCIRCTConversionConvertMooreToCore());
-    mlirPassManagerAddOwnedPass(pm, mlirCreateTransformsCSEPass());
-    mlirPassManagerAddOwnedPass(pm, mlirCreateTransformsCanonicalizerPass());
-    auto status = mlirPassManagerRunOnOp(pm, anchor);
-    mlirPassManagerDestroy(pm);
-    if (mlirLogicalResultIsFailure(status))
-      fail("Moore to LLHD conversion failed");
   }
 
   void mark(MlirOperation sig) {
@@ -90,34 +85,64 @@ class Initializers : private HostRewriter {
     auto value = mlirOperationGetAttributeByName(sig, stringRef(initial));
     if (mlirAttributeIsNull(value))
       return;
-    mlirOperationRemoveAttributeByName(sig, stringRef(initial));
+    bool deferred = false;
     for (auto op : users(result(sig))) {
+      if (kind(op) == "llhd.drv" && mlirOperationGetNumOperands(op) == 4)
+        deferred = true;
       if (kind(op) != "llhd.drv" || !mlirValueEqual(operand(op, 0), result(sig)) ||
           !is(operand(op, 1), "seq.firreg"))
         continue;
-      auto reg = producer(operand(op, 1));
-      mlirOperationSetAttributeByName(reg, stringRef("preset"), value);
+      preset(sig, producer(operand(op, 1)));
     }
+    // Conditional event controls can still become registers when the
+    // remaining LLHD processes are specialized, including dual-edge inputs.
+    if (!deferred)
+      mlirOperationRemoveAttributeByName(sig, stringRef(initial));
   }
 
-public:
-  Initializers(MlirOperation root, bool inferred) : HostRewriter(root) {
-    label = "Verilog initialization";
-    if (!inferred)
-      lower();
-    for (auto mod : modules(root)) {
+  void signals(void (Initializers::*visit)(MlirOperation)) {
+    for (auto mod : modules(anchor)) {
       if (kind(mod) != "hw.module")
         continue;
       for (auto op = mlirBlockGetFirstOperation(body(mod)); !mlirOperationIsNull(op);
-           op = mlirOperationGetNextInBlock(op)) {
+           op = mlirOperationGetNextInBlock(op))
         if (kind(op) == "llhd.sig")
-          inferred ? attach(op) : mark(op);
-      }
+          (this->*visit)(op);
     }
-    if (!mlirOperationVerify(root))
+    if (!mlirOperationVerify(anchor))
       fail("invalid LLHD module");
-    mlirOperationWriteBytecode(root, [](MlirStringRef chunk, void *) {
-      std::cout.write(chunk.data, chunk.length);
-    }, nullptr);
+    writeBytecode(anchor);
   }
+
+public:
+  explicit Initializers(MlirOperation root) : HostRewriter(root) {
+    label = "Verilog initialization";
+  }
+
+  void materialize() {
+    for (auto op = mlirBlockGetFirstOperation(body(anchor)); !mlirOperationIsNull(op);
+         op = mlirOperationGetNextInBlock(op))
+      if (kind(op) == "moore.module")
+        prepare(op);
+    // An empty response keeps the original Moore input on the normal
+    // circt-verilog path, without serializing and reloading the LLHD.
+    if (!initialized)
+      return;
+    runPasses(anchor, {mlirCreateCIRCTConversionConvertMooreToCore(),
+                       mlirCreateTransformsCSEPass(), mlirCreateTransformsCanonicalizerPass()},
+              "Moore to LLHD conversion failed");
+    signals(&Initializers::mark);
+  }
+
+  static void preset(MlirOperation sig, MlirOperation reg) {
+    auto value = mlirOperationGetAttributeByName(sig, stringRef(initial));
+    if (mlirAttributeIsNull(value))
+      return;
+    auto previous = mlirOperationGetAttributeByName(reg, stringRef("preset"));
+    if (!mlirAttributeIsNull(previous) && !mlirAttributeEqual(previous, value))
+      throw std::runtime_error("Conflicting register preset at " + location(reg));
+    mlirOperationSetAttributeByName(reg, stringRef("preset"), value);
+  }
+
+  void attachPresets() { signals(&Initializers::attach); }
 };
