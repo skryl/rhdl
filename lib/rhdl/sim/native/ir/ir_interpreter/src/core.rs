@@ -26,6 +26,21 @@ pub enum Operand {
     Temp(usize),
 }
 
+// Pool entries cache the producer's full result. Width adjustments belong
+// to the individual use and cannot overwrite the value for a wider fanout.
+#[derive(Default)]
+struct FlatLocals {
+    count: usize,
+    values: HashMap<usize, Operand>,
+}
+
+impl FlatLocals {
+    fn invalidate(&mut self) {
+        self.count = 0;
+        self.values.clear();
+    }
+}
+
 /// Flattened operation with all arguments pre-resolved
 #[derive(Clone, Copy)]
 pub struct FlatOp {
@@ -263,23 +278,30 @@ impl CoreSimulator {
         let mem_depths: Vec<usize> = ir.memories.iter().map(|m| m.depth).collect();
         let mem_widths: Vec<usize> = ir.memories.iter().map(|m| m.width).collect();
 
-        let use_flat_ops = ir.supports_word_ops(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
+        let schedule = ir.word_schedule(&name_to_idx, &widths, &mem_name_to_idx, 1_000_000);
+        let use_flat_ops = schedule.is_some();
+        let mut locals = FlatLocals::default();
         let mut runtime_comb_assigns = Vec::new();
         // Compile combinational assignments in topological order
         let mut max_temps = 0usize;
         let mut all_comb_ops: Vec<FlatOp> = Vec::new();
-        for assign in &ir.assigns {
+        for (index, assign) in ir.assigns.iter().enumerate() {
             let Some(&target) = name_to_idx.get(&assign.target) else { continue; };
-            if use_flat_ops {
+            if let Some(invalidate) = &schedule {
                 max_temps = max_temps.max(Self::compile_to_flat_ops(
                     &assign.expr, target, None, &name_to_idx, &mem_name_to_idx,
-                    &widths, &ir.exprs, &mut all_comb_ops,
+                    &widths, &ir.exprs, &mut all_comb_ops, &mut locals,
                 ));
+                if invalidate[index] {
+                    locals.invalidate();
+                }
             } else {
                 runtime_comb_assigns.push((target, assign.expr.clone()));
             }
         }
 
+        // All sequential RHS values observe one snapshot until commit.
+        locals.invalidate();
         let mut all_seq_ops = Vec::new();
         let mut seq_targets = Vec::new();
         let mut seq_clocks = Vec::new();
@@ -301,7 +323,7 @@ impl CoreSimulator {
                     if use_flat_ops {
                         max_temps = max_temps.max(Self::compile_to_flat_ops(
                             &stmt.expr, target_idx, Some(seq_targets.len()), &name_to_idx,
-                            &mem_name_to_idx, &widths, &ir.exprs, &mut all_seq_ops,
+                            &mem_name_to_idx, &widths, &ir.exprs, &mut all_seq_ops, &mut locals,
                         ));
                     }
                     seq_targets.push(target_idx);
@@ -544,10 +566,10 @@ impl CoreSimulator {
         widths: &[usize],
         pool: &[ExprDef],
         ops: &mut Vec<FlatOp>,
+        locals: &mut FlatLocals,
     ) -> usize {
-        let mut count = 0;
         let result = Self::compile_expr_to_flat(
-            expr, names, memories, widths, ops, &mut count, pool, &mut HashMap::new(),
+            expr, names, memories, widths, ops, &mut locals.count, pool, &mut locals.values,
         );
         let (op_type, dst, arg0) = match (register, result) {
             (Some(slot), value) => (OP_STORE_NEXT_REG, slot, FlatOp::encode_operand(value)),
@@ -555,7 +577,7 @@ impl CoreSimulator {
             (None, value) => (OP_COPY_TO_SIG, target, FlatOp::encode_operand(value)),
         };
         ops.push(FlatOp { op_type, dst, arg0, arg1: 0, arg2: Self::compute_mask(widths[target]) as u64 });
-        count
+        locals.count
     }
 
     fn compile_expr_to_flat(
@@ -566,7 +588,7 @@ impl CoreSimulator {
         ops: &mut Vec<FlatOp>,
         temp_counter: &mut usize,
         pool: &[ExprDef],
-        memo: &mut HashMap<(usize, usize), Operand>,
+        memo: &mut HashMap<usize, Operand>,
     ) -> Operand {
         match expr {
             ExprDef::Signal { name, .. } => {
@@ -590,12 +612,15 @@ impl CoreSimulator {
                 Operand::Temp(dst)
             }
             ExprDef::ExprRef { id, width } => {
-                // References are common subexpressions scoped to this assignment.
-                // A following assignment can overwrite one of the source signals.
-                if let Some(&value) = memo.get(&(*id, *width)) { return value; }
-                let mut result = Self::compile_expr_to_flat(
-                    &pool[*id], name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo,
-                );
+                let mut result = if let Some(&value) = memo.get(id) {
+                    value
+                } else {
+                    let value = Self::compile_expr_to_flat(
+                        &pool[*id], name_to_idx, mem_name_to_idx, widths, ops, temp_counter, pool, memo,
+                    );
+                    memo.insert(*id, value);
+                    value
+                };
                 if *width < pool[*id].width() && *width < 64 {
                     let dst = *temp_counter;
                     *temp_counter += 1;
@@ -605,7 +630,6 @@ impl CoreSimulator {
                     });
                     result = Operand::Temp(dst);
                 }
-                memo.insert((*id, *width), result);
                 result
             }
             ExprDef::UnaryOp { op, operand, width } => {

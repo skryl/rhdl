@@ -846,27 +846,14 @@ impl ExprDef {
 }
 
 impl ModuleIR {
-    // Keep scalar bytecode and Cranelift on the same width and op contract.
-    pub fn supports_word_ops(
-        &self,
-        names: &HashMap<String, usize>,
-        widths: &[usize],
-        memories: &HashMap<String, usize>,
-        budget: usize,
-    ) -> bool {
-        self.word_schedule(names, widths, memories, budget, false).is_some()
-    }
-
-    // The interpreter budgets each assignment independently. Cranelift
-    // reuses expressions while their inputs are unchanged. Count the DAG
-    // exactly as emitted and mark stores that invalidate the read set.
+    // Scalar bytecode and Cranelift can reuse a shared expression until
+    // a store changes a previously read signal. Budget the DAG as emitted.
     pub fn word_schedule(
         &self,
         names: &HashMap<String, usize>,
         widths: &[usize],
         memories: &HashMap<String, usize>,
         mut budget: usize,
-        share: bool,
     ) -> Option<Vec<bool>> {
         if widths.iter().any(|w| *w > 64)
             || self.memories.iter().any(|m| m.width > 64 || m.depth == 0)
@@ -886,10 +873,8 @@ impl ModuleIR {
             if !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads) {
                 return None;
             }
-            let invalidate = !share || reads.contains(target);
-            if share {
-                barriers.push(invalidate);
-            }
+            let invalidate = reads.contains(target);
+            barriers.push(invalidate);
             if invalidate {
                 seen.clear();
                 reads.clear();
@@ -899,9 +884,6 @@ impl ModuleIR {
         // Sampling writes only to a separate next-state buffer.
         seen.clear();
         for a in self.processes.iter().flat_map(|p| &p.statements) {
-            if !share {
-                seen.clear();
-            }
             if !names.contains_key(&a.target)
                 || !analysis.suitable(&a.expr, false, &mut seen, &mut budget, &mut reads)
             {

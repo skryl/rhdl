@@ -535,7 +535,7 @@ impl JitCompiler<'_> {
         // Cranelift functions are monolithic. Avoid submitting very large
         // imported designs or multiword state to the scalar code generator.
         let Some(barriers) = ir.word_schedule(
-            &self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536, true,
+            &self.name_to_idx, &self.widths, &self.mem_name_to_idx, 65_536,
         ) else {
             return Ok(None);
         };
