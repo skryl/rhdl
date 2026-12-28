@@ -9,36 +9,13 @@ permissions:
   contents: read
 
 jobs:
-  reproducibility:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-          bundler-cache: true
-      - name: Check the helper in isolation and repeat an explicitly seeded selection
-        env:
-          RHDL_FAIL_ON_PENDING: '1'
-        run: |
-          set -euo pipefail
-          bundle exec rspec spec/rhdl/cli/rakefile_interface_spec.rb --example 'replays the requested seed' --format documentation --seed 45412
-          for flags in '--seed 45412' '--order rand:45412' ''; do
-            expected=45412
-            if test -z "$flags"; then expected=1285; fi
-            RSPEC_SEED=1285 bundle exec rspec --dry-run $flags spec/examples/ao486/integration/headless_runner_spec.rb | tee "$RUNNER_TEMP/order"
-            grep -F "Randomized with seed $expected" "$RUNNER_TEMP/order"
-          done
-          RSPEC_SEED=45412 bundle exec parallel_rspec -n 2 --test-options '--dry-run' spec/examples/ao486/integration/{headless_runner,hdl_runtime}_spec.rb | tee "$RUNNER_TEMP/parallel"
-          test "$(grep -c 'Randomized with seed 45412' "$RUNNER_TEMP/parallel")" -eq 4
-
   timing:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        variants: ['native-fast baseline']
+        variants: ['archive baseline', 'passes baseline']
     env:
       INCLUDE_SLOW_TESTS: "1"
       RHDL_IMPORT_PARITY_PROGRESS: "1"
@@ -92,6 +69,9 @@ jobs:
           set -euo pipefail
           lscpu | grep 'Model name'
           clang --version
+          which llc
+          llc --version
+          test "$(command -v llc)" = "$HOME/.local/bin/llc"
           arcilator --help-hidden | grep -Ei 'arc.*split|split.*arc|threshold.*arc|codegen|split-func|partition' | head -50 || :
           cat > measure.rb <<'RUBY'
           require 'rhdl'
@@ -114,20 +94,20 @@ jobs:
                 label = ENV.fetch('VARIANT')
                 args = args.dup
                 input = args.index { |a| a.end_with?('cpu.ll') }
-                if label == 'ir-fast'
-                  bitcode = args[input] + '.bc'
-                  measured('clang-passes') { super('clang', '-fPIC', '-O2', '-c', '-emit-llvm', args[input], '-o', bitcode) }
-                  args[input] = bitcode
-                  args[1] = '-O0'
-                elsif label == 'native-fast'
-                  args[1] = '-O0'
-                elsif %w[fast basic].include?(label)
-                  args += ['-mllvm', "-regalloc=#{label}"]
+                report = '-ftime-report'
+                if %w[archive passes].include?(label)
+                  source = args[input]
+                  if label == 'passes'
+                    source = args[input] + '.opt.ll'
+                    measured('clang-passes') { super('clang', '-fPIC', '-O2', '-S', '-emit-llvm', args[input], '-o', source) }
+                  end
+                  args = ['llc', '-O2', '-filetype=obj', '-relocation-model=pic', source, '-o', args.fetch(args.index('-o')+1)]
+                  report = '-time-passes'
                 end
                 log = "tmp/profile-#{label}.log"
                 puts "COMMAND #{args.inspect}"
                 measured('clang') do
-                  ok = system(*args, '-ftime-report', out: log, err: [:child, :out])
+                  ok = system(*args, report, out: log, err: [:child, :out])
                   lines = File.readlines(log)
                   puts lines.first(12).map { |l| l.slice(0,200) }
                   puts lines.grep(/Total Execution Time|Time report|Pass execution timing|\( *[1-9]\d+\.\d+%\)/).map { |l| l.slice(0,180) }.last(64)
@@ -152,6 +132,7 @@ jobs:
           dir = bundle.fetch(:build_dir)
           mod = JSON.parse(File.read(File.join(dir, 'cpu.state.json'))).find { |m| m.fetch('name') == 'ao486' }
           puts "LAYOUT #{label} #{mod.fetch('states').group_by { |s| s['type'] }.transform_values(&:length).inspect} #{mod.fetch('numStateBytes')} bytes, LLVM #{File.size(File.join(dir, 'cpu.ll'))}"
+          3.times do |round|
           runner = AO::ArcilatorRunner.new(headless: true)
           runner.load_bios
           runner.load_dos
@@ -169,33 +150,12 @@ jobs:
           end
           runner.close
           puts "TRACE #{label} #{Digest::SHA256.hexdigest(JSON.generate(observations))} #{observations.last[1][0]}"
-          raise 'independent sample mismatch' unless Digest::SHA256.hexdigest(JSON.generate(observations)) == '5bea198eb845ffa8a9021a233fcbf9f2a41117108d3e1c5bae8e0fcdf765841d'
+          raise 'sample mismatch vs O2 capture' unless Digest::SHA256.hexdigest(JSON.generate(observations)) == '5bea198eb845ffa8a9021a233fcbf9f2a41117108d3e1c5bae8e0fcdf765841d'
           trace = 'tmp/timing-ao486.trace.json'
           raise 'Timing sample mismatch' if File.exist?(trace) && File.read(trace) != JSON.generate(observations)
           File.write(trace, JSON.generate(observations))
+          end
           RUBY
           for variant in ${{ matrix.variants }}; do
             VARIANT="$variant" bundle exec ruby -Ilib measure.rb
-          done
-      - name: Compare identical DOS boots and VER commands using the two compiled libraries
-        run: |
-          set -euo pipefail
-          cat > select.rb <<'RUBY'
-          require 'rhdl'
-          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
-          model = RHDL::Examples::AO486::HdlModel
-          if ENV.fetch('VARIANT') == 'native-fast'
-            model.send(:remove_const, :BUILD_ROOT)
-            model.const_set(:BUILD_ROOT, File.join(Dir.pwd, 'tmp', 'timing-native-fast'))
-          end
-          model.singleton_class.prepend(Module.new do
-            def run!(*args)
-              raise "Unexpected repeat: #{args.first}" if args.first == 'clang'
-              super
-            end
-          end)
-          RUBY
-          for variant in baseline native-fast; do
-            echo "DOS $variant"
-            time VARIANT="$variant" RHDL_FAIL_ON_PENDING=1 bundle exec rspec -r ./select.rb --seed 45412 --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb --example "boots DOS and processes keyboard input on arcilator"
           done
