@@ -479,9 +479,13 @@ The [browser suite](web_simulator.md#run-tests) uses the same level names.
 
 The [file groups](../spec/support/spec_levels.rb) use observed runtimes
 and cold setup costs. Selection happens before RSpec loads the files.
-The short suite took about 53 seconds on one host CPU and six seconds
-for Game Boy alone. The med examples used about 11 minutes of cumulative
-worker time in a previous run. Full took about 3.5 hours on two workers.
+A [three-worker run](https://github.com/skryl/rhdl/actions/runs/52215920155/job/161470371420)
+selected 163 files in short, 364 in med and 648 in full. Short ran 2,326
+examples in 54 seconds after installation. Seven additional suite loaders
+are available as explicit file paths. Directory runs exclude those loaders
+to avoid executing the same examples twice. The med examples used about
+11 minutes of cumulative worker time in a previous run. Full took about
+3.5 hours on two workers.
 Parallelism, cached hardware builds and the host affect these estimates.
 The groups are checked in so that a clean checkout gets the same coverage.
 New files default to med outside matching path groups. Keep very

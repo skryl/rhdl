@@ -2993,8 +2993,9 @@ impl CoreSimulator {
             write_port_code.push_str("    }\n");
         }
 
+        // Let rustc share the sampler across the settled, edge-triggered and
+        // batched tick paths. Forcing a copy into each loop is expensive on CPUs.
         code.push_str("/// Sample next values for all sequential targets\n");
-        code.push_str("#[inline(always)]\n");
         code.push_str(&format!(
             "pub unsafe fn sample_next_regs_inline(signals: &mut [u128], next_regs: &mut [u128; {}]) {{\n",
             num_regs.max(1)

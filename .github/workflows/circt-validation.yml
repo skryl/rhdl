@@ -9,208 +9,566 @@ permissions:
   contents: read
 
 jobs:
-  board-cost:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y flex bison libfl-dev help2man autoconf zlib1g-dev
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+
+      - name: Verify fresh plan creation for every runner
+        run: |
+          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
+          ls -lh web/assets/fixtures/*/ir/*.rhdp
+          arcilator --version
+          sudo apt-get install -y gperf
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Load Verilator
+        id: verilator
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Build Verilator with the JSON tree API
+        if: steps.verilator.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch v5.032 --single-branch --depth=1 https://github.com/verilator/verilator "$RUNNER_TEMP/verilator"
+          cd "$RUNNER_TEMP/verilator"
+          autoconf
+          ./configure --prefix="$HOME/vl"
+          make -j2 verilator_bin
+          make -j2 install
+      - uses: actions/cache/save@v4
+        if: steps.verilator.outputs.cache-hit != 'true'
+        with:
+          path: ~/vl
+          key: verilator-5.032-ubuntu24.04-1
+      - name: Select Verilator and Clang
+        run: |
+          echo "$HOME/vl/bin" >> "$GITHUB_PATH"
+          echo "$EMSDK/upstream/bin" >> "$GITHUB_PATH"
+      - name: Compile the twelve WebAssembly simulators
+        run: |
+          clang --version
+          verilator --version
+          em++ --version
+          bundle exec rake web:build
+      - name: Generate exploration and preset assets
+        run: |
+          bundle exec rake web:generate
+          ls -lh web/assets/pkg/*.wasm
+      - name: Regenerate the three checkpoint sets with independent restore comparisons
+        run: |
+          set -euo pipefail
+          bun web/tools/generate_gameboy_checkpoints.ts compiler > "$RUNNER_TEMP/compiler.log" 2>&1 &
+          compiler=$!
+          bun web/tools/generate_gameboy_checkpoints.ts arcilator > "$RUNNER_TEMP/arcilator.log" 2>&1 &
+          arcilator=$!
+          bun web/tools/generate_gameboy_checkpoints.ts verilator > "$RUNNER_TEMP/verilator.log" 2>&1 &
+          verilator=$!
+          status=0
+          for process in "$compiler" "$arcilator" "$verilator"; do wait "$process" || status=1; done
+          cat "$RUNNER_TEMP"/{compiler,arcilator,verilator}.log
+          exit "$status"
+      - name: Stage the public simulator distribution
+        run: |
+          set -euo pipefail
+          mkdir -p build-output
+          for file in web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs; do
+            git ls-files --stage --error-unmatch "$file"
+            test ! -L "$file"
+            cp --parents "$file" build-output
+            sha256sum "$file"
+            echo "OBJECT $(git hash-object "$file") $file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-simulator-output
+          path: build-output/
+          include-hidden-files: true
+          retention-days: 3
+      - name: Check the production bundle and verify the shipped simulator vectors
+        run: bundle exec rake web:check
+
+  distribution:
+    needs: wasm
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        board: [apple2,gameboy,riscv,mos6502]
-    env:
-      BOARD: ${{ matrix.board }}
-      RSPEC_QUIET_OUTPUT: "1"
+        files:
+          - web/assets/pkg/ir_interpreter.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/.web_build_stamp
+          - web/assets/pkg/ir_compiler.wasm web/assets/pkg/apple2_verilator.wasm web/assets/fixtures/gameboy/roms/pop.checkpoints
+          - web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints
+          - web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/riscv_verilator.wasm web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints
+          - web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/gameboy_arcilator.wasm web/app/components/runner/config/generated_presets.ts
+          - web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/gameboy_verilator.wasm web/app/components/runner/config/generated_presets.mjs
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
+      - name: Export the verified public distribution for the branch commit
+        env:
+          PUBLIC_FILES: ${{ matrix.files }}
+        run: |
+          set -euo pipefail
+          for file in $PUBLIC_FILES; do
+            test -f "$file" && test ! -L "$file"
+            echo "BEGIN-DISTRIBUTION $file"
+            base64 -w 4096 "$file"
+            echo "END-DISTRIBUTION $file"
+          done
+
+  chromium:
+    needs: wasm
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 135
+    env:
+      RHDL_REQUIRE_CHROMIUM: "1"
+      RHDL_TEST_DIST_ONLY: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
       - uses: oven-sh/setup-bun@v2
-      - name: Install the pinned compiler
+      - name: Install pinned CIRCT and web dependencies
         run: |
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Build the native simulator and generate current board plans
+          cd web
+          bun install --frozen-lockfile
+          bunx playwright install --with-deps chromium --only-shell
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Build the standalone Ruby terminal
+        run: bundle exec rake web:mruby
+      - name: Verify the production package from a clean checkout
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rake web:check
+          cd web
+          bun run typecheck
+      - name: Run Apple II and RISC-V with explicit Rust, Arcilator and Verilator selection
+        if: ${{ !cancelled() }}
+        env:
+          RHDL_BENCH_BACKENDS: compiler,arcilator,verilator
         run: |
           set -euo pipefail
-          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
-          bundle exec ruby -Ilib -rrhdl/cli -e "require 'rhdl/cli/tasks/web_generate_task'; RHDL::CLI::Tasks::WebGenerateTask.new.send(:ensure_aot_ir_inputs)"
+          result=0
+          bundle exec rake 'bench:web[apple2,10000]' || result=1
+          bundle exec rake 'bench:web[riscv,10000]' || result=1
+          exit "$result"
+      - name: Measure input, checkpoint transfer and active workers across all three Game Boy backends
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run bench:gameboy 1
+      - name: Run every Bun and Chromium suite
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run test:full
+      - name: Compare 600 displayed frames against all Verilator schedules and Arcilator
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run bench:gameboy:live 600 24 native verilator
+      - name: Measure the panel and tracing cost independently
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: bun run bench:gameboy:tabs 600 24 01
+
+  desktop:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-simulator-output
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pinned CIRCT and web dependencies
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          cd web
+          bun install --frozen-lockfile
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.12
+      - name: Build the standalone Ruby terminal
+        run: bundle exec rake web:mruby
+      - name: Verify the production package from a clean checkout
+        if: ${{ !cancelled() }}
+        run: |
+          bundle exec rake web:check
+          cd web
+          bun run typecheck
+      - name: Compile the Electrobun development application and compare the packaged simulator
+        run: |
+          set -euo pipefail
+          bundle exec rake desktop:install desktop:build
+          (cd web/desktop && bun run typecheck)
+          find web/desktop/build -iname 'index.html' -o -name '*.rhdp' -o -iname '*.checkpoints'
+          target=$(find web/desktop/build -path '*/views/simulator/index.html' -print -quit)
+          test -n "$target"
+          diff -qr web/dist "$(dirname "$target")"
+          echo 'Packaged desktop resources match the full production site.'
+      - name: Launch the built Linux application on a virtual display
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y xvfb xauth x11-utils xdotool dbus-x11 imagemagick libwebkit2gtk-4.1-0 libwebkitgtk-6.0-4 libayatana-appindicator3-1 libnotify4
+          launcher=$(find web/desktop/build -type f -name launcher -print -quit)
+          test -n "$launcher"
+          cd "$(dirname "$launcher")"
+          ls -lh
+          ldd ./launcher || :
+          ldd ./libNativeWrapper.so | grep 'not found' || :
+          cat > "$RUNNER_TEMP/window-test" <<'SCRIPT'
+          set -eu
+          export LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1
+          ./launcher > "$RUNNER_TEMP/app-output" 2>&1 &
+          app=$!
+          cleanup() {
+            tail -100 "$RUNNER_TEMP/app-output" | cut -c1-370
+            kill "$app" 2>/dev/null || :
+          }
+          trap cleanup EXIT
+          for i in $(seq 1 60); do
+            if xdotool search --onlyvisible --name 'RHDL' > "$RUNNER_TEMP/window" ; then break; fi
+            sleep 1
+          done
+          xwininfo -root -tree | head -44 || :
+          test -s "$RUNNER_TEMP/window"
+          sleep 12
+          window_id=$(head -1 "$RUNNER_TEMP/window")
+          xdotool windowfocus --sync "$window_id"
+          xdotool mousemove 383 275 click 1
+          sleep 1
+          xdotool key g Return
+          sleep 1
+          xdotool mousemove 432 275 click 1
+          sleep 15
+          xwininfo -root -tree | head -22 || :
+          import -window root "$RUNNER_TEMP/desktop.png"
+          echo 'APP_SCREEN'
+          base64 -w 150 "$RUNNER_TEMP/desktop.png"
+          echo 'END_SCREEN'
+          colors=$(identify -format '%k' "$RUNNER_TEMP/desktop.png")
+          echo "Colors $colors"
+          test "$colors" -gt 128
+          convert "$RUNNER_TEMP/desktop.png" -alpha off -depth 8 -format %c histogram:info:- | awk '
+            match(toupper($0), /#(DDEDA7|99BC70|486F53|16302E)/) {
+              c=substr(toupper($0),RSTART,RLENGTH); k[c]=$1+0; total+=$1
+            }
+            END { n=0; for(c in k) if(k[c]>100) n++; print "LCD shades",n,"pixels",total; exit !(n==4 && total>=160*144) }
+          '
+          if grep -Ei 'error in eventBridgeHandler|TypeError:|ReferenceError:|Unhandled Promise|SyntaxError:|uncaught ' "$RUNNER_TEMP/app-output"; then
+            echo 'A desktop runtime exception was reported'
+            exit 1
+          fi
+          SCRIPT
+          timeout 125 xvfb-run --auto-servernum --server-args='-screen 0 1640x1050x24' dbus-run-session -- bash "$RUNNER_TEMP/window-test"
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    defaults:
+      run:
+        working-directory: candidate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          path: baseline
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          working-directory: candidate
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build both checkouts with identical locked dependencies
+        run: |
+          set -euo pipefail
+          ruby -v
           rustc --version
+          firtool --version
+          clang --version
+          verilator --version
+          ghdl --version
+          arcilator --version
           lscpu | head -24
-      - name: Compare equivalent generated units in isolated caches
+          (cd ../baseline && bundle config set --local path "$GITHUB_WORKSPACE/candidate/vendor/bundle" && bundle check)
+          for crate in ir_compiler ir_interpreter ir_jit; do
+            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
+            diff -q "../baseline/$file" "$file"
+          done
+          (cd ../baseline && bundle exec rake native:build native:check)
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+      - name: Reproduce the original 28 examples
+        working-directory: baseline
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
+      - name: Compare twelve alternating pairs per design
         run: |
           set -euo pipefail
-          export REAL_RUSTC="$(command -v rustc)"
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
-          mkdir -p "$RUNNER_TEMP/probe"
-          cat > "$RUNNER_TEMP/probe/rustc" <<'PY'
-          #!/usr/bin/env python3
-          import sys,os,time,subprocess,json,hashlib,pathlib
-          flags = sys.argv[1:]
-          path = pathlib.Path(flags[-1])
-          compiler = os.environ["REAL_RUSTC"]
-          if path.suffix != ".rs" or path.parent.name != 'rhdl_cache':
-            os.execv(compiler,[compiler,*flags])
-          base = text = path.read_text()
-          variant = os.environ["VARIANT"]
-          name = "sample_next_regs_inline"
-          old = "#[inline(always)]\npub unsafe fn "+name+"("
-          if text.count(old)==1 and variant!="normal":
-            hint = "#[inline(never)]\n" if variant=="sample" else ""
-            text=text.replace(old,hint+"pub unsafe fn "+name+"(")
-          if text != base: path.write_text(text)
-          t=time.perf_counter()
-          result=subprocess.run([compiler,*flags],check=True)
-          ms=round(1000*(time.perf_counter()-t),3)
-          out=flags[flags.index("-o")+1]
-          code=int(subprocess.check_output(["size",out],text=True).splitlines()[1].split()[0])
-          report=dict(shared_sample=base.count(old),variant=variant,rustc_ms=ms,src=len(text),lines=text.count("\n"),chunks=text.count("unsafe fn evaluate_chunk_"),text_size=code,unit=hashlib.sha256(base.encode()).hexdigest()[:16])
-          with open(pathlib.Path(os.environ["TMPDIR"])/"probe.json","a") as f: print(json.dumps(report),file=f)
-          PY
-          chmod +x "$RUNNER_TEMP/probe/rustc"
-          export PATH="$RUNNER_TEMP/probe:$PATH"
-          cat > "$RUNNER_TEMP/measure.rb" <<'RUBY'
-          require_relative_file = File.expand_path("script/benchmark_circt", Dir.pwd)
-          require require_relative_file
-          require "digest"
-          board = ENV.fetch("BOARD")
-          input = File.binread("web/assets/fixtures/#{board}/ir/#{board}.rhdp")
-          ir = CIRCTBenchmark::IR
-          sim = nil
-          data = []
-          case board
-          when "gameboy"
-            require File.expand_path("examples/gameboy/utilities/runners/ir_runner", Dir.pwd)
-            runner = RHDL::Examples::GameBoy::IrRunner.new(backend: :compiler, plan: input)
-            runner.load_rom(File.binread("examples/gameboy/software/roms/pop.gb"))
-            runner.load_boot_rom
-            runner.reset
-            sim = runner.sim
-            batch = 2000
-            regs = %w[debug_pc]
-          when "apple2"
-            require File.expand_path("examples/apple2/utilities/runners/ir_runner", Dir.pwd)
-            runner = RHDL::Examples::Apple2::IrRunner.new(backend: :compiler)
-            rom = File.binread("examples/apple2/software/roms/appleiigo.rom")
-            rom[0x2ffc,2] = [0xb82a].pack("v")
-            runner.load_rom(rom, base_addr: 0xd000)
-            runner.load_ram(File.binread("examples/apple2/software/disks/karateka_mem.bin").byteslice(0,49152),base_addr: 0)
-            runner.reset
-            sim = runner.sim
-            batch = 1500
-            regs = %w[pc_debug a_debug x_debug y_debug]
-          when "riscv"
-            sim = ir::Simulator.new(input, backend: :compiler)
-            abort "ROM" unless sim.runner_load_rom(File.binread('examples/riscv/software/bin/xv6_kernel.bin'),0x80000000)
-            abort "Disk" unless sim.runner_load_disk(File.binread('examples/riscv/software/bin/xv6_fs.img'))
-            sim.runner_set_reset_vector(0x80000000)
-            sim.reset
-            batch = 2000
-            regs = %w[debug_pc]
-          when "mos6502"
-            require File.expand_path("examples/mos6502/utilities/runners/ir_runner", Dir.pwd)
-            runner = RHDL::Examples::MOS6502::IrRunner.new(:compiler)
-            runner.load_rom(File.binread('examples/apple2/software/roms/appleiigo.rom'), base_addr: 0xd000)
-            runner.load_ram(File.binread('examples/apple2/software/disks/karateka_mem.bin'), base_addr: 0)
-            runner.set_reset_vector(0xb82a)
-            runner.reset
-            sim = runner.sim
-            batch = 10000
-            regs = %w[reg_pc reg_a reg_sp reg_x reg_y reg_p]
-          end
-          abort "Missing compiler" unless sim.compiled?
-          report = JSON.parse(File.read(File.join(ENV.fetch("TMPDIR"),"probe.json")))
-          report[:board] = board
-          report[:work_ms] = Benchmark.realtime do
-            50.times do
-              r = sim.runner_run_cycles(batch)
-              abort "short run #{r}" unless r && r[:cycles_run] == batch
-              data << regs.map { |name| sim.peek(name) }
-            end
-          end * 1000
-          report[:pc] = data.last.first
-          report[:trace] = Digest::SHA256.hexdigest(JSON.generate(data))
-          report[:states] = data.uniq.size
-          report[:clocks] = 50 * batch
-          puts "RUSTC-COST "+JSON.generate(report)
-          abort "No activity" if report[:states] < 3
-          sim.close
-          RUBY
-          for pair in {1..5}; do
-            if (( pair % 2 == 1 )); then order="normal sample auto"; else order="auto sample normal"; fi
-            for variant in $order; do
-              tmp=$(mktemp -d)
-              VARIANT="$variant" TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$RUNNER_TEMP/measure.rb" | tee -a "$RUNNER_TEMP/result"
-              rm -rf "$tmp"
+          echo "CPU $cpu"
+          for pair in {1..12}; do
+            for design in counter cpu8 mos6502; do
+              if (( pair % 2 == 1 )); then order="../baseline ."; else order=". ../baseline"; fi
+              for root in $order; do
+                tmp=$(mktemp -d)
+                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/candidate/script/benchmark_circt.rb" "$design")
+                rm -rf "$tmp"
+              done
             done
           done
-          ruby -rjson -e '
-            all = File.readlines(ARGV.first).grep(/^RUSTC-COST /).map { |s| JSON.parse(s.split(" ",2).last) }
-            abort "Missing samples" unless all.size == 15
-            abort "Different observed CPU" unless all.map { |row| row["trace"] }.uniq.size == 1
-            abort "Different inputs" unless all.map { |row| row["unit"] }.uniq.size == 1
-          ' "$RUNNER_TEMP/result"
-  audit:
+
+  rust:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run every Rust engine test after removing assembly parsing
+        run: |
+          for crate in ir_interpreter ir_compiler ir_jit; do
+            cargo test --locked --manifest-path lib/rhdl/sim/native/ir/$crate/Cargo.toml
+          done
+
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [gameboy-raised, gameboy-direct, gameboy-staged, gameboy-handwritten, gameboy-native, sparc64-integration, ao486, lib, other, gameboy-rest, gameboy-parity, riscv, sparc64-profile, sparc64-import, apple2, mos6502, sparc64-runners]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          ruby-version: '3.3'
-      - name: Inventory compatibility paths and test scopes
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
-          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
-          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
-          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
-          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
-          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
-          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
-          echo 'OLD CODE REFERENCES'
-          git grep -nE 'CpuProbes::PATHS|n1787|n1796|n1799|n1800|tap_cpu_input|libCIRCTCAPI|CIRCTCAPILLHD|runtime_frontend\.rs|verilog_initializers|initializers\.h|assembly parser|CIRCTCAPIArc|mlir_parser' -- 'lib/*.rb' 'docs/*md' 'spec/*rb' 'examples/*rb' '*.yml' 'README.md' | cut -c1-230 || :
-          echo 'MIGRATION SCOPE'
-          git diff --shortstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
-          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -nr | head -44 || :
-          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -k2rn | head -27 || :
-          echo 'TEST PARTITIONS'
-          git ls-files 'spec/*_spec.rb' | wc -l
-          git ls-files 'web/test/*' | wc -l
-          git grep -nE 'record_activity|CIRCT.*old|rhdl\.json|--input-format=json|ir_json|RHDL_.*SKIP|REQUIRED_CIRCT' -- .github/workflows/test* docs/*.md | cut -c1-220 || :
-          echo 'HOST HEADERS'
-          git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
-          git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
-          echo 'WEB DISTRIBUTION'
-          git ls-files -s -- web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs
-          echo 'SPECS'
-          git ls-files 'spec/*_spec.rb' | wc -l
-          ruby -r./spec/support/suite_loaders -e '
-            files = Dir.glob("spec/**/*_spec.rb").sort
-            loaders = files.grep(SuiteLoaders::PATTERN)
-            abort "Wrong suite loader set" unless loaders == SuiteLoaders::PATHS.sort
-            loaders.each do |path|
-              abort "Loader owns examples: #{path}" if File.read(path).match?(/^\s*(it|specify|example)\s+/)
-              puts path
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          bundle exec ruby -rrake -rjson -rdigest -rtmpdir - <<'RUBY'
+          load "Rakefile"
+          Rake::Task["build:setup:binstubs"].invoke
+          env = SpecLevels.environment(:full)
+          scope = ENV.fetch("SCOPE")
+          parallel = true
+          filter = []
+          case scope
+          when /\Agameboy-/
+            all = spec_files_for_pattern(SPEC_PATHS[:gameboy])
+            gameplay = all.find { |path| path.end_with?("/import/gameplay_spec.rb") }
+            runtime = all.find { |path| path.end_with?("/import/runtime_parity_3way_spec.rb") }
+            abort "Missing Game Boy comparisons" unless gameplay && runtime
+            kind = scope.delete_prefix("gameboy-")
+            parallel = kind == "rest"
+            case kind
+            when "rest"
+              files = all - [gameplay, runtime]
+              puts "Checking #{files.length} of the #{all.length} Game Boy files"
+            when "parity"
+              files = [runtime]
+              puts "Checking 1 of the #{all.length} Game Boy files"
+            else
+              files = [gameplay]
+              filter = ["--example", "boots the #{kind} design"]
+              puts "Checking Game Boy gameplay on #{kind}"
             end
-            puts "Tracked specs #{files.size}. Executable files #{files.size - loaders.size}. Loader files #{loaders.size}."
-          '
-          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sed -E 's/^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+//' | sort | uniq | wc -l
-          ruby -ruri - <<'RUBY'
-          missing = []
-          documents = %w[README.md CHANGELOG.md docs/circt.md docs/performance.md prd/2026_12_27_circt_mlir_core_prd.md]
-          documents.each do |path|
-            body = File.read(path).gsub(/^```.*?^```/m, "")
-            body.scan(/\[[^\]\n]*\]\(([^ )\n]+)\)/).flatten.each do |href|
-              link = href.split("#", 2)[0]
-              next if link.to_s.empty? || link.start_with?("/", "http:", "https:", "mailto:")
-              target = File.expand_path(URI::DEFAULT_PARSER.unescape(link), File.dirname(path))
-              next if File.exist?(target)
-              # Links in the starting-point table refer to files on master.
-              next if path.start_with?("prd/") && system("git", "cat-file", "-e", "0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646:#{target.delete_prefix(Dir.pwd + "/")}", err: File::NULL)
-              missing << [path, link]
+          when /\Asparc64-/
+            parallel = false
+            all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+            files = all.group_by do |path|
+              case path
+              when %r{/integration/} then "sparc64-integration"
+              when %r{/import/} then "sparc64-import"
+              when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+              else "sparc64-runners"
+              end
+            end.fetch(scope)
+            puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+          when "other"
+            all = spec_files_for_pattern(SPEC_PATHS[:all])
+            scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+            abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+            files = all - scoped
+            puts "Checking #{files.length} remaining files out of #{all.length}"
+          else
+            files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS.fetch(scope.to_sym)), :full)
+            puts "pspec:full (#{scope}) — #{files.size} spec files"
+          end
+          abort "Empty selection" if files.empty?
+          def inventory(dir)
+            reports = Dir.glob(File.join(dir, "worker-*.json")).sort
+            abort "Missing JSON reports" if reports.empty?
+            reports.to_h do |path|
+              report = JSON.parse(File.read(path))
+              examples, summary = report.fetch("examples"), report.fetch("summary")
+              abort "Invalid #{path} #{summary}" unless summary.values_at("example_count", "failure_count", "pending_count", "errors_outside_of_examples_count") == [examples.size, 0, 0, 0] && examples.all? { |e| e.fetch("status") == "passed" }
+              rows = examples.map do |e|
+                id = e.fetch("id").delete_prefix("./")
+                group = id.partition("[")[0]
+                # Each mirrored file generates two examples in a shared definition.
+                # Its local group number depends on the worker's file list.
+                key = group.end_with?("/source_file_definition.rb") ? e.fetch("full_description") : id
+                digest = Digest::SHA256.hexdigest(JSON.generate([group, key, e.fetch("file_path").delete_prefix("./"), e.fetch("line_number")]))
+                [group, digest]
+              end
+              [File.basename(path), rows.sort]
             end
           end
-          puts "Missing repository links #{missing.inspect}"
-          abort "Broken link" if missing.any?
+          def record(label, rows)
+            puts "#{label}-COUNT #{rows.size}"
+            rows.group_by(&:first).sort.each do |path, checks|
+              checks.map(&:last).sort.each_slice(12) { |part| puts "#{label} #{path} #{part.join(' ')}" }
+            end
+          end
+          Dir.mktmpdir("inventory-") do |root|
+            if scope == "other"
+              Dir.mkdir(File.join(root, "global"))
+              manifest = File.join(root, "global", "worker-1.json")
+              sh env, *rspec_cmd, *all, "--dry-run", "--format", "json", "--out", manifest, verbose: false
+              selected = inventory(File.dirname(manifest)).values.flatten(1)
+              puts "Dry run selected #{selected.size} examples in #{all.size} files"
+              record("PLANNED", selected)
+            end
+            expected, actual = %w[dry actual].map do |mode|
+              dir = File.join(root, mode)
+              Dir.mkdir(dir)
+              opts = mode == "dry" ? ["--dry-run"] : []
+              if parallel
+                opts += ["--format", "progress"] unless mode == "dry"
+                opts += ["--format", "json", "--out", "#{dir}/worker-$TEST_ENV_NUMBER.json"]
+                run_parallel_rspec(["--group-by", "filesize", *files], env: env, test_options: opts.join(" "))
+              else
+                opts += ["--format", "documentation"] unless mode == "dry"
+                sh env, *rspec_cmd, *files, *filter, *opts, "--format", "json", "--out", "#{dir}/worker-1.json", verbose: false
+              end
+              inventory(dir)
+            end
+            abort "Missing or changed worker inventory" unless expected == actual
+            rows = actual.values.flatten(1)
+            abort "No examples found" if rows.empty?
+            abort "Expected one gameplay case" if !filter.empty? && rows.size != 1
+            puts "Verified #{rows.size} examples across #{actual.size} workers"
+            record("COVERED", rows)
+            puts "COVERED-FILES #{files.size}"
+          end
           RUBY
