@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 These changes target the next major release. The current gem version remains unchanged until release.
 
+### Project layout
+
+- The [workspace](packages/circt-workspace/README.md) groups 15 projects under
+  `packages/`. Ruby SDK and board development uses 25 versioned path gems.
+  Use `bundle install` from the checkout. The local `rhdl.gemspec` is for
+  development. The checkout blocks gem releases and tag pushes from Rake.
+- Run the [quick start](README.md#quick-start) with just Ruby. The interpreter
+  works with gems disabled. Compiling a new design still requires the pinned
+  CIRCT tools.
+- Run `bundle exec rake packages:verify` to check project boundaries and
+  documentation. The [isolated component workflow](packages/circt-workspace/README.md#test-an-isolated-component)
+  exports committed sources and their dependencies without fetching code.
+- The [developer guides](packages/circt-docs/README.md) and screenshots now
+  live together. Existing local `docs/` paths remain available through a symlink.
+
 ### CIRCT API migration
 
 | Earlier call or type | Use now |

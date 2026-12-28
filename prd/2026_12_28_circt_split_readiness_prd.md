@@ -66,19 +66,31 @@ compiled design boundary. The stable repository remains unchanged.
 - A standalone Ruby SDK checkout lacked a Gemfile and an independent test
   launcher. The JavaScript examples used an undeclared sibling. Both now
   pass outside the parent checkout using just their dependency snapshots.
-- Ten Git fixture checks cover the two layouts, dependency mistakes, mixed
+- Sixteen Git fixture checks cover the two layouts, dependency mistakes, mixed
   or stale submodule pins, untracked targets and existing output directories.
   A separate local clone of the 14 pinned components also passed. The SDK
   and example gem checks passed again from its extracted sources.
 - Moving the guides into their project fixed ten broken links in the original
-  isolated checkout. All 214 standalone links and 619 links across 69 guides
+  isolated checkout. All 214 standalone links and 624 links across 69 guides
   in the branch resolved. The quick start printed both expected values with
   RubyGems disabled. All 16 workflows passed actionlint.
 - The regular test suite in a fresh checkout of the split projects passed
   6,271 examples with strict pending checks. The complete browser suite
   passed 569 tests. The isolated web component also passed all 535 unit
   tests, its production build and the worker and simulator checks.
-- The reorganized branch passed 131 focused examples and the shared artifact
+- The reorganized branch passed 138 focused examples and the shared artifact
   checks. All 25 gems installed independently. The three packaged frontends
   matched the Ruby reference on five backends for both counter widths,
   covering 390 pin vectors across 30 combinations.
+- A dirty project map and links through untracked paths could produce a
+  broken export. The verifier now refuses uncommitted dependency metadata,
+  external aliases and missing Git objects. A partial clone with a local
+  promisor failed without fetching or leaving an incomplete directory.
+- A preinstalled board gem changed the available CLI commands. The isolated
+  gem home now contains only the selected third-party dependencies and
+  freshly built packages. The checks passed against a separate bundle with
+  older installations and validated the loaded Fiddle version.
+- The Ruby interpreter produced the same 514 accumulator samples on Ruby
+  3.1, 3.3, 3.4, 4.0 and 4.1 with RubyGems disabled and no tools on PATH.
+  An isolated Ruby 4.1 install exposed the missing tsort dependency in the
+  SPARC64 loader. Both standalone Gemfiles now pass on Ruby 4.0 and 4.1.
