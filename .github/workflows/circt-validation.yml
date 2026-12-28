@@ -9,106 +9,63 @@ permissions:
   contents: read
 
 jobs:
-  order:
+  buffers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      OBJCACHE: ccache
-      PARALLEL_TEST_PROCESSORS: '3'
-      RHDL_FAIL_ON_PENDING: '1'
-      RSPEC_SEED: '45412'
-      RSPEC_QUIET_OUTPUT: '1'
-
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.1', '3.3']
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
         with:
-          submodules: recursive
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
+          ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install all simulator dependencies via rake deps
+      - name: Compare trace allocation lifetimes at both revisions
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
-          bundle exec rake deps:install
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
-            lib/rhdl/sim/native/netlist/netlist_jit -> target
-            lib/rhdl/sim/native/netlist/netlist_compiler -> target
-            lib/rhdl/sim/native/ir/ir_interpreter -> target
-            lib/rhdl/sim/native/ir/ir_jit -> target
-            lib/rhdl/sim/native/ir/ir_compiler -> target
-            examples/mos6502/utilities/simulators/isa_simulator_native -> target
-
-      - name: Build native extensions
-        run: |
-          set -euo pipefail
-          bundle exec rake native:build native:check
-
-      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        run: |
-          curl --fail --show-error --silent --location --retry 3 \
-            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
-            -o "$RUNNER_TEMP/apple2dead.bin"
-          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
-
-      - name: Reconstruct the worker order for the full suite without executing it
-        run: |
-          set -euo pipefail
-          (cd web && bun install --frozen-lockfile)
-          bundle exec ruby -rrake -rjson -rtmpdir - <<'RUBY'
-          load "Rakefile"
-          Rake::Task["build:setup:binstubs"].invoke
-          base = SpecLevels.environment(:full)
-          files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS[:all]), :full)
-          puts "Full #{files.size} files"
-          [3, 2].each do |parallel|
-            Dir.mktmpdir('discovery-') do |dir|
-              env = base.merge("PARALLEL_TEST_PROCESSORS" => parallel.to_s)
-              run_parallel_rspec(files, env: env, test_options: "--dry-run --format json --out #{dir}/worker-$TEST_ENV_NUMBER.json")
-              workers = Dir.glob(File.join(dir, "worker-*.json")).sort
-              raise "Invalid worker count" unless workers.size == parallel
-              count = workers.sum do |path|
-                part = File.basename(path, ".json").delete_prefix("worker-")
-                worker = part.empty? ? "1" : part
-                rows = JSON.parse(File.read(path)).fetch("examples")
-                puts "SPLIT #{parallel} #{worker} #{rows.size}"
-                last = nil
-                rows.each_with_index do |item, index|
-                  file = item.fetch("file_path").delete_prefix("./spec/")
-                  if index.zero? || file != last
-                    puts "GROUP #{parallel} #{worker} #{index + 1} #{file}"
-                  end
-                  id = item.fetch("id").delete_prefix("./spec/")
-                  if file.match?(%r{integration|gameplay|parity|runtime_inventory|xv6|boot|system_import|rakefile_interface|ir_runner_mlir_|^(?:examples|rhdl)/.*(?:benchmark|linux|compile|native)/}) && !file.end_with?("source_file_definition.rb")
-                    puts "CASE #{parallel} #{worker} #{index + 1} #{id} #{item.fetch('description').slice(0,100)}"
-                  end
-                  last = file
-                end
-                rows.size
-              end
-              abort "Inventory mismatch: #{count}" unless count == 6818
-            end
+          cat > "$RUNNER_TEMP/measure.rb" <<'RUBY'
+          require 'rhdl'
+          require 'rhdl/sim/native/ir/simulator'
+          require 'rhdl/sim/native/abi'
+          def resident_kb
+            GC.start
+            Integer(File.read('/proc/self/status')[/^VmRSS:\s+(\d+)/, 1])
           end
+          klass = RHDL::Sim::Native.const_get(ARGV.first)::Simulator
+          sim = klass.allocate
+          chunk = 'z'.b * 1_048_576
+          sim.instance_variable_set(:@fn_sim_blob, lambda do |_ctx, _op, ptr, count|
+            ptr[0, count] = chunk if ptr
+            chunk.bytesize
+          end)
+          3.times { raise unless sim.trace_to_vcd == chunk }
+          start = resident_kb
+          128.times do |i|
+            raise unless sim.trace_to_vcd == chunk
+            GC.start if i % 4 == 3
+          end
+          stop = resident_kb
+          puts "RESIDENT #{ARGV.last} #{klass} ruby=#{RUBY_VERSION} fiddle=#{Fiddle::VERSION} initial=#{start}KiB final=#{stop}KiB growth=#{stop - start}KiB"
           RUBY
+          git fetch --depth=1 origin 333013ac2340ae95908212451095a6d7cc0c5e3e
+          sources=(lib/rhdl/sim/native/{abi,ir/simulator}.rb)
+          git restore --source=333013ac2340ae95908212451095a6d7cc0c5e3e -- "${sources[@]}"
+          for version in before after; do
+            if [[ "$version" == after ]]; then git restore --source=HEAD -- "${sources[@]}"; fi
+            for impl in IR ABI; do
+              bundle exec ruby -Ilib "$RUNNER_TEMP/measure.rb" "$impl" "$version"
+            done
+            if [[ "$version" == before ]]; then
+              if bundle exec rspec spec/rhdl/sim/native/abi_spec.rb --example 'releases temporary buffers' > "$RUNNER_TEMP/before" 2>&1; then
+                echo 'Expected regression to fail against baseline'; exit 1
+              fi
+              cat "$RUNNER_TEMP/before"
+              grep -q '2 examples, 2 failures' "$RUNNER_TEMP/before"
+              grep -q 'freed?' "$RUNNER_TEMP/before"
+            else
+              bundle exec rspec spec/rhdl/sim/native/abi_spec.rb
+            fi
+          done
+          git diff --check
