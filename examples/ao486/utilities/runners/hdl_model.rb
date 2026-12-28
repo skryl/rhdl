@@ -53,7 +53,7 @@ module RHDL
         def build_arcilator(import_result)
           mlir = import_result.normalized_core_mlir_path
           tooling = RHDL::Codegen::CIRCT::Tooling
-          inputs = [mlir, __FILE__, HEADER, File.join(__dir__, '../../../../lib/rhdl/codegen/circt/tooling.rb')]
+          inputs = [mlir, __FILE__, HEADER, *tooling::ARC_SOURCES]
           digest = Digest::SHA256.hexdigest(inputs.map { |path| Digest::SHA256.file(path).hexdigest }.join)
           dir = File.join(BUILD_ROOT, digest)
           FileUtils.mkdir_p(dir)
@@ -122,10 +122,18 @@ module RHDL
 
             writes[name] = "value &= #{mask}; std::memcpy(state + #{offset}, &value, #{length});"
           end
-          source(reads, writes, declarations: 'extern "C" void ao486_eval(uint8_t*);', model: <<~CPP)
+          declarations = <<~CPP
+            extern "C" void ao486_eval(uint8_t*);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(mod['initialFnSym'])}
+          CPP
+          source(reads, writes, declarations: declarations, model: <<~CPP)
             alignas(64) uint8_t state[#{size}];
             void eval() { ao486_eval(state); }
-            void reset() { std::memset(state, 0, sizeof(state)); eval(); }
+            void reset() {
+              std::memset(state, 0, sizeof(state));
+              rhdl_arc_initialize(state);
+              eval();
+            }
           CPP
         end
 

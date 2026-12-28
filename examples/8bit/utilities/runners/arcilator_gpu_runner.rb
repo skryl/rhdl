@@ -236,6 +236,7 @@ module RHDL
           arc = RHDL::Codegen::CIRCT::Verifier.require_tool!('arcilator')
           tools = {
             adapter: Digest::SHA256.file(__FILE__).hexdigest,
+            lowering: RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES.map { |path| Digest::SHA256.file(path).hexdigest },
             arcilator: self.class.command_output([arc, '--version']).strip,
             compiler: self.class.command_output([object_compiler, '--version']).lines.first.to_s.strip,
             linker: self.class.command_output([linker, '--version']).lines.first.to_s.strip
@@ -252,7 +253,8 @@ module RHDL
             obj_file = File.join(work, 'cpu8bit_arcgpu.o')
             wrapper_file = File.join(work, 'cpu8bit_arcgpu_wrapper.cpp')
             File.write(mlir_file, cpu_mlir(design))
-            compile_with_arcilator(mlir_file, ll_file, state_file, obj_file, flags)
+            packed = RHDL::Codegen::CIRCT::ArcilatorPresets.prepare(mlir_file, File.join(work, 'cpu8bit_packed.mlir'))
+            compile_with_arcilator(packed, ll_file, state_file, obj_file, flags)
             write_wrapper(wrapper_file, state_file)
             link_shared_library(wrapper_file, obj_file, output)
           end
@@ -381,6 +383,7 @@ module RHDL
             #include <cstdlib>
 
             extern "C" void #{mod.fetch('name')}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(mod['initialFnSym'])}
 
             #{defines.join("\n")}
 
@@ -402,6 +405,7 @@ module RHDL
             void* sim_create(void) {
               SimContext* ctx = new SimContext();
               memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               memset(ctx->memory, 0, sizeof(ctx->memory));
               set_bit(ctx->state, OFF_CLK, 0);
               set_bit(ctx->state, OFF_RST, 1);

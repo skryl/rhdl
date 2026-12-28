@@ -369,6 +369,7 @@ module RHDL
           paths = [
             __FILE__,
             File.join(__dir__, 'wishbone_cycle.hpp'),
+            *RHDL::Codegen::CIRCT::Host::SOURCES,
             File.expand_path('../integration/constants.rb', __dir__),
             *Dir[File.expand_path('../../../../lib/rhdl/codegen/circt/*.rb', __dir__)]
           ]
@@ -409,7 +410,8 @@ module RHDL
             end
           end
 
-          { module_name: mod.fetch('name'), state_size: mod.fetch('numStateBytes').to_i, signals: signals }
+          { module_name: mod.fetch('name'), state_size: mod.fetch('numStateBytes').to_i,
+            initial_fn: mod['initialFnSym'], signals: signals }
         end
 
         def locate_all_signals(states, name)
@@ -601,6 +603,7 @@ module RHDL
             #include <vector>
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{signal_defs}
             #define STATE_SIZE #{state_size}
@@ -795,6 +798,7 @@ module RHDL
 
             void initialize_model(SimContext* ctx) {
               std::memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               // Extended reset: toggle clock for 100 cycles with reset held high
               // to fully initialize all internal pipeline stages.
               write_all_SYS_RESET_I(ctx->state, 1u);

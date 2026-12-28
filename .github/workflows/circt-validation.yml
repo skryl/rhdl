@@ -9,16 +9,110 @@ permissions:
   contents: read
 
 jobs:
-  inventory:
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [lib, gameboy, sparc64-integration, sparc64-profile, sparc64-import, riscv, ao486, apple2, other, mos6502, sparc64-runners]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Inspect all simulator state initialization sites
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
-          git grep -nE 'initialFnSym|finalFnSym|initializeFnSym|initial_fn|initial_sym|_initial\(|numStateBytes|_eval\(void|state_bytes\b' -- 'lib/*.rb' 'lib/*.cpp' 'lib/*.h' 'lib/*.rs' 'examples/*.rb' 'examples/*.cpp' 'examples/*.h' 'web/*.ts' | cut -c1-210 || :
-          git grep -nE 'arcilator_command|arcilator_binary|arcilator_presets|[Aa]rcilator.*[Ll][Ll][Vv][Mm]|arc_model|arcilator_input' -- 'lib/*.rb' 'examples/*.rb' | cut -c1-164 || :
-          git grep -nE 'initialFnSym|initial_fn|initial_sym|_initial\(|numStateBytes|_eval\(void' -- 'spec/*.rb' | cut -c1-158 || :
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lib/rhdl/sim/native/netlist/netlist_interpreter -> target
+            lib/rhdl/sim/native/netlist/netlist_jit -> target
+            lib/rhdl/sim/native/netlist/netlist_compiler -> target
+            lib/rhdl/sim/native/ir/ir_interpreter -> target
+            lib/rhdl/sim/native/ir/ir_jit -> target
+            lib/rhdl/sim/native/ir/ir_compiler -> target
+            examples/mos6502/utilities/simulators/isa_simulator_native -> target
+
+      - name: Build native extensions
+        run: |
+          set -euo pipefail
+          bundle exec rake native:build native:check
+
+      - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
+        run: |
+          curl --fail --show-error --silent --location --retry 3 \
+            https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
+            -o "$RUNNER_TEMP/apple2dead.bin"
+          echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
+
+      - name: Run every spec file including cold builds and guest operating systems
+        run: |
+          set -euo pipefail
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [[ "$SCOPE" = sparc64-* ]]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+              files = all.group_by do |path|
+                case path
+                when %r{/integration/} then "sparc64-integration"
+                when %r{/import/} then "sparc64-import"
+                when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+                else "sparc64-runners"
+                end
+              end.fetch(ENV.fetch("SCOPE"))
+              puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+              sh SpecLevels.environment(:full), *rspec_cmd, *files, "--format", "documentation"
+            '
+          elif [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi
+
   probes:
     runs-on: ubuntu-24.04
     steps:
@@ -66,3 +160,21 @@ jobs:
           echo 'HOST HEADERS'
           git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
           git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Install the pinned host
+        run: |
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Check expression sharing and ordered stores
+        run: |
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml -- --nocapture
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_jit/Cargo.toml
+          cargo test --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml

@@ -355,8 +355,7 @@ module RHDL
 
           lib_file = shared_lib_path
           mlir_gen = File.expand_path('../../../../lib/rhdl/codegen/circt/mlir.rb', __dir__)
-          tooling_file = File.expand_path('../../../../lib/rhdl/codegen/circt/tooling.rb', __dir__)
-          export_deps = [__FILE__, mlir_gen, tooling_file].select { |p| File.exist?(p) }
+          export_deps = [__FILE__, mlir_gen, *RHDL::Codegen::CIRCT::Tooling::ARC_SOURCES]
           needs_rebuild = !File.exist?(lib_file) ||
                           export_deps.any? { |p| File.mtime(p) > File.mtime(lib_file) }
 
@@ -453,6 +452,7 @@ module RHDL
             #include <cstring>
             #include <cstdlib>
             extern "C" void apple2_apple2_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(mod['initialFnSym'])}
             #define STATE_SIZE #{Integer(mod.fetch('numStateBytes'))}
             #{offsets.map { |n, o| "#define OFF_#{n.to_s.upcase.gsub(/[^A-Z0-9]+/, '_')} #{o}" }.join("\n")}
             struct SimContext {
@@ -571,6 +571,7 @@ module RHDL
                 (void)json_len;
                 SimContext* ctx = new SimContext();
                 memset(ctx->state, 0, sizeof(ctx->state));
+                rhdl_arc_initialize(ctx->state);
                 memset(ctx->ram, 0, sizeof(ctx->ram));
                 memset(ctx->rom, 0, sizeof(ctx->rom));
                 ctx->prev_speaker = 0; ctx->speaker_toggles = 0;

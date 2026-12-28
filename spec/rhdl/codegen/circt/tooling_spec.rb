@@ -619,6 +619,14 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
     end
   end
 
+  describe RHDL::Codegen::CIRCT::ArcilatorPresets do
+    it 'uses only the optional initialization function reported by the layout' do
+      expect(described_class.initializer('bank_initial')).to include('bank_initial(state);')
+      expect(described_class.initializer(nil)).to include('(void)state;')
+      expect { described_class.initializer('invalid symbol') }.to raise_error(ArgumentError, /initializer/)
+    end
+  end
+
   describe '.prepare_arcilator_input_from_circt_mlir' do
     it 'packs only Arcilator array presets and preserves registers, reset values and port names' do
       skip 'circt-opt or arcilator not available' unless HdlToolchain.which('circt-opt') && HdlToolchain.which('arcilator')

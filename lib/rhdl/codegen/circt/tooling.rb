@@ -24,6 +24,8 @@ module RHDL
         DEFAULT_ARC_CLEANUP_PASSES = ['--canonicalize', '--cse'].freeze
         DEFAULT_ARC_PREP_INCLUDE_STEPS = %i[strip_dbg normalize_core flatten canonicalize to_arc].freeze
         DEFAULT_ARCILATOR_SPLIT_FUNCS_THRESHOLD = 100
+        ARC_SOURCES = [__FILE__, *Host::SOURCES, File.join(__dir__, 'host.rb'),
+                       File.join(__dir__, 'arcilator_presets.rb')].freeze
         DEFAULT_ARC_INPUT_SYNTAX_CLEANUP_PASSES = [
           '--llhd-sig2reg',
           '--canonicalize',

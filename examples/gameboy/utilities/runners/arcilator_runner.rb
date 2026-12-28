@@ -16,6 +16,7 @@ require_relative '../renderers/lcd_renderer'
 require_relative '../import/verilog_wrapper'
 require_relative '../import/system_importer'
 require_relative '../import/cpu_probes'
+require 'rhdl/codegen/circt/arcilator_presets'
 
 module RHDL
   module Examples
@@ -1100,6 +1101,7 @@ module RHDL
           {
             module_name: mod.fetch('name'),
             state_size: mod.fetch('numStateBytes').to_i,
+            initial_fn: mod['initialFnSym'],
             signals: signals
           }
         end
@@ -1201,6 +1203,7 @@ module RHDL
             #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{defines}
             #define STATE_SIZE #{state_size}
@@ -1572,6 +1575,7 @@ module RHDL
               SimContext* ctx = static_cast<SimContext*>(malloc(sizeof(SimContext)));
               if (!ctx) return nullptr;
               memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               memset(ctx->rom, 0, sizeof(ctx->rom));
               memset(ctx->boot_rom, 0, sizeof(ctx->boot_rom));
               memset(ctx->framebuffer, 0, sizeof(ctx->framebuffer));
@@ -2282,6 +2286,7 @@ module RHDL
             #{File.read(File.join(__dir__, 'lcd_capture.hpp'))}
 
             extern "C" void #{module_name}_eval(void* state);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(state_info[:initial_fn])}
 
             #{defines}
             #define STATE_SIZE #{state_size}
@@ -2655,6 +2660,7 @@ module RHDL
               SimContext* ctx = static_cast<SimContext*>(malloc(sizeof(SimContext)));
               if (!ctx) return nullptr;
               memset(ctx->state, 0, sizeof(ctx->state));
+              rhdl_arc_initialize(ctx->state);
               memset(ctx->rom, 0, sizeof(ctx->rom));
               memset(ctx->boot_rom, 0, sizeof(ctx->boot_rom));
               memset(ctx->vram, 0, sizeof(ctx->vram));

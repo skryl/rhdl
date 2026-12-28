@@ -88,11 +88,11 @@ module RHDL
           header = <<~CPP
             #define RHDL_ARC
             static const uint8_t schema[] = {#{schema}};
-            extern "C" void #{TOP_MODULE}_initial(void*);
+            #{RHDL::Codegen::CIRCT::ArcilatorPresets.initializer(model['initialFnSym'])}
             extern "C" void #{TOP_MODULE}_eval(void*);
             struct Model {
                 alignas(16) uint8_t state[#{model.fetch('numStateBytes')}] = {};
-                Model() { #{TOP_MODULE}_initial(state); }
+                Model() { rhdl_arc_initialize(state); }
                 void eval() { #{TOP_MODULE}_eval(state); }
             };
           CPP
