@@ -4,8 +4,23 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasBundledSimulators, hasBundledCheckpoints, hasBundledPlan } from '../../../desktop/scripts/bundled_simulators';
+import { hasBundledEntry, hasBundledSimulators, hasBundledCheckpoints, hasBundledPlan } from '../../../desktop/scripts/bundled_simulators';
 import { packCheckpoints } from '../../../app/components/gameboy/lib/checkpoints';
+
+test('desktop uses the main bundle referenced by index even when an older hash remains', t => {
+  const dist = mkdtempSync(join(tmpdir(), 'rhdl-entry-'));
+  t.after(() => rmSync(dist, { recursive: true, force: true }));
+  const entry = '<script type="module" src="./main.current.js"></script>';
+  writeFileSync(join(dist, 'main.old.js'), 'old');
+  writeFileSync(join(dist, 'index.html'), entry);
+  assert.equal(hasBundledEntry(dist), false);
+  writeFileSync(join(dist, 'main.current.js'), '');
+  assert.equal(hasBundledEntry(dist), false);
+  writeFileSync(join(dist, 'main.current.js'), 'current');
+  assert.ok(hasBundledEntry(dist));
+  writeFileSync(join(dist, 'index.html'), entry + entry);
+  assert.equal(hasBundledEntry(dist), false);
+});
 
 test('desktop prebuild requires every stamped binary and both simulation and rendering workers', t => {
   const pkg = mkdtempSync(join(tmpdir(), 'rhdl-simulators-'));
@@ -19,6 +34,8 @@ test('desktop prebuild requires every stamped binary and both simulation and ren
   assert.equal(hasBundledSimulators(pkg, {}), false);
   for (const name of names) {
     unlinkSync(join(pkg, name));
+    assert.equal(hasBundledSimulators(pkg, outputs), false, name);
+    writeFileSync(join(pkg, name), '');
     assert.equal(hasBundledSimulators(pkg, outputs), false, name);
     writeFileSync(join(pkg, name), 'current');
   }
@@ -74,13 +91,19 @@ test('desktop rejects a swapped checkpoint or a changed boot ROM even if the pla
   }));
   for (const dir of [web, dist]) {
     mkdirSync(join(dir, roms), { recursive: true });
+    writeFileSync(join(dir, roms, 'dmg_boot.bin'), boot);
+    writeFileSync(join(dir, roms, 'pop.gb'), cart);
     names.forEach((name, i) => writeFileSync(join(dir, roms, name), bundles[i]));
   }
   writeFileSync(join(dist, 'board.json'), 'core');
-  writeFileSync(join(dist, roms, 'dmg_boot.bin'), boot);
-  writeFileSync(join(dist, roms, 'pop.gb'), cart);
   const valid = () => hasBundledCheckpoints(web, dist, 'board.json');
   assert.ok(valid());
+  for (const [name, bytes] of [['dmg_boot.bin', boot], ['pop.gb', cart]] as const) {
+    writeFileSync(join(web, roms, name), state(1));
+    assert.equal(valid(), false, name);
+    writeFileSync(join(web, roms, name), bytes);
+    assert.ok(valid());
+  }
   writeFileSync(join(dist, roms, names[1]), bundles[0]);
   assert.equal(valid(), false);
   writeFileSync(join(dist, roms, names[1]), bundles[1]);

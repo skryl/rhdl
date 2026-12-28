@@ -16,7 +16,7 @@ import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { GENERATED_RUNNER_PRESETS } from "../../app/components/runner/config/generated_presets";
-import { hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints } from "./bundled_simulators";
+import { hasBundledEntry, hasBundledSimulators, hasBundledPlan, hasBundledCheckpoints } from "./bundled_simulators";
 
 const desktopDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const webDir = resolve(desktopDir, "..");
@@ -56,11 +56,7 @@ const hasRequiredDist = (): boolean => {
     console.warn("[prebuild] Invalid Game Boy checkpoint set");
     return false;
   }
-  const bundleFiles = readdirSync(distDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => entry.name);
-  const hasBundle = bundleFiles.some((name) => /^main\.[\w-]+\.(js|mjs)$/.test(name));
-  return hasBundle && hasBundledSimulators(resolve(distDir, "assets/pkg"), outputs);
+  return hasBundledEntry(distDir) && hasBundledSimulators(resolve(distDir, "assets/pkg"), outputs);
 };
 
 if (!existsSync(distDir) || !hasRequiredDist()) {

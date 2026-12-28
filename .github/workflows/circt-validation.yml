@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  cost:
+  names:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -23,107 +23,70 @@ jobs:
           bundle exec rake deps:circt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Compare actual header readers with and without the conversion libraries
+      - name: Install the Verilog reference
+        run: sudo apt-get update -qq && sudo apt-get install -y iverilog verilator ghdl
+      - name: Run binary plan regression tests
         run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_interpreter/Cargo.toml
+          bundle exec rspec --format documentation spec/rhdl/sim/native/ir/plan_spec.rb \
+            spec/rhdl/codegen/circt/{origins,verified_module,tooling,arc_probes}_spec.rb \
+            spec/rhdl/codegen/netlist_design_spec.rb --example 'Native binary plans' --example 'CIRCT source origins' \
+            --example 'Verified CIRCT module boundary' --example 'after synthesis' --example 'executes CIRCT Synth'
+          bundle exec rspec spec/rhdl/codegen/circt/{tooling,arc_probes}_spec.rb
           bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -rbenchmark - <<'RUBY'
-          host = RHDL::Codegen::CIRCT::Host
-          root = host.prefix
-          dir = ENV.fetch("RUNNER_TEMP")
-          src = File.read(host::SOURCE)
-          path = File.join(dir,"lite.cpp")
-          lite = File.join(dir,"lite")
-          a = src.index('    else if (string(argv[1]) == "materialize-initializers")')
-          b = src.index('else if (string(argv[1]) == "attach-presets")')
-          abort unless a && b && b>a
-          File.write(path, src[0...a] + "    " + src[b..])
-          libs = host::LIBRARIES - %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms]
-          system("c++","-std=c++17","-O2","-I#{root}/include","-I#{File.dirname(host::SOURCE)}",path,
-                 "-L#{root}/lib","-Wl,-rpath,#{root}/lib",*libs.map{|l| "-l#{l}"},"-o",lite,exception:true)
+          h = RHDL::Codegen::CIRCT::Host
           bc = RHDL::Codegen::CIRCT::Verifier.compile("module { hw.module @M(in %a : i8, out y : i8) { hw.output %a : i8 } }").bytecode
-          ref = host.run("inspect", bc)
-          [host.executable, lite].each do |exe|
-            libs = Open3.capture2e("ldd", exe).first.lines
-            2.times { Open3.capture3(exe, "inspect", stdin_data: bc, binmode: true) }
+          ref = h.run("inspect", bc)
+          [h.executable, h.executable("materialize-initializers")].each do |exe|
             times = Array.new(13) do
               1000 * Benchmark.realtime do
                 out, err, status = Open3.capture3(exe, "inspect", stdin_data: bc, binmode: true)
                 abort err unless status.success? && out==ref
               end
             end
-            puts "HOST #{exe} loaded #{libs.length} libraries, median #{times.sort[6]} ms. All times #{times.map { |t| t.round(2) }.inspect}"
+            puts "HOST #{exe} loaded #{Open3.capture2e("ldd",exe).first.lines.length} libraries, median #{times.sort[6]} ms."
           end
           RUBY
-  exports:
+  desktop-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Install the pinned compiler
-        run: |
-          bundle exec rake deps:circt
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Compare two independent CPU exports and check for temporary path contamination
-        run: |
-          set -euo pipefail
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive examples/ao486/reference
-          cat > compare.rb <<'RB'
-          require 'rhdl'
-          require_relative 'examples/ao486/utilities/runners/arcilator_runner'
-          require_relative 'examples/ao486/utilities/runners/verilator_runner'
-          require 'benchmark'
-          result = nil
-          duration = Benchmark.realtime { result = RHDL::Examples::AO486::RuntimeDesign.import }
-          puts "Import #{duration}s"
-          { mlir: result.normalized_core_mlir_path, sv: result.normalized_verilog_path }.each do |ext, path|
-            content = File.binread(path)
-            puts "EXPORT #{ext} #{path} #{File.size(path)} #{Digest::SHA256.hexdigest(content)}"
-            puts "WORKSPACE #{ext} #{content.lines.count { |l| l.include?(result.workspace) }} lines"
-            File.binwrite("#{ARGV[0]}.#{ext}", content)
-          end
-          RB
-          for name in a b; do bundle exec ruby -Ilib compare.rb "$name"; done
-          for ext in mlir sv; do
-            echo "EXT $ext"
-            sha256sum "a.$ext" "b.$ext"
-            diff -U0 "a.$ext" "b.$ext" | cut -c1-210 | head -36 || :
-          done
-          for name in a b; do
-            circt-opt --mlir-disable-threading --mlir-print-debuginfo=false "$name.mlir" -o "$name.arc.mlir"
-          done
-          sha256sum *.arc.mlir
-          cmp a.arc.mlir b.arc.mlir && cmp a.sv b.sv
-          bundle exec rspec --format documentation spec/examples/ao486/utilities/runners/arcilator_runner_spec.rb
-
-  reuse:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: ao486
-            submodule: examples/ao486/reference
-            run: >-
-              bundle exec rspec --format documentation spec/examples/ao486/integration/hdl_runtime_spec.rb --example "executes the reset vector and BIOS"
-    env:
-      INCLUDE_SLOW_TESTS: "1"
-      RHDL_IMPORT_PARITY_PROGRESS: "1"
-      RSPEC_QUIET_OUTPUT: "0"
-      OBJCACHE: ccache
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-        if: matrix.board == 'library'
-      - name: Check out the selected hardware reference tree
+      - name: Test the desktop prebuild validation
+        working-directory: web
         run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive "${{ matrix.submodule }}"
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test test/core/runtime/bundled_simulators.test.ts
+          cd desktop
+          bun install
+          if ! bun run tsc --noEmit > "$RUNNER_TEMP/desktop-ts" 2>&1; then
+            cat "$RUNNER_TEMP/desktop-ts"
+            if grep -E '^(src|scripts)/.*error TS' "$RUNNER_TEMP/desktop-ts"; then exit 1; fi
+          fi
+  full:
+    # Playwright 1.58.2 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [lib]
+    timeout-minutes: 355
+    env:
+      SCOPE: ${{ matrix.scope }}
+      OBJCACHE: ccache
+      PARALLEL_TEST_PROCESSORS: '3'
+      RSPEC_QUIET_OUTPUT: '0'
+      RHDL_IMPORT_PARITY_PROGRESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -133,13 +96,17 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y ccache ghdl llvm lld
-          sudo apt-get install -y verilator iverilog graphviz
-          bundle exec rake deps:circt
+          sudo apt-get install -y ccache ghdl llvm lld graphviz gcc-riscv64-unknown-elf binutils-sparc64-linux-gnu iverilog verilator
+          bundle exec rake deps:install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
@@ -162,31 +129,237 @@ jobs:
           bundle exec rake native:build native:check
 
       - name: Fetch the Apple II diagnostic ROM for the MOS6502 netlist test
-        if: matrix.board == 'gates' || matrix.board == 'library'
         run: |
           curl --fail --show-error --silent --location --retry 3 \
             https://github.com/misterblack1/appleII_deadtest/releases/download/v1.0.1/apple2dead.bin \
             -o "$RUNNER_TEMP/apple2dead.bin"
           echo "RHDL_APPLE2_DEADTEST_ROM=$RUNNER_TEMP/apple2dead.bin" >> "$GITHUB_ENV"
 
-      - name: Run generated input, cache and asynchronous reset regressions
+      - name: Run every spec file including cold builds and guest operating systems
         run: |
           set -euo pipefail
-          bundle exec rspec --format documentation --profile 3 spec/rhdl/codegen/build_manifest_spec.rb spec/rhdl/codegen/verilog/sim/verilog_simulator_spec.rb spec/rhdl/codegen/circt/register_reset_spec.rb
-      - name: Cold AO486 reset and BIOS execution on both compiled backends
+          (cd web && bun install --frozen-lockfile)
+          df -h .
+          free -h
+          if [[ "$SCOPE" = gameboy-* ]]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:gameboy])
+              gameplay = all.find { |path| path.end_with?("/import/gameplay_spec.rb") }
+              runtime = all.find { |path| path.end_with?("/import/runtime_parity_3way_spec.rb") }
+              abort "Missing Game Boy comparisons" unless gameplay && runtime
+              env = SpecLevels.environment(:full)
+              kind = ENV.fetch("SCOPE").delete_prefix("gameboy-")
+              case kind
+              when "rest"
+                files = all - [gameplay, runtime]
+                puts "Checking #{files.length} of the #{all.length} Game Boy files"
+                run_parallel_rspec(files, env: env)
+              when "parity"
+                puts "Checking 1 of the #{all.length} Game Boy files"
+                sh env, *rspec_cmd, runtime, "--format", "documentation"
+              else
+                puts "Checking Game Boy gameplay on #{kind}"
+                sh env, *rspec_cmd, gameplay, "--example", "boots the #{kind} design", "--format", "documentation"
+              end
+            '
+          elif [[ "$SCOPE" = sparc64-* ]]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:sparc64])
+              files = all.group_by do |path|
+                case path
+                when %r{/integration/} then "sparc64-integration"
+                when %r{/import/} then "sparc64-import"
+                when %r{/runners/ir_runner_mlir_(opt_matrix|profile)_spec.rb} then "sparc64-profile"
+                else "sparc64-runners"
+                end
+              end.fetch(ENV.fetch("SCOPE"))
+              puts "Checking #{files.size} of the #{all.size} SPARC64 files"
+              sh SpecLevels.environment(:full), *rspec_cmd, *files, "--format", "documentation"
+            '
+          elif [ "$SCOPE" = "other" ]; then
+            bundle exec ruby -rrake -e '
+              load "Rakefile"
+              all = spec_files_for_pattern(SPEC_PATHS[:all])
+              scoped = SPEC_PATHS.except(:all, :hdl).values.flat_map { |path| spec_files_for_pattern(path) }
+              abort "Duplicate scoped specs" unless scoped.uniq.size == scoped.size
+              files = all - scoped
+              puts "Checking #{files.length} remaining files out of #{all.length}"
+              run_parallel_rspec(files, env: SpecLevels.environment(:full)) unless files.empty?
+            '
+          else
+            bundle exec rake "pspec:full[$SCOPE]"
+          fi
+
+      - name: Account for every executed RSpec example
         if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          time -p ${{ matrix.run }}
-      - name: Require both builds to be cache hits in a fresh Ruby process
-        if: ${{ !cancelled() }}
+          ruby -rjson - <<'RUBY'
+          reports = Dir[".rspec_status*"].select { |file| File.file?(file) }
+          lines = reports.flat_map { |file| File.readlines(file) }
+          observed = lines.filter_map do |line|
+            id, status, = line.split("|").map(&:strip)
+            next unless %w[passed pending failed].include?(status)
+            id.delete_prefix("./")
+          end
+          warn "RSpec reports #{reports} (#{observed.size} examples)"
+          if observed.any?
+            observed.group_by { |id| id.partition("[")[0] }.sort.each do |path, ids|
+              puts "EXECUTED #{path} #{ids.map { |id| id.delete_prefix(path) }.sort.join}"
+            end
+          end
+          RUBY
+
+      - name: Enumerate all tests independently of job partitions
+        if: ${{ matrix.scope == 'other' }}
+        run: |
+          bundle exec ruby -rrake -rjson - <<'RUBY'
+          load "Rakefile"
+          files = SpecLevels.select(spec_files_for_pattern(SPEC_PATHS[:all]), :full)
+          manifest = File.join(ENV.fetch("RUNNER_TEMP"), "selection.json")
+          sh SpecLevels.environment(:full), *rspec_cmd, *files, "--dry-run", "--format", "json", "--out", manifest, verbose: false
+          selected = JSON.parse(File.read(manifest)).fetch("examples").map { |spec| spec.fetch("id").delete_prefix("./") }
+          abort "Empty selection" if selected.empty?
+          puts "Dry run selected #{selected.size} examples in #{files.size} files"
+          selected.group_by { |id| id.partition("[")[0] }.sort.each do |path, ids|
+            puts "SELECTED #{path} #{ids.map { |id| id.delete_prefix(path) }.sort.join}"
+          end
+          RUBY
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    defaults:
+      run:
+        working-directory: candidate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          path: baseline
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          working-directory: candidate
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install all simulator dependencies via rake deps
         run: |
           set -euo pipefail
-          receipts() {
-            find tmp/ao486_arcilator examples/ao486/.verilator_build -type f -name '*.build.json' -printf '%p %T@ %i\n' | sort
-          }
-          receipts | tee "$RUNNER_TEMP/receipts"
-          test "$(wc -l < "$RUNNER_TEMP/receipts")" -eq 2
-          time -p bundle exec rspec --format documentation spec/examples/ao486/integration/headless_runner_spec.rb --example "contract in circt mode" --example "contract in verilog mode"
-          receipts | tee "$RUNNER_TEMP/warm"
-          diff -u "$RUNNER_TEMP/receipts" "$RUNNER_TEMP/warm"
+          sudo apt-get update
+          sudo apt-get install -y ccache ghdl llvm lld
+          sudo apt-get install -y verilator
+          bundle exec rake deps:circt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/.local/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build both checkouts with identical locked dependencies
+        run: |
+          set -euo pipefail
+          ruby -v
+          rustc --version
+          firtool --version
+          clang --version
+          verilator --version
+          ghdl --version
+          arcilator --version
+          lscpu | head -24
+          (cd ../baseline && bundle config set --local path "$GITHUB_WORKSPACE/candidate/vendor/bundle" && bundle check)
+          for crate in ir_compiler ir_interpreter ir_jit; do
+            file="lib/rhdl/sim/native/ir/$crate/Cargo.lock"
+            diff -q "../baseline/$file" "$file"
+          done
+          (cd ../baseline && bundle exec rake native:build native:check)
+          cargo build --release --locked --manifest-path lib/rhdl/sim/native/ir/ir_compiler/Cargo.toml
+      - name: Reproduce the original 28 examples
+        working-directory: baseline
+        run: |
+          bundle exec rspec spec/rhdl/codegen/circt/design_spec.rb \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:494 \
+            spec/rhdl/sim/native/ir/ir_simulator_input_format_spec.rb:536
+      - name: Compare twelve alternating pairs per design
+        run: |
+          set -euo pipefail
+          bundle exec ruby -Ilib -rrhdl -rrhdl/codegen/circt/host -e 'puts RHDL::Codegen::CIRCT::Host.executable'
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU $cpu"
+          for pair in {1..12}; do
+            for design in counter cpu8 mos6502; do
+              if (( pair % 2 == 1 )); then order="../baseline ."; else order=". ../baseline"; fi
+              for root in $order; do
+                tmp=$(mktemp -d)
+                (cd "$root" && TMPDIR="$tmp" taskset -c "$cpu" bundle exec ruby "$GITHUB_WORKSPACE/candidate/script/benchmark_circt.rb" "$design")
+                rm -rf "$tmp"
+              done
+            done
+          done
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Inventory compatibility paths and test scopes
+        run: |
+          set -euo pipefail
+          git grep -nE '\.(sim_json|to_circt_runtime_json|runtime_json|to_flat_circt_nodes)\b|RuntimeJSON\.|Flatten\.|(Import|ImportCleanup)\.(from_mlir|cleanup_imported_core_mlir)' -- 'lib/*.rb' 'examples/*.rb' 'script/*.rb' || :
+          git grep -nE 'circt-opt|VerilogSimulator|require [^ ]*rhdl/codegen|\.sim_json\(' -- examples/sparc64/utilities/runners examples/gameboy/utilities/runners | cut -c1-220 || :
+          git ls-files 'spec/examples/*_spec.rb' | cut -d/ -f3,4 | sort | uniq -c
+          git grep -nE '^( *)x(describe|it|context) |^\s*pending [\x22\x27]' -- 'spec/*_spec.rb' || :
+          git fetch --quiet --depth=1 origin 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646
+          git -c core.whitespace=cr-at-eol diff --check 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+
+          echo 'OLD CODE REFERENCES'
+          git grep -nE 'CpuProbes::PATHS|n1787|n1796|n1799|n1800|tap_cpu_input|libCIRCTCAPI|CIRCTCAPILLHD|runtime_frontend\.rs|verilog_initializers|initializers\.h|assembly parser|CIRCTCAPIArc|mlir_parser' -- 'lib/*.rb' 'docs/*md' 'spec/*rb' 'examples/*rb' '*.yml' 'README.md' | cut -c1-230 || :
+          echo 'MIGRATION SCOPE'
+          git diff --shortstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml'
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -nr | head -44 || :
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sort -k2rn | head -27 || :
+          echo 'TEST PARTITIONS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          git ls-files 'web/test/*' | wc -l
+          git grep -nE 'record_activity|CIRCT.*old|rhdl\.json|--input-format=json|ir_json|RHDL_.*SKIP|REQUIRED_CIRCT' -- .github/workflows/test* docs/*.md | cut -c1-220 || :
+          echo 'HOST HEADERS'
+          git ls-files 'lib/rhdl/codegen/circt/*.h' 'lib/rhdl/codegen/circt/*.cpp'
+          git grep -nE 'files[[:space:]]*=|\.h\b|git ls-files|\.cpp' -- '*.gemspec' | cut -c1-180 || :
+          echo 'WEB DISTRIBUTION'
+          git ls-files -s -- web/assets/pkg/ir_interpreter.wasm web/assets/pkg/ir_compiler.wasm web/assets/pkg/ir_compiler_cpu.wasm web/assets/pkg/ir_compiler_mos6502.wasm web/assets/pkg/ir_compiler_gameboy.wasm web/assets/pkg/ir_compiler_riscv.wasm web/assets/pkg/apple2_arcilator.wasm web/assets/pkg/apple2_verilator.wasm web/assets/pkg/riscv_arcilator.wasm web/assets/pkg/riscv_verilator.wasm web/assets/pkg/gameboy_arcilator.wasm web/assets/pkg/gameboy_verilator.wasm web/assets/pkg/.web_build_stamp web/assets/fixtures/gameboy/roms/pop.checkpoints web/assets/fixtures/gameboy/roms/pop.arcilator.checkpoints web/assets/fixtures/gameboy/roms/pop.verilator.checkpoints web/app/components/runner/config/generated_presets.ts web/app/components/runner/config/generated_presets.mjs
+          echo 'SPECS'
+          git ls-files 'spec/*_spec.rb' | wc -l
+          ruby -r./spec/support/suite_loaders -e '
+            files = Dir.glob("spec/**/*_spec.rb").sort
+            loaders = files.grep(SuiteLoaders::PATTERN)
+            abort "Wrong suite loader set" unless loaders == SuiteLoaders::PATHS.sort
+            loaders.each do |path|
+              abort "Loader owns examples: #{path}" if File.read(path).match?(/^\s*(it|specify|example)\s+/)
+              puts path
+            end
+            puts "Tracked specs #{files.size}. Executable files #{files.size - loaders.size}. Loader files #{loaders.size}."
+          '
+          git diff --numstat 0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646 HEAD -- . ':(exclude).github/workflows/circt-validation.yml' | sed -E 's/^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+//' | sort | uniq | wc -l
+          ruby -ruri - <<'RUBY'
+          missing = []
+          documents = %w[README.md CHANGELOG.md docs/circt.md docs/performance.md prd/2026_12_27_circt_mlir_core_prd.md]
+          documents.each do |path|
+            body = File.read(path).gsub(/^```.*?^```/m, "")
+            body.scan(/\[[^\]\n]*\]\(([^ )\n]+)\)/).flatten.each do |href|
+              link = href.split("#", 2)[0]
+              next if link.to_s.empty? || link.start_with?("/", "http:", "https:", "mailto:")
+              target = File.expand_path(URI::DEFAULT_PARSER.unescape(link), File.dirname(path))
+              next if File.exist?(target)
+              # Links in the starting-point table refer to files on master.
+              next if path.start_with?("prd/") && system("git", "cat-file", "-e", "0fc3d6f8f55bc38dca942dc2d8e0f0afc60c1646:#{target.delete_prefix(Dir.pwd + "/")}", err: File::NULL)
+              missing << [path, link]
+            end
+          end
+          puts "Missing repository links #{missing.inspect}"
+          RUBY

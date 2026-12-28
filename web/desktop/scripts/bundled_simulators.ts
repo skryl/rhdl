@@ -1,14 +1,29 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { selectCheckpoint } from "../../app/components/gameboy/lib/checkpoints";
 import { validatePlan, type SimulatorBinding } from "../../app/components/sim/runtime/execution_plan";
+
+function nonEmptyFile(path: string): boolean {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isFile() && stat.size > 0;
+}
+
+export function hasBundledEntry(dist: string): boolean {
+  try {
+    const html = readFileSync(resolve(dist, "index.html"), "utf8");
+    const entries = [...html.matchAll(/<script type="module" src="\.\/(main\.[\w-]+\.m?js)"><\/script>/g)];
+    return entries.length === 1 && nonEmptyFile(resolve(dist, entries[0][1]));
+  } catch {
+    return false;
+  }
+}
 
 export function hasBundledSimulators(pkg: string, outputs: Record<string, string>): boolean {
   const binaries = Object.entries(outputs);
   if (!binaries.length) return false;
   for (const name of ["simulation_worker.js", "gameboy_worker.js", "schematic_render_worker.js", "elk-worker.min.js"]) {
-    if (!existsSync(resolve(pkg, name))) return false;
+    if (!nonEmptyFile(resolve(pkg, name))) return false;
   }
   return binaries.every(([name, expected]) => {
     const file = resolve(pkg, name);
@@ -50,6 +65,8 @@ export function hasBundledCheckpoints(web: string, dist: string, metadata: strin
     const ir = readFileSync(resolve(dist, metadata), "utf8");
     const boot = readFileSync(resolve(dist, roms, "dmg_boot.bin"));
     const cartridge = readFileSync(resolve(dist, roms, "pop.gb"));
+    if (!boot.equals(readFileSync(resolve(web, roms, "dmg_boot.bin"))) ||
+        !cartridge.equals(readFileSync(resolve(web, roms, "pop.gb")))) return false;
     for (const file of ["pop.checkpoints", "pop.arcilator.checkpoints", "pop.verilator.checkpoints"]) {
       const bytes = readFileSync(resolve(dist, roms, file));
       // The three layouts share a cartridge and model. Check the exact
