@@ -276,7 +276,7 @@ The output includes individual samples so scheduling delays are visible.
 
 #### Checking live Game Boy presentation
 
-The [live benchmark](../web/bench/gameboy_live_bench.ts) drives the focused
+The [live benchmark](../packages/circt-web/bench/gameboy_live_bench.ts) drives the focused
 Game Boy canvas with Right, Down and Right from Level 1. It uses the
 ordinary **I/O** tab with its live debugger, tracing off and the other
 panels hidden. Include the production bundle and Chromium prerequisites
@@ -404,7 +404,7 @@ changes, repeat both settings on the same machine.
 (cd web && bun run bench:gameboy:tabs 600 24 01)
 ```
 
-The [panel activity test](../web/test/integration/renderer_visibility.test.ts)
+The [panel activity test](../packages/circt-web/test/integration/renderer_visibility.test.ts)
 checks the cost of live signal and wire updates separately. It counts
 draws, DOM updates, geometry copies and display requests, and exercises
 both trace settings. Run it from `web/` after building the simulator.

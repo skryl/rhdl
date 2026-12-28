@@ -517,16 +517,22 @@ examples run.
 To repeat the standard CI checks locally, run the following from the repository root.
 
 ```bash
-for engine in ir_interpreter ir_jit ir_compiler; do
-  cargo test --locked --manifest-path "lib/rhdl/sim/native/ir/$engine/Cargo.toml" || exit 1
-done
+cargo test --locked --manifest-path packages/circt-runtime/Cargo.toml --workspace
+(cd packages/circt-js && npm ci --offline --ignore-scripts && npm test)
+(cd packages/circt-js-examples && npm ci --offline --ignore-scripts && npm test && npm run test:conformance)
+bundle exec ruby packages/circt-rb/test/conformance.rb
+bundle exec ruby packages/circt-runtime/test/conformance.rb
+(cd packages/circt-visualizer && npm ci --ignore-scripts && npm test)
 (cd web && bun install --frozen-lockfile && bun run typecheck && bun run test:short)
-(cd web/desktop && bun install && bun run typecheck)
+(cd web/desktop && bun install --frozen-lockfile && bun run typecheck && bun run test)
 bundle exec rake hygiene:check web:check
-git diff --exit-code -- web/app/components/runner/config/generated_presets.{mjs,ts}
+(cd web && bun run verify:bundle)
+git diff --exit-code -- packages/circt-web/app/components/runner/config/generated_presets.{mjs,ts}
 RHDL_FAIL_ON_PENDING=1 bundle exec rake 'pspec[all]'
 ```
 
+The [shared counter vectors](../packages/circt-conformance/README.md)
+exercise the same waveforms through the JavaScript, Ruby and Rust frontends.
 CI also exercises the [startup, worker and renderer tests](web_simulator.md#testing-strategy)
 in Chromium.
 

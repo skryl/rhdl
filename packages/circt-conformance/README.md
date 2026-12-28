@@ -13,8 +13,10 @@ bundle exec ruby packages/circt-rb/test/conformance.rb
 bundle exec ruby packages/circt-runtime/test/conformance.rb
 ```
 
-The JavaScript test checks its emitted MLIR through Arcilator. The Ruby and
-Rust frontend checks use the native interpreter.
+The JavaScript test runs its emitted MLIR through Arcilator. The Ruby
+check compares the dependency-free reference simulator with the native
+interpreter. The Rust frontend check uses the native interpreter.
+Add `--all` to the Rust command to include the JIT and ahead-of-time compiler.
 
 ## Synchronous counter
 
