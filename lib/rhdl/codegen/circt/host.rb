@@ -12,8 +12,8 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         SOURCE = File.expand_path('host.cpp', __dir__)
-        SOURCES = [SOURCE, *%w[divider.h rewrite.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
-        DIALECTS = %w[HW Comb Seq SV LLHD Synth Debug Verif].freeze
+        SOURCES = [SOURCE, *%w[divider.h rewrite.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
+        DIALECTS = %w[HW Comb Seq SV LLHD Moore Synth Debug Verif].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } + %w[MLIRCAPIIR MLIRCAPIControlFlow]).freeze
         HEADERS = (DIALECTS.map { |d| "circt-c/Dialect/#{d}.h" } +
                    %w[mlir-c/IR.h mlir-c/BuiltinAttributes.h mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h]).freeze
@@ -66,6 +66,10 @@ module RHDL
           raise ArgumentError, "CIRCT #{command} failed (#{status})\n#{error}" unless status.success?
 
           out
+        end
+
+        def materialize_initializers(moore)
+          run('materialize-initializers', moore)
         end
 
         def lower_processes(text)

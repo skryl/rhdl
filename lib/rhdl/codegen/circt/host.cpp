@@ -7,6 +7,7 @@
 #include <circt-c/Dialect/Verif.h>
 #include <circt-c/Dialect/HW.h>
 #include <circt-c/Dialect/LLHD.h>
+#include <circt-c/Dialect/Moore.h>
 #include <circt-c/Dialect/SV.h>
 #include <circt-c/Dialect/Seq.h>
 #include <circt-c/Dialect/Synth.h>
@@ -339,6 +340,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOperationDestroy(copy);
 }
 #include "rewrite.h"
+#include "initializers.h"
 #include "lower_processes.h"
 #include "resolve_signals.h"
 } // namespace
@@ -352,7 +354,7 @@ int main(int argc, char **argv) {
                  mlirGetDialectHandle__seq__(), mlirGetDialectHandle__sv__(),
                  mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__(),
                  mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__(),
-                 mlirGetDialectHandle__cf__()})
+                 mlirGetDialectHandle__cf__(), mlirGetDialectHandle__moore__()})
     mlirDialectHandleLoadDialect(d, ctx);
 
   string source(std::istreambuf_iterator<char>(std::cin), {});
@@ -374,6 +376,8 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "materialize-initializers")
+      materializeInitializers(root);
     else if (string(argv[1]) == "link-wrapper") {
       linkWrapper(mod, wrapper);
       project(root, 0, argv);

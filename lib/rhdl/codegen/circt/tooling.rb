@@ -3,10 +3,9 @@
 require 'open3'
 require 'shellwords'
 require 'fileutils'
-require 'tmpdir'
 require_relative 'arcilator_presets'
 require_relative 'import_cleanup'
-require_relative 'verilog_initializers'
+require_relative 'host'
 require_relative 'verifier'
 
 module RHDL
@@ -97,39 +96,24 @@ module RHDL
           result
         end
 
+        # Keep the original translation unit intact. Constant declaration
+        # initializers are explicit in Moore and disappear during the default
+        # HW lowering. The host makes them one-shot assignments before handing
+        # bytecode back to the same pinned frontend.
         def import_verilog_with_initializers(tool:, cmd:, out_path:)
-          path = cmd.last
-          run = ->(args) { run_external_command(tool: tool, cmd: args, out_path: out_path) }
-          return run.call(cmd) unless VerilogInitializers.candidate?(path)
+          parse = cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '--ir-moore' : arg }
+          input = run_external_command(tool: tool, cmd: parse, out_path: out_path)
+          return input unless input[:success]
 
-          # Use CIRCT's preprocessor for macros, comments and nested includes.
-          preprocessed = run.call(cmd.map { |arg| arg == DEFAULT_CIRCT_VERILOG_IMPORT_MODE ? '-E' : arg })
-          return preprocessed unless preprocessed[:success]
-
-          initializers = VerilogInitializers.new(preprocessed.fetch(:stdout))
-          result = if initializers.changed?
-                     Dir.mktmpdir('rhdl_import_initializers') do |dir|
-                       input = File.join(dir, File.basename(path))
-                       File.write(input, initializers.source)
-                       transformed = run.call(cmd[0...-1] + [input])
-                       transformed[:command] = shell_join(cmd)
-                       transformed[:stderr] = transformed[:stderr].gsub(input, path)
-                       transformed
-                     end
-                   else
-                     run.call(cmd)
-                   end
-
-          if result[:success]
-            result[:stdout] = initializers.restore(result[:stdout])
-          elsif initializers.changed?
-            # Preprocessing flattens include locations. Recover the original
-            # diagnostics for callers that use them to identify failing units.
-            # Never use the uncorrected circuit as a successful fallback.
-            original = run.call(cmd)
-            result[:stderr] = original[:stderr] unless original[:success]
-          end
+          bytecode = Host.materialize_initializers(input.fetch(:stdout))
+          flags = cmd.select { |arg| arg.to_s.match?(/\A--(?:detect-memories|sroa|mlir-.*)(?:=|\z)/) }
+          lower = [tool, '--format=mlir', DEFAULT_CIRCT_VERILOG_IMPORT_MODE, *flags, '-']
+          result = run_external_command(tool: tool, cmd: lower, out_path: out_path, stdin_data: bytecode)
+          result[:command] = [input[:command], 'materialize-initializers', result[:command]].join(' | ')
+          result[:stderr] = input[:stderr] + result[:stderr]
           result
+        rescue RuntimeError, ArgumentError => error
+          failed_result(tool: tool, cmd: cmd, out_path: out_path, stderr: error.message)
         end
 
         def prepare_arc_mlir_from_verilog(verilog_path:, work_dir:, tool: DEFAULT_VERILOG_IMPORT_TOOL, stub_modules: [],
@@ -663,7 +647,7 @@ module RHDL
           text.to_s.scan(/^\s*(?:hw|sv)\.module\s+@([A-Za-z_$][A-Za-z0-9_$.]*)/).flatten.uniq
         end
 
-        def run_external_command(tool:, cmd:, out_path:)
+        def run_external_command(tool:, cmd:, out_path:, stdin_data: nil)
           if %w[circt-opt circt-verilog firtool arcilator].include?(tool_basename(tool))
             begin
               Verifier.require_tool!(tool.to_s)
@@ -671,7 +655,8 @@ module RHDL
               return failed_result(tool: tool, out_path: out_path, cmd: cmd, stderr: e.message)
             end
           end
-          stdout, stderr, status = Open3.capture3(*cmd)
+          options = stdin_data ? { stdin_data: stdin_data } : {}
+          stdout, stderr, status = Open3.capture3(*cmd, **options)
           {
             success: status.success?,
             command: shell_join(cmd),

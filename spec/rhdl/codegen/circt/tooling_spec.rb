@@ -93,17 +93,21 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
   end
 
   describe '.verilog_to_circt_mlir' do
-    it 'invokes circt-verilog import command with expected args and writes stdout to the target file' do
+    it 'passes original sources through Moore and feeds typed bytecode to the HW lowering' do
       Dir.mktmpdir('tooling_spec_import') do |dir|
         status = instance_double(Process::Status, success?: true)
         out_path = File.join(dir, 'out.mlir')
-        expected_cmd = described_class.circt_verilog_import_command(verilog_path: 'in.v')
-        expect(Open3).to receive(:capture3).with(*expected_cmd)
-                                             .and_return(["hw.module @in() {\n  hw.output\n}\n", '', status])
+        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', 'in.v')
+                                            .and_return(['moore input', 'frontend warning', status])
+        expect(RHDL::Codegen::CIRCT::Host).to receive(:materialize_initializers).with('moore input').and_return("bc\0")
+        expect(Open3).to receive(:capture3).with(
+          'circt-verilog', '--format=mlir', '--ir-hw', '--detect-memories', '-', stdin_data: "bc\0"
+        ).and_return(["hw.module @in() {\n  hw.output\n}\n", '', status])
 
         result = described_class.verilog_to_circt_mlir(verilog_path: 'in.v', out_path: out_path)
         expect(result[:success]).to be(true)
-        expect(result[:command]).to eq(described_class.circt_verilog_import_command_string(verilog_path: 'in.v'))
+        expect(result[:command]).to include('--ir-moore', 'materialize-initializers', '--ir-hw')
+        expect(result[:stderr]).to eq('frontend warning')
         expect(result[:output_path]).to eq(out_path)
         expect(File.read(out_path)).to include('hw.module @in')
       end
@@ -130,19 +134,20 @@ RSpec.describe RHDL::Codegen::CIRCT::Tooling do
       end
     end
 
-    it 'passes an explicit top through to the shared import command' do
+    it 'selects the requested top before lowering and keeps the frontend diagnostic on failure' do
       Dir.mktmpdir('tooling_spec_import_top') do |dir|
-        status = instance_double(Process::Status, success?: true)
+        status = instance_double(Process::Status, success?: false)
         out_path = File.join(dir, 'out.mlir')
-        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-hw', '--top=foo', 'in.v')
-                                             .and_return(["module {\n}\n", '', status])
+        expect(Open3).to receive(:capture3).with('circt-verilog', '--detect-memories', '--ir-moore', '--top=foo', 'in.v')
+                                             .and_return(['', 'invalid foo', status])
+        expect(RHDL::Codegen::CIRCT::Host).not_to receive(:materialize_initializers)
         result = described_class.verilog_to_circt_mlir(
           verilog_path: 'in.v', out_path: out_path, extra_args: ['--top=foo']
         )
-        expect(result[:success]).to be(true)
-        expect(result[:command]).to eq(
-          described_class.circt_verilog_import_command_string(verilog_path: 'in.v', extra_args: ['--top=foo'])
-        )
+        expect(result[:success]).to be(false)
+        expect(result[:stderr]).to eq('invalid foo')
+        expect(result[:command]).to include('--ir-moore', '--top')
+        expect(File.exist?(out_path)).to be(false)
       end
     end
 
