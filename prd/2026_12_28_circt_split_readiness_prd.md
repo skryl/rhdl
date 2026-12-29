@@ -1,6 +1,6 @@
 # Rehearse the CIRCT project split from the reorganization branch
 
-**Status** In Progress
+**Status** Completed, 2026-12-29
 
 ## Context
 
@@ -34,7 +34,7 @@ the stable branch, or switch the live simulator to a different deployment.
 - [x] **3. Documentation and CI.** Find broken links and missing prerequisites
   from a fresh checkout. Check the Ruby shell example, local guides and
   workflow definitions. Exit when the checks run without hosted siblings.
-- [ ] **4. Integration.** Repeat the affected installation and cross-project
+- [x] **4. Integration.** Repeat the affected installation and cross-project
   checks. Compare the ordinary suite in the split checkout with the hardware
   regression on the branch. Investigate any failures before closing the phase.
 
@@ -94,3 +94,28 @@ compiled design boundary. The stable repository remains unchanged.
   3.1, 3.3, 3.4, 4.0 and 4.1 with RubyGems disabled and no tools on PATH.
   An isolated Ruby 4.1 install exposed the missing tsort dependency in the
   SPARC64 loader. Both standalone Gemfiles now pass on Ruby 4.0 and 4.1.
+- A fresh clone of `19e8bec5` passed all 2,346 short examples with strict
+  pending checks. All five [branch CI jobs](https://github.com/skryl/rhdl/actions/runs/52414970912)
+  passed, including the Ruby 3.1 and 4.1 checks, 6,293 regular examples
+  and 18 Chromium checks against the production build.
+- The quick start worked in IRB without loading the native runtime. The
+  documented frontend passed all 16 inputs on each of the five simulators.
+  Independent snapshots ran the Ruby half adder, the CPU8 program with
+  just four CIRCT gems, the JavaScript counter and both Rust designs.
+- The full hardware suite at the split source `2a450ee8` passed all 6,829
+  examples in 648 files with strict pending checks and seed 55682.
+  One worker completed 3,247 examples. A session restart interrupted the
+  other after 1,493 examples, during the 1,000-frame Game Boy trace.
+  We verified both workers against the seeded inventory and resumed the
+  remaining 2,089 examples, including the interrupted trace. Every example
+  was accounted for, with zero failures and zero pending.
+- All five Prince of Persia execution paths matched 17 display checkpoints
+  apiece. The raised path regenerated MLIR from elaborated Ruby. The SPARC64
+  dual-core test compared each acknowledged Wishbone transfer on five paths
+  against the staged RTL in Verilator. The AO486 tests booted DOS on two
+  backends, and the RISC-V tests exercised xv6 shell input and output.
+- A fresh public [workspace checkout](https://github.com/circtio/circt-workspace/tree/0811e57ca46d7e21b1981cf836c721a0ec16d7f8)
+  matched the 14 component revisions. It passed 2,346 short examples,
+  the 83 browser input checks, all 12 binary checks and 628 documentation
+  links. The [workspace CI run](https://github.com/circtio/circt-workspace/actions/runs/52429362767)
+  passed alongside each component workflow.
