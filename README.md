@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **RHDL has moved to [circtio](https://github.com/circtio).**
+> Start with [circt-workspace](https://github.com/circtio/circt-workspace) for the complete checkout,
+> [circt-rb](https://github.com/circtio/circt-rb) for the Ruby SDK, or the [developer guides](https://github.com/circtio/circt-docs).
+
 [![Build and Test](https://github.com/skryl/rhdl/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/skryl/rhdl/actions/workflows/tests.yml)
 
 ```
